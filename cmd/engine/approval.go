@@ -589,8 +589,16 @@ func readLogs(opts options) ([]string, []journal.Recovery, error) {
 	for i, err := range failed {
 		var unrecoverable *unrecoverableLogError
 		var repeated *journal.RepeatedKeyError
+		var refused *refusedDamagedLogError
 		switch {
 		case err == nil:
+		case errors.As(err, &refused):
+			// Checked before both set-aside steps below, so an older log's
+			// committed refusal stops every start, even one from a newer
+			// run, and its damage never turns that stop into advice to set
+			// it aside (ADR 0027, note of 2026-12-25, second; fail closed,
+			// AGENTS.md).
+			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on", err)
 		case errors.As(err, &repeated):
 			// Checked first, so neither set-aside step below is reached
 			// (ADR 0027, "How it is read").

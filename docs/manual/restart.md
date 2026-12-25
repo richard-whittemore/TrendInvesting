@@ -105,6 +105,12 @@ bytes that are not JSON; bytes past that point, or past the prefix the reader
 keeps of an oversized line (its first 8 MiB, and one byte more for a partial
 line at the end of a log), keep their outcome below. A line with anything else after
 its object is refused as damage.
+A partial line at the end longer than 8 MiB is damage too, but when the
+log's committed records hold a refusal that stops both starts, that refusal
+answers: the engine says `<log> refuses a start: the run stopped for a person
+at ...` and stops, whichever log that is. An older log behind a newer run
+stops every start the same way, `...; every log in the directory is read to
+find the latest run, so no start goes on`, and is never set aside.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**
@@ -697,6 +703,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: an older log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
 | `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder itself, never `quarantine`. | Durable log runbook, "An unrecoverable log". |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |

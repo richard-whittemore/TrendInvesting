@@ -582,6 +582,8 @@ one, as a zero-filled region with no newline, on a filesystem that keeps a
 file's new length before its data; it is refused as damage too, failing
 closed. When the log's committed groups hold a refusal that stops both starts
 for a person, that stop still comes first, from the engine and from `operator
-approve`, and the log is not set aside. A partial
+approve`, and the log is not set aside. That holds for an older log behind a
+newer run too: every log in the folder is read to find the latest run, so
+the older log's refusal stops every start. A partial
 line anywhere but the end is not a torn tail: it is damage, refused as in
 "An unrecoverable log".

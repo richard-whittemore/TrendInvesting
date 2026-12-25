@@ -828,6 +828,59 @@ func TestAnOverlongFragmentKeepsTheRefusalStop(t *testing.T) {
 	refuse(t, "fresh run", next, "Do not quarantine")
 }
 
+// An older log whose committed refusal sits behind an overlong fragment
+// still stops both starts when a newer run follows it: every log in the
+// directory is read to find the latest run, and that read stops for a
+// person on the refusal, never passing the damaged log over and never
+// advising it be set aside (ADR 0027, note of 2026-12-25, second;
+// docs/manual/restart.md; fail closed, AGENTS.md).
+func TestAnOlderOverlongFragmentKeepsTheRefusalStop(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	older := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	file, err := os.OpenFile(older, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(older)
+	// The newer run, another run and not a resume of the older one, holds
+	// the configuration and an account snapshot, more than its
+	// configuration, and no refusal.
+	second := refusedObservationLog(t, event.ReconciliationEventType, json.RawMessage(`{}`))
+	other := recoverFile(t, second.logPath)
+	control := rewriteLog(t, "second.log", other, other.Header, func(i int) bool { return i < 2 }, nil)
+	newer := filepath.Join(dir, "second.log")
+	if err := os.WriteFile(newer, readFile(t, control), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := refusalStop(recoverFile(t, newer).Entries); err != nil {
+		t.Fatalf("the newer run holds a refusal: %v", err)
+	}
+	then := time.Now()
+	if err := os.Chtimes(older, then.Add(-time.Hour), then.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newer, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readLogs(options{logPath: filepath.Join(dir, "next.log")}); err == nil || !strings.Contains(err.Error(), "Do not quarantine") || strings.Contains(err.Error(), quarantineFolder+" and start again") {
+		t.Errorf("readLogs = %v, want the refusal's stop for a person", err)
+	}
+	next := boostOptions(t, dir)
+	next.resumePath = newer
+	refuse(t, "resume", next, "Do not quarantine")
+
+	next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+	next.approvalPath = writeApproval(t, dir, filepath.Base(newer), recoverFile(t, newer).FinalRecordHash, false)
+	refuse(t, "fresh run", next, "Do not quarantine")
+}
+
 // Without a committed refusal, a log ending in an overlong fragment is
 // unrecoverable, the damage the set-aside steps name (ADR 0027, note of
 // 2026-12-25, second).
