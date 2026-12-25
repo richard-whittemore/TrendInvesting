@@ -1429,10 +1429,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   wrote it. Nothing is written; restore the log from the backup, or install
   the build that reads that version.
 - "the run's files are not one unbroken chain", "... is missing: the job
-  published it", "... changed since it was published", or "ends at ...,
-  not at the ... its manifest lists": a file the job wrote for the run is
-  gone or changed. Restore it from the backup, unchanged; never write it
-  again.
+  published it", or "... changed since it was published": a file the job
+  wrote for the run is gone or changed. Restore it from the backup,
+  unchanged; never write it again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
@@ -1448,11 +1447,14 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   It refuses while the manifest can be read: a file the manifest lists that
   is gone is restored from the backup, never forgotten by a rebuild.
 - "the run's manifest lists ... which is not that file's name or a span of
-  sessions": the manifest reads, so it stays the record of what the job
-  published and `--rebuild-manifest` refuses it. Leave `manifest.json` and
-  the run's files unchanged and bring it to the owner; never restore a
-  server snapshot for it (the backup is the whole server, so a restore
-  rolls back both accounts' records).
+  sessions", "the run's manifest ... does not list one unbroken chain of
+  files", "ends at ..., not at the ... its manifest lists", or "manifest
+  without_universe does not match its sha256-checked stream": the manifest
+  reads, so it stays the record of what the job published and
+  `--rebuild-manifest` refuses it. Leave `manifest.json` and the run's files
+  unchanged and bring it to the owner; never restore a server snapshot for
+  it (the backup is the whole server, so a restore rolls back both
+  accounts' records).
 - "split or dividend recordings appeared or changed ... more than one
   firing checks": run the job once by hand with `--reencode-all` (it names
   the recordings); if a file then differs, see "A file already written
