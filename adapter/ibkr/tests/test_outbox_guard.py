@@ -1,6 +1,7 @@
 """Restart with synthetic margin readings on disk (ADR 0019, ADR 0027, docs/manual/ibkr-adapter.md)."""
 import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -32,6 +33,8 @@ RATIOS = [(sign * excess, nl) for sign in (1, -1) for excess, nl in ((1e300, 1e-
 ZEROS = [(z, nl) for z in (0.0, -0.0) for nl in (100, -100)] + [(50, z) for z in (0.0, -0.0)]
 SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
+# A pending input may have released orders before the stop (docs/manual/ibkr-adapter.md, "The margin ratio").
+CHECK_PENDING = "check IBKR's open orders, executions and order history"
 MALFORMED_LOG_ERRORS = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
 
 
@@ -1139,7 +1142,7 @@ class StartTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
-    """The check at the top of every turn, before step()'s cleanup (ADR 0019).
+    """The check at the top of every turn, before step()'s cleanup (docs/manual/ibkr-adapter.md, "The margin ratio").
 
     Faults are written to disk between start() and step(). A refusal is a
     stop with the saved evidence as it was, and the next start refuses the
@@ -1159,6 +1162,7 @@ class RunningTests(unittest.TestCase):
     def stopped(self, *words, exception=relay.OutboxInvalid, restart=True):
         loop = self.loop
         before, sent = evidence(loop), list(self.engine.received)
+        waiting = os.path.lexists(loop.pending.path)
         tracking = json.dumps(loop.delivery._tracking, default=repr, sort_keys=True) if loop.delivery else None
         never = AssertionError("a refused turn must not strike, save, record or send")
         with contextlib.ExitStack() as patches:
@@ -1176,6 +1180,15 @@ class RunningTests(unittest.TestCase):
         message = str(caught.exception)
         for word in (*words, STOP):
             self.assertIn(word, message)
+        # The stop names the same files as at start, and a waiting pending
+        # input sends the person to IBKR first.
+        stop = message.splitlines()[-1]
+        files = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
+                 loop.pending.run_ended_path]
+        if loop.delivery:
+            files += [loop.delivery.record.path, loop.delivery.staged.path]
+        self.assertEqual(stop, STOP + ": " + ", ".join(files))
+        (self.assertIn if waiting else self.assertNotIn)(CHECK_PENDING, message)
         if restart:
             # Close the first loop so its pending lock is released, then the
             # same files stop the next start too (docs/manual/ibkr-adapter.md).
@@ -1394,9 +1407,16 @@ class RunningTests(unittest.TestCase):
                 loop.step()
                 self.assertEqual([e["id"] for e in self.engine.received].count(entry["id"]), 1)
 
-    def test_running_check_ignores_entries_without_a_pair(self):
+    def test_running_check_passes_entries_without_a_pair(self):
         loop = self.started()
-        loop.outbox.append(dict(id="r", event_type="reconciliation", schema_version=1, event_time=AT, payload={}))
+        entry = dict(id="r", event_type="reconciliation", schema_version=1, event_time=AT, payload={})
+        loop.outbox.append(entry)
+        loop.step()
+        self.assertEqual([e["id"] for e in self.engine.received].count("r"), 1)
+        self.assertNotIn("r", [e["id"] for e in loop.outbox.load()])
+
+    def test_running_check_does_not_scan_staged_files(self):
+        loop = self.started()
         with mock.patch.object(type(loop.delivery), "scan_staged_at_start") as scan:
             loop.step()
         scan.assert_not_called()
@@ -1498,7 +1518,7 @@ class CheckWhileRunningTests(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError) as caught:
             check_while_running(self.pending, self.outbox)
         self.assertEqual(caught.exception.pos, 7)
-        for word in (f"pending {self.pending.path} is not JSON", "Expecting value", STOP):
+        for word in (f"pending {self.pending.path} is not JSON", "Expecting value", CHECK_PENDING, STOP):
             self.assertIn(word, str(caught.exception))
         Path(self.pending.path).unlink()
         Path(self.outbox.path).write_text("{}")
@@ -1506,6 +1526,7 @@ class CheckWhileRunningTests(unittest.TestCase):
             check_while_running(self.pending, self.outbox)
         for word in (f"{self.outbox.path} is not a list of inputs", STOP):
             self.assertIn(word, str(caught.exception))
+        self.assertNotIn(CHECK_PENDING, str(caught.exception))
 
     def test_zero_rule_keyword_defaults_on(self):
         from outbox_guard import _problem

@@ -199,8 +199,25 @@ def start_refusals(pending, outbox, delivery):
     return refusals, locations
 
 
-def check_while_running(pending, outbox):
-    """Judge the pending input and outbox entries saved before the turn, before any cleanup (ADR 0019).
+def _do_not_edit(pending, outbox, delivery):
+    """The stop line, naming every file the next start's verdict reads (docs/manual/ibkr-adapter.md)."""
+    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
+    if delivery is not None:
+        files.extend((delivery.record.path, delivery.staged.path))
+    return "developer intervention required; do not edit the files: " + ", ".join(files)
+
+
+# A pending file at the top of a turn is an exchange left unfinished, which
+# may already have released orders; the running check cannot judge them, so
+# the person checks IBKR first (docs/manual/ibkr-adapter.md, "The margin ratio").
+_CHECK_PENDING = ("a pending input was waiting and may already have released orders: check IBKR's open orders, "
+                  "executions and order history before anything restarts.")
+
+
+def check_while_running(pending, outbox, delivery=None):
+    """Judge the pending input and outbox entries saved before the turn, before any cleanup.
+
+    The rule is docs/manual/ibkr-adapter.md, "The margin ratio".
 
     It loads each file once, at the top of the turn, and judges what they
     hold then. An entry recorded after that load, by this turn from a fresh
@@ -216,7 +233,9 @@ def check_while_running(pending, outbox):
     error keeps its type, with the stop line added.
     """
     refusals = []
-    stop = f"developer intervention required; do not edit the files: {pending.path}, {outbox.path}"
+    stop = _do_not_edit(pending, outbox, delivery)
+    if os.path.lexists(pending.path):
+        stop = f"{_CHECK_PENDING}\n{stop}"
 
     def judge(item, source, where):
         why = _problem(item, source, zero_rule=False)
@@ -230,8 +249,8 @@ def check_while_running(pending, outbox):
         # As at start (start_refusals): not UTF-8 is a refusal.
         raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{stop}") from None
     except json.JSONDecodeError as err:
-        # As check_at_start does: the same type and decoder position, with
-        # the file named and the do-not-edit line added.
+        # Keeps the decoder's type and position, as check_at_start does;
+        # here the file is named and the do-not-edit line added.
         err.args = (f"pending {pending.path} is not JSON: {err}\n{stop}",)
         raise
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
@@ -443,10 +462,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     risk = _handover(pending, engine_log_path, current, unread)
     if risk:
         lines.append(risk)
-    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
-    if delivery is not None:
-        files.extend((delivery.record.path, delivery.staged.path))
-    lines.append("developer intervention required; do not edit the files: " + ", ".join(files))
+    lines.append(_do_not_edit(pending, outbox, delivery))
     message = "\n".join(lines)
     if failed_load is not None:
         # Preserve the loader's exception type and metadata, including the

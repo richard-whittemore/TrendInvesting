@@ -670,13 +670,14 @@ class RealEngineTests(ScenarioTest):
     """The adapter's start command and the real engine, built here, on one clock (docs/manual/scenario-tests.md)."""
 
     def test_readings_move_the_real_engines_alarm_and_leave_the_sale_unspent(self):
-        """Monday 10:00 an urgent reading, 10:05 a healthy one, the latest full snapshot being Friday's close."""
+        """Monday 10:00 an urgent reading, 10:05 a healthy one, 10:10 a genuine zero, the latest full snapshot being Friday's close."""
         monday = date(2027, 1, 11)
         s = self.begin(monday)
         s.at(monday, 9, 59)
         healthy = list(s.gateway.summary)
         net = float(next(value for _, tag, value, _ in healthy if tag == "NetLiquidation"))
-        steps, moves = [0], [(ny(monday, 10), str(net / 10)), (ny(monday, 10, 5), str(net))]
+        steps, moves = [0], [(ny(monday, 10), str(net / 10)), (ny(monday, 10, 5), str(net)),
+                             (ny(monday, 10, 10), "0.00")]
 
         def until():
             """Every 30 steps, by when the last read's quiet is over, move on to the next tick and its figure."""
@@ -685,9 +686,9 @@ class RealEngineTests(ScenarioTest):
                 at, excess = moves.pop(0)
                 s.gateway.summary = [(a, t, excess if t == "ExcessLiquidity" else v, c) for a, t, v, c in healthy]
                 s.clock.set(at)
-            return len(s.of(MARGIN_READING_TYPE)) == 2
+            return len(s.of(MARGIN_READING_TYPE)) == 3
         self.assertEqual(s.adapter(until), 0, s.log_tail())
-        urgent, clear = s.of(MARGIN_READING_TYPE)
+        urgent, clear, zero = s.of(MARGIN_READING_TYPE)
         self.assertEqual(urgent["payload"]["net_liquidation"], net)
         self.assertEqual([(d["type"], d["payload"].get("level") or d["payload"].get("reason"))
                           for d in s.decisions(urgent["id"])],
@@ -695,4 +696,9 @@ class RealEngineTests(ScenarioTest):
         self.assertEqual([(d["type"], d["payload"].get("level") or d["payload"].get("reason"))
                           for d in s.decisions(clear["id"])],
                          [("risk.margin.alarm", "clear"), ("risk.sale.withheld", "lapsed")])
+        # A genuine zero passes the running check and the real engine makes
+        # it urgent (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm").
+        self.assertEqual(zero["payload"]["excess_liquidity"], 0.0)
+        self.assertIn(("risk.margin.alarm", "urgent"),
+                      [(d["type"], d["payload"].get("level")) for d in s.decisions(zero["id"])])
         self.assertEqual(s.gateway.placed, [])

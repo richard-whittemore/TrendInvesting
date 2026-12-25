@@ -1522,7 +1522,7 @@ class AdapterLoop:
         # open incomplete-read episode, as at every stop for a person
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
         # records later is judged at the top of the next turn.
-        check_while_running(self.pending, self.outbox)
+        check_while_running(self.pending, self.outbox, self.delivery)
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
