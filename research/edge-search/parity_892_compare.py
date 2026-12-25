@@ -22,11 +22,20 @@ compare prints cmd/parity's report and PASS or FAIL for every run, and
 exits 0 only when every run passes. The verdict is cmd/parity's own: a run
 passes only when cmd/parity exits 0, its report has exactly one line
 **Overall: PASS** and no line naming Overall otherwise, and the word FAIL
-appears nowhere in it; the run's IraParity statistic says lost=0; and the
-two runs of each pair report the same Fundamentals reading (the runbook's
-same-day pairs). It exits 1 when any of these does not hold; 2 when an
-input is missing, unreadable or of the wrong shape (an order without
-events, an event not of its order or twice, a duplicate key in any case, a
+appears nowhere in it; the run's IraParity statistic says lost=0 and a
+logged count equal to the IRAPARITY1 carriers in the download; every
+exported month's execution settings (delay, rebalance band, price band,
+fee allowance, and for D7-F its sizing) and the IraParity delay are the
+variant's (build_variants.VARIANTS over the template's defaults); and the
+two runs of each pair report the same Fundamentals reading and the same
+date in DIR/runs.txt, the two pairs on different dates (the runbook's
+same-day pairs). It exits 1 when any
+of these does not hold; 2 when an input is missing, unreadable or of the
+wrong shape (DIR/runs.txt missing, a line not in its form, a run missing,
+listed twice or not Completed, a backtest ID twice in any case, a results
+file without its backtestId or naming another backtest, an IRA record that is not one JSON object, an order without
+events, an event not of its order or twice, a duplicate key in any case or
+a non-ASCII key at any level, a
 Fundamentals or IraParity reading not in the exact form the template
 writes, a NaN or Infinity constant), the checkout has any local change
 (untracked files, ignored Go sources, assume-unchanged or skip-worktree
@@ -39,10 +48,16 @@ through a symlink, inside the repository or over a file already rendered,
 and then writes no file at all. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
+A PASS here is provisional (the runbook, Step 5): it is cmd/parity's PASS
+plus these format checks; the checks table is not read row by row and fill
+quantities are not reconciled with each order's quantity and final status.
+
 Run it from anywhere; cmd/parity is built at the repository root with
 GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits, and GOWORK=off.
 """
 import argparse
+import ast
+import datetime
 import io
 import json
 import os
@@ -77,6 +92,16 @@ _PASS_LINE = "**Overall: PASS**"
 _COUNT = r"(0|[1-9][0-9]{0,17})"
 _FUNDAMENTALS = re.compile(r"reads={0} hits={0}".format(_COUNT))
 _IRA_PARITY = re.compile(r"delay={0} logged={0} bytes={0} dummies={0} lost={0}".format(_COUNT))
+#: The prefix of an IRA export's order tag (momentum/parity_export.py).
+_IRA_PREFIX = "IRAPARITY1 "
+#: A line of the day's record of the runs (runbook, Step 4): the date, the
+#: run, its backtest ID and its status, single spaces, nothing else.
+_RUN_LINE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}) ([A-Z0-9_]+) ([0-9A-Za-z]{8,64}) ([A-Za-z]+)")
+RUNS_FILE = "runs.txt"
+#: The only status a compared run may have (runbook, Step 3).
+_COMPLETED = "Completed"
+#: The pass line, naming what it does not yet cover (runbook, Step 5).
+PASS_LINE = "Overall: PASS (provisional: cmd/parity PASS plus format checks; see the runbook, Step 5)"
 
 
 class InputError(Exception):
@@ -147,9 +172,16 @@ def render_all(out_dir):
 def _no_duplicates(pairs):
     # Last-value-wins decoding would drop the earlier evidence unseen, and
     # Go's encoding/json matches field names regardless of case, so keys
-    # are compared case-folded, in every object at every level.
+    # are compared case-folded, in every object at every level. Any
+    # non-ASCII key is refused outright: Go folds some non-ASCII letters
+    # (the dotless i, the dotted capital I) to ASCII ones that Python's
+    # casefold keeps apart, so such a key could be a duplicate Go reads
+    # and this check misses (fail closed, AGENTS.md rule 5). The key is
+    # shown escaped (!a) so an ASCII-only output stream can print it.
     out, seen = {}, set()
     for k, v in pairs:
+        if not k.isascii():
+            raise ValueError("non-ASCII key {!a} (only ASCII field names are read)".format(k))
         if k.casefold() in seen:
             raise ValueError("duplicate key {!r}".format(k))
         seen.add(k.casefold())
@@ -173,11 +205,26 @@ def _load(path):
         raise InputError("cannot read {}: {}".format(path, e))
 
 
-def _one(body, names, where):
-    present = [n for n in names if n in body]
+#: What _one answers for a field that is absent, unlike one present as null.
+ABSENT = object()
+
+
+def _one(body, name, where, absent=None):
+    # Any ASCII letter case, as Go's encoding/json matches field names. A
+    # non-ASCII name that only Unicode folding makes this one (a ligature,
+    # the Kelvin or long s sign) is refused, never read nor ignored; the
+    # refusal happens at load, in _no_duplicates, and this check is kept
+    # as a second guard. Go's
+    # encoding/json would read the Kelvin and long s spellings as this
+    # field; refusing them is deliberately stricter than Go (fail closed,
+    # AGENTS.md rule 5).
+    lookalike = [k for k in body if not k.isascii() and k.casefold() == name.casefold()]
+    if lookalike:
+        raise InputError("{}: field {!r} is not an ASCII spelling of {}".format(where, lookalike[0], name))
+    present = [k for k in body if k.isascii() and k.lower() == name.lower()]
     if len(present) > 1:
-        raise InputError("{}: both {} and {}".format(where, *present))
-    return body[present[0]] if present else None
+        raise InputError("{}: both {} and {}".format(where, *present[:2]))
+    return body[present[0]] if present else absent
 
 
 def _events(oid, events, where):
@@ -210,7 +257,7 @@ def orders_of(body, where):
     one file; either way each order's are checked alike (_events)."""
     if not isinstance(body, dict):
         raise InputError("{}: not a results file".format(where))
-    orders = _one(body, ("orders", "Orders"), where)
+    orders = _one(body, "orders", where)
     if isinstance(orders, dict):
         for key, o in orders.items():
             if not isinstance(o, dict) or key != str(o.get("id")):
@@ -227,8 +274,9 @@ def orders_of(body, where):
         if oid in by_id:
             raise InputError("{}: order {} twice".format(where, oid))
         by_id[oid] = o
-    listed = _one(body, ("orderEvents", "OrderEvents"), where)
-    if listed is not None:
+    # Present as null is present: refused below, never read as absent.
+    listed = _one(body, "orderEvents", where, ABSENT)
+    if listed is not ABSENT:
         if not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
             raise InputError("{}: orderEvents is not a list of events".format(where))
         # Case-folded, as Go's encoding/json matches field names.
@@ -255,6 +303,129 @@ def _statistic(body, name, form, where):
     if m is None:
         raise InputError("{}: {} {!r} is not in the form the template writes".format(where, name, value))
     return value, [int(x) for x in m.groups()]
+
+
+def ira_records(orders, where):
+    """The IRA export records the orders carry (one per IRAPARITY1 tag), each
+    decoded as _load decodes a file: a record that is not one JSON object,
+    or has a key twice in any case, is an InputError."""
+    records = []
+    for o in orders:
+        if o["tag"].startswith(_IRA_PREFIX):
+            try:
+                record = json.loads(o["tag"][len(_IRA_PREFIX):], object_pairs_hook=_no_duplicates,
+                                    parse_constant=_no_constant)
+            except ValueError as e:
+                raise InputError("{}: order {}'s IRA record cannot be read: {}".format(where, o["id"], e))
+            if not isinstance(record, dict):
+                raise InputError("{}: order {}'s IRA record is not an object".format(where, o["id"]))
+            # The template writes ASCII field names only. _no_duplicates
+            # already refused any other name when the record was decoded
+            # above; this check is kept as a second guard.
+            odd = [k for k in record if not k.isascii()]
+            if odd:
+                raise InputError("{}: order {}'s IRA record has a non-ASCII field {!r}".format(where, o["id"], odd[0]))
+            records.append(record)
+    return records
+
+
+#: The D7-F sizing fields of a record (momentum/parity_export.py,
+#: _d7f_fields) and the variant settings they record.
+_D7F_FIELDS = {"share_quantity": "SHARE_QUANTITY", "fractional_increment": "FRACTIONAL_INCREMENT",
+               "cash_buffer_fraction": "CASH_BUFFER_FRACTION", "rounding_slack": "ROUNDING_SLACK"}
+_EXEC_FIELDS = {"delay": "EXEC_DELAY", "band": "REBALANCE_BAND", "price_band": "PRICE_BAND",
+                "max_fees": "MAX_FEES"}
+
+
+def expected_settings(run):
+    """The execution settings every IRA record of run must carry: the
+    variant's parameters (build_variants.VARIANTS) over the template's own
+    class defaults, the rebalance band included; the D7-F fields only for a
+    D7-F run."""
+    template, params = build_variants.VARIANTS[run]
+    try:
+        with open(os.path.join(HERE, template)) as f:
+            text = f.read()
+    except (OSError, ValueError) as e:
+        raise InputError("cannot read {}: {}".format(template, e))
+    defaults = {}
+    for name in sorted(set(_EXEC_FIELDS.values()) | set(_D7F_FIELDS.values())):
+        m = re.search(r"^    {} = ([^#\n]+)".format(name), text, re.M)
+        if m is None:
+            raise InputError("{}: no default for {}".format(template, name))
+        try:
+            defaults[name] = ast.literal_eval(m.group(1).strip())
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError) as e:
+            raise InputError("{}: the default of {} is not a literal: {}".format(template, name, e))
+    value = lambda name: params.get(name, defaults[name])
+    want = {k: value(v) for k, v in _EXEC_FIELDS.items()}
+    if value("SHARE_QUANTITY") == "fractional":
+        want.update({k: value(v) for k, v in _D7F_FIELDS.items()})
+    return want
+
+
+def settings_differ(records, want):
+    """Why a record's execution settings are not want (a field missing, of
+    another type or another value; a D7-F field on a whole-share run), or
+    None when every record matches. A record names the settings its month
+    was planned under, and the comparison is of the variant named only
+    (the parity chapter, "The one rule: no mismatch is ever excused"; ADR
+    0026, D7-F and its amendment of 2026-10-31 for the D7-F fields).
+    Field names are matched in any ASCII letter case, as Go's encoding/json
+    reads them (keys are unique case-folded, and a non-ASCII name is refused
+    at load, both in _no_duplicates; ira_records re-checks as a second
+    guard)."""
+    for record in records:
+        record = {k.lower(): v for k, v in record.items()}
+        for k, v in want.items():
+            got = record.get(k)
+            if type(got) is bool or got is None or type(got) is not type(v) and not (
+                    isinstance(v, float) and type(got) is int) or got != v:
+                return "month {} has {}={!r}, the variant {!r}".format(record.get("month"), k, got, v)
+        extra = sorted(k for k in _D7F_FIELDS if k in record and k not in want)
+        if extra:
+            return "month {} has D7-F fields {} on a whole-share run".format(record.get("month"), ", ".join(extra))
+    return None
+
+
+def read_runs(directory, runs):
+    """The day's record of the runs (RUNS_FILE; runbook, Step 4): {run:
+    (date, backtest ID, status)} for runs. An InputError when the file is
+    missing or unreadable, a line is not in its exact form, names an
+    unknown run or one twice, a date is not a real date, two runs share a
+    backtest ID, one of runs is missing, or one did not complete."""
+    path = os.path.join(directory, RUNS_FILE)
+    try:
+        with open(path) as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise InputError("missing: {} (the runs' backtest IDs, status and date)".format(path))
+    except (OSError, ValueError) as e:
+        raise InputError("cannot read {}: {}".format(path, e))
+    known, found, ids = set(PAIRS["is"] + PAIRS["oos"]), {}, set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        m = _RUN_LINE.fullmatch(line)
+        if m is None:
+            raise InputError("{}: not in the form 'DATE RUN BACKTEST_ID STATUS': {!r}".format(path, line))
+        date, run, backtest, status = m.groups()
+        try:
+            datetime.date.fromisoformat(date)
+        except ValueError:
+            raise InputError("{}: {} is not a date".format(path, date))
+        if run not in known or run in found:
+            raise InputError("{}: run {} unknown or listed twice".format(path, run))
+        if backtest.casefold() in ids:
+            raise InputError("{}: backtest {} listed twice (in any letter case)".format(path, backtest))
+        found[run] = (date, backtest, status)
+        ids.add(backtest.casefold())
+    for run in runs:
+        if run not in found:
+            raise InputError("{}: no line for {}".format(path, run))
+        if found[run][2] != _COMPLETED:
+            raise InputError("{}: {} has status {}, not {}".format(path, run, found[run][2], _COMPLETED))
+    return {run: found[run] for run in runs}
 
 
 def go_build_command(binary):
@@ -340,21 +511,36 @@ def _compare_run(run, listing, months, calendar, runner, out):
 
 def _read_all(directory, pairs):
     """Each run's results file, read once: (pair, run, orders, Fundamentals,
-    IraParity, its lost count), so the readings printed are of the orders
-    compared."""
+    IraParity, its lost count, its record of the run, why its settings
+    differ from the variant's or None, its IRA export carriers), so the
+    readings printed are of the orders compared."""
+    provenance = read_runs(directory, [run for p in pairs for run in PAIRS[p]])
     planned = []
     for p in pairs:
         for run in PAIRS[p]:
             path = os.path.join(directory, run + "_results.json")
             body = _load(path)
             orders = orders_of(body, path)
+            # A results file that names its backtest names the one recorded.
+            # Required: without it nothing binds this file to the run
+            # recorded, and an earlier download could pass as this run.
+            named = _one(body, "backtestId", path)
+            if not isinstance(named, str) or not named:
+                raise InputError("{}: no backtestId (the file cannot be bound to its run)".format(path))
+            if named != provenance[run][1]:
+                raise InputError("{}: backtest {!r}, not the {} recorded".format(path, named, provenance[run][1]))
+            records = ira_records(orders, path)
             fundamentals, (reads, hits) = _statistic(body, "Fundamentals", _FUNDAMENTALS, path)
             # A Momentum run reads fundamentals; each read gives at most two
             # hits (momentum/ira_parity_log.py, its fundamentals read).
             if reads == 0 or hits > 2 * reads:
                 raise InputError("{}: Fundamentals {!r} is not a possible reading".format(path, fundamentals))
             ira, counts = _statistic(body, "IraParity", _IRA_PARITY, path)
-            planned.append((p, run, orders, fundamentals, ira, counts[-1]))
+            want = expected_settings(run)
+            differ = settings_differ(records, want)
+            if differ is None and counts[0] != want["delay"]:
+                differ = "IraParity delay={}, the variant {}".format(counts[0], want["delay"])
+            planned.append((p, run, orders, fundamentals, ira, counts, provenance[run], differ, len(records)))
     return planned
 
 
@@ -437,30 +623,53 @@ def compare(directory, pair, calendar, runner, out):
         return 2
     code = 0
     for p in pairs:
-        readings = [(run, f) for q, run, _, f, _, _ in planned if q == p]
+        readings = [(item[1], item[3]) for item in planned if item[0] == p]
         if len({f for _, f in readings}) != 1:
             # Same-day pairs (runbook, "Ground rules"): differing readings
             # mean the two runs saw different states of QuantConnect's data.
             print("pair {}: FAIL: the two runs have different Fundamentals readings: {}".format(
                 p, "; ".join("{} {}".format(r, f) for r, f in readings)), file=out)
             code = 1
+        days = [(item[1], item[6][0]) for item in planned if item[0] == p]
+        if len({d for _, d in days}) != 1:
+            # Same-day pairs (runbook, "Ground rules") by the day's record.
+            print("pair {}: FAIL: the two runs were not run on the same day: {}".format(
+                p, "; ".join("{} {}".format(r, d) for r, d in days)), file=out)
+            code = 1
+    if len(pairs) == 2:
+        # The in-sample pair on one day, the held-out pair on another
+        # (runbook, "Ground rules").
+        shared = sorted({item[6][0] for item in planned if item[0] == "is"}
+                        & {item[6][0] for item in planned if item[0] == "oos"})
+        if shared:
+            print("pairs is and oos: FAIL: the in-sample and held-out pairs share a date: {}".format(
+                ", ".join(shared)), file=out)
+            code = 1
     try:
         with tempfile.TemporaryDirectory(prefix="parity-892-work-") as work:
-            for p, run, orders, fundamentals, ira, lost in planned:
-                code = max(code, _one_run(p, run, orders, fundamentals, ira, lost, work, calendar, runner, out))
+            for item in planned:
+                code = max(code, _one_run(*item, work, calendar, runner, out))
     except OSError as e:
         print("INPUT ERROR: {}".format(e), file=out)
         code = 2
-    print("Overall: {}".format("PASS" if code == 0 else "FAIL"), file=out)
+    print(PASS_LINE if code == 0 else "Overall: FAIL", file=out)
     return code
 
 
-def _one_run(p, run, orders, fundamentals, ira, lost, work, calendar, runner, out):
+def _one_run(p, run, orders, fundamentals, ira, counts, provenance, differ, carriers, work, calendar, runner,
+             out):
+    print("{} backtest {} {} {}".format(run, provenance[1], provenance[2], provenance[0]), file=out)
     print("{} Fundamentals {}".format(run, fundamentals), file=out)
     print("{} IraParity {}".format(run, ira), file=out)
     result = 0
-    if lost != 0:
-        print("{} lost IRA exports: FAIL".format(run), file=out)
+    # logged counts every export sent; each is one IRAPARITY1 carrier in the
+    # download, so any other number means a carrier the download lacks.
+    if counts[-1] != 0 or counts[1] != carriers:
+        print("{} lost IRA exports: FAIL (lost={}, logged={}, carriers in the download={})".format(
+            run, counts[-1], counts[1], carriers), file=out)
+        result = 1
+    if differ is not None:
+        print("{} execution settings: FAIL: {}".format(run, differ), file=out)
         result = 1
     try:
         listing = os.path.join(work, run + "_orders.json")
