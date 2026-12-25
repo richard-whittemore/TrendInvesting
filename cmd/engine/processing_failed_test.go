@@ -367,7 +367,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, true, path, "inspect ambiguous record mark")
+			checkStopsFor(t, false, true, path, "") // a repeat is checked by key and line, not by want
 		})
 	}
 	// Every line is one JSON object stating each key once, at every level
@@ -416,7 +416,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, true, path, "inspect ambiguous record")
+			checkStopsFor(t, false, true, path, "") // a repeat is checked by key and line, not by want
 		})
 	}
 	t.Run("a second value after the line's object", func(t *testing.T) {

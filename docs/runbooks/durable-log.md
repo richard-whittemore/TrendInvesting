@@ -477,7 +477,7 @@ What to do:
 2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
 3. Leave the engine stopped until the owner decides.
 
-There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the key. Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
+There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, which key encoding/json would match it to. Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
 
 Known exceptions, not covered yet:
 
