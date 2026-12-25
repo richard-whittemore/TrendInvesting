@@ -578,7 +578,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   The adapter stops for a person for either strategy and refuses the
   buys of a Momentum rebalance
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
-  at IBKR, and open an issue.
+  at IBKR, and open an issue. That refusal shows the report's input ID
+  quoted, with account numbers masked, escaped and cut to 64 characters.
 - [`journal-query fills`](journal-query.md#refused-reports) gives the file
   line and engine outcome for each fill in a file with a refusal mark.
   Every view and error withholds recorded values from the entire file.

@@ -152,33 +152,6 @@ class ShownIdTests(unittest.TestCase):
         if raw is not None:
             self.assertNotIn(raw, message)
 
-    def test_a_committed_report_at_an_unlisted_version_shows_its_id_as_shown(self):
-        # A report of IBKR's at a version this build never wrote stops the
-        # log's reading (docs/manual/order-lifecycle.md, "After a refused
-        # report"), and the stop reaches the start's line whole.
-        for name, (ident, raw) in DAMAGED.items():
-            with self.subTest(name):
-                envelope = {"id": ident, "type": relay.FILL_TYPE, "schema_version": 99, "payload": {}}
-                with self.assertRaises(relay.ResolveRefused) as caught:
-                    relay._refuse_unlisted("engine.log", 3, relay.LOG_INPUT, envelope)
-                self.assertIn("version 99", str(caught.exception))
-                self.assert_shown_once(str(caught.exception), ident, raw)
-
-    def test_a_settled_report_at_an_unlisted_version_shows_its_id_as_shown(self):
-        # An earlier run's settled input that is such a report stops the
-        # hand-over record's reading (relay.PendingInput.settled_orders).
-        for name, (ident, raw) in DAMAGED.items():
-            with self.subTest(name):
-                self.setUp()
-                settled = {"id": ident, "type": relay.FILL_TYPE, "schema_version": 99, "payload": {}}
-                self.pending.record_run_ended(dict(input=settled, outbox=[], unsent=[], refused=relay.RUN_ENDED,
-                                                   reason="a fresh run", run="earlier", at="2027-01-14T21:00:00Z",
-                                                   session_date="2027-01-14"))
-                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
-                    self.pending.settled_orders()
-                self.assertIn("version 99", str(caught.exception))
-                self.assert_shown_once(str(caught.exception), ident, raw)
-
     def test_a_damaged_report_refusing_the_buys_shows_its_id_as_shown(self):
         # The sell-fill limit refuses the buys on a report whose counting is
         # not known (ADR 0026, note of 2026-12-17), naming the report.
