@@ -113,10 +113,11 @@ snapshot for it, since that rolls back both accounts.
 If the whole run folder is gone, a firing that runs anyway writes nothing
 and refuses. A timer firing cannot start a run's stream over, because only
 the warm-up (`--backfill-from`) does. If the engine's log holds no committed
-delivered input (market data, account readings or fills), the message says
-the run has no stream yet and tells you to run the warm-up. If it holds
-any, the message says to restore an earlier run's log. Do neither: the
-message does not know the folder was lost, so leave it for the owner.
+delivered input (market data, or the adapter's snapshots and marks), the
+message says the run has no stream yet and tells you to run the warm-up.
+If it holds any, the message says to restore an earlier run's log. Do
+neither: the message does not know the folder was lost, so leave it for
+the owner.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
@@ -1495,8 +1496,15 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "holds stream files but no manifest" or "the run's manifest ... cannot
   be read": never restore `manifest.json` from the backup (the
   whole-server snapshot, which rolls back both accounts), even though the
-  message offers it. Rebuild it by hand: the warm-up command above with
-  `--rebuild-manifest` in place of `--backfill-from ...` takes in every
+  message offers it. Stop the data timers first, as in the entry above.
+  Without a readable manifest nothing checks the files on disk against
+  what the engine's log has already read: if the newest file was lost with
+  the manifest, a rebuild writes a manifest that ends one file early, and
+  the next firing writes that session again. So rebuild only once you have
+  checked that the newest stream file ends at the last session the
+  engine's log holds; if it does not, or you cannot tell, write nothing
+  and bring it to the owner. The rebuild is the warm-up command above with
+  `--rebuild-manifest` in place of `--backfill-from ...`. It takes in every
   file in chain order, each only if it encodes again byte for byte and the
   adapter would not refuse it, and
   refuses, writing no manifest, if any differs (then the run's history no
