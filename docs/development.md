@@ -761,8 +761,8 @@ session):
   `Popen` call and the next: an exception raised from inside the handler can
   land just after a poll has taken a handle's waitpid lock, and the later wait
   on that child then never returns. It checks again just before each
-  child's `Popen`, so a signal recorded since the start loop's check launches
-  no child, and before its summary, so a signal recorded as the last child is
+  child's `Popen`, so a signal recorded since the start loop's check, before
+  that `Popen` call begins, launches no child, and before its summary, so a signal recorded as the last child is
   read prints no success summary. Before its last check it puts back each
   signal's default action, so a signal after that check ends the run as that
   signal rather than letting it return success. Its tests send TERM to one
@@ -776,7 +776,9 @@ session):
   the reader drains or closes (every reader here drains: `make`, CI and the
   factory's `mc.sh` logs; a closed reader fails the write and the run ends
   its children). A signal that arrives while the summary itself is being
-  printed still lets that line show before the run fails. Ending the children from the handler
+  printed still lets that line show before the run fails. A signal that
+  arrives during the `Popen` call itself is only recorded, so that child
+  still starts; the next check ends it. Ending the children from the handler
   by their pids is not done: once a child has been reaped its pid may belong
   to another process.
 - No other source names `kill`, `pkill` or `killall` as a command, and none

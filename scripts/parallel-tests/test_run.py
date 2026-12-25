@@ -311,6 +311,8 @@ class RunTest(unittest.TestCase):
                     deadline = time.monotonic() + 20
                     while not (Path("suite") / (self.name + ".hung")).exists() and time.monotonic() < deadline:
                         time.sleep(.02)
+                    if not (Path("suite") / (self.name + ".hung")).exists():
+                        print("driver: " + self.name + " never hung", flush=True)
                     signal.raise_signal(signal.SIGTERM)
             run.Unit.start = signalled_start
             sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
@@ -320,6 +322,7 @@ class RunTest(unittest.TestCase):
                               stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
                               timeout=60)
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
+        self.assertNotIn("never hung", done.stdout)  # the end below is checked only on a child that hung
         self.assertEqual(re.findall(r"(?m)^start +(test_[ab])$", done.stdout), ["test_a"], done.stdout)
         self.assertEnded("test_a")
 
@@ -348,8 +351,8 @@ class RunTest(unittest.TestCase):
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
 
     def drive(self, patch):
-        """Run run.py's main in a driver process after patch, Python source given run (the loaded run.py module),
-        has changed it; return the driver's exit status and output."""
+        """Run run.py's main in a driver process and return the driver's exit status and output. Before main
+        runs, patch (Python source that sees the loaded run.py module as run) changes it."""
         (self.root / "driver.py").write_text(textwrap.dedent("""
             import importlib.util, signal, sys
             from pathlib import Path
