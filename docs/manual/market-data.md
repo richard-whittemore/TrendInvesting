@@ -117,8 +117,20 @@ The next run reuses the installed file.
 If both a directory sync and cleanup fail, the job reports `NotDurable`.
 
 After a power cut, check that the stream and its run folder are still
-there. If either is gone, write nothing and alert the owner. Do not
-restore the server snapshot for it, since that rolls back both accounts.
+there. If either is gone, write nothing and stop: stop every data timer
+(`ti-data.timer` and each `ti-data@*.timer`), do not run `provision.sh` or
+restart the server (either one starts the timers again) while it waits,
+and alert the owner. Do not restore the server snapshot for it, since that
+rolls back both accounts.
+
+If the whole run folder is gone, a firing that runs anyway writes nothing
+and refuses. A timer firing cannot start a run's stream over, because only
+the warm-up (`--backfill-from`) does. If the engine's log holds no committed
+delivered input (market data, or the adapter's snapshots and marks), the
+message says the run has no stream yet and tells you to run the warm-up.
+If it holds any, the message says to restore an earlier run's log. Do
+neither: the message does not know the folder was lost, so leave it for
+the owner.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
@@ -1483,22 +1495,39 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the build that reads that version.
 - "the run's files are not one unbroken chain", "... is missing: the job
   published it", or "... changed since it was published": a file the job
-  wrote for the run is gone or changed. Restore it from the backup,
-  unchanged; never write it again.
+  wrote for the run is gone or changed. Write nothing and stop: stop every
+  data timer (`ti-data.timer` and each `ti-data@*.timer`), run neither
+  `provision.sh` nor a server restart while it waits (either one starts
+  the timers again), keep the file as it is if it is there, and bring it
+  to the owner. The message itself says to restore the file from the
+  backup: do not. The backup is the whole-server snapshot ("Backups" in
+  the server chapter), so a restore rolls back both accounts' records.
+  Never write the file again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
 - "holds stream files but no manifest" or "the run's manifest ... cannot
-  be read": restore `manifest.json` from the backup, unchanged. Without
-  one, rebuild it by hand: the warm-up command above with
-  `--rebuild-manifest` in place of `--backfill-from ...` takes in every
+  be read": never restore `manifest.json` from the backup (the
+  whole-server snapshot, which rolls back both accounts), even though the
+  message offers it. Write nothing and stop the data timers as the
+  "... is missing: the job published it" entry above says, and bring it
+  to the owner. Without a readable manifest nothing checks the files on
+  disk against what the engine's log has already read: if the newest file
+  was lost with the manifest, a rebuild writes a manifest that ends one
+  file early, and the next firing writes that session again. So the owner
+  rebuilds only after checking that the newest stream file ends at or
+  after the last session the engine's log holds (the adapter may not have
+  delivered the newest files yet), and starts the timers again only once
+  the rebuild succeeds. The rebuild is the warm-up command above with
+  `--rebuild-manifest` in place of `--backfill-from ...`. It takes in every
   file in chain order, each only if it encodes again byte for byte and the
   adapter would not refuse it, and
   refuses, writing no manifest, if any differs (then the run's history no
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
   It refuses while the manifest can be read: a file the manifest lists that
-  is gone is restored from the backup, never forgotten by a rebuild.
+  is gone is never forgotten by a rebuild: write nothing, stop, and
+  bring it to the owner.
 - "the run's manifest lists ... which is not that file's name or a span of
   sessions", "the run's manifest ... does not list one unbroken chain of
   files", "ends at ..., not at the ... its manifest lists", or "manifest
@@ -2076,7 +2105,18 @@ Choose between them only with help.
   session the file's name gives. Something other than the data job wrote or
   changed it. Every waiting file is checked before anything is written down,
   so a refused file leaves nothing behind in the outbox.
-  One case of this: "line <n> closes session <date>, which is not after the
+  The reader refuses the file and names the line if any JSON object states
+  a field more than once, even with a matching checksum. This applies to
+  every input, including objects inside arrays such as universe rows. The
+  engine treats `close`, `CLOSE` and `cloſe` (long s) as the same field.
+  It also treats the Kelvin sign (`K`) as `K`. With both `close` and `CLOSE`
+  in a bar's `raw` object, the adapter could mark one price while the engine
+  reads another. It also refuses a field name holding a broken escape (a
+  lone surrogate, which the engine reads as a replacement character) or a
+  character too new for the adapter's Python to know: the engine could
+  match either onto another field. Keep the file unchanged and ask the
+  developer.
+  A different refusal is "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
   or close one session twice: the data job wrote it wrongly or someone
   edited it. Keep the file as it is (it is evidence) and ask the developer;

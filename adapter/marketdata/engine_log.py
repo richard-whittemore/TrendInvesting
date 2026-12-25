@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -85,13 +86,56 @@ class _Pairs(list):
     """A JSON object as its (key, value) pairs, every copy of a repeated key kept."""
 
 
+def _duplicate_key(pairs, *, fold=False):
+    """A repeated key in one JSON object, else None.
+
+    Without fold it matches exact spellings only (the durable-log scan). With fold it refuses every pair
+    Go's encoding/json matches case-insensitively. Python's casefold is a superset of Go's simple folding,
+    so it may refuse a pair the engine keeps apart but never accepts one it folds together (ADR 0015, fail
+    closed).
+    """
+    seen = set()
+    for key, _ in pairs:
+        name = key.casefold() if fold else key
+        if len(name) != len(key):
+            # Go's EqualFold compares one rune at a time. Keep character boundaries when Python expands
+            # a fold, so e.g. a single sharp s cannot match two ASCII letters.
+            name = tuple(c.casefold() for c in key)
+        if name in seen:
+            return key
+        seen.add(name)
+    return None
+
+
+def _key_fault(pairs):
+    """Why the engine could read one JSON object's field names differently from this reader, else None.
+
+    A lone surrogate escape is refused: Go's decoder reads each one as U+FFFD, so names distinct here can be
+    one name there. So is a character this Python's Unicode tables do not know: the engine's Go may carry a
+    newer Unicode version that folds it onto another name. Unicode's case folding stability policy keeps
+    assigned characters' folds fixed, so the rest is the case-insensitive match _duplicate_key makes (ADR
+    0015, fail closed).
+    """
+    for key, _ in pairs:
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            return "has a field name {!r} that is not valid UTF-8 text".format(key)
+        if any(unicodedata.category(c) == "Cn" for c in key):
+            return "has a field name {!r} holding a character this reader's Unicode tables do not know".format(
+                key)
+    repeated = _duplicate_key(pairs, fold=True)
+    if repeated is not None:
+        return "states {!r} more than once under the engine's case-insensitive match".format(repeated)
+    return None
+
+
 def _repeated_key(raw):
     """Why the line raw states a key twice at a level the start scans read, else None (Repeated)."""
     def first(pairs, what, within):
-        keys = [key for key, _ in pairs]
-        for key in keys:
-            if keys.count(key) > 1:
-                return "{} states {!r} more than once".format(what, key)
+        repeated = _duplicate_key(pairs)
+        if repeated is not None:
+            return "{} states {!r} more than once".format(what, repeated)
         for key, value in pairs:
             if key in within and isinstance(value, _Pairs):
                 why = first(value, key, within[key])
@@ -573,11 +617,12 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
     New York and UTC dates are the same day; an arbitrary instant can fall
     on the far side of UTC midnight, so it could name a session the engine
     reads as another, or two sessions it reads as one
-    (docs/manual/market-data.md, "What happens to the file"). A close's
-    payload carries exactly its period_end and instrument_ids, spelled
-    exactly: the engine matches field names without regard to case and
-    keeps the last copy, so a case variant would be the period_end it reads.
-    Its instrument_ids are a non-empty list of non-empty IDs, strictly
+    (docs/manual/market-data.md, "What happens to the file"). No object in
+    the line may repeat a field under the engine's case-insensitive match.
+    The engine keeps the last copy, so it could read a different close
+    from the one the adapter marks. A session close's payload carries
+    exactly its period_end and instrument_ids, spelled exactly. Its
+    instrument_ids are a non-empty list of non-empty IDs, strictly
     ascending, as the engine requires (internal/event/session.go). A bar's
     period_end must be one a session can be read from, in every file.
 
@@ -608,12 +653,6 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
                                 n, field, envelope[field], want))
                 closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
                 if closes:
-                    # The engine's decoder matches field names without regard to case and keeps the last copy, so
-                    # a close may carry only its own two fields, each once and spelled exactly (ADR 0015, fail
-                    # closed; read_stream states the rule).
-                    if tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
-                        raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
-                                          "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
                     _check_close_instruments(n, envelope["payload"]["instrument_ids"])
                     previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
                     if closed is None:
@@ -721,8 +760,16 @@ def _check_close_instant(n, envelope, session, calendar):
 
 def _stream_envelope(raw, n, kinds):
     """Line n's envelope; StreamFault when it is not one the data job writes."""
+    fault = None
+
+    def checked_object(pairs):
+        nonlocal fault
+        if fault is None:
+            fault = _key_fault(pairs)
+        return dict(pairs)
+
     try:
-        envelope = json.loads(raw.decode("utf-8"))
+        envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=checked_object)
     except ValueError:
         raise StreamFault("line {} is not JSON".format(n)) from None
     if not isinstance(envelope, dict):
@@ -736,7 +783,8 @@ def _stream_envelope(raw, n, kinds):
         raise StreamFault("line {} is not envelope version {}".format(n, ENVELOPE_VERSION))
     if not is_count(envelope["schema_version"]):
         raise StreamFault("line {} has no schema version".format(n))
-    if (envelope["type"], envelope["schema_version"]) not in kinds.KINDS:
+    kind = (envelope["type"], envelope["schema_version"])
+    if kind not in kinds.KINDS:
         raise StreamFault("line {} is {} version {}, which the data job does not write".format(
             n, envelope["type"], envelope["schema_version"]))
     if envelope["source"] != kinds.SOURCE:
@@ -749,6 +797,11 @@ def _stream_envelope(raw, n, kinds):
             n, envelope["sequence"]))
     if not isinstance(envelope["payload"], dict):
         raise StreamFault("line {} has a payload that is not a JSON object".format(n))
+    if kind == kinds.SESSION_CLOSED and tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
+        raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
+                          "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
+    if fault is not None:
+        raise StreamFault("line {} {}".format(n, fault))
     try:
         payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
     except ValueError:

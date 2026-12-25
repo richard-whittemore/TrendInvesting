@@ -271,8 +271,11 @@ func assertRecorderReplayable(t *testing.T, recorder *journal.Recorder, configur
 	}
 }
 
-// TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne is finding 3's
-// test: transport.Server.decideWithTimeout gives up waiting on a Decider
+// TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne: a cancelled
+// decision can outlive the transport wait, and the next call must wait for
+// it and observe the poisoned guard (ADR 0014).
+//
+// transport.Server.decideWithTimeout gives up waiting on a Decider
 // call the moment its ctx is done, in a goroutine transport's own
 // Server.wg never tracks — so that call can still be running, inside
 // the handler's Apply (which discards its own ctx and so never notices),

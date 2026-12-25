@@ -756,8 +756,26 @@ session):
   command left running ends on a go-ahead file, never on a signal.
 - `scripts/parallel-tests/run.py` signals only the test processes it started
   and has not reaped, each through its own `Popen` handle, and only when it is
-  itself interrupted: TERM, then KILL after ten seconds. Its test sends TERM
-  to one run it started, the same way.
+  itself interrupted: TERM, then KILL after ten seconds. Its signal handler
+  only records the signal, and the run ends at its own check between one
+  `Popen` call and the next: an exception raised from inside the handler can
+  land just after a poll has taken a handle's waitpid lock, and the later wait
+  on that child then never returns. Its tests send TERM to one run they
+  started, the same way, or raise it inside a driver process they started:
+  at exactly that point, during the start loop and after the last child
+  ends. Known
+  limits of the record-only handler: a run blocked writing to a stdout pipe
+  whose reader has stopped draining but not closed retries the write after
+  the handler returns, so it reaches no check and its children run on until
+  the reader drains or closes (every reader here drains: `make`, CI and the
+  factory's `mc.sh` logs; a closed reader fails the write and the run ends
+  its children). A signal in the few steps after the last check, as the
+  interpreter exits, can still let the run return success, and one during
+  the last poll can let it print its success summary before it fails. A
+  signal recorded after the start loop's check but before that child's
+  `Popen` still starts that one child, which the next check then ends. Ending the children from the handler
+  by their pids is not done: once a child has been reaped its pid may belong
+  to another process.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper

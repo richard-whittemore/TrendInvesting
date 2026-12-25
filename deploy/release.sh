@@ -1068,7 +1068,7 @@ open_window() {
   fi
   if test "$wait_for" -gt 0; then
     log "waiting $wait_for seconds for a quiet moment after a 5-minute mark, so a reporter firing rarely overlaps the swap"
-    "$sleep_cmd" "$wait_for"
+    "$sleep_cmd" "$wait_for" 8>&-
   fi
 }
 
@@ -1093,7 +1093,7 @@ ensure_window() {
     test "$left" -ge "$need" && return 0
     if test "$left" -gt 0; then
       log "the maintenance window has only $left seconds left; waiting for it to end before opening one for the install"
-      "$sleep_cmd" "$((left + 1))"
+      "$sleep_cmd" "$((left + 1))" 8>&-
     else
       log "the maintenance window ended during the wait; opening a new one before installing"
     fi
@@ -1194,7 +1194,7 @@ except subprocess.TimeoutExpired:
 except (OSError, ValueError) as err:
     sys.exit(f"ti-release: the question could not be asked: {err}")
 sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
-' "$confirm_wait" "$confirm" "$@" || rc=$?
+' "$confirm_wait" "$confirm" "$@" 8>&- || rc=$?
   case $rc in
     0) ;;
     11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
@@ -1229,6 +1229,42 @@ require_install_lock() {
   fi
 }
 
+# take_install_flock: both installers hold an exclusive kernel lock on one
+# file that is never removed, so its inode is stable, for the whole run
+# including the exit trap; the kernel drops it when the installer ends. A
+# second installer refuses at once, even after the pid folder is taken over
+# by hand; without flock(1) nothing is installed (server.md, Installing a
+# build). Keep provision.sh and release.sh in step.
+take_install_flock() {
+  local file=$releases/.install.flock rc=0
+  command -v flock >/dev/null 2>&1 || die "flock (util-linux) is required to take the install lock and is not installed; nothing installed"
+  test ! -L "$file" || die "$file is a symbolic link; leave it for the owner to check; nothing installed"
+  # Opening a FIFO or device could block or act, so refuse one before opening.
+  if test -e "$file" && test ! -f "$file"; then
+    die "$file exists but is not a regular file; leave it for the owner to check; nothing installed"
+  fi
+  (umask 077; : >>"$releases/.install.flock") || die "cannot create the install lock $file; nothing installed"
+  # Descriptor 8 stays open to the end; the rehearsals' bash 3.2 has no {var}.
+  exec 8>>"$releases/.install.flock" || die "cannot open the install lock $file; nothing installed"
+  test -f "$file" && test ! -L "$file" || die "$file is not a regular file; leave it for the owner to check; nothing installed"
+  # flock -n exits 1 only when another holder has the lock.
+  flock -n 8 || rc=$?
+  case $rc in
+    0) ;;
+    1) die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed" ;;
+    *) die "cannot take the kernel lock on $file (flock exit $rc); nothing installed" ;;
+  esac
+}
+
+# require_publish NAME: recheck ownership just before NAME is renamed, written
+# or removed in bin or the release state, since a paused run can resume after a
+# takeover. The loss is terminal: nothing more is changed, no build is put
+# back, every marker stays, and the exit trap leaves the lock it no longer
+# owns (server.md, Installing a build).
+require_publish() {
+  require_install_lock || die "lost the install lock before publishing $1; $1 unchanged. The install was taken over, so nothing further was changed; follow docs/runbooks/lightsail-deployment.md, Upgrading"
+}
+
 # The lock comes first, so a second run during another run's legitimate swap
 # (which holds the old build at .replaced for a moment) is told another release
 # is running, not given a false ALERT (server.md, If a release fails part way).
@@ -1237,6 +1273,7 @@ test ! -L "$releases" || die "$releases is a symbolic link, so nothing changed. 
 if test ! -e "$releases"; then install -d -m 0755 "$releases"; fi
 test -d "$releases" || die "$releases is not a directory; nothing changed. Check it before retrying"
 lock=$releases/.lock
+take_install_flock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
 trap cleanup_release EXIT
 printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothing installed"
@@ -1253,6 +1290,7 @@ trap 'close_window; cleanup_release full' EXIT
 # before the next state change (docs/manual/server.md, "Release state").
 write_state() {
   local tmp=$releases/$1.new
+  require_publish "releases/$1"
   if ! rm -f "$tmp" || ! (set -C; printf '%s\n' "$2" >"$tmp") || ! flush "$tmp" \
     || ! mv -f "$tmp" "$releases/$1" || ! flush "$releases"; then
     log "could not record $2 in $releases/$1. Check the disk and release state before retrying"
@@ -1324,6 +1362,9 @@ with os.fdopen(fd, "wb") as f:
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
+  # The first guarded release record after the waits for a window and an answer.
+  # The earlier rename of moved.next onto moved, after the answer, is not checked.
+  require_publish releases/installing
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
     || ! mv -f "$releases/moved.next.new" "$releases/moved.next" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
@@ -1336,6 +1377,7 @@ begin_moves() {
 # end_moves: the run is finished and on disk. moved is in place before the mark
 # goes, so a run cut short between them still knows what a rollback undoes.
 end_moves() {
+  require_publish releases/moved
   mv -f "$releases/moved.next" "$releases/moved"
   rm -f "$releases/installing"
 }
@@ -1351,6 +1393,7 @@ is_untouched() { case " $untouched " in *" $1 "*) return 0 ;; esac; return 1; }
 # alone keeps the tag it is shown to be on.
 write_tags() {
   local p now t
+  require_publish "$1/.tags"
   : >"$1/.tags.new" || return 1
   for p in $programs; do
     now=none t=unknown
@@ -1500,7 +1543,7 @@ verify_attested() {
   local err=$releases/.staging/gh.err
   "$gh" attestation verify "$1/$2" --repo "$repo_slug" --bundle "$1/attestation.sigstore.json" \
     --signer-workflow "$repo_slug/.github/workflows/release.yml" --source-ref "refs/tags/$3" \
-    --source-digest "$4" --deny-self-hosted-runners >/dev/null 2>"$err" && return 0
+    --source-digest "$4" --deny-self-hosted-runners >/dev/null 2>"$err" 8>&- && return 0
   head -c 2000 "$err" | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/\1***/g; s/^/gh: /' >&2
   return 1
 }
@@ -1512,13 +1555,17 @@ verify_attested() {
 # process keeps the file it started from and no half-written program is ever
 # executed; a program the build lacks is left as it is. Every step is checked
 # (this runs where set -e is off) and the installed files are compared with
-# the checksums, so a failed copy or rename returns non-zero.
+# the checksums, so a failed copy or rename returns non-zero. Each rename
+# first checks again that the pid record still names this run, so a run
+# that lost the lock while paused publishes nothing (server.md, Installing
+# a build).
 install_from() {
   local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine}
   if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
   # Keep the installed identity with the engine for the services backup
   # label (docs/manual/server.md, "Installing a build").
   if test "$include_engine" = 1; then
+    require_publish BUILD
     install -m 0644 /dev/null "$bin/.BUILD.new" || return 1
     printf '%s\n' "$identity" >"$bin/.BUILD.new" || return 1
   fi
@@ -1528,10 +1575,15 @@ install_from() {
       auto | weekend) ! is_untouched "$p" || continue ;;
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
+    require_publish "$p"
     install -m 0755 "$dir/$p" "$bin/.$p.new" || return 1
+    require_publish "$p"
     mv -f "$bin/.$p.new" "$bin/$p" || { rm -f "$bin/.$p.new"; return 1; }
   done
-  if test "$include_engine" = 1; then mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1; fi
+  if test "$include_engine" = 1; then
+    require_publish BUILD
+    mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1
+  fi
   install -d -m 0755 "$link_dir" || return 1
   for p in operator journal-query; do
     if test -x "$bin/$p"; then ln -sfn "$bin/$p" "$link_dir/$p" || return 1; fi
@@ -1557,7 +1609,9 @@ match_operator() {
       log "operator now needs replacing but was not in the confirmation request"
       return 1
     fi
+    require_publish operator
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
+    require_publish operator
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
     cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
   fi
@@ -1604,6 +1658,7 @@ flush() {
 # "Installing by class").
 flush_finished() {
   local f
+  require_publish "releases/installing"
   local -a paths=("$bin" "$releases/$1" "$releases")
   for f in $programs BUILD; do
     if test -f "$bin/$f"; then paths+=("$bin/$f"); fi
@@ -1729,7 +1784,7 @@ restore_kept() {
         log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
         return 1
       fi
-      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+      if ! require_publish "$p" || ! install -m 0755 "$k" "$bin/.$p.new" || ! require_publish "$p" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
         log "ALERT: the previous $p could not be put back"
         return 1
       fi
@@ -1753,6 +1808,7 @@ restore_kept() {
 # any copy or checksum was left.
 drop_kept() {
   local p k left=0
+  require_publish "the copies kept with $1"
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! rm -f "$k"; then
@@ -1838,7 +1894,7 @@ put_back() {
     elif ! check_dir "$d" || ! install_from "$d" initial 1; then
       engine_restored=0
     fi
-    if test ! -f "$d/BUILD"; then rm -f "$bin/BUILD" || engine_restored=0; fi
+    if test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
     # No operator was installed, or an older ti-release made the copy.
     if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
       if operator_source >/dev/null; then
@@ -1947,6 +2003,7 @@ snapshot_installed() {
 
 prune() { # keep the two named builds, remove the rest
   local d name
+  require_publish "the builds pruned"
   for d in "$releases"/*/; do
     name=$(basename "$d")
     if test "$name" != "$1" && test "$name" != "$2"; then rm -rf "$d"; fi
@@ -1978,6 +2035,8 @@ report() { # FROM TO BEFORE_HASHES
 # or engine recovery completes (server manual, "If a release fails part way").
 keep_engine() {
   test "$engine" = 1 || return 0
+  # It follows the wait for a window (server.md, Installing a build).
+  require_publish releases/.engine-before
   local d=$releases/.engine-before/initial
   if test -f "$releases/.engine-before/pending"; then
     log "keeping the pending engine snapshot from the unfinished install"
@@ -2252,20 +2311,22 @@ if test "$mode" = release; then
     # A signal can run the exit trap as soon as mv returns. Protect the
     # original weekend copies through the final flush (docs/manual/server.md, "Release state").
     keep_replaced=1
+    require_publish "releases/$tag"
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
       kept=0
     fi
   fi
-  if test "$kept" = 1 && ! mv "$stage" "$releases/$tag"; then
+  if test "$kept" = 1 && ! { require_publish "releases/$tag" && mv "$stage" "$releases/$tag"; }; then
     kept=0
-    if test -d "$releases/.replaced" && ! mv "$releases/.replaced" "$releases/$tag"; then
+    if test -d "$releases/.replaced" && ! { require_publish "releases/$tag" && mv "$releases/.replaced" "$releases/$tag"; }; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
       kept_at=$releases/.replaced
       rescue=$releases/.rescue-$tag
       n=0
       while test -e "$rescue"; do n=$((n + 1)); rescue=$releases/.rescue-$tag.$n; done
+      require_publish "$rescue"
       if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; fi
       log "ALERT: the kept build $tag could not be moved back; its only copy is $kept_at (state still names it as previous); move it to $releases/$tag by hand"
     else
@@ -2293,7 +2354,7 @@ if test "$mode" = release; then
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
   prune "$tag" "$state_previous"
-  if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
+  if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
   report "$cur" "$tag" "$before"
   exit 0
 fi
@@ -2405,7 +2466,7 @@ finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi
 flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish"
 end_moves
-if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
+if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
 if test "$prev_left" = 1; then
   die "the rollback to $prev is installed and recorded, but a copy kept with $prev could not be removed; see the WARNING or ALERT above, and remove it by hand before the next install"

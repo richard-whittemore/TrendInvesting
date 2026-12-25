@@ -358,6 +358,8 @@ BROKEN = (
     ("has an event or recorded time that is not", _edit(0, event_time="Friday"), None),
     ("has sequence 7", _edit(0, sequence=7), None),
     ("has a payload that is not a JSON object", _edit(0, payload=[]), None),
+    ("line 1 states 'CLOSE' more than once under the engine's case-insensitive match", _edit(0, payload={
+        "instrument_id": "IEF", "period_end": "2027-01-14T21:00:00Z", "raw": {"close": 1, "CLOSE": 2}}), None),
     ("has a payload holding a number JSON cannot carry", _edit(0, payload={"x": float("nan")}), None),
     ("does not match its payload_hash", _edit(0, payload_hash="0" * 64), None),
     ("a second time", lambda e: [e[0], dict(e[0], sequence=2)], None),
