@@ -1412,7 +1412,14 @@ such as the unit and clock checks, does not use it up), and when GitHub
 cannot list the alert issues, runs out of that time, limits the rate, answers with a server error (5xx), or cannot be
 reached or stops answering half-way, it is not asked again in that firing:
 the firing's other alerts fail on it at once and are all sent again at the
-next firing.
+next firing. If GitHub returns something other than a list of issues, the
+reporter also stops asking GitHub for the rest of the firing. If a comments
+page isn't a list or one of the reporter's own comments lacks its text,
+only that delivery fails.
+If GitHub answers a lookup of one issue but the answer doesn't name that
+issue and say whether it's open or closed, the reporter keeps the issue's
+record. A "not found" (404) or "gone" (410) answer still means the issue is
+gone.
 
 **What an issue holds.** The reporter redacts the title and body, using
 the public body whenever the alert has one. Under "Last journal records
