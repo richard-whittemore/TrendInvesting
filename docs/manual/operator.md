@@ -703,7 +703,7 @@ The engine checks the approval's rebalance against the log before it starts
 approved with `operator approve -first-run -strategy momentum ...` (the
 default `-strategy` is `boost`); **leave out `-state-dir`** with `-strategy
 momentum`. A Boost first run requires `-state-dir`, the state directory in
-full, and is refused while its `quarantine/` holds a log
+full, and is refused while its `quarantine/` holds any entry
 ([A log set aside in quarantine](restart.md#a-log-set-aside-in-quarantine)). The engine starts a dry-run first run
 without an approval, but approve it too when an adapter feeds it: with no
 starting book to compare, its first reading halts the account

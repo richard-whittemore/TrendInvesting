@@ -394,7 +394,7 @@ func approve(args []string, out io.Writer) error {
 	currency := flags.String("currency", "", "the starting book's cash currency, such as USD")
 	neverSent := flags.String("never-sent", "", "the adapter's settlements of the orders the previous run released and it never sent, its PENDING_FILE.never-sent file, written by `relay.py settle-ended-run` once that run ended: a sale back to 98% settled there is stated not attempted, so the fresh run tries it again (ADR 0019)")
 	atFlag := flags.String("at", "", "when, as an RFC 3339 time; now when omitted")
-	stateDir := flags.String("state-dir", "", "with -first-run for Boost, the engine's state directory, in full, such as /var/lib/trend-investing/engines/boost: no Boost start is approved while its quarantine/ holds a log (docs/manual/restart.md, \"A log set aside in quarantine\")")
+	stateDir := flags.String("state-dir", "", "with -first-run for Boost, the engine's state directory, in full, such as /var/lib/trend-investing/engines/boost: no Boost start is approved while its quarantine/ holds any entry (docs/manual/restart.md, \"A log set aside in quarantine\")")
 	if err := parse(flags, args); err != nil {
 		return err
 	}

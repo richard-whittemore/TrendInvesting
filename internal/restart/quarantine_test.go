@@ -49,7 +49,8 @@ func TestAQuarantineFolderAbsentOrEmptyBlocksNothing(t *testing.T) {
 	empty := realTempDir(t)
 	mustMkdir(t, filepath.Join(empty, "quarantine"))
 	writeFile(t, filepath.Join(empty, "a.log")) // the root's logs are not the guard's
-	for name, dir := range map[string]string{"absent": absent, "empty": empty} {
+	noState := filepath.Join(realTempDir(t), "missing")
+	for name, dir := range map[string]string{"absent": absent, "empty": empty, "no state directory": noState} {
 		got, err := QuarantineBlockers(dir)
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: QuarantineBlockers = %v, %v; want none", name, got, err)
@@ -217,7 +218,41 @@ func TestTheQuarantineRefusalNamesWhatStopsTheStart(t *testing.T) {
 	}
 	file := filepath.Join(realTempDir(t), "state")
 	writeFile(t, file)
-	if err := QuarantineRefusal("engine", file); err == nil || !strings.HasPrefix(err.Error(), "engine: cannot read "+file+"/quarantine: ") || !strings.HasSuffix(err.Error(), "; no Boost start goes on: "+follow) {
+	if err := QuarantineRefusal("engine", file); err == nil || !strings.HasPrefix(err.Error(), "engine: cannot read "+file+"/: ") || !strings.HasSuffix(err.Error(), "; no Boost start goes on: "+follow) {
 		t.Errorf("a fault: %v", err)
+	}
+}
+
+// A quarantine folder under another letter case is still a quarantine
+// folder: its entries block, named with the folder's own spelling, so a
+// "Quarantine/" never lets a Boost start through.
+func TestAQuarantineFolderUnderAnyLetterCaseBlocks(t *testing.T) {
+	for _, spelling := range []string{"Quarantine", "QUARANTINE", "quaRantine"} {
+		t.Run(spelling, func(t *testing.T) {
+			dir := realTempDir(t)
+			q := filepath.Join(dir, spelling)
+			mustMkdir(t, q)
+			writeFile(t, filepath.Join(q, "run-7.log"))
+			got, err := QuarantineBlockers(dir)
+			want := []string{spelling + "/run-7.log"}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("QuarantineBlockers = %v, %v; want %v", got, err, want)
+			}
+		})
+	}
+}
+
+// A state directory that can be listed but not searched names its
+// quarantine folder yet cannot inspect it: an error, never none.
+func TestAListedQuarantineThatCannotBeInspectedIsAFault(t *testing.T) {
+	dir := realTempDir(t)
+	mustMkdir(t, filepath.Join(dir, "Quarantine"))
+	if err := os.Chmod(dir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	got, err := QuarantineBlockers(dir)
+	if err == nil || !strings.HasPrefix(err.Error(), "cannot read "+dir+"/Quarantine: ") {
+		t.Fatalf("QuarantineBlockers = %v, %v; want a fault naming the folder", got, err)
 	}
 }

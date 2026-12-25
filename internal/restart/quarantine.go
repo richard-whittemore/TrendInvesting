@@ -32,21 +32,52 @@ func (e *QuarantineLayoutError) Error() string {
 // entry, which is ambiguous. A log set aside in quarantine may hold state
 // the next start would lose, so its presence alone refuses; stop for
 // a person (docs/manual/restart.md "A log set aside in quarantine"; fail
-// closed, AGENTS.md). The path is stateDir as spelled plus "quarantine",
-// never cleaned, so link/.. climbs from the link's target as the log's own
-// creation does. It reads entries' names and types only, never a log's
-// contents or times. An absent folder blocks nothing; one that cannot be
-// inspected or listed is an error, never none.
+// closed, AGENTS.md). A folder named quarantine under any letter case
+// counts (Quarantine, QUARANTINE); an entry of one not spelled exactly
+// "quarantine" is listed with that folder's spelling in front, as in
+// Quarantine/run-7.log. Paths are stateDir as spelled plus the folder's
+// name, never cleaned, so link/.. climbs from the link's target as the
+// log's own creation does. It reads entries' names and types only, never
+// a log's contents or times. An absent folder blocks nothing; one that
+// cannot be inspected or listed is an error, never none.
 func QuarantineBlockers(stateDir string) ([]string, error) {
-	path := stateDir
-	if !strings.HasSuffix(path, string(os.PathSeparator)) {
-		path += string(os.PathSeparator)
+	root := stateDir
+	if !strings.HasSuffix(root, string(os.PathSeparator)) {
+		root += string(os.PathSeparator)
 	}
-	path += "quarantine"
-	info, err := os.Lstat(path)
+	top, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", root, err)
+	}
+	var blockers []string
+	for _, folder := range top {
+		name := folder.Name()
+		if !strings.EqualFold(name, "quarantine") {
+			continue
+		}
+		entries, err := quarantineEntries(root + name)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if name != "quarantine" {
+				entry = name + "/" + entry
+			}
+			blockers = append(blockers, entry)
+		}
+	}
+	sort.Strings(blockers)
+	return blockers, nil
+}
+
+// quarantineEntries lists the names in the one quarantine folder at path,
+// which the state directory's listing just named: one that cannot then be
+// inspected, gone included, is an error, never none.
+func quarantineEntries(path string) ([]string, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
@@ -57,12 +88,11 @@ func QuarantineBlockers(stateDir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	var blockers []string
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		blockers = append(blockers, entry.Name())
+		names = append(names, entry.Name())
 	}
-	sort.Strings(blockers)
-	return blockers, nil
+	return names, nil
 }
 
 func kindOf(mode fs.FileMode) string {
@@ -89,7 +119,7 @@ func QuarantineRefusal(prog, dir string) error {
 	var layout *QuarantineLayoutError
 	switch {
 	case errors.As(err, &layout):
-		return fmt.Errorf("%s: %s is a %s, not a plain folder, so no Boost start goes on: %s", prog, q, layout.Kind, follow)
+		return fmt.Errorf("%s: %s is a %s, not a plain folder, so no Boost start goes on: %s", prog, layout.Path, layout.Kind, follow)
 	case err != nil:
 		return fmt.Errorf("%s: %w; no Boost start goes on: %s", prog, err, follow)
 	case len(blockers) > 0:

@@ -335,8 +335,7 @@ func existingLogError(path string) error {
 // admitBoostStart is the last admission check of a Boost start, after every
 // other: a -log that already exists keeps its own refusal, then a start
 // refuses while the folder the log is created in has a quarantine/ that is
-// not a plain folder free of logs and ambiguous entries (restart.
-// QuarantineBlockers; docs/manual/restart.md "A log set aside in
+// not an empty plain folder (restart.QuarantineBlockers; docs/manual/restart.md "A log set aside in
 // quarantine"; fail closed, AGENTS.md). It reads, never writes; the
 // exclusive create stays the final guard against overwriting evidence.
 func admitBoostStart(logPath string) error {

@@ -366,11 +366,12 @@ owner decided (#365, above); it changes no owner decision. The sentence
   Note (2026-12-25, stricter, fail closed; supervisor-ratified): a log set
   aside may hold a later latch, incident or spent sale, so no Boost start
   (fresh, resume, first run, or `operator approve`) goes on while that
-  directory's `quarantine/` holds a name ending `.log` or anything not a
-  regular file, or is not a plain folder, or cannot be read. The engine
+  directory's `quarantine/` (a folder of that name in any letter case)
+  holds any entry at all, whatever its name or type, or is not a plain
+  folder, or cannot be read. The engine
   lists the folder's entries and never reads their contents. The operator
   names the directory from a full, clean, link-free `-log` or, for a Boost
-  first run, the required `-state-dir`. The owner moves the logs, unchanged,
+  first run, the required `-state-dir`. The owner moves every entry, unchanged,
   to an evidence folder outside the state directory (docs/manual/restart.md
   "A log set aside in quarantine"). IRA starts are unchanged.
 

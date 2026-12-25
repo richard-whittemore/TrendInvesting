@@ -794,7 +794,8 @@ log recorded, so it does not replace your check.
 ## A log set aside in quarantine
 
 While Boost's state directory (`/var/lib/trend-investing/engines/boost`) has
-a `quarantine/` holding a log, no Boost start goes on: not a fresh run, not a
+a `quarantine/` holding any entry (a log or anything else; a folder named
+`Quarantine/` or in any other letter case counts too), no Boost start goes on: not a fresh run, not a
 resume, not a first run, and `operator approve` writes no approval for one.
 A log set aside may hold a later latch, incident or spent sale the next start
 would lose, and the engine never reads it to find out. The refusal reads:
@@ -823,22 +824,27 @@ steps 1 to 3: evidence kept, reconciled baseline, the adapter's recent
 history, inbox re-delivery) still met:
 
 1. **Inventory first.** `ls -la` the state directory's `quarantine/` and write
-   down every entry, name and size, before moving anything. Check
-   `quarantine` is a real directory (`ls -ld` shows `d`, not `l`) and that
-   every entry is a regular file ending `.log`. **On anything else** (a
-   linked `quarantine`, a subfolder, a pipe, a link, a non-regular `x.log`,
-   or a check that fails) **stop for a person and investigate; move nothing.**
+   down every entry, name, type and size, before moving anything; do the
+   same for any folder there named `quarantine` in another letter case
+   (`Quarantine/`). Check each such folder is a real directory (`ls -ld`
+   shows `d`, not `l`). **If one is not** (a linked `quarantine`, a regular
+   file or pipe of that name) **or a check fails, stop for a person and
+   investigate; move nothing.** Every entry inside, whatever its name or
+   type (a log, `notes.txt`, a subfolder, a pipe, a link), is moved out in
+   step 3: the folder must end up empty.
 2. **Inspect the evidence folder.** Choose an evidence folder physically
    outside the state directory, such as `/var/lib/trend-investing/evidence/<date>`.
    Create it with `mkdir` (no `-p`), then check with `ls -ld` that it and
    every folder above it is a real directory, not a link, and that its full
    path does not start with the state directory's. If any check fails, stop
    for a person.
-3. **Move each log unchanged** with `mv -n` into the evidence folder, and check
-   each move against the inventory: the source is gone and the destination
-   exists with the same size (`mv -n` silently skips an existing name). A
+3. **Move every entry unchanged** with `mv -n` into the evidence folder (a link
+   is moved as the link itself, never what it points to), and check each move
+   against the inventory: the source is gone and the destination exists with
+   the same type and size (`mv -n` silently skips an existing name). A
    skipped or failed move: stop for a person.
-4. Check `quarantine/` is empty (any entry left, whatever its name, refuses),
+4. Check `quarantine/` and any other-case spelling of it are empty or gone
+   (any entry left, whatever its name, refuses),
    then follow the existing give-up or first-run procedure.
 
 The same steps 1 to 3 apply to a log moved straight from the state directory

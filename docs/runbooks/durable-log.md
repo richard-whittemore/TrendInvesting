@@ -70,7 +70,7 @@ procedure. An upgrade is always a new run.
    been recorded under the new rules, so the new build carries its latch
    and incident forward. No build carries the kill switch: a fresh run
    starts with it released, whatever the old log recorded. Then skip the first-run steps (the
-   first-run approval and the quarantine move of step 7) and the hold on a
+   first-run approval) and the hold on a
    latch or incident in the "end state is unlatched with no incident"
    bullet below; step 7 approves the latest log as for any fresh run. Still
    run that bullet's `operator approve -log` command: it must still exit 0
