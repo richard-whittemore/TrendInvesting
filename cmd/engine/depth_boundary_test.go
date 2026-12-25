@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -105,41 +107,51 @@ func startDeepRun(t *testing.T) deepRun {
 		feed.send(in)
 	}
 	_ = feed.client.Close()
-	conn := dialAfterClose(t, opts.socketPath)
-	if err := conn.SetDeadline(time.Now().Add(testWaitBound(t))); err != nil {
-		t.Fatal(err)
-	}
-	return deepRun{opts: opts, cfg: cfg, feed: feed, conn: conn, replies: bufio.NewReader(conn), stop: stop}
+	conn, replies := dialAfterClose(t, opts.socketPath)
+	return deepRun{opts: opts, cfg: cfg, feed: feed, conn: conn, replies: replies, stop: stop}
 }
 
 // dialAfterClose dials the engine's socket once the server has let go of the
 // feed's closed connection. The engine admits one connection at a time
-// (transport.ServerConfig.MaxConnections), and the server drops a connection
-// beyond that bound at once, so a dial is admitted when a short read on it
-// times out rather than ending.
-func dialAfterClose(t *testing.T, socketPath string) net.Conn {
+// (transport.ServerConfig.MaxConnections) and drops a connection beyond that
+// bound unread, so admission is proven by a reply, never by a wait: each dial
+// sends one frame that is not JSON, which an admitted connection answers
+// invalid_frame, recording nothing and arming no stop (ADR 0014). A dropped
+// dial ends in EOF or a broken pipe and is retried, a bounded number of
+// times.
+func dialAfterClose(t *testing.T, socketPath string) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	deadline := time.Now().Add(testWaitBound(t))
-	for {
+	const attempts = 200
+	var last error
+	for range attempts {
 		conn, err := net.Dial("unix", socketPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		if err := conn.SetDeadline(time.Now().Add(testWaitBound(t))); err != nil {
 			t.Fatal(err)
 		}
-		var probe [1]byte
-		_, err = conn.Read(probe[:])
-		if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
+		replies := bufio.NewReader(conn)
+		var line []byte
+		if _, last = conn.Write([]byte("admission probe\n")); last == nil {
+			line, last = replies.ReadBytes('\n')
+		}
+		if last == nil {
+			var reply transport.Response
+			if err := json.Unmarshal(line, &reply); err != nil || reply.Error == nil || reply.Error.Code != transport.CodeInvalidFrame {
+				t.Fatalf("the engine answered the admission probe with %.300s (%v), want %q", line, err, transport.CodeInvalidFrame)
+			}
 			t.Cleanup(func() { _ = conn.Close() })
-			return conn
+			return conn, replies
 		}
 		_ = conn.Close()
-		if time.Now().After(deadline) {
-			t.Fatalf("the engine admitted no second dial after the feed closed (last read: %v)", err)
+		if !errors.Is(last, io.EOF) && !errors.Is(last, syscall.EPIPE) && !errors.Is(last, syscall.ECONNRESET) {
+			t.Fatalf("the admission probe failed: %v, want a reply or a dropped dial", last)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Fatalf("the engine admitted none of %d dials after the feed closed (last: %v)", attempts, last)
+	return nil, nil
 }
 
 // A broker snapshot whose payload nests 9999 levels is the deepest the

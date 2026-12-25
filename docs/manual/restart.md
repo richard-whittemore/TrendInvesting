@@ -117,9 +117,11 @@ or more is rejected by the socket as `invalid_frame` before the check,
 records nothing and does not stop the engine; only the adapter stops on
 that reply. Stopping the engine then is a clean stop, which writes the
 journal and appends the clean-stop mark to the log: an expected change,
-not tampering. The stop sentence below still
-applies, with the stop message, the adapter's pending input and any such
-journal as the evidence.
+not tampering. The stop sentence below still applies. Where the run
+stopped, the stop message, the adapter's pending input and any such journal
+are the evidence; at 10000 levels or more the engine gives no stop message,
+so the adapter's stop, the `invalid_frame` reply in the adapter's log and
+its pending input are.
 Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.

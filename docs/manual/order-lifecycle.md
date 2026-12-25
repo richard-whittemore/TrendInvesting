@@ -102,14 +102,18 @@ A report the engine refused because it repeats a key at any depth or states a
 key outside ASCII is different: the run stops, and the reader refuses the
 whole log, so the reporter may raise no alert about the report at all. A
 report nested too deep to check is different again, and what happens depends
-on how deep it is. Up to 9999 levels the socket admits it and the run stops
-on the recording failure: nothing of the report is in the durable log, and
-the log stays readable to its previous commit, so a later start would accept
-it (at 9999 levels the end-of-run journal is not written either). At 10000
-levels or more the socket rejects it as `invalid_frame`: the engine records
-nothing and keeps running, and only the adapter stops. Either way, keep both
-programs stopped and investigate. In every case do not wait for an alert: use the engine's stop error and the adapter's log, and
-follow [the stop sentence](restart.md#the-stop-sentence)
+on how deep it is. At 9998–9999 levels the socket admits it and the run
+stops on the recording failure: nothing of the report is in the durable log,
+and the log stays readable to its previous commit, so a later start would
+accept it (at 9999 levels the end-of-run journal is not written either). At
+10000 levels or more the socket rejects it as `invalid_frame`: the engine
+records nothing and keeps running, and only the adapter stops. Either way,
+keep both programs stopped and investigate. In every case do not wait for an
+alert. Where the run stopped, use the engine's stop error and the adapter's
+log; at 10000 levels or more the engine gives no stop error (stopping it
+then is a clean stop that returns none), so use the adapter's stop and the
+`invalid_frame` reply in the adapter's log. Then follow
+[the stop sentence](restart.md#the-stop-sentence)
 ([engine](engine.md#an-input-that-repeats-a-key)).
 
 A report from IBKR that the engine refused acknowledges nothing, and gets its

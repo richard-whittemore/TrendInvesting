@@ -37,6 +37,21 @@ func TestAnAmbiguousReportOfAReleasedOrderIsCommittedAndStopsTheRun(t *testing.T
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The control: on a fresh run, the same body without the repeat
+			// is accepted, so only the repeat refuses it below.
+			control, controlCfg := paperBoostOptions(t, t.TempDir())
+			controlStop := startEngine(t, control)
+			controlFeed := newBoostFeed(t, control.socketPath, controlCfg, "test-build", paperFirstInput)
+			controlSession := feedUntilReleased(t, controlFeed)
+			controlAt := boostSession(controlSession).Add(time.Minute)
+			if err := controlFeed.trySend(tc.eventType, tc.version, "report:clean", controlAt, tc.body(controlFeed.released[0], controlAt)); err != nil {
+				t.Fatalf("the clean report = %v, want it accepted", err)
+			}
+			_ = controlFeed.client.Close()
+			if err := controlStop(); err != nil {
+				t.Fatalf("the control run = %v, want a clean stop", err)
+			}
+
 			opts, cfg := paperBoostOptions(t, t.TempDir())
 			stop := startEngine(t, opts)
 			feed := newBoostFeed(t, opts.socketPath, cfg, "test-build", paperFirstInput)
@@ -57,11 +72,15 @@ func TestAnAmbiguousReportOfAReleasedOrderIsCommittedAndStopsTheRun(t *testing.T
 			}
 			// The refused report spent its sequence, so the later input is
 			// sent at the next one: a refusal of it as out of order would
-			// prove nothing.
+			// prove nothing. The stopped run answers it only as unavailable;
+			// whether the connection closes before or after the request is
+			// read is a race, so the cause after that prefix (a read EOF or
+			// an abandoned decision) is not pinned.
+			const stopped = "transport: decision engine unavailable: "
 			feed.sequence++
 			if err := feed.trySend(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "report:later", at.Add(time.Minute),
-				lifecycle(order, event.OrderLifecycleStatusSubmitted, at.Add(time.Minute))); err == nil || strings.Contains(err.Error(), "non-contiguous sequence") {
-				t.Errorf("the input after the refused report = %v, want it refused because the run stopped", err)
+				lifecycle(order, event.OrderLifecycleStatusSubmitted, at.Add(time.Minute))); err == nil || !strings.HasPrefix(err.Error(), stopped) {
+				t.Errorf("the input after the refused report = %v, want %q: the run stopped", err, stopped)
 			}
 			_ = feed.client.Close()
 			var failed *event.ProcessingFailedError
