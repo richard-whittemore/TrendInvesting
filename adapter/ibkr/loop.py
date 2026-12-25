@@ -207,7 +207,7 @@ from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import check_at_start
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
-                   FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
@@ -808,6 +808,13 @@ class AdapterLoop:
         # entry, cleanup can drop it or the relay can retry it (ADR 0019,
         # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
         check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
+        # Every book basis, or its absence, is established from the logs'
+        # committed evidence before resume replays or settles anything: a
+        # required log, mark, cash or fill that fails stops for a person,
+        # and so does a committed snapshot whose reconciliation is still
+        # queued (ADR 0019, ADR 0027; docs/manual/ibkr-adapter.md, "The book
+        # basis"; docs/manual/restart.md).
+        self._check_book_basis()
         if self.delivery is not None:
             # A batch a stop left queued is taken up before its input
             # awaiting a reply is asked for again (_settle_waiting below), so
@@ -2548,6 +2555,41 @@ class AdapterLoop:
                      PROOF_WAIT_UNTIL.strftime("%H:%M"), "; ".join(reasons))
         return True
 
+    def _book_bases(self, inputs=None):
+        """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
+
+        inputs, the engine log's committed inputs, are read here when not
+        given. Each uncommitted fill is checked before it is used, so the
+        start and every reading take the outbox's fills by this one path.
+        """
+        if inputs is None:
+            inputs = read_engine_log(self._engine_log_path).inputs
+        committed = {i.id for i in inputs}
+        queued = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE and e["id"] not in committed]
+        for entry in queued:
+            # The version first, with its own guidance, then the fill itself,
+            # before its order is asked for (ADR 0015; AGENTS.md: fail closed).
+            unread = report_versions.problem(entry["id"], FILL_TYPE, entry["schema_version"], entry["payload"])
+            if unread:
+                raise ReportRecordInvalid("{} cannot be read: {}".format(self.outbox.path, unread))
+            if not is_fill(entry["payload"]):
+                raise ResolveRefused(
+                    "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
+                    "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
+                    .format(entry["id"], self.outbox.path))
+        pending = [e["payload"] for e in queued]
+        # The kept file is only refreshed, never evidence: every required log
+        # is read again each time (book_basis.previous_close, fresh).
+        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
+                                           {fill["client_order_id"] for fill in pending}, fresh=True)
+        return daily, cumulative, pending
+
+    def _check_book_basis(self):
+        """Stop the start (ResolveRefused) when a selected basis cannot be compared with (Basis.refused)."""
+        for basis in self._book_bases()[:2]:
+            if basis is not None and basis.refused:
+                raise ResolveRefused(basis.refused)
+
     def _since_previous_close(self, reading, valuation, reasons):
         """(drift, unexplained, unverified) of reading against the previous close, adding to reasons what fails.
 
@@ -2569,6 +2611,9 @@ class AdapterLoop:
         then goes alone, its snapshots withheld (delivery._entries), never
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
+        A fill queued in the outbox at a version this build does not read,
+        or not a fill as the adapter records one, stops the reading as it
+        stops the start (_book_bases: ReportRecordInvalid, ResolveRefused).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor
@@ -2580,20 +2625,17 @@ class AdapterLoop:
         reconciliation or an approved opening baseline).
         """
         inputs = read_engine_log(self._engine_log_path).inputs
-        committed = {i.id for i in inputs}
-        pending = [e["payload"] for e in self.outbox.load()
-                   if e["event_type"] == FILL_TYPE and e["id"] not in committed]
+        # The outbox's fills are checked as the start checks them
+        # (_book_bases; ADR 0015; AGENTS.md: fail closed). Each order's
+        # commission is rounded once, on its fills' exact sum, so the fills
+        # are booked on their orders' fills before them, the journal's then
+        # the outbox's (ADR 0019, amended 2026-12-02; book_basis.cash_change).
+        daily, cumulative, pending = self._book_bases(inputs)
         # A commission posting is a fill's own when it names any fill the
         # engine holds: every fill this run has journalled, and those still in
         # the outbox, which reach it first; not only those since a basis
         # (_transfers; the engine's reconcile.fillCommissions).
         executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
-        # Each order's commission is rounded once, on its fills' exact sum, so
-        # the fills are booked on their orders' fills before them, the
-        # journal's then the outbox's (ADR 0019, amended 2026-12-02;
-        # book_basis.cash_change).
-        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
-                                           {fill["client_order_id"] for fill in pending})
         if daily is None:
             reasons.append("no account snapshot of a previous close is committed in this run or the runs its Run "
                            "approvals chain back to, and no approval states the starting book, so the reading has "

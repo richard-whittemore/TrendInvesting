@@ -628,7 +628,7 @@ snapshot (its ID extends the snapshot's), so a declared mark is not by
 itself a listing refusal. Replay compares
 the stopping group and nothing later. A stopped replay under the newest
 recorded rules still fails even if every record matches or is declared.
-Boost remains on 1.47.0.
+Boost is on 1.49.0.
 
 The committed 1.48.0 shadow-replay logs
 (`cmd/engine/testdata/shadow-replay/momentum-1.48.0.log` and

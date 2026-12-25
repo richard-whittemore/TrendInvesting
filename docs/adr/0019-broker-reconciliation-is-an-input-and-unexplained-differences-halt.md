@@ -1,6 +1,6 @@
 # ADR 0019: Broker reconciliation is an input, and unexplained differences halt
 
-- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch)
+- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell)
 - Date: 2026-09-17
 
 ## In plain English
@@ -1836,3 +1836,36 @@ earlier text is not edited.
 the reading that raised the alarm. When a full broker snapshot raised it,
 that snapshot's read time is the alarm's time: its `read_at`, or its `as_of`
 where it states none.
+
+**Note (2026-12-25, ratified by the supervisor under the owner's standing
+permission for stricter, alert-only notes): no incident sale beside any
+listed sell.** From Boost rules 1.49.0:
+
+1. When an incident's or a kill-switch engagement's sale back to 98% would
+   be decided, and the broker snapshot it is decided from lists any working,
+   pending or cancel-pending sell of that instrument, whoever placed it and
+   whether or not the risk gate released or recognises it, the engine decides
+   **no sale**. This check comes before every sizing check (flat, short,
+   unmarked, net liquidation or mark not strictly positive, nothing to sell),
+   so a listed sell always withholds. It comes after the checks that the
+   snapshot can be read and is fresh: a snapshot whose open orders cannot be
+   read lists nothing, one whose holding or net liquidation cannot be read is
+   already withheld as an attempt with an urgent page, and a stale snapshot
+   is not decided from at all; each keeps its own reason.
+2. That withhold (`unknown-working-sell`) spends the incident's one attempt
+   (this ADR's one-attempt rule) and pages urgently: CONTAINMENT REQUIRED,
+   naming the instrument and the listed sell quantity, with the advice to
+   check IBKR and decide by hand. This holds even where earlier rules sent no
+   page (the flat and short cases): one more page, never one less.
+3. The spent attempt stays spent across every restart: same-rules resume,
+   recovery fresh run, and first run carrying the incident. No later
+   automatic attempt happens after the listing clears; the way on is the
+   owner, by this ADR's one-attempt rule. That is intended, not a gap. An
+   engagement's spent attempt does not spend an incident that follows it:
+   that tag decides once from its own latest snapshot.
+4. Out of scope: a sale already sent before a restart is not recalled by
+   this rule. Its delivery or stop is the adapter's, as before.
+
+The margin alarm's own sale with the switch off is unchanged (ADR 0026,
+point 4), and a released sell that the snapshot does not list yet is still
+netted. The rule only withholds, so it is stricter.

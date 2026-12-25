@@ -599,6 +599,14 @@ that each record it declares gives the reason `... which a venue record
 names, so it was sent or may have been`; one with any other reason is a
 change to look at, not this one.
 
+1.49.0 (Boost) has no file. It changes a decision only where an incident's or
+kill-switch engagement's sale back to 98% was decided from a broker snapshot
+listing a sell of the instrument: 1.47.0 netted a sell this program released,
+or withheld for another reason, where 1.49.0 withholds as
+`unknown-working-sell`
+([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
+A log in which that changed a decision fails until you have looked at it.
+
 1.46.0 has no file either. It can change a decision where a reconciliation
 (`account.reconciliation`) left out, or sent as `null`, its total cash; where
 a broker snapshot (`account.broker.snapshot`) did the same with net

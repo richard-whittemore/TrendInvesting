@@ -69,14 +69,25 @@ Each top-level payload field must appear exactly once. The mark's `input_id` and
 this check too. The adapter stops as soon as the group commits, regardless
 of which other inputs appear before or after it.
 
-**A committed line that repeats a key also stops both starts for a person**,
-whatever record it holds. Every line of the log must be exactly one JSON
-object, with nothing after it, stating each key once: in the line, in its
-record or commit, and in the record's envelope (the engine also treats a
-key in another case as a repeat). A repeated key can leave the record
-readable and its chain intact while an earlier copy says otherwise, a
-refusal type among them, so the starts refuse the line rather than read
-the last copy. The message names the record `inspect ambiguous record`.
+**A log with a complete line that repeats a key stops both starts for a person**,
+whatever record the line holds. Every log in the folder is read in full
+first, and the reader refuses the whole log when any object in a complete
+line, at any depth and inside lists too, states a key twice. That covers a
+key in another letter case, an escaped spelling of the same key, and any key
+outside ASCII. The line can be committed or not. A repeated key can leave
+the record readable and its chain intact while an earlier copy says
+otherwise, so the reader refuses the log instead of reading the last copy.
+The message names the log, the line and where the key is, never a value,
+and says to stop for a person, keep the log unchanged where it is, and not
+quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
+"A log that repeats a key"). Not covered yet: there is no general recursive
+check on live inputs, so a live input whose payload repeats a nested key is
+still decided, on whichever copy the decoder keeps (the later one, an earlier
+one, or the two merged), and only the next start refuses its log. The
+one existing exception is the Momentum open-order check above: from Momentum
+1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
+a field, and stops. Bytes the reader never decodes (an incomplete header,
+an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
@@ -650,6 +661,7 @@ An approval cannot carry a latch change recorded only in the set-aside log
 | `... holds nothing past its configuration, and ... holds an earlier run, ..., so its start was a fresh run whose approval was never recorded: resume it with -approval naming ...` | Refuses the resume without the approval: the fresh run crashed before recording it. | Resume with `-resume` and the same `-approval`; the engine checks it against the earlier run and records it. If that crashed too, resume the same cut-short log again with the same approval. |
 | `-resume refuses` a recorded approval (`belongs to another configuration`, `names source`, `was recorded at strategy version`, `is at schema version`, `is invalid`, `is not its second record`, wrong account or strategy, or `holds a second run approval`), or the log `holds inputs past its configuration but records no approval` | Refuses before creating a log or opening the socket. Resume checks that the engine recorded the approval and that its strategy version matches the log header and this build. A paper or live run needs an approval before it decides. If the checks pass but replay leaves the run awaiting approval, it refuses every input and decides nothing. | Keep the engine stopped, leave the log unchanged and open an issue. Do not approve this log. For Boost, follow [Investigating a Boost approval](#investigating-a-boost-approval). For an IRA, follow the next row. |
 | The same refusal for an IRA, whatever the log holds | The refused log may still hold the IRA's trading state: an accepted approval and the rebalance it carried in, or orders and incidents the run itself recorded, with or without an approval. An older log can omit an unfinished rebalance or a later incident (ADR 0027, note of 2026-10-28). The engine cannot tell you which, so it stays stopped. | **Keep the engine stopped. Do not set this log aside, and do not recover from an older log or a first run.** Open an issue and leave the log where it is, unchanged. The IRA stays stopped until the investigation has established, from the log's own records, every approval and acceptance (matched by input ID and sequence), every order released and every incident, and the issue records how to restart. This row comes before any other row or message that says to move the log into the quarantine folder (a fresh run's or `operator approve`'s `cannot be read back ... refused its approval ... and accepted none`): follow that step only as the investigation's recorded outcome. Reconciliation at IBKR alone cannot establish whether a rebalance still needs clearance. |
+| The adapter's start stops with `... has no readable total_cash (unpaired)` after a crash | The engine committed the reading's account snapshot, but its reconciliation is still queued, so the book is unproven. The adapter sends nothing. | Keep the adapter stopped and the logs and queue as they are. Check IBKR, follow the manual recovery and approve a fresh run with checked holdings and USD TotalCashValue. Settle any waiting input against it with `resolve --run-ended`, using the pending file's `id`, then restart the adapter ([IBKR adapter](ibkr-adapter.md#the-book-basis)). |
 | `the durable log opens with a different configuration input from the one this invocation composed; resume with the -config and -as-of the logged run started with` | Refuses. | Keep `TI_AS_OF` as the crashed run had it, and the configuration unchanged. |
 | `the durable log was recorded by run ... / ..., not this run ... / ...` | Refuses: the configuration changed, so this is not the same run. A resume on a build with another rules version is refused this way too, not with the build message below. | Start a fresh run you approve instead. After a build that changed Boost's rules version, the joint account starts as a first run instead, and only if it was unlatched with no incident in force ("Before installing a build that changes Boost's rules version", above). |
 | `the durable log was recorded by build "...", not this build "...", and a run does not resume across builds` | Refuses. | Durable log runbook, "Upgrading the build": stop at the end of a session, keep the old log, start a fresh run on the new build. |

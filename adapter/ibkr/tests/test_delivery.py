@@ -175,6 +175,28 @@ class DeliveryTests(unittest.TestCase):
         gateway = gateway or self.fake
         return lambda: datetime.fromtimestamp(gateway.server_time, timezone.utc) + later()
 
+    def assert_unpaired_stop(self, loop, engine=None):
+        """loop's start stops for a person on the committed snapshot whose reconciliation is still queued.
+
+        Nothing is replayed, resumed or struck first, and the files stay as
+        the stop left them (docs/manual/ibkr-adapter.md, "The book basis").
+        """
+        engine = engine or self.engine
+        files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX)]
+        before = [f.read_bytes() if f.exists() else None for f in files]
+        received, sequence = len(engine.received), read_engine_log(str(engine.path)).next_sequence
+        calls = len(self.fake.calls)
+        with self.assertRaisesRegex(ResolveRefused, "daily book in [^ ]+[.]log, input [^ ]+:account[.]snapshot "
+                                                    "has no readable total_cash [(]unpaired[)]"):
+            loop.start()
+        loop.close()
+        # No Gateway connect, read, subscription or placement; a cleanup
+        # disconnect is allowed (docs/manual/ibkr-adapter.md, "The book basis").
+        self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [], "the Gateway is not used")
+        self.assertEqual(len(engine.received), received, "nothing replayed or sent")
+        self.assertEqual(read_engine_log(str(engine.path)).next_sequence, sequence)
+        self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before)
+
     def settle(self, loop, steps=40):
         for _ in range(steps):
             loop.step()
@@ -348,12 +370,29 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(EngineUnavailable):
             self.settle(loop)
         self.assertEqual(len(self.ids()), 2)
+        self.assertEqual(self.types(), HEAD, "A and B committed")
+        self.assertEqual(PendingInput(self.pending).load()["type"], RECONCILIATION, "R pending")
+        loop.close()
+        # The committed snapshot's reconciliation is still queued, so
+        # the restart stops for a person before sending even the saved R.
+        self.assert_unpaired_stop(self.loop())
+
+    def test_a_partly_delivered_file_whose_reconciliation_committed_resumes_where_it_stopped(self):
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        loop = self.loop(engine=self.stopping(3, commits=True))
+        loop.start()
+        with self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        waiting = PendingInput(self.pending).load()
+        self.assertEqual(waiting["type"], RECONCILIATION)
         loop.close()
         restarted = self.loop()
         restarted.start()
         self.settle(restarted)
-        # The restart's reconciliation, against the book the engine now
-        # holds, goes ahead of the stream's next line.
+        # The saved R is replayed once, byte for byte; the restart's
+        # reconciliation, against the book the engine now holds, goes ahead
+        # of the stream's next line.
+        self.assertEqual(self.engine.received.count(waiting), 2)
         self.assertEqual(self.types(), FIRST + [RECONCILIATION] + [BAR, CLOSED] * 2 + DAY)
         self.assertEqual(len(set(self.ids())), 11)
         self.assertEqual([e["sequence"] for e in self.engine.inputs()], list(range(3, 14)))
@@ -447,14 +486,24 @@ class DeliveryTests(unittest.TestCase):
         waiting = PendingInput(self.pending).load()
         self.assertEqual(waiting["type"], ACCOUNT_SNAPSHOT)
         loop.close()
+        # A committed, its reconciliation still queued: stop before replay.
+        self.assert_unpaired_stop(self.loop())
+
+    def test_a_lost_reply_to_a_committed_reconciliation_asks_again_under_the_same_id(self):
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop(engine=self.stopping(3, commits=True))
+        loop.start()
+        with self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        waiting = PendingInput(self.pending).load()
+        self.assertEqual(waiting["type"], RECONCILIATION)
+        loop.close()
         restarted = self.loop()
         restarted.start()
         self.settle(restarted)
-        # The re-delivery is the committed-reply request: the same envelope,
-        # byte for byte, answered from the log and applied once.
+        # The re-delivery is the committed-reply request: the same
+        # envelope, byte for byte, answered from the log and applied once.
         self.assertIn(waiting, self.engine.received[1:])
-        # The engine holds the account snapshot, its book, so the restart
-        # reconciles too, ahead of the stream's lines.
         self.assertEqual(self.types(), FIRST + [RECONCILIATION] + DAY)
         self.assertEqual(read_engine_log(self.engine_log).next_sequence, 10)
 
@@ -824,26 +873,15 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(EngineUnavailable):
             self.settle(loop)
         loop.close()
-        first = self.ids()
         self.assertEqual(self.types(), HEAD, "the account and broker snapshots")
+        self.assertEqual(PendingInput(self.pending).load()["type"], RECONCILIATION, "R pending and queued")
         log, engine = self.crash_resume()
         reads = len(self.fake.called("req_mkt_data"))
-        resumed = self.loop(engine=engine, engine_log=log)
-        resumed.start()
-        self.settle(resumed)
-        rest = [e["id"] for e in engine.inputs()]
-        # The batch's own reconciliation, then the resume's against the book
-        # the copied log holds, ahead of the stream's next line.
-        self.assertEqual([e["type"] for e in engine.inputs()],
-                         [RECONCILIATION, RECONCILIATION, BAR, CLOSED, BAR, CLOSED] + DAY)
-        self.assertEqual([e["id"] for e in engine.inputs() if e["source"] == "marketdata"], [
-            e["id"] for e in session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])])
-        self.assertEqual(len(set(first + rest)), 11, "each input once, across the crash")
-        self.assertEqual([e["sequence"] for e in engine.inputs()], list(range(5, 14)))
-        self.assertEqual(len(self.fake.called("req_mkt_data")), reads, "no second snapshot: the batch continues")
-        self.assertEqual(resumed.outbox.load(), [])
-        self.assertEqual(self.records(), [(RUN, "queued")], "the batch is the resumed run's, never dropped")
-        self.assertFalse((self.streams / "run-c").exists(), "the resumed run keeps the first run's folder")
+        # On a copied log: the copy commits A and B without R, so the
+        # resumed run's start stops for a person.
+        self.assert_unpaired_stop(self.loop(engine=engine, engine_log=log), engine)
+        self.assertEqual(len(self.fake.called("req_mkt_data")), reads, "no new reading")
+        self.assertEqual(self.records(), [(RUN, "queued")], "the batch is kept for a person, never dropped")
 
     def test_a_crash_resume_after_every_input_was_committed_sends_nothing_again(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
@@ -1762,6 +1800,10 @@ class DeliveryTests(unittest.TestCase):
                         "the mark between the last bar and the last close")
         self.assertEqual(Outbox(self.pending + ".outbox").load(), [])
 
+    # The crash points where the first snapshot is committed and its paired
+    # reconciliation is not (docs/manual/restart.md).
+    UNPAIRED_STOPS = {(1, True), (2, False), (2, True), (3, False)}
+
     def test_a_stop_anywhere_in_a_batch_sent_in_parts_resumes_with_each_input_once(self):
         # Parts of four: the batch's ten inputs (three ahead of the stream,
         # six lines, one mark) go as 4, 4 and 2. A stop at every input, before
@@ -1780,6 +1822,10 @@ class DeliveryTests(unittest.TestCase):
                             self.settle(loop)
                         loop.close()
                         self.assertLessEqual(len(loop.outbox.load()), 4)
+                        if (at, commits) in self.UNPAIRED_STOPS:
+                            # A committed with R still queued.
+                            self.assert_unpaired_stop(self.loop())
+                            continue
                         restarted = self.loop()
                         restarted.start()
                         self.settle(restarted)
@@ -2027,11 +2073,23 @@ class DeliveryTests(unittest.TestCase):
                 self.assertIn("outcome=delivered", outcome[0])
                 self.assertTrue(queued[0].endswith(" inputs={} resumed=1".format(left)), queued[0])
 
-    def test_a_small_batch_an_earlier_build_left_in_the_outbox_goes_on_as_it_is(self):
-        import delivery
+    def test_a_small_batch_an_earlier_build_left_before_its_reconciliation_stops_for_a_person(self):
         written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
         write_stream(self.folder, FRIDAY, written)
         loop = self.loop(engine=self.stopping(2, commits=False))
+        loop.start()
+        with self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        loop.close()
+        self.make_legacy()
+        # A committed, its reconciliation still queued.
+        self.assert_unpaired_stop(self.loop())
+
+    def test_a_small_batch_an_earlier_build_left_after_its_reconciliation_goes_on_as_it_is(self):
+        import delivery
+        written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+        write_stream(self.folder, FRIDAY, written)
+        loop = self.loop(engine=self.stopping(3, commits=True))
         loop.start()
         with self.assertRaises(EngineUnavailable):
             self.settle(loop)

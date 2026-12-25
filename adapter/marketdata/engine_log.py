@@ -37,6 +37,7 @@ import os
 import re
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 LOG_VERSION = 1
 LOG_CHAIN_ALGORITHM = ("seed=sha256(canonical_log_header_bytes); "
@@ -444,11 +445,57 @@ def is_time(value, shape):
     return value[-1] == "Z" or (int(value[-5:-3]) <= 23 and int(value[-2:]) <= 59)
 
 
+class _Inexact(ValueError):
+    """A JSON number whose float is not the number its text states."""
+
+
+def _exact_float(text):
+    """The float of a JSON number's text, or _Inexact when the reader cannot hold the value the text states.
+
+    A number whose float is not the decimal its text states, such as a cash
+    amount below the float's range that reads as zero, one whose whole cents
+    change in the float, or one whose exponent no decimal can hold, cannot be
+    verified through the float a later check sees, so it is refused rather
+    than read as the nearest value: fail closed (ADR 0019, "Quantities and
+    unexplained cash residuals both have zero tolerance"; docs/manual/
+    ibkr-adapter.md, "A number the engine would not write"). Go's
+    encoding/json writes a float64 as its shortest round-trip text, which
+    reads back exactly.
+    """
+    value = float(text)
+    try:
+        exact = Decimal(text) == Decimal(repr(value))
+    except ArithmeticError:
+        exact = False
+    if not exact:
+        raise _Inexact(text, value)
+    return value
+
+
 def _json(path, n, raw):
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"), parse_float=_exact_float)
+    except _Inexact as err:
+        text, value = err.args
+        raise LogUnreadable(path, n, "{}it states the number {} that the adapter cannot hold exactly: as a float it "
+                                     "reads as {!r}, so the amount it states cannot be verified".format(
+                                         _input_named(raw), text, value)) from None
     except ValueError as err:
         raise LogUnreadable(path, n, "it is not JSON ({})".format(err)) from None
+
+
+def _input_named(raw):
+    """"the record of <id>: " for a record line naming its envelope's ID, with " (caused by input <id>)" for a
+    decision naming its causation_id, else "", so a refusal names the input."""
+    try:
+        envelope = json.loads(raw.decode("utf-8"))["record"]["envelope"]
+        ident = envelope["id"]
+        cause = envelope.get("causation_id")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    if isinstance(cause, str) and cause:
+        return "the record of {!r} (caused by input {!r}): ".format(ident, cause)
+    return "the record of {!r}: ".format(ident)
 
 
 def _payload(path, n, raw, record):

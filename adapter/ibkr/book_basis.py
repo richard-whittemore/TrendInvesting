@@ -83,6 +83,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import report_versions
+from outbox_guard import CannotJudge, _amount
 from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
@@ -199,21 +200,12 @@ def fills_since(fills, after, before=None):
     return kept
 
 
-def _finite(value):
-    """The Decimal of a JSON number or numeric text, or None for a bool, other text or "NaN"/"Infinity" (fail closed)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        cash = Decimal(str(value))
-    except ArithmeticError:
-        return None
-    return cash if cash.is_finite() else None
-
-
 def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
         reason = "unpaired"
+    elif not isinstance(reading, dict):
+        reason = "not an object"
     elif "total_cash" not in reading:
         reason = "missing"
     elif reading["total_cash"] is None:
@@ -231,10 +223,17 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
         elif CASH in unreadable:
             reason = "listed unreadable"
         else:
-            cash = _finite(reading["total_cash"])
-            if cash is not None:
-                return cash
-            reason = "not a number"
+            # The same amount check as a saved figure's: a stated JSON
+            # number, finite, not IBKR's unset marker and sendable exactly;
+            # numeric text is not a number (ADR 0019, "An unavailable
+            # balance is not zero"; outbox_guard._amount; AGENTS.md: fail
+            # closed). The Decimal is the decoded value's own.
+            try:
+                _amount(reading, "total_cash")
+            except CannotJudge:
+                reason = "not a number"
+            else:
+                return Decimal(str(reading["total_cash"]))
     raise ResolveRefused(
         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
@@ -299,7 +298,8 @@ def _released(group):
 def _fill_of(name, group):
     """The fill payload group, of the log called name, commits as its input, or None.
 
-    A fill at a version the adapter never wrote raises ResolveRefused: its
+    A fill at a version the adapter never wrote, or one that is not a fill
+    as the adapter records one (relay.is_fill), raises ResolveRefused: its
     shares and cash are never counted towards a book (ADR 0015; fail
     closed, AGENTS.md).
     """
@@ -309,6 +309,13 @@ def _fill_of(name, group):
     unread = report_versions.problem(envelope["id"], FILL_TYPE, envelope["schema_version"], envelope["payload"])
     if unread:
         raise ResolveRefused("the engine's durable log {} cannot be read at line {}: {}".format(name, at, unread))
+    if not is_fill(envelope["payload"]):
+        # The same check as a queued fill's (relay.is_fill): a known version
+        # is not yet a fill whose shares and cash can be counted.
+        raise ResolveRefused("the engine's durable log {} cannot be read at line {}: the fill {} is not a fill as "
+                             "the adapter records one, so its shares and cash are never counted towards a book; "
+                             "check it against IBKR before starting (docs/manual/redelivery.md)"
+                             .format(name, at, envelope["id"]))
     return envelope["payload"]
 
 
@@ -489,12 +496,26 @@ def _kept(cache_path, key):
 def _keep(cache_path, key, bases):
     """Write bases, (daily, unexplained, later, complete), at cache_path under key, whole or not at all."""
     tmp = cache_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": CACHE_VERSION, "key": key, "daily": _to_json(bases[0]),
-                   "unexplained": _to_json(bases[1]), "later": bases[2], "complete": sorted(bases[3])}, f, separators=(",", ":"), allow_nan=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, cache_path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": CACHE_VERSION, "key": key, "daily": _to_json(bases[0]),
+                       "unexplained": _to_json(bases[1]), "later": bases[2], "complete": sorted(bases[3])}, f,
+                      separators=(",", ":"), allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, cache_path)
+    except OSError as err:
+        # Named, so a person knows which file failed, and the partial
+        # temporary file removed when it can be; the one before it is left
+        # in place. A failed removal never replaces the named error. The
+        # adapter never reads it (previous_close, fresh), so a failed
+        # refresh loses no evidence (AGENTS.md: fail closed).
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        message = "the kept bases file {} could not be written ({})".format(cache_path, err)
+        raise (OSError(message) if err.errno is None else OSError(err.errno, message)) from err
 
 
 def _after(basis, later):
@@ -502,13 +523,20 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def previous_close(engine_log_path, cache_path=None, orders=()):
+def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
     cache_path, when given, is where the bases of the runs before this one
     are kept (see the module). Each basis's booked holds every fill of the
     orders its fills name, and of orders (client order IDs, those of fills
     still in the outbox), back to each order's release (see the module).
+    fresh walks every required log itself, never taking the kept file as
+    evidence, and only refreshes it: the adapter's start and every reading
+    walk so, so a log lost or changed since is found (ADR 0027; ADR 0019,
+    fail closed). Without fresh (the default) a kept pair that reads and
+    matches the run's approval is taken in place of the earlier runs'
+    logs, so a log lost or changed since it was kept is not found; a
+    caller that must find one passes fresh.
     """
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)
@@ -517,14 +545,17 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
     if daily is None or unexplained is None:
         # A kept pair belongs only to the earlier runs (ADR 0027).
         key = _key(path, approval) if cache_path else None
-        before = _kept(cache_path, key) if key else None
+        before = _kept(cache_path, key) if key and not fresh else None
         rest = _groups(runs, own=False)
         if before is None:
             found = _walk(rest, daily, unexplained)
             # One walk on for every order wanted, this run's too: rest is
             # consumed, so a second walk would start where this one stops
-            # and miss an order's fills it passed.
-            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
+            # and miss an order's fills it passed. An order this run
+            # released is complete already, its every fill in this run's
+            # log, so it asks no older log and is not kept as the earlier
+            # runs' (ADR 0027).
+            _complete(rest, found[2], found[3], (_orders(found[2]) | _orders(later) | set(orders)) - complete)
             before = found
             # Only a walk for both historical bases can populate the cache.
             # A skipped slot is neither absent nor this run's to keep (ADR 0027).
