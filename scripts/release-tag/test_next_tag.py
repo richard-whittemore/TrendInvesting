@@ -207,6 +207,17 @@ class Plan(unittest.TestCase):
         b = self.commit("docs/b.md")
         self.assertEqual(self.plan(a, b), ("check", "v0.1.0"))
 
+    def test_non_ascii_package_filename_tags(self):
+        sh(self.repo, "git", "config", "core.quotePath", "true")
+        self.tag("v0.1.0", self.root)
+        asset = self.commit("cmd/reporter/日報.html")
+        self.assertEqual(self.plan(self.root, asset), ("create", "v0.1.1"))
+
+    def test_embedded_filename_with_newline_tags(self):
+        self.tag("v0.1.0", self.root)
+        asset = self.commit("cmd/reporter/static/daily\nreport.css")
+        self.assertEqual(self.plan(self.root, asset), ("create", "v0.1.1"))
+
     def test_diff_starts_at_the_highest_tag_on_the_history(self):
         prog = self.commit("internal/engine/run.go")
         self.tag("v0.1.0", self.root)

@@ -21,7 +21,7 @@ import (
 
 const (
 	data     = "../../cmd/engine/testdata/"
-	monthLog = data + "shadow-replay/momentum-" + targetweight.RulesVersion + ".log"
+	monthLog = data + "shadow-replay/momentum-" + targetweight.MomentumRulesVersion + ".log"
 	// monthConfig is the configuration the current rules' committed log was
 	// recorded with: D7-F, since a D7-L configuration is refused at start
 	// (ADR 0026, point 2 "D7-L"; docs/manual/momentum-minimum-lot.md).

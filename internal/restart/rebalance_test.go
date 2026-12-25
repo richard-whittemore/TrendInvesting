@@ -759,6 +759,15 @@ func TestAListingAfterARetirementIsNotReadBack(t *testing.T) {
 		run.retire(buy)
 	}
 	o := orders[0]
+	other := o
+	other.InstrumentID = "OTHER"
+	run.listed("broker:other", other)
+	if err := run.errs["broker:other"]; err != nil {
+		t.Fatalf("post-retirement listing on another instrument: %v", err)
+	}
+	if got, err := restart.RebalanceAtEnd(run.recorder.Entries(), "run-1.log"); err != nil || got != nil {
+		t.Fatalf("other instrument: rebalance = %v, %v, want none", got, err)
+	}
 	run.listed("broker:listed", o)
 	if err := run.errs["broker:listed"]; err == nil || !strings.Contains(err.Error(), "retired as never sent") {
 		t.Fatalf("setup: the listing = %v, want it refused", err)
@@ -813,5 +822,86 @@ func TestAPre147RetirementOfAListedOrderIsRefusedForAPerson(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "which a momentum run never leaves") {
 		t.Errorf("refusal %q calls a pre-1.47.0 retirement a state no run leaves", err)
+	}
+}
+
+// Even an unmarked historical listing must be explained at its place in
+// the log. A later release cannot supply one (ADR 0026, points 2 and 5).
+func TestMomentumApprovalChecksListingsInLogOrder(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"client_order_id":"tw-old"`, "this run has no release for tw-old"},
+		{`"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, "duplicated key"},
+	} {
+		snapshot := recorded(t, journal.KindInput, "broker:old", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+			json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+			"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+			"instrument_id":"AAA","status":"working","side":"buy","remaining_quantity":1,`+tc.fields+`}]}`))
+		entries := recordedLog(t, snapshot, decidedRecord(t, janDecision), releasedRecord(t, "tw-old", janDecision, event.OrderSideBuy))
+		approval := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{}}
+		_, readErr := restart.ReadEndState(entries, iraLogAccount, "old.log")
+		for _, err := range []error{readErr, restart.CheckRebalanceInProgress(entries, approval, "old.log")} {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "broker:old") || !strings.Contains(err.Error(), "old.log") {
+				t.Errorf("approval check = %v, want old.log and broker:old with %q", err, tc.want)
+			}
+		}
+	}
+}
+
+// TestABoostLogKeepsItsListingRule: the rule that a listed tw- ID needs a
+// release earlier in the log is Momentum's alone (ADR 0026, note of
+// 2026-12-24); a Boost log listing a tw- ID it never released reads back as
+// it did under its own unchanged rules version, with no rebalance in
+// progress (ADR 0016; keep strategies separate, AGENTS.md).
+func TestABoostLogKeepsItsListingRule(t *testing.T) {
+	boost := recorded(t, journal.KindInput, "configuration:boost", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
+		map[string]string{"strategy_id": event.TargetWeightStrategyBoost, "account_id": iraLogAccount})
+	snapshot := recorded(t, journal.KindInput, "broker:carried", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+		json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+		"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+		"instrument_id":"SPY","status":"working","side":"sell","remaining_quantity":1,"client_order_id":"tw-carried"}]}`))
+	got, err := restart.RebalanceAtEnd([]journal.Entry{boost, snapshot}, "boost.log")
+	if err != nil || got != nil {
+		t.Errorf("a Boost log listing an unreleased tw- ID: rebalance = %v, %v, want none and no refusal", got, err)
+	}
+	// The listing rule of 1.47.0 still holds for it: a listing of an order
+	// the log retired as never sent is not read back.
+	released := releasedRecord(t, "tw-sold", "decision:boost", event.OrderSideSell)
+	retired := recorded(t, journal.KindInput, "retired:tw-sold", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, event.OrderRetiredPayload{
+		AccountID: iraLogAccount, ClientOrderID: "tw-sold", InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 10, LimitPrice: 50,
+		Reason: event.OrderRetiredSessionOver, Detail: "the session was over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth})
+	listed := recorded(t, journal.KindInput, "broker:listed", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+		json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+		"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+		"instrument_id":"AAA","status":"working","side":"sell","remaining_quantity":10,"client_order_id":"tw-sold"}]}`))
+	_, err = restart.RebalanceAtEnd([]journal.Entry{boost, released, retired, listed}, "boost.log")
+	if err == nil || !strings.Contains(err.Error(), "retired as never sent") || !strings.Contains(err.Error(), "broker:listed") || !strings.Contains(err.Error(), "boost.log") {
+		t.Errorf("a Boost log listing an order it retired as never sent: %v, want it not read back", err)
+	}
+}
+
+// A log whose configuration states no strategy, one that cannot be read, or
+// a strategy that is neither Boost nor Momentum, is not read as Boost's: it gets the stricter listing rule, so a tw- ID it
+// never released is not read back (ADR 0026, points 2 and 5, notes of
+// 2026-12-24): only a log that reads as Boost's keeps Boost's rule.
+func TestALogOfNoReadableStrategyGetsTheMomentumListingRule(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config json.RawMessage
+	}{
+		{"no strategy_id", json.RawMessage(`{"account_id":"` + iraLogAccount + `"}`)},
+		{"unreadable strategy_id", json.RawMessage(`{"strategy_id":7,"account_id":"` + iraLogAccount + `"}`)},
+		{"unknown strategy_id", json.RawMessage(`{"strategy_id":"turtle","account_id":"` + iraLogAccount + `"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := recorded(t, journal.KindInput, "configuration:unknown", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, tc.config)
+			snapshot := recorded(t, journal.KindInput, "broker:carried", event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion,
+				json.RawMessage(`{"account_id":"`+iraLogAccount+`","as_of":"2025-01-31T21:00:00Z","market_open":true,
+				"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[{"broker_order_id":"broker",
+				"instrument_id":"SPY","status":"working","side":"sell","remaining_quantity":1,"client_order_id":"tw-carried"}]}`))
+			got, err := restart.RebalanceAtEnd([]journal.Entry{config, snapshot}, "unknown.log")
+			if got != nil || err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), "tw-carried") || !strings.Contains(err.Error(), "unknown.log") {
+				t.Errorf("a log of %s listing an unreleased tw- ID: rebalance = %v, %v, want it not read back", tc.name, got, err)
+			}
+		})
 	}
 }

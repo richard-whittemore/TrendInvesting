@@ -22,8 +22,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/boost"
 )
 
-// RulesVersion is the target-weight module's rules version (ADR 0016),
-// bumped only when a rule changes.
+// RulesVersion is Boost's rules version and the last version shared by
+// both strategies. Momentum now uses MomentumRulesVersion (ADR 0016).
 //
 //   - 1.1.0 reads configuration schema version 2 and refuses version 1
 //     (ADR 0015), so a journal written under 1.0.0 does not replay.
@@ -427,6 +427,11 @@ import (
 //     (ADR 0026, point 2, note of 2026-12-24; docs/manual/momentum.md).
 //     Boost, a dry-run and every other record are decided as 1.46.0 did.
 const RulesVersion = "1.47.0"
+
+// MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
+// From 1.48.0 a broker snapshot with an ambiguous open order or a tw- ID
+// this run never released stops the run (ADR 0026, points 2 and 5, 2026-12-24).
+const MomentumRulesVersion = "1.48.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

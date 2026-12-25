@@ -331,7 +331,7 @@ func newReleasingRun(t *testing.T, strategy, dir string) releasingRun {
 			}}
 	}
 	opts, cfg := paperMomentumOptions(t, dir)
-	return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
+	return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.MomentumRulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
 		func(socketPath string) (*transport.Client, uint64, event.OrderReleasedPayload, time.Time) {
 			feed := newMomentumFeed(t, socketPath, cfg, "test-build", approvalSequence+1)
 			month := readMonth(t, momentumMonthPath)

@@ -1044,17 +1044,71 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 	}
 }
 
-func TestSocketChecksManyTopLevelKeysWithinFrameLimit(t *testing.T) {
-	p := newFrameProbe(t)
-	clean := barFrame(t, `{"a":1}`)
-	var frame strings.Builder
-	frame.Grow(transport.DefaultMaxFrameBytes)
-	frame.WriteString(clean[:len(clean)-1])
-	for i := range 100000 {
-		fmt.Fprintf(&frame, `,"%05d":0`, i)
+// The repeated-name check reads the first string after a top-level comma as a
+// field name without checking the syntax before it. A malformed frame it reads
+// as repeating a name is refused as a repeat and supplies the stop cause; a
+// valid frame whose value equals a field name is decided as usual
+// (ADR 0025, point 3; docs/manual/engine.md).
+func TestSocketRepeatedKeyScanIsStructural(t *testing.T) {
+	clean := barFrame(t, string(newBar(t, "bar-1", 1).Payload))
+	probe := func(t *testing.T) (*frameProbe, <-chan error) {
+		causes := make(chan error, 2)
+		cfg := transport.ServerConfig{BeforeRefusal: func(cause error) { causes <- cause }}
+		return newFrameProbeConfig(t, cfg), causes
 	}
-	frame.WriteByte('}')
-	frame.WriteString(strings.Repeat(" ", transport.DefaultMaxFrameBytes-1-frame.Len()))
-	t.Run("ManyDistinct", func(t *testing.T) { p.exchange(t, frame.String(), "", "bar-1") })
-	t.Run("LateRepeat", func(t *testing.T) { p.duplicate(t, strings.Replace(frame.String(), `"99999"`, `"00000"`, 1), clean) })
+	for name, frame := range map[string]string{
+		"Short":    `{"source":"ibkr",id:"source"}`,
+		"Envelope": clean[:len(clean)-1] + `,id:"source"}`,
+	} {
+		t.Run("UnquotedKey/"+name, func(t *testing.T) {
+			p, causes := probe(t)
+			p.duplicate(t, frame, clean)
+			if len(causes) != 1 {
+				t.Fatalf("want one stop cause, got %d", len(causes))
+			}
+		})
+	}
+	t.Run("ValueEqualsName", func(t *testing.T) {
+		p, causes := probe(t)
+		frame := strings.Replace(clean, `"id":"bar-1"`, `"id":"source"`, 1)
+		if frame == clean {
+			t.Fatalf("no id to replace in %s", clean)
+		}
+		p.exchange(t, frame, "", "source")
+		p.exchange(t, `{"source":"ibkr","id":"source"}`, transport.CodeInvalidEnvelope, "source")
+		if len(causes) != 0 {
+			t.Fatalf("want no stop cause, got %d", len(causes))
+		}
+	})
+}
+
+// The socket test checks the end-to-end path at a configured limit filled
+// with distinct names. The scan's linear work bound at the default limit's
+// key count is checked without a clock in TestFrameKeyComparisonMatchesEqualFold
+// (its ManyDistinct, LateRepeat and MaximumMembers subtests), so this test
+// does not race a deadline (ADR 0014, point 6).
+func TestSocketChecksManyTopLevelKeysWithinFrameLimit(t *testing.T) {
+	const limit = 64 << 10
+	clean := barFrame(t, `{"a":1}`)
+	// Each added member, `,"00000":0`, takes ten bytes; one byte of the limit
+	// is left for the newline.
+	keys := (limit - len(clean) - 1) / 10
+	var members strings.Builder
+	members.WriteString(clean[:len(clean)-1])
+	for i := range keys {
+		fmt.Fprintf(&members, `,"%05d":0`, i)
+	}
+	members.WriteByte('}')
+	if n := members.Len() + 1; n > limit || n < limit-16 {
+		t.Fatalf("frame of %d bytes does not fill the %d-byte limit", n, limit)
+	}
+	frame := members.String() + strings.Repeat(" ", limit-1-members.Len())
+	cfg := transport.ServerConfig{MaxFrameBytes: limit}
+	// Each subtest dials its own server, so a reply left unread by one failed
+	// subtest can never be taken as the next subtest's answer.
+	t.Run("ManyDistinct", func(t *testing.T) { newFrameProbeConfig(t, cfg).exchange(t, frame, "", "bar-1") })
+	t.Run("LateRepeat", func(t *testing.T) {
+		repeat := strings.Replace(frame, fmt.Sprintf(`"%05d"`, keys-1), `"00000"`, 1)
+		newFrameProbeConfig(t, cfg).duplicate(t, repeat, clean)
+	})
 }
