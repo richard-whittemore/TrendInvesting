@@ -587,7 +587,7 @@ func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
 			release := holdClockLock(t, path)
 			now := before
 			onBusy(t, func() {
-				if now == before {
+				if now.Equal(before) {
 					writeClock(t, path, cleanClock(after.Add(-time.Second), true, 0))
 					now = after
 					release()
@@ -606,7 +606,7 @@ func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
 			if err := run(args, getenv, func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 				t.Fatal(err)
 			}
-			if now != after {
+			if !now.Equal(after) {
 				t.Fatal("the gate never waited on the lock")
 			}
 			if n := len(r.to(hb)); n != 0 {
