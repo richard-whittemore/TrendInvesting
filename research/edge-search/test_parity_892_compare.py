@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -120,7 +121,7 @@ class CompareTest(unittest.TestCase):
         self._runs(_RUNS)
 
     def _runs(self, text, directory=None):
-        with open(os.path.join(directory or self.dir, "runs.txt"), "w") as f:
+        with open(os.path.join(directory or self.dir, "runs.txt"), "w", encoding="utf-8") as f:
             f.write(text)
 
     def tearDown(self):
@@ -666,6 +667,16 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
 
+    def test_a_runs_file_with_undecodable_bytes_is_an_input_error(self):
+        self._pair()
+        with open(os.path.join(self.dir, "runs.txt"), "wb") as f:
+            f.write(_RUNS.encode("utf-8").replace(b"Completed", b"Comp\xffleted", 1))
+        runner = _Runner({})
+        self.assertEqual(self._compare("is", runner)[0], 2)
+        self.assertEqual(runner.calls, [])
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c.read_runs(self.dir, c.PAIRS["is"])
+
     def test_a_backtest_id_twice_in_another_case_is_an_input_error(self):
         self._runs("2020-01-06 IRA_PARITY abcdef0123456789 Completed\n"
                    "2020-01-06 IRA_D7F_PARITY ABCDEF0123456789 Completed\n")
@@ -718,10 +729,9 @@ class CompareTest(unittest.TestCase):
             self._orders_of("IRA_PARITY")
 
     def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
-        # Python's casefold leaves the dotless i and dotted capital I apart
-        # from i, while Go's encoding/json folds them together: a key such
-        # as an order's second id would pass the duplicate check here and
-        # be decoded by cmd/parity unchecked. Every non-ASCII key is refused.
+        # Go's and Python's case folding are defined differently, so a
+        # non-ASCII key's duplicate status cannot be judged alike on both
+        # sides. Every non-ASCII key is refused, whichever letter it contains.
         def order_id(orders):
             orders["1"]["\u0131d"] = 6
 
@@ -765,16 +775,84 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("non-ASCII key 'orderEvent\\u017f'", raw.getvalue().decode("ascii"))
 
+    def test_a_non_ascii_value_is_reported_escaped_on_an_ascii_only_stream(self):
+        # Every refusal that prints a value read from a file must escape it:
+        # an ASCII-only output stream raises on a printable non-ASCII
+        # character, which would exit 1 instead of the documented 2.
+        odd = "caf\u00e9"
+
+        def order_id():
+            self._results("IRA_PARITY", orders=[{"id": odd, "tag": "x"}])
+
+        def statistic():
+            self._results("IRA_PARITY", stats={"Fundamentals": odd, "IraParity": _STATS["IraParity"]})
+
+        def runs_line():
+            self._runs(odd + "\n")
+
+        def backtest_id():
+            self._results("IRA_PARITY", extra={"backtestId": odd})
+
+        def event_order_id():
+            orders = _orders("IRA_PARITY")
+            events = [dict(e) for o in orders.values() for e in o.pop("events")]
+            events[0]["orderId"] = odd
+            self._results("IRA_PARITY", orders=orders, extra={"orderEvents": events})
+
+        def setting_value():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(delay=odd)))
+
+        def setting_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, delay=9)))
+
+        def extra_fields_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, share_quantity="whole")))
+
+        def comparator_report():
+            pass
+
+        failing = _Runner({r: (2, "report " + odd) for r in c.PAIRS["is"]})
+        for name, setup, runner, expected in (
+                ("order id", order_id, _Runner({}), 2), ("statistic", statistic, _Runner({}), 2),
+                ("runs line", runs_line, _Runner({}), 2), ("backtest id", backtest_id, _Runner({}), 2),
+                ("event order id", event_order_id, _Runner({}), 2),
+                ("setting value", setting_value, _passing("is"), 1),
+                ("setting month", setting_month, _passing("is"), 1),
+                ("sizing fields month", extra_fields_month, _passing("is"), 1),
+                ("comparator report", comparator_report, failing, 2)):
+            with self.subTest(name=name):
+                self._pair()
+                self._runs(_RUNS)
+                setup()
+                raw = io.BytesIO()
+                out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+                code = c.compare(self.dir, "is", self.calendar, runner, out)
+                out.flush()
+                self.assertEqual(code, expected)
+                self.assertIn("caf\\xe9", raw.getvalue().decode("ascii"))
+
     def test_a_non_ascii_key_in_ignored_results_metadata_is_an_input_error(self):
         # A chart or series name the comparison never reads is still refused:
         # the whole file is decoded under the same rule.
+        for name in ("Equity\u017f", "Equity\u0131"):
+            with self.subTest(name=name):
+                self._pair()
+                self._results("IRA_PARITY", extra={"charts": {name: {"series": {}}}})
+                runner = _Runner({})
+                code, out = self._compare("is", runner)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(runner.calls, [])
+                self.assertIn("non-ASCII key " + ascii(name), out)
+
+    def test_a_non_ascii_value_in_ignored_metadata_or_under_an_ascii_key_is_not_refused(self):
+        # Only field names are refused; values are never read for their
+        # letters, so a non-ASCII value (and a name's neighbours) pass.
         self._pair()
-        self._results("IRA_PARITY", extra={"charts": {"Equity\u017f": {"series": {}}}})
-        runner = _Runner({})
-        code, out = self._compare("is", runner)
-        self.assertEqual(code, 2, out)
-        self.assertEqual(runner.calls, [])
-        self.assertIn("non-ASCII key 'Equity\\u017f'", out)
+        self._results("IRA_PARITY", extra={"charts": {"Equity": {"series": {"name": "caf\u00e9 \u0131"}}},
+                                           "note": "\u0131\u0130\u017f"})
+        body = c._load(self._path("IRA_PARITY"))
+        self.assertEqual(body["note"], "\u0131\u0130\u017f")
+        self.assertEqual(self._orders_of("IRA_PARITY")[0]["id"], 1)
 
     def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
         self._pair()
@@ -886,6 +964,83 @@ class CompareTest(unittest.TestCase):
         code, out = self._go(c.GoRunner(build=_script("sleep 5"), run_timeout=0.2))
         self.assertEqual(code, 2, out)
         self.assertIn("cmd/parity timed out after 0.2 s", out)
+
+    def test_a_run_printing_non_ascii_is_read_under_an_ascii_locale(self):
+        # A child interpreter with an ASCII locale and no UTF-8 mode, where
+        # the default text decoding of the run's output would raise.
+        code = (
+            "import parity_892_compare as c\n"
+            "import test_parity_892_compare as t\n"
+            "r = c.GoRunner(build=t._script(\"printf 'caf\\\\303\\\\251 \\\\377 done'\"))\n"
+            "try:\n"
+            "    status, out = r(['-ira', 'X=y'])\n"
+            "finally:\n"
+            "    r.close()\n"
+            "print(status, ascii(out))\n")
+        env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+        p = subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("0 ", p.stdout)
+        self.assertIn("done", p.stdout)
+        self.assertIn("caf\\xe9 \\\\xff done", p.stdout)
+
+    def _ascii_locale_child(self, body, fake):
+        # Runs body in a child with an ASCII locale and a fake tool first on
+        # PATH that prints a valid and an invalid UTF-8 byte sequence.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, fake)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nprintf 'caf\\303\\251 \\377 done'\nexit 0\n")
+            os.chmod(path, 0o755)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C",
+                       PATH=d + os.pathsep + os.environ.get("PATH", ""))
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\n" + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_git_output_is_read_with_undecodable_bytes_escaped(self):
+        out = self._ascii_locale_child("print(ascii(c._git(['status'])))\n", "git")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def test_go_build_output_is_read_with_undecodable_bytes_escaped(self):
+        unused = os.path.join(tempfile.gettempdir(), "unused")
+        out = self._ascii_locale_child("print(ascii(c._go_build(%r)))\n" % unused, "go")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def _ascii_child_in_dir(self, body, files):
+        # Runs body in a child with an ASCII locale and no UTF-8 mode, in a
+        # folder (named d there) holding files, a {name: bytes} map.
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\nd = %r\n" % d + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_runs_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        line = "2020-01-06 IRA_PARITY abcdef01 Compl\u00e9ted\n".encode("utf-8")
+        out = self._ascii_child_in_dir(
+            "try:\n    c.read_runs(d, ['IRA_PARITY'])\nexcept c.InputError as e:\n    print(ascii(str(e)))\n",
+            {"runs.txt": line})
+        self.assertIn("not in the form", out)
+        self.assertIn("Compl\\\\xe9ted", out)
+
+    def test_results_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        out = self._ascii_child_in_dir("print(ascii(c._load(d + '/r.json')))\n",
+                                       {"r.json": '{"name": "caf\u00e9"}'.encode("utf-8")})
+        self.assertIn("caf\\xe9", out)
+
+    def test_an_undecodable_results_file_is_an_input_error(self):
+        path = os.path.join(self.dir, "bad.json")
+        with open(path, "wb") as f:
+            f.write(b'{"name": "caf\xff"}')
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c._load(path)
 
     def test_the_build_folder_is_removed_on_close(self):
         runner = c.GoRunner(build=_script("exit 0"))

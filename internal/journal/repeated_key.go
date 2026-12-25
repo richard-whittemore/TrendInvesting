@@ -1,13 +1,10 @@
 package journal
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strconv"
-	"strings"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // maxKeyDepth is how deeply the repeated-key walk nests objects and arrays,
@@ -17,7 +14,7 @@ const maxKeyDepth = 10000
 
 // maxPathSegments is how many of a key's innermost path segments a refusal
 // names, so a deep line cannot make the error text long.
-const maxPathSegments = 16
+const maxPathSegments = event.MaxKeyPathSegments
 
 // RepeatedKeyError refuses a whole durable log or end-of-run journal whose
 // complete line Line (1 is the header), starting at byte Offset, states a key
@@ -55,168 +52,20 @@ func (e *RepeatedKeyError) Error() string {
 		e.Line, e.Offset, how, e.Path)
 }
 
-// quotable is whether key may be named in a refusal: ^[a-z_]{1,64}$, so an
-// account number or a long or odd key is never shown.
-func quotable(key string) bool {
-	if key == "" || len(key) > 64 {
-		return false
-	}
-	for i := 0; i < len(key); i++ {
-		if c := key[i]; c != '_' && (c < 'a' || c > 'z') {
-			return false
-		}
-	}
-	return true
-}
-
-// foldASCII is key with A-Z lowered, and whether key is all ASCII. Keys are
-// compared after JSON unescaping; an ASCII key matches its case-folded
-// spelling. A key holding any rune at or past U+0080 (U+FFFD from invalid
-// UTF-8 or a lone surrogate included) is refused unconditionally, even when
-// no other key in its object matches it: a deliberate superset of the keys
-// encoding/json would match to one another, so no non-ASCII spelling is
-// ever trusted to be distinct (ADR 0027, "How it is read";
-// docs/runbooks/durable-log.md, "A log that repeats a key").
-func foldASCII(key string) (string, bool) {
-	lower := true
-	for i := 0; i < len(key); i++ {
-		c := key[i]
-		if c >= 0x80 {
-			return "", false
-		}
-		if c >= 'A' && c <= 'Z' {
-			lower = false
-		}
-	}
-	if lower {
-		return key, true
-	}
-	return strings.ToLower(key), true
-}
-
-// keyFrame is one open object or array in the walk.
-type keyFrame struct {
-	object    bool
-	expectKey bool
-	key       string
-	index     int
-	seen      map[string]struct{}
-}
-
-// scanRepeatedKeys walks line, the bytes of one complete line, token by
-// token and reports the first key an object in it states twice, or a key
-// outside ASCII, as a non-nil match with Line and Offset left for the
-// caller. It reads numbers as json.Number, so a valid number no float64
-// holds never stops the walk. Any walk error, a line nested past
-// maxKeyDepth included, is returned and is damage: it never falls through
-// to ordinary decoding (ADR 0027, fail closed). The walk ends with the
-// line's first value; bytes after it are left to the strict decoder, which
-// refuses them as trailing data.
+// scanRepeatedKeys walks line, the bytes of one complete line, with the
+// one key walk the live engine uses too (event.WalkKeys) to maxKeyDepth,
+// and reports the first key an object in it states twice, or a key outside
+// ASCII, as a non-nil match with Line and Offset left for the caller. Any
+// walk error, a line nested past maxKeyDepth included, is returned and is
+// damage: it never falls through to ordinary decoding (ADR 0027, fail
+// closed). Bytes after the line's first value are left to the strict
+// decoder, which refuses them as trailing data.
 func scanRepeatedKeys(line []byte) (*RepeatedKeyError, error) {
-	d := json.NewDecoder(bytes.NewReader(line))
-	d.UseNumber()
-	var stack []keyFrame
-	for {
-		tok, err := d.Token()
-		if err == io.EOF {
-			if len(stack) != 0 {
-				return nil, errors.New("the line ends inside a value")
-			}
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if n := len(stack); n > 0 && stack[n-1].object && stack[n-1].expectKey {
-			top := &stack[n-1]
-			if tok == json.Delim('}') {
-				if stack = closeFrame(stack); len(stack) == 0 {
-					return nil, nil
-				}
-				continue
-			}
-			key, ok := tok.(string)
-			if !ok {
-				return nil, errors.New("an object key is not a string")
-			}
-			top.key, top.expectKey = key, false
-			folded, ascii := foldASCII(key)
-			if !ascii {
-				return match(stack, key, true), nil
-			}
-			if _, repeated := top.seen[folded]; repeated {
-				return match(stack, key, false), nil
-			}
-			top.seen[folded] = struct{}{}
-			continue
-		}
-		switch tok {
-		case json.Delim('{'), json.Delim('['):
-			if len(stack) >= maxKeyDepth {
-				return nil, fmt.Errorf("the line nests deeper than the %d levels a line may take", maxKeyDepth)
-			}
-			frame := keyFrame{object: tok == json.Delim('{'), expectKey: true}
-			if frame.object {
-				frame.seen = map[string]struct{}{}
-			}
-			stack = append(stack, frame)
-		case json.Delim('}'), json.Delim(']'):
-			stack = closeFrame(stack)
-		default:
-			valueDone(stack)
-		}
-		if len(stack) == 0 {
-			// One value is walked; whatever follows it is the strict
-			// decoder's to refuse, as trailing data.
-			return nil, nil
-		}
+	finding, err := event.WalkKeys(line, maxKeyDepth)
+	if err != nil || finding == nil {
+		return nil, err
 	}
-}
-
-// closeFrame pops the innermost frame and marks its value in the parent done.
-func closeFrame(stack []keyFrame) []keyFrame {
-	stack = stack[:len(stack)-1]
-	valueDone(stack)
-	return stack
-}
-
-// valueDone moves the innermost frame past one value: an object to its next
-// key, an array to its next index.
-func valueDone(stack []keyFrame) {
-	if n := len(stack); n > 0 {
-		if stack[n-1].object {
-			stack[n-1].expectKey = true
-		} else {
-			stack[n-1].index++
-		}
-	}
-}
-
-// match is the refusal of key, the key just read in the innermost object.
-func match(stack []keyFrame, key string, nonASCII bool) *RepeatedKeyError {
-	segments := make([]string, 0, len(stack))
-	for _, f := range stack {
-		if f.object {
-			name := "<a key>"
-			if quotable(f.key) {
-				name = f.key
-			}
-			segments = append(segments, "."+name)
-		} else {
-			segments = append(segments, "["+strconv.Itoa(f.index)+"]")
-		}
-	}
-	prefix := ""
-	if len(segments) > maxPathSegments {
-		segments = segments[len(segments)-maxPathSegments:]
-		prefix = "..."
-	}
-	path := prefix + strings.TrimPrefix(strings.Join(segments, ""), ".")
-	e := &RepeatedKeyError{Path: path, NonASCII: nonASCII}
-	if quotable(key) {
-		e.Key, e.Quoted = key, true
-	}
-	return e
+	return &RepeatedKeyError{Path: finding.Path, Key: finding.Key, Quoted: finding.Quoted, NonASCII: finding.NonASCII}, nil
 }
 
 // refuseRepeatedKeys is the durable log reader's check of one complete line:

@@ -771,8 +771,9 @@ func (o Order) handAdvice() string {
 // reports a key as sent), a routine notice says it cleared. A retired order
 // raises no unacknowledged page: the retirement notice itself is routine and
 // never a page, and says it was retired and why (ADR 0026, amendment of
-// 2026-10-22). When a venue's report in the log names the retired order, the
-// notice does not say no venue received it: it says IBKR reported on it and
+// 2026-10-22). Without a strategy the notice takes the cautious wording
+// (UnacknowledgedAlertsFor). When a venue's report in the log names the
+// retired order, the notice does not say no venue received it: it says IBKR reported on it and
 // to check IBKR, under a key of its own so it is told even after the plain
 // notice was delivered; a venue's report that names no order readably counts
 // for every retired order in the log. The report pages in its own right (UnreadReportAlerts;
@@ -782,6 +783,23 @@ func (o Order) handAdvice() string {
 // release with Send false is never sent and never alerts (ADR 0026, point 3,
 // "Mode"; ADR 0019, "Alerting").
 func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
+	return UnacknowledgedAlertsFor("", orders, now, within, delivered)
+}
+
+// UnacknowledgedAlertsFor is UnacknowledgedAlerts for the run's strategy.
+// Only a Momentum run's plain retirement notice says no venue received the
+// order. Any other, Boost's or one whose strategy is not given or not known,
+// says the engine recorded the retirement and that the order may have
+// reached IBKR, and asks for the IBKR check of open orders and executions by
+// orderRef: a broker listing the notice does not read may have named the
+// order, so the notice never certifies non-delivery (fail closed, AGENTS.md;
+// docs/manual/order-lifecycle.md). That notice, and the corrected notice
+// after a venue's report for any strategy, show the retirement's reason
+// code, never its free-form detail: the adapter's session-over detail says
+// the order "is never sent", an owner's reason may say no venue received it,
+// and the journal keeps either verbatim. Key, severity and delivery are the
+// same for every strategy.
+func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
 	var out []Alert
 	for _, o := range orders {
 		if !o.Send {
@@ -791,11 +809,18 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 		switch {
 		case o.State == LifecycleRetired:
 			// Told once, whether or not it was paged as unacknowledged first.
-			body := fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
-				order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail)
-			if o.venueReported {
-				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (%s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
-					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail, o.ClientOrderID)
+			retiredAt := o.RetiredAt.UTC().Format(time.RFC3339)
+			var body string
+			switch {
+			case o.venueReported:
+				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
+					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID)
+			case isMomentum(strategy):
+				body = fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
+					order, o.RetiredBy, retiredAt, o.RetirementDetail)
+			default:
+				body = fmt.Sprintf("Order %s was retired by %s at %s (reason: %s). The engine recorded this retirement, has stopped counting the order and re-plans at its next decision; any earlier unacknowledged-order alert for it is answered. The order may have reached IBKR: check IBKR open orders and executions by orderRef %s before acting.",
+					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID)
 			}
 			retiredKey := "order-retired:" + o.ClientOrderID + "@" + o.AccountID
 			if o.venueReported {

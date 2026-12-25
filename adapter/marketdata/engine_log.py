@@ -107,26 +107,27 @@ def _duplicate_key(pairs, *, fold=False):
     return None
 
 
-def _key_fault(pairs):
+def _key_fault(pairs, shown=repr):
     """Why the engine could read one JSON object's field names differently from this reader, else None.
 
     A lone surrogate escape is refused: Go's decoder reads each one as U+FFFD, so names distinct here can be
     one name there. So is a character this Python's Unicode tables do not know: the engine's Go may carry a
     newer Unicode version that folds it onto another name. Unicode's case folding stability policy keeps
     assigned characters' folds fixed, so the rest is the case-insensitive match _duplicate_key makes (ADR
-    0015, fail closed).
+    0015, fail closed). shown(name) is how the reason quotes the offending name; a caller whose reason can
+    reach a stop the owner reads passes one that masks and bounds it (ADR 0028).
     """
     for key, _ in pairs:
         try:
             key.encode("utf-8")
         except UnicodeEncodeError:
-            return "has a field name {!r} that is not valid UTF-8 text".format(key)
+            return "has a field name {} that is not valid UTF-8 text".format(shown(key))
         if any(unicodedata.category(c) == "Cn" for c in key):
-            return "has a field name {!r} holding a character this reader's Unicode tables do not know".format(
-                key)
+            return "has a field name {} holding a character this reader's Unicode tables do not know".format(
+                shown(key))
     repeated = _duplicate_key(pairs, fold=True)
     if repeated is not None:
-        return "states {!r} more than once under the engine's case-insensitive match".format(repeated)
+        return "states {} more than once under the engine's case-insensitive match".format(shown(repeated))
     return None
 
 
