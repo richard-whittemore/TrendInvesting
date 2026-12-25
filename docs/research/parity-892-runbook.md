@@ -17,14 +17,14 @@ pass.
 - **You run the backtests yourself** in the QuantConnect web IDE. No browser
   automation and no QuantConnect API (supervisor's note of 2026-12-24).
 - **Four backtests are planned. At most ten in total**, re-runs included.
-  Each one costs 25 QCC of the Christmas credit. Re-run only a run that
-  failed to finish (an error, a timeout, a cancelled run), never one that
-  finished with a result you dislike.
+  Each one costs 25 QCC of the Christmas credit. Re-run only a pair one of
+  whose runs failed to finish (an error, a timeout, a cancelled run), never
+  one that finished with a result you dislike.
 - **Same-day pairs.** QuantConnect's data changes from day to day (its
   2026-10-16 data revision), so the two runs of a pair must be run on the
   same day: the in-sample pair on one day, the out-of-sample pair on another
-  day. If one run of a pair has to be re-run on a later day, re-run both runs
-  of that pair on that day.
+  day. If one run of a pair has to be re-run, on that day or a later one,
+  re-run both runs of that pair together on one day, into a new folder.
 - **Nothing you download goes into the repository.** Everything is saved in
   `~/Desktop/Trend_Investing/data/parity-892/`, outside it.
 - **Each day's downloads go in their own dated folder**, for example
@@ -57,7 +57,10 @@ python3 research/edge-search/parity_892_compare.py render
 ```
 
 It prints `wrote .../data/parity-892/paste` and creates, for each of the
-four runs, a folder with two files:
+four runs, a folder with two files. It never writes over a file already
+rendered: if `paste` already holds them, it stops with exit 2, and you
+render into a new folder by naming it
+(`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`):
 
 ```
 ~/Desktop/Trend_Investing/data/parity-892/paste/IRA_PARITY/main.py
@@ -109,8 +112,9 @@ Make the day's folder, named by the date the pair was run, for example
 `mkdir -p ~/Desktop/Trend_Investing/data/parity-892/2026-12-26`. If the
 folder already holds files from an earlier attempt, use a new folder
 (`2026-12-26b`); never save over them. A pair is always run, saved and
-compared together: if one run of a pair has to be re-run, re-run its
-partner the same day too and save both in the new folder (the comparison
+compared together: if one run of a pair has to be re-run, on the same day
+or a later one, re-run its partner on that day too and save both in the new
+folder (the comparison
 reads both runs of a pair from one folder, and their `Fundamentals`
 readings must match). For each finished run, from its
 backtest results page:
@@ -170,7 +174,10 @@ afterwards; at most 15 minutes for the build and 10 for each run) and runs
 -ira-calendar ~/Desktop/Trend_Investing/data/parity/sessions_qc_history.json`,
 with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
-thresholds, which the script never sets or changes. It prints each run's
+thresholds, which the script never sets or changes. It first prints the
+commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
+with exit 2 if `cmd/parity` or `internal/parity` has local changes, since the
+report would then name code that was not compared. It prints each run's
 `cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
 `Overall: FAIL`.
 
@@ -187,7 +194,7 @@ rule: no mismatch is ever excused").
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
 | 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
-| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, no calendar), or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), `cmd/parity` or `internal/parity` has local changes in the checkout, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -212,7 +219,7 @@ Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
 | Planned | Re-runs allowed | Total at most |
 | --- | --- | --- |
-| 4 (two same-day pairs) | 6, only for a run that failed to finish (a pair re-run together on a later day counts as 2) | 10 |
+| 4 (two same-day pairs) | 6, only for a pair one of whose runs failed to finish (a pair is always re-run together, on the same day or a later one, and counts as 2) | 10 |
 
 ## Where this is recorded
 

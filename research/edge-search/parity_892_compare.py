@@ -28,8 +28,11 @@ same-day pairs). It exits 1 when any of these does not hold; 2 when an
 input is missing, unreadable or of the wrong shape (an order without
 events, an event not of its order or twice, a duplicate key in any case, a
 Fundamentals or IraParity reading not in the exact form the template
-writes), or the comparator cannot be built, run or read, or exits other
-than 0 or 1 (fail closed, AGENTS.md rule 6). An unfinished D7-F month that
+writes, a NaN or Infinity constant), cmd/parity or internal/parity has
+local changes (the report records the commit compared), or the comparator
+cannot be built, run or read, or exits other than 0 or 1 (fail closed,
+AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
+through a symlink, inside the repository or over a file already rendered. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
 Run it from anywhere; cmd/parity is built at the repository root with
@@ -82,11 +85,16 @@ def _inside_repo(path):
     return path == root or path.startswith(root + os.sep)
 
 
+def _refuse(why):
+    print(why, file=sys.stderr)
+    raise SystemExit(2)
+
+
 def _safe_target(path):
     # The rendered files are data: never inside the repository, and never
     # through an existing symlink that could lead a write there.
     if os.path.islink(path) or _inside_repo(path):
-        raise SystemExit("refusing to write {}: a symlink, or inside the repository".format(path))
+        _refuse("refusing to write {}: a symlink, or inside the repository".format(path))
 
 
 def render_all(out_dir):
@@ -100,13 +108,17 @@ def render_all(out_dir):
         with open(os.path.join(HERE, template)) as f:
             text = f.read()
         if build_variants.PLACEHOLDER in text:
-            raise SystemExit("{} needs a rate table; this script renders none".format(template))
+            _refuse("{} needs a rate table; this script renders none".format(template))
         src = build_variants.render(text, params, {})
         folder = os.path.join(out_dir, run)
         _safe_target(folder)
         os.makedirs(folder, exist_ok=True)
         for name in ("main.py", "parity_export.py"):
             _safe_target(os.path.join(folder, name))
+            # A file already rendered may be the one pasted into a run: never
+            # replace it unseen (runbook, "Ground rules": never overwrite).
+            if os.path.lexists(os.path.join(folder, name)):
+                _refuse("refusing to overwrite {}: render into a new folder".format(os.path.join(folder, name)))
         with open(os.path.join(folder, "main.py"), "w") as f:
             f.write(src)
         shutil.copyfile(HELPER, os.path.join(folder, "parity_export.py"))
@@ -125,10 +137,16 @@ def _no_duplicates(pairs):
     return out
 
 
+def _no_constant(name):
+    # Python reads NaN and Infinity, which are not JSON and which Go's
+    # encoding/json refuses: refused here too, never compared.
+    raise ValueError("{} is not a JSON number".format(name))
+
+
 def _load(path):
     try:
         with open(path) as f:
-            return json.load(f, object_pairs_hook=_no_duplicates)
+            return json.load(f, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
     except FileNotFoundError:
         raise InputError("missing: {}".format(path))
     except (OSError, ValueError) as e:
@@ -193,7 +211,8 @@ def orders_of(body, where):
     if listed is not None:
         if not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
             raise InputError("{}: orderEvents is not a list of events".format(where))
-        if any("events" in o for o in by_id.values()):
+        # Case-folded, as Go's encoding/json matches field names.
+        if any(k.casefold() == "events" for o in by_id.values() for k in o):
             raise InputError("{}: events both nested in orders and listed apart".format(where))
         attached = {}
         for e in listed:
@@ -309,6 +328,27 @@ def _read_all(directory, pairs):
     return planned
 
 
+def _git(args):
+    p = subprocess.run(["git"] + list(args), cwd=ROOT, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def source_check(out, git=_git):
+    """Records the commit cmd/parity is built from; an InputError when git
+    cannot say or cmd/parity or internal/parity has local changes, as the
+    report would then name a commit that is not the code compared."""
+    try:
+        status, sha = git(["rev-parse", "HEAD"])
+        changed_status, changed = git(["status", "--porcelain", "--", "cmd/parity", "internal/parity"])
+    except (OSError, subprocess.SubprocessError) as e:
+        raise InputError("git could not be run: {}".format(e))
+    if status != 0 or changed_status != 0:
+        raise InputError("git could not read the repository: {}".format((sha + changed).strip()))
+    if changed.strip():
+        raise InputError("cmd/parity or internal/parity has local changes:\n" + changed.rstrip())
+    print("cmd/parity source: commit {}".format(sha.strip()), file=out)
+
+
 def compare(directory, pair, calendar, runner, out):
     """Compare the pair's runs; returns the exit code (see the module
     docstring) and writes the per-check results to out."""
@@ -378,6 +418,12 @@ def main(argv):
         render_all(a.out)
         print("wrote {}".format(a.out))
         return 0
+    try:
+        source_check(sys.stdout)
+    except InputError as e:
+        print("INPUT ERROR: {}".format(e))
+        print("Overall: FAIL (input)")
+        return 2
     runner = GoRunner()
     try:
         return compare(a.dir, a.pair, a.calendar, runner, sys.stdout)

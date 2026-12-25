@@ -341,6 +341,37 @@ class CompareTest(unittest.TestCase):
         with self.assertRaisesRegex(c.InputError, "both"):
             self._orders_of("IRA_PARITY")
 
+    def test_nested_events_in_any_letter_case_beside_listed_events_are_an_input_error(self):
+        # Go's encoding/json matches field names regardless of case, so an
+        # order's Events is its events too.
+        for key in ("Events", "EVENTS"):
+            with self.subTest(key=key):
+                self._results("IRA_PARITY", orders={"1": {"id": 1, "tag": "a", key: [_event(1, 1)]}},
+                              extra={"orderEvents": [_event(1, 1)]})
+                with self.assertRaisesRegex(c.InputError, "both"):
+                    self._orders_of("IRA_PARITY")
+
+    def test_a_nan_or_infinity_constant_is_an_input_error(self):
+        for const in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(const=const):
+                self._raw("IRA_PARITY", '{"runtimeStatistics": {}, "orders": [{"id": 1, "tag": "a", '
+                          '"events": [{"orderId": 1, "orderEventId": 1, "fillQuantity": %s}]}]}' % const)
+                with self.assertRaisesRegex(c.InputError, "not a JSON number"):
+                    c._load(self._path("IRA_PARITY"))
+
+    def test_the_source_commit_is_recorded(self):
+        out = io.StringIO()
+        sha = "a" * 40
+        c.source_check(out, git=lambda args: (0, sha + "\n" if args[0] == "rev-parse" else ""))
+        self.assertIn("cmd/parity source: commit " + sha, out.getvalue())
+
+    def test_local_changes_to_the_comparator_are_an_input_error(self):
+        answers = {"rev-parse": (0, "a" * 40 + "\n"), "status": (0, " M internal/parity/ira.go\n")}
+        with self.assertRaisesRegex(c.InputError, "local changes"):
+            c.source_check(io.StringIO(), git=lambda args: answers[args[0]])
+        with self.assertRaisesRegex(c.InputError, "git"):
+            c.source_check(io.StringIO(), git=lambda args: (128, "fatal"))
+
     def test_nested_events_get_the_checks_of_listed_events(self):
         for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
                             ([dict(_event(1, 1), orderId=None)], "orderId"),
@@ -520,6 +551,18 @@ class RenderTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 c.render_all(out)
             self.assertFalse(os.path.exists(os.path.join(d, "elsewhere.py")))
+
+    def test_render_refuses_to_overwrite_a_rendered_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            c.render_all(out)
+            with open(os.path.join(out, "IRA_PARITY", "main.py"), "w") as f:
+                f.write("pasted earlier")
+            with self.assertRaises(SystemExit) as e:
+                c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            with open(os.path.join(out, "IRA_PARITY", "main.py")) as f:
+                self.assertEqual(f.read(), "pasted earlier")
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:
