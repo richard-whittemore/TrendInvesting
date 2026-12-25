@@ -364,7 +364,7 @@ def _require_intact_chain(path, log):
         raise Refused("the engine's durable log {} does not follow its record hash chain at record {}. The stored "
                       "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Never edit "
                       "the log: {}".format(path, log.chain_break,
-                                           _owner_stop("keep the log as the engine wrote it")))
+                                           _owner_stop("keep the log as the engine wrote it", section=CRASH)))
 
 
 def read_engine_log(path, engine=ENGINE):
@@ -609,7 +609,7 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
             raise Refused("the log {} of the stream folder {} names this run in its first records but cannot be "
                           "read: {}. Never edit it: {}".format(
                               path, os.path.join(engine_streams, name), e,
-                              _owner_stop("keep that log as the engine wrote it"))) from None
+                              _owner_stop("keep that log as the engine wrote it", section=CRASH))) from None
         if chains[name].identity == log.identity:
             found.append(name)
     if len(found) > 1:
@@ -624,7 +624,7 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
             "its first run's log, as the engine wrote it, is the one to find; if a log is an old run's, once its "
             "run has ended, {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
-                _owner_stop("keep the logs and folders as they are"),
+                _owner_stop("keep the logs and folders as they are", section=CRASH),
                 _move_aside(engine_streams, logs)))
     if found == [log.run_id]:
         return log.run_id
@@ -675,7 +675,7 @@ def _own_or_resume(engine_streams, logs, engine_log, log):
         "{}.{}".format(
             engine_log, history,
             _owner_stop("keep this log as it is", ", who puts that run's own log back beside it as the engine "
-                                                  "wrote it"), hint))
+                                                  "wrote it", section=CRASH), hint))
 
 
 def _move_aside(engine_streams, logs):
@@ -1257,12 +1257,16 @@ def _manifest_entry(path, first, last, without):
             "without_universe": [d.isoformat() for d in without]}
 
 
-def _owner_stop(keep, then=""):
-    """The remedy for a published file or manifest gone or changed: the job stops for the owner. The only backup is
-    a whole-server snapshot, which rolls back both accounts (docs/manual/server.md, "Backups"), so it is never the
-    remedy; ``keep`` says what is kept as it is, ``then`` what the owner does next."""
+CRASH = "A crash resume"
+
+
+def _owner_stop(keep, then="", section="A job for the IRAs"):
+    """The remedy for a published file, manifest or engine log the job cannot trust: the job stops for the owner. The
+    only backup is a whole-server snapshot, which rolls back both accounts (docs/manual/server.md, "Backups"), so it
+    is never the remedy; ``keep`` says what is kept as it is, ``then`` what the owner does next, ``section`` the
+    chapter section that describes the case (docs/manual/market-data.md)."""
     return ("write nothing, stop every data timer, {} and bring it to the owner{}; never restore a server snapshot "
-            "for it (docs/manual/market-data.md, \"A job for the IRAs\")".format(keep, then))
+            "for it (docs/manual/market-data.md, \"{}\")".format(keep, then, section))
 
 
 MANIFEST_REMEDY = _owner_stop("keep manifest.json, if there is one, and the run's files as they are",

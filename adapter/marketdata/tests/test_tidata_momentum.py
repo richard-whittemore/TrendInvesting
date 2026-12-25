@@ -1152,7 +1152,8 @@ def assert_stops_for_the_owner(case, err):
     case.assertIn("stop every data timer", err)
     case.assertIn("bring it to the owner", err)
     case.assertIn("never restore a server snapshot for it", err)
-    case.assertNotIn("from the backup", err)
+    case.assertNotIn("backup", err.replace("whole-server", ""))
+    case.assertNotIn("restore it", err)
 
 
 def sha256_of(path):

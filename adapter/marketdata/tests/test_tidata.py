@@ -935,6 +935,7 @@ class DailyTest(unittest.TestCase):
         self.assertIn("bring it to the owner", err)
         self.assertIn("never restore a server snapshot for it", err)
         self.assertNotIn("backup", err.replace("whole-server", ""))
+        self.assertIn('(docs/manual/market-data.md, "A crash resume")', err)
 
     def test_a_log_holding_history_with_no_first_run_log_stops_for_the_owner(self):
         with tempfile.TemporaryDirectory() as root:
