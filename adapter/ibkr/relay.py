@@ -588,7 +588,7 @@ _NAME_TOKEN = re.compile(r"[A-Z0-9]+")
 
 
 def _mask_name_token(match):
-    """Hide four consecutive digits or a DU/DF suffix of five or more characters containing a digit."""
+    """Hide four consecutive digits, or DU or DF followed by five or more letters or digits, one of them a digit."""
     token = match.group()
     digits = 0
     paper = False
@@ -605,8 +605,14 @@ def _mask_name_token(match):
 
 
 def _shown_name(name):
-    """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64."""
-    shown = json.dumps(_NAME_TOKEN.sub(_mask_name_token, name))
+    """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64.
+
+    A whole client order ID is not masked: its shape (CLIENT_ORDER_ID_SHAPE)
+    is lowercase, so it cannot hold an IBKR account number, and the owner
+    checks the order at IBKR by it (docs/manual/redelivery.md).
+    """
+    masked = name if CLIENT_ORDER_ID_SHAPE.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
+    shown = json.dumps(masked)
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 
 
@@ -914,6 +920,8 @@ class PendingInput:
                 lines = [(n, line) for n, line in enumerate(f, 1) if line.strip()]
         except FileNotFoundError:
             return []
+        except UnicodeDecodeError as err:
+            raise HandoverRecordInvalid("{} is not JSON: {}".format(self.decisions_path, err)) from None
         decisions = []
         for n, line in lines:
             decision = _handover_json(line, "{} line {}".format(self.decisions_path, n))
@@ -1079,6 +1087,8 @@ class PendingInput:
                 lines = [(n, line) for n, line in enumerate(f, 1) if line.strip()]
         except FileNotFoundError:
             return []
+        except UnicodeDecodeError as err:
+            raise HandoverRecordInvalid("{} is not JSON: {}".format(self.run_ended_path, err)) from None
         entries = []
         for n, line in lines:
             entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n))

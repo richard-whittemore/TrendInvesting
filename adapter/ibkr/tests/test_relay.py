@@ -3991,6 +3991,48 @@ class RepeatedNameTests(unittest.TestCase):
                     self.assertIn(part, str(raised.exception))
                 self.assertEqual(Path(pending.run_ended_path).read_bytes(), before)
 
+    def test_a_repeated_mark_or_decision_is_refused_and_the_record_kept(self):
+        # mark() rewrites the whole record, so a lenient read there would
+        # write a repeated mark back as its last value and lose the evidence
+        # (docs/manual/redelivery.md).
+        marks = '{"tw-1":"sent","tw-1":"resend:2026-10-17"}'
+        decision = '{"client_order_id":"tw-1","decision":"sent","decision":"resend"}\n'
+        cases = {
+            "handovers": ("handover_path", marks, lambda p: p.handovers()),
+            "mark": ("handover_path", marks, lambda p: p.mark("tw-2", relay_module.SENT)),
+            "decisions": ("decisions_path", decision, lambda p: p.decisions()),
+        }
+        for name, (record, raw, run) in cases.items():
+            with self.subTest(name):
+                pending = PendingInput(str(Path(self.dir.name) / (name + ".json")))
+                Path(getattr(pending, record)).write_text(raw, encoding="utf-8")
+                before = saved_evidence(pending, Outbox(pending.path + ".outbox"))
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    run(pending)
+                self.assertIn("twice in one object", str(raised.exception))
+                self.assertEqual(saved_evidence(pending, Outbox(pending.path + ".outbox")), before)
+
+    def test_a_record_that_is_not_utf8_is_refused_as_not_json(self):
+        # The start guard catches HandoverRecordInvalid, not a bare decode
+        # error, so every record it reads stops the same way.
+        for record, run in (("decisions_path", lambda p: p.decisions()),
+                            ("run_ended_path", lambda p: p.run_ended())):
+            with self.subTest(record):
+                pending = PendingInput(str(Path(self.dir.name) / (record + ".json")))
+                Path(getattr(pending, record)).write_bytes(b'{"a":"\xff"}\n')
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    run(pending)
+                self.assertIn(getattr(pending, record), str(raised.exception))
+                self.assertIn("is not JSON", str(raised.exception))
+
+    def test_a_client_order_id_is_shown_whole(self):
+        # A lowercase tw- ID cannot hold an IBKR account number, and the owner
+        # checks the order at IBKR by it (docs/manual/redelivery.md).
+        for cid in ("tw-9f31c20457ab66d1-2", "tw-20261016-spy-1"):
+            with self.subTest(cid):
+                self.assertEqual(relay_module._shown_name(cid), json.dumps(cid))
+        self.assertEqual(relay_module._shown_name("tw-DU1234567"), '"tw-<account>"')
+
 
 if __name__ == "__main__":
     unittest.main()

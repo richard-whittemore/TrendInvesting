@@ -548,11 +548,25 @@ class StartTests(unittest.TestCase):
                 loop.close()
 
     def test_a_long_uppercase_field_is_promptly_cut(self):
-        # Bound the wait even if the mask backtracks over every suffix.
-        result = subprocess.run(
-            [sys.executable, "-c", "import relay; print(relay._shown_name('A' * 200_000))"],
-            cwd=adapter_dir, capture_output=True, text=True, timeout=5, check=True)
-        self.assertEqual(result.stdout.strip(), '"' + "A" * 62 + "\u2026")
+        # The name is scanned once, whatever its length: 'DU' * 100_000 (no
+        # digit) is the DU/DF branch's costly case.
+        for unit, count in (("A", 200_000), ("DU", 100_000)):
+            with self.subTest(unit):
+                result = subprocess.run(
+                    [sys.executable, "-c", "import relay; print(relay._shown_name({!r} * {}))".format(unit, count)],
+                    cwd=adapter_dir, capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout.strip(), '"' + (unit * count)[:62] + "\u2026")
+
+    def test_a_hand_over_record_that_is_not_utf8_stops_the_start(self):
+        # Every record the start reads stops with the hand-over risk and the
+        # do-not-edit list, never a bare decode error (docs/manual/ibkr-adapter.md).
+        for record in ("run_ended_path", "decisions_path"):
+            with self.subTest(record):
+                loop = self.fresh()
+                path = getattr(loop.pending, record)
+                Path(path).write_bytes(b'{"a":"\xff"}\n')
+                self.refused(path, "is not JSON", exception=relay.HandoverRecordInvalid)
+                loop.close()
 
     def test_a_repeat_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
         # start_refusals reads the settlements before delivery.resume can
