@@ -4026,12 +4026,22 @@ class RepeatedNameTests(unittest.TestCase):
                 self.assertIn("is not JSON", str(raised.exception))
 
     def test_a_client_order_id_is_shown_whole(self):
-        # A lowercase tw- ID cannot hold an IBKR account number, and the owner
-        # checks the order at IBKR by it (docs/manual/redelivery.md).
-        for cid in ("tw-9f31c20457ab66d1-2", "tw-20261016-spy-1"):
+        # Only the engine's own ID shape, "tw-" and 24 hex digits (ADR 0026,
+        # point 2, "Order identity"), is shown whole: the owner checks the
+        # order at IBKR by it (docs/manual/redelivery.md). Any other tw- name
+        # is masked, since digits have no case and may be an account number.
+        for cid in ("tw-9f31c20457ab66d1e0c4a7b2", "tw-000000000000000000000000"):
             with self.subTest(cid):
                 self.assertEqual(relay_module._shown_name(cid), json.dumps(cid))
-        self.assertEqual(relay_module._shown_name("tw-DU1234567"), '"tw-<account>"')
+        for name, hidden in (("tw-DU1234567", "1234567"), ("tw-1234567", "1234567"),
+                             ("tw-u1234567", "1234567"), ("tw-u1234567-1", "1234567"),
+                             ("tw-du1234567", "1234567"),
+                             ("tw-9f31c20457ab66d1e0c4a7b2-1", "9f31c20457ab66d1e0c4a7b2"),
+                             ("tw-9F31C20457AB66D1E0C4A7B2", "9F31C20457AB66D1E0C4A7B2")):
+            with self.subTest(name):
+                shown = relay_module._shown_name(name)
+                self.assertNotIn(hidden, shown)
+                self.assertIn("<account>", shown)
 
 
 if __name__ == "__main__":

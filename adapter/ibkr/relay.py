@@ -257,6 +257,10 @@ RETIRED_ID = "order-retired:"
 # hyphens, never a colon, so the retirement's entry ID, the order's ID and
 # then an input's, reads one way only.
 CLIENT_ORDER_ID_SHAPE = re.compile(r"tw-[0-9a-z]+(?:-[0-9a-z]+)*")
+# The engine's own client order ID, exactly (internal/orderplan ClientOrderID;
+# ADR 0026, point 2, "Order identity"): the only name a stop shows unmasked
+# (_shown_name).
+_ENGINE_ORDER_ID = re.compile(r"tw-[0-9a-f]{24}")
 # The shape of the input ID a retirement's entry ID may end with
 # (_finish_retirement): non-empty, with no space.
 INPUT_ID_SHAPE = re.compile(r"\S+")
@@ -607,11 +611,14 @@ def _mask_name_token(match):
 def _shown_name(name):
     """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64.
 
-    A whole client order ID is not masked: its shape (CLIENT_ORDER_ID_SHAPE)
-    is lowercase, so it cannot hold an IBKR account number, and the owner
-    checks the order at IBKR by it (docs/manual/redelivery.md).
+    Only a name of the engine's own client order ID shape (_ENGINE_ORDER_ID:
+    internal/orderplan ClientOrderID, "tw-" and the first 24 hex digits of a
+    SHA-256; ADR 0026, point 2, "Order identity") is shown whole, since the
+    owner checks the order at IBKR by it (docs/manual/redelivery.md). Every
+    other name is masked, a tw- one included: digits have no case, so a
+    lowercase name can still hold an account number.
     """
-    masked = name if CLIENT_ORDER_ID_SHAPE.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
+    masked = name if _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
     shown = json.dumps(masked)
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 

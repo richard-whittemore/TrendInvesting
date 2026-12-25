@@ -171,7 +171,12 @@ def start_refusals(pending, outbox, delivery):
     # before delivery.resume can finish a half-made move and strike its
     # entries (docs/manual/redelivery.md, "What can go wrong").
     pending.run_ended()
-    waiting = pending.load()
+    try:
+        waiting = pending.load()
+    except UnicodeDecodeError as err:
+        # Not UTF-8 stops as a refusal, so check_at_start adds the hand-over
+        # risk and the do-not-edit list (docs/manual/ibkr-adapter.md).
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         where = f"pending {pending.path}"

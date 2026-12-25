@@ -558,14 +558,17 @@ class StartTests(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), '"' + (unit * count)[:62] + "\u2026")
 
     def test_a_hand_over_record_that_is_not_utf8_stops_the_start(self):
-        # Every record the start reads stops with the hand-over risk and the
-        # do-not-edit list, never a bare decode error (docs/manual/ibkr-adapter.md).
-        for record in ("run_ended_path", "decisions_path"):
+        # The pending file, .run-ended and .handover.decisions, when not
+        # UTF-8, stop the start with the do-not-edit list, never a bare
+        # decode error (docs/manual/ibkr-adapter.md).
+        for record, exception in (("path", relay.OutboxInvalid),
+                                  ("run_ended_path", relay.HandoverRecordInvalid),
+                                  ("decisions_path", relay.HandoverRecordInvalid)):
             with self.subTest(record):
                 loop = self.fresh()
                 path = getattr(loop.pending, record)
                 Path(path).write_bytes(b'{"a":"\xff"}\n')
-                self.refused(path, "is not JSON", exception=relay.HandoverRecordInvalid)
+                self.refused(path, "is not JSON", exception=exception)
                 loop.close()
 
     def test_a_repeat_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
