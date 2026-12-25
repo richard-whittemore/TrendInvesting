@@ -134,11 +134,12 @@ queued batch does not itself select a book.
 The engine writes every number in its durable log so that it reads back
 exactly. A number that does not, such as a cash amount written
 `1e-400` (too small to hold, so it would read as zero) or
-`0.0049999999999999999999` (it would read as `0.005`, a cent more), is
-never read as the nearest value. The adapter stops with "the engine's
-durable log ... cannot be read at line ...", naming the record's input and
-the number as written, and sends nothing. The engine never writes such a
-number, so the log was changed or damaged: follow the row for that message
+`0.0049999999999999999999` (it would read as `0.005`, a cent more), or
+one whose exponent is too large for any decimal, is never read as the
+nearest value. The adapter stops with "the engine's durable log ... cannot
+be read at line ...", naming the record and the number as written, and
+sends nothing. The engine writes its numbers so that they read back
+exactly, so such a number means the log was changed or damaged: follow the row for that message
 in [Every stop](#every-stop-and-the-command-that-settles-it).
 
 The adapter keeps the earlier runs' bases beside the pending file in

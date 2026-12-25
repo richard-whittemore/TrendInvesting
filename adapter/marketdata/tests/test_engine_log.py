@@ -136,9 +136,6 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(ids(found.groups), ["input:1", "input:2"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class InexactNumberTests(unittest.TestCase):
     """A number in the log whose float differs from its JSON text, such as a cash amount that underflows to zero
@@ -180,3 +177,19 @@ class InexactNumberTests(unittest.TestCase):
             self.log.group("in-{}".format(k), payload='{{"total_cash":{}}}'.format(text))
         groups = engine_log.read(self.path).groups
         self.assertEqual([g[0][2]["payload"]["total_cash"] for g in groups], [float(t) for t in stated])
+
+    def test_a_number_whose_exponent_is_beyond_any_decimal_is_refused_by_every_reader(self):
+        for text in ("1e-99999999999999999999999", "1e99999999999999999999999"):
+            with self.subTest(text=text):
+                log = Log(self.path)
+                log.group("in-1", payload='{{"total_cash":{}}}'.format(text))
+                with self.assertRaises(engine_log.LogUnreadable) as caught:
+                    engine_log.read(self.path)
+                self.assertEqual(caught.exception.line, 2)
+                self.assertIn("in-1", caught.exception.why)
+                with self.assertRaises(engine_log.LogUnreadable):
+                    engine_log.head(self.path)
+                with self.assertRaises(engine_log.LogUnreadable):
+                    engine_log.Follower(self.path).read()
+if __name__ == "__main__":
+    unittest.main()

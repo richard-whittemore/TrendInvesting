@@ -450,18 +450,24 @@ class _Inexact(ValueError):
 
 
 def _exact_float(text):
-    """The float of a JSON number's text, or _Inexact when its value differs from the text's.
+    """The float of a JSON number's text, or _Inexact when the reader cannot hold the value the text states.
 
-    The engine writes every float64 as its shortest round-trip text (Go's
-    encoding/json), so a number it wrote reads back exactly. One that does
-    not, such as a cash amount below the float's range that reads as zero
-    or one whose whole cents change in the float, states a value the reader
-    cannot hold, and a check of the float alone can no longer see it: fail
-    closed (AGENTS.md; ADR 0019, no binary-float money; docs/manual/
-    ibkr-adapter.md, "A number the engine would not write").
+    A number whose float is not the decimal its text states, such as a cash
+    amount below the float's range that reads as zero, one whose whole cents
+    change in the float, or one whose exponent no decimal can hold, cannot be
+    verified through the float a later check sees, so it is refused rather
+    than read as the nearest value: fail closed (ADR 0019, "Quantities and
+    unexplained cash residuals both have zero tolerance"; docs/manual/
+    ibkr-adapter.md, "A number the engine would not write"). Go's
+    encoding/json writes a float64 as its shortest round-trip text, which
+    reads back exactly.
     """
     value = float(text)
-    if Decimal(text) != Decimal(repr(value)):
+    try:
+        exact = Decimal(text) == Decimal(repr(value))
+    except ArithmeticError:
+        exact = False
+    if not exact:
         raise _Inexact(text, value)
     return value
 
@@ -471,8 +477,8 @@ def _json(path, n, raw):
         return json.loads(raw.decode("utf-8"), parse_float=_exact_float)
     except _Inexact as err:
         text, value = err.args
-        raise LogUnreadable(path, n, "{}it states the number {} that the engine never writes: as a float it reads "
-                                     "as {!r}, so the amount it states cannot be verified".format(
+        raise LogUnreadable(path, n, "{}it states the number {} that the adapter cannot hold exactly: as a float it "
+                                     "reads as {!r}, so the amount it states cannot be verified".format(
                                          _input_named(raw), text, value)) from None
     except ValueError as err:
         raise LogUnreadable(path, n, "it is not JSON ({})".format(err)) from None
