@@ -1820,9 +1820,11 @@ restore_kept() {
 # since it stands for nothing the installed one does not. A copy or checksum
 # that is left with its pair, or a checksum left alone, is refused by
 # left_kept at the next install, but only when that install finds no
-# unfinished-run mark; put_back says so when a copy is left with its checksum
-# and the mark stays too (fail closed, docs/manual/server.md, "If a release
-# fails part way").
+# unfinished-run mark (fail closed, docs/manual/server.md, "If a release fails
+# part way"). Only put_back raises an ALERT naming each copy left with its
+# checksum while the mark stays too; the settle step keeps the mark and tries
+# drop_kept again at the next run, and --rollback says only that a copy was
+# left, as do the WARNING and ALERT here.
 # Engine-class copies, which an older ti-release could keep, are never put
 # back or looked for by left_kept, so are not removed here either. The call
 # fails once every copy has been tried if any copy or checksum was left.

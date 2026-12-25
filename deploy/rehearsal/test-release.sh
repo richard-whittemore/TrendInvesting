@@ -2631,18 +2631,25 @@ tags "rollback after it" v1.1.0 v1.0.0
 # A failed retry of a whole install killed after it replaced the starter puts
 # back the starter the killed run kept with the current build, not the one the
 # retry found installed (docs/manual/server.md, "If a release fails part way").
+# The starter kept is one installed by hand, so it differs from every release's
+# and only the kept copy can be the one put back.
 what="a failed retry of an install killed after the starter"
 fresh_server
 run v1.0.0 >/dev/null
+fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start own"
 run --auto-only v1.1.0 >/dev/null
 expect "$what: killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-gateway-heal run v1.3.0 2>/dev/null)"
 rm -r "$TI_PREFIX/releases/.lock"
 test -e "$TI_PREFIX/releases/installing" || fail "$what: the killed run left no mark"
 expect "$what: the starter installed" "echo ti-gateway-start v1.3.0" "$(installed ti-gateway-start)"
-expect "$what: the starter kept" "echo ti-gateway-start v1.0.0" "$(tail -1 "$TI_PREFIX/releases/v1.1.0/.starter-installed")"
+expect "$what: the starter kept" "echo ti-gateway-start own" "$(tail -1 "$TI_PREFIX/releases/v1.1.0/.starter-installed")"
 expect "$what" nonzero "$(nonzero "$(run v1.2.0)")"
 says "$what" "was put back"
-on "$what" v1.1.0 v1.0.0
+for p in $auto; do expect "$what: $p" "echo $p v1.1.0" "$(installed "$p")"; done
+for p in $weekend; do
+  if test "$p" = ti-gateway-start; then want=own; else want=v1.0.0; fi
+  expect "$what: $p" "echo $p $want" "$(installed "$p")"
+done
 test ! -e "$TI_PREFIX/releases/installing" || fail "$what: the mark was kept"
 
 # A rollback undoes exactly what the last install moved, whatever was replaced
