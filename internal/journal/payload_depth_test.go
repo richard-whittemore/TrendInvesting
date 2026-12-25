@@ -3,7 +3,6 @@ package journal_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -21,10 +20,10 @@ func nestedInput(depth int) journal.Entry {
 
 // TestTheLivePayloadBoundIsTheDeepestALogReadsBack pins the relation the
 // live engine's bound rests on: a payload at event.LivePayloadKeyDepth,
-// written through LogWriter.Append, reads back clean. One a level deeper
-// is never made durable: the line's encoder refuses it at its own depth
-// bound, so Append fails and the log reads back with no entry (ADR 0027,
-// "How it is read"; fail closed, AGENTS.md).
+// written through LogWriter.Append, reads back clean. One or two levels
+// deeper is never made durable: the line's encoder refuses it at its own
+// depth bound, so Append fails, writes no byte, and the log reads back clean
+// with no entry (ADR 0027, "How it is read"; fail closed, AGENTS.md).
 func TestTheLivePayloadBoundIsTheDeepestALogReadsBack(t *testing.T) {
 	t.Parallel()
 	if event.LivePayloadKeyDepth != 9997 {
@@ -36,14 +35,19 @@ func TestTheLivePayloadBoundIsTheDeepestALogReadsBack(t *testing.T) {
 	appendGroups(t, log, []journal.Entry{entry})
 	assertEntries(t, recoverLog(t, d.durable).Entries, []journal.Entry{entry})
 
-	d = &disk{}
-	log = createLog(t, d)
-	if err := log.Append([]journal.Entry{nestedInput(event.LivePayloadKeyDepth + 1)}); err == nil {
-		t.Fatalf("depth %d: Append() took the group, want it refused", event.LivePayloadKeyDepth+1)
-	}
-	recovery, err := journal.RecoverLog(bytes.NewReader(d.durable))
-	var damage *journal.LogDamageError
-	if (err != nil && !errors.As(err, &damage)) || (err == nil && len(recovery.Entries) != 0) {
-		t.Errorf("after the refused Append: entries %d, error %v; want no entry durable", len(recovery.Entries), err)
+	for _, depth := range []int{event.LivePayloadKeyDepth + 1, event.LivePayloadKeyDepth + 2} {
+		d := &disk{}
+		log := createLog(t, d)
+		header := bytes.Clone(d.durable)
+		if err := log.Append([]journal.Entry{nestedInput(depth)}); err == nil {
+			t.Fatalf("depth %d: Append() took the group, want it refused", depth)
+		}
+		if !bytes.Equal(d.durable, header) || !bytes.Equal(d.written.Bytes(), header) {
+			t.Errorf("depth %d: the refused Append left the log's bytes changed, want them byte-identical to its header", depth)
+		}
+		recovery, err := journal.RecoverLog(bytes.NewReader(d.durable))
+		if err != nil || len(recovery.Entries) != 0 {
+			t.Errorf("depth %d: after the refused Append: entries %d, error %v; want a clean log with no entry", depth, len(recovery.Entries), err)
+		}
 	}
 }

@@ -520,12 +520,25 @@ the key while the bytes state another, so nothing in it is trusted.
 - The run stops: it applies no later input, and the adapter stops. The next
   start, resume or fresh run, refuses the log for a person
   ([restart](restart.md#the-stop-sentence)).
+- An `operator.rebalance.cleared` you record through the operator inbox
+  never reaches this check: the inbox refuses a file that repeats a field,
+  or is not the record the operator tool writes, before anything is
+  recorded. The run stops with `engine: operator record <file> cannot be
+  decoded (...), so it is not settled and the run stops for a person to
+  investigate`; no input or mark is committed, and the file stays pending.
+  Keep it unchanged as evidence. The mark above is for an input that
+  reaches the strategy and is recorded.
 - A fill or order status so refused may be about any order released before
   it, even when it states one order's ID clearly, so every such order is
   named and none is retired as never sent. A dry-run names none.
 - 9997 is the deepest payload whose log line, three objects deeper, a later
-  start can read back. A deeper payload cannot be written to the log, so the
-  run stops on a recording failure instead.
+  start can read back. A deeper payload cannot be written to the log at all,
+  so its mark is never committed either: the run stops on the recording
+  failure (`engine: recording failed, so the run stops; recover the log to
+  see where it ends: ...`), and the log reads clean to its previous commit,
+  with no byte of the input. The next start does not refuse that log by
+  itself; the stop sentence and the adapter's pending input are the
+  evidence, so the stop sentence still applies.
 
 What you do: follow [the stop sentence](restart.md#the-stop-sentence). Keep
 both programs stopped and the pending input unchanged; do not settle it as

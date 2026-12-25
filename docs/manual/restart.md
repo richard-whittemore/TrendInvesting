@@ -98,9 +98,17 @@ repeats a key at any depth, states a key outside ASCII, or nests deeper than
 the input with one `strategy.input.refused` mark and stops; a fill or order
 status so refused names every order released before it, so none is retired
 as never sent ([engine](engine.md), "An input that repeats a key"). The next
-start refuses that log as above. 9997 is the deepest payload whose log line,
+start refuses that log as above. A clearance from the operator inbox is
+refused earlier, before it is recorded: the inbox does not decode a file
+that repeats a field or is not the record the operator tool writes, so the
+run stops with `engine: operator record <file> cannot be decoded`, no input
+or mark is committed, and the file stays pending; keep it unchanged. 9997 is the deepest payload whose log line,
 three objects deeper, a later start can read back; a deeper one is not
-written at all, and its recording failure stops the run.
+written at all, so neither it nor its mark is committed: the run stops on
+the recording failure, the log reads clean to its previous commit, and the
+next start does not refuse it by itself. The stop sentence below still
+applies, with the stop message and the adapter's pending input as the
+evidence.
 Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
@@ -130,8 +138,13 @@ Keep both programs stopped. Keep the log, pending input, outbox and journals
 unchanged. Do not settle the pending input as from an ended run, start a
 fresh run, resume, or move a log. Follow `docs/runbooks/durable-log.md`, "A
 log that repeats a key", steps 1-3. If the log is already in the quarantine
-folder, leave it there and go no further. Once the refusal is shown to be
-ordinary, or the pending input clean, its ordinary procedure applies.
+folder, leave it there and go no further. The ordinary procedure applies
+only once every indication above is resolved: each refusal shown to be
+ordinary, and a pending input shown clean only where that unchecked input
+was the sole reason for suspicion. A clean pending input alone clears
+nothing else: a broker snapshot free of repeated keys can still be a
+stopping refusal (one listing an order already retired, for example), and
+a recording failure can leave its mark out of the log.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**

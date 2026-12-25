@@ -440,8 +440,11 @@ import (
 //     nests deeper than event.LivePayloadKeyDepth, with a stopping mark,
 //     where 1.49.0 refused only a top-level repeat of a snapshot or
 //     reconciliation and read the rest; a fill or lifecycle report so
-//     refused names every order released before it (ADR 0027, "How it is
-//     read"; docs/manual/engine.md, "An input that repeats a key").
+//     refused names every order released before it. The mark of a payload
+//     deeper than event.LivePayloadKeyDepth is never durable: its input
+//     cannot be encoded into a log line, so the run stops on the recording
+//     failure instead (ADR 0027, "How it is read"; docs/manual/engine.md,
+//     "An input that repeats a key").
 //
 // A Boost rules bump also states whether recovery may read the previous
 // version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
@@ -468,8 +471,10 @@ func BoostRecoverableRules() []string { return nil }
 // retirement or clearance whose payload repeats a key at any depth, states
 // a key outside ASCII, or nests deeper than event.LivePayloadKeyDepth stops
 // the run before any check reads it, and a fill or lifecycle report so
-// refused names every order released before it (ADR 0027, "How it is
-// read"); 1.49.0 and 1.50.0 are skipped because they are Boost's.
+// refused names every order released before it; the mark of a payload
+// deeper than event.LivePayloadKeyDepth is never durable, so that run stops
+// on the recording failure instead (ADR 0027, "How it is read"); 1.49.0 and
+// 1.50.0 are skipped because they are Boost's.
 const MomentumRulesVersion = "1.51.0"
 
 // source names this handler on every envelope it emits.

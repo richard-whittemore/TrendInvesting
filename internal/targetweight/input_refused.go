@@ -37,6 +37,12 @@ import (
 // another, so nothing after it can be trusted to read the account or its
 // orders (ADR 0027, "How it is read"; fail closed, AGENTS.md). A fill or
 // lifecycle report so refused names every order released before it.
+// Invariant: the mark of a payload nested deeper than
+// event.LivePayloadKeyDepth is returned but never durable, since its input
+// cannot be encoded into a log line; the recorder fails and the run stops
+// on the recording failure, so the stop sentence and the adapter's pending
+// input are its only evidence (docs/manual/engine.md, "An input that repeats
+// a key").
 func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 	h.counted = false
 	if event.RecordsRefusal(in.Type) {

@@ -54,9 +54,11 @@ func VenueReportNames(in Envelope, released func(clientOrderID string) bool) (na
 // LivePayloadKeyDepth is the deepest an input's payload may nest for the
 // live engine to admit it: the durable log reader walks a line to 10000
 // levels (journal's maxKeyDepth), and LogWriter.Append encloses the payload
-// in three objects (the line, its record and its envelope), so a deeper
-// payload, once committed, would read back as damage (ADR 0027, "How it is
-// read").
+// in three objects (the line, its record and its envelope). A deeper payload
+// cannot be encoded into a log line by LogWriter.Append at all, so its
+// refusal and mark are never committed and the run stops on the recording
+// failure, with no byte of the input in the log (ADR 0027, "How it is
+// read"; docs/manual/engine.md, "An input that repeats a key").
 const LivePayloadKeyDepth = 10000 - 3
 
 // MaxKeyPathSegments is how many of a key's innermost path segments a

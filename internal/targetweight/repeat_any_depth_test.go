@@ -24,9 +24,10 @@ func deepExtension(depth int) string {
 }
 
 // ambiguities are the three payloads the live rule refuses, each with the
-// K2 cause it must give (docs/manual/engine.md, "An input that repeats a
+// cause the ambiguous-payload refusal (event.RefuseAmbiguousPayload) must
+// give (docs/manual/engine.md, "An input that repeats a
 // key"): a key repeated below the top level, a key outside ASCII, and a
-// payload deeper than its durable line can be read back.
+// payload deeper than a durable log line can hold.
 func ambiguities(typ string) map[string]struct{ ext, cause string } {
 	return map[string]struct{ ext, cause string }{
 		"nested repeat": {`"x":{"a":1,"a":2}`, typ + ` payload: key "a" is stated more than once, at x.a`},
@@ -35,8 +36,11 @@ func ambiguities(typ string) map[string]struct{ ext, cause string } {
 	}
 }
 
-// assertStoppingRefusal checks one K2 refusal: a stopping refusal of the
-// uncounted input with the cause, recorded as one version 1 mark.
+// assertStoppingRefusal checks one ambiguous-payload refusal
+// (event.RefuseAmbiguousPayload): a stopping refusal of the uncounted input
+// with the cause, returned with one version 1 mark (for a payload deeper than
+// event.LivePayloadKeyDepth the mark is never durable; the engine's own test
+// of that stop is in cmd/engine).
 func assertStoppingRefusal(t *testing.T, in event.Envelope, out []event.Envelope, err error, cause string) {
 	t.Helper()
 	var failed *event.ProcessingFailedError

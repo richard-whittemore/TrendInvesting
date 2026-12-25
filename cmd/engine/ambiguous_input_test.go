@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,14 +36,18 @@ func TestAnAmbiguousBrokerSnapshotStopsTheRunAndBothStarts(t *testing.T) {
 	}
 	later := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at.Add(2 * time.Minute), MarketOpen: true, Unreadable: []string{},
 		NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
-	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later); err == nil {
-		t.Error("an input after the refused snapshot was applied")
+	// The refused snapshot spent its sequence, so the later input is sent at
+	// the next one: a refusal of it as out of order would prove nothing.
+	feed.sequence++
+	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later); err == nil || strings.Contains(err.Error(), "non-contiguous sequence") {
+		t.Errorf("the input after the refused snapshot = %v, want it refused because the run stopped", err)
 	}
 	_ = feed.client.Close()
 	var failed *event.ProcessingFailedError
 	if err := stop(); !errors.As(err, &failed) || !failed.Refused {
 		t.Fatalf("run = %v, want the refusal to stop it", err)
 	}
+	assertCommittedRefusal(t, opts.logPath, "broker:ambiguous", `"quantity":1,"quantity":2`, "broker:later")
 
 	// The committed input repeats its key, so the reader refuses the log
 	// whole, before any mark is read: stop for a person, keep it in place.
@@ -64,5 +69,109 @@ func TestAnAmbiguousBrokerSnapshotStopsTheRunAndBothStarts(t *testing.T) {
 			})
 		}
 		refuse(t, name, start, "stop for a person, keep the log unchanged")
+	}
+}
+
+// A paper IRA's account.broker.snapshot that nests one level deeper than
+// event.LivePayloadKeyDepth cannot be encoded into a log line, so its
+// refusal and mark are never durable: the run stops on the recording
+// failure, the log reads clean to its previous commit with no byte of the
+// input, and the stop sentence and the adapter's pending input are the
+// evidence (ADR 0027, "How it is read"; docs/manual/engine.md, "An input
+// that repeats a key"; fail closed, AGENTS.md).
+func TestATooDeepBrokerSnapshotStopsTheRunOnTheRecordingFailure(t *testing.T) {
+	dir := t.TempDir()
+	opts, cfg := paperMomentumOptions(t, dir)
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", approvalSequence+1)
+	for _, in := range readMonth(t, momentumMonthPath) {
+		feed.send(in)
+	}
+	before, err := recoverLogFile(opts.logPath)
+	if err != nil {
+		t.Fatalf("the log before the deep snapshot reads back as %v", err)
+	}
+	at := time.Date(2025, time.February, 3, 15, 0, 0, 0, time.UTC)
+	depth := event.LivePayloadKeyDepth + 1
+	deep := json.RawMessage(`{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:01:00Z","market_open":true,"unreadable":[],` +
+		`"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[],"x":` +
+		strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1) + `}`)
+	const sentence = "engine: recording failed, so the run stops; recover the log to see where it ends"
+	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:deep", at.Add(time.Minute), deep); err == nil {
+		t.Fatal("the too-deep snapshot was answered, want the run stopped")
+	}
+	later := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at.Add(2 * time.Minute), MarketOpen: true, Unreadable: []string{},
+		NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later); err == nil {
+		t.Error("an input after the too-deep snapshot was applied")
+	}
+	_ = feed.client.Close()
+	if err := stop(); err == nil || !strings.Contains(err.Error(), sentence) {
+		t.Fatalf("run = %v, want it stopped with %q", err, sentence)
+	}
+
+	after, err := recoverLogFile(opts.logPath)
+	if err != nil {
+		t.Fatalf("the log after the deep snapshot reads back as %v, want it clean", err)
+	}
+	if len(after.Entries) != len(before.Entries) {
+		t.Fatalf("the log holds %d entries after the deep snapshot, want the %d before it", len(after.Entries), len(before.Entries))
+	}
+	for _, entry := range after.Entries {
+		if entry.Envelope.ID == "broker:deep" || entry.Envelope.Type == event.InputRefusedEventType {
+			t.Fatalf("the log holds %s %s, want nothing of the deep snapshot durable", entry.Envelope.Type, entry.Envelope.ID)
+		}
+	}
+}
+
+// assertCommittedRefusal reads the durable log at path line by line, apart
+// from the reader that refuses it, and checks that the log's last group is
+// the input id, holding payload's bytes, then exactly one version 1
+// strategy.input.refused mark for it, then the commit naming that mark's
+// sequence and record hash, and that no input named later is in the log
+// (ADR 0027, "How it is read").
+func assertCommittedRefusal(t *testing.T, path, id, payload, later string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if strings.Contains(string(raw), `"id":"`+later+`"`) {
+		t.Fatalf("the log holds %s, want nothing after the refused input", later)
+	}
+	if len(lines) < 4 {
+		t.Fatalf("the log has %d lines, want a header and the refused group", len(lines))
+	}
+	input, mark, commit := lines[len(lines)-3], lines[len(lines)-2], lines[len(lines)-1]
+	if !strings.Contains(input, `"kind":"input"`) || !strings.Contains(input, `"id":"`+id+`"`) || !strings.Contains(input, payload) {
+		t.Fatalf("the third-last line is %.300s, want the input %s with its bytes %s", input, id, payload)
+	}
+	var m struct {
+		Record *struct {
+			Sequence uint64 `json:"sequence"`
+			Kind     string `json:"kind"`
+			Envelope struct {
+				Type          string          `json:"type"`
+				SchemaVersion uint32          `json:"schema_version"`
+				Payload       json.RawMessage `json:"payload"`
+			} `json:"envelope"`
+			RecordHash string `json:"record_hash"`
+		} `json:"record"`
+	}
+	var refused event.InputRefusedPayload
+	if err := json.Unmarshal([]byte(mark), &m); err != nil || m.Record == nil || m.Record.Kind != journal.KindDecision ||
+		m.Record.Envelope.Type != event.InputRefusedEventType || m.Record.Envelope.SchemaVersion != 1 ||
+		json.Unmarshal(m.Record.Envelope.Payload, &refused) != nil || refused.InputID != id {
+		t.Fatalf("the second-last line is %.300s (%v), want one version 1 refusal mark for %s", mark, err, id)
+	}
+	var c struct {
+		Commit *struct {
+			Sequence   uint64 `json:"sequence"`
+			RecordHash string `json:"record_hash"`
+		} `json:"commit"`
+	}
+	if err := json.Unmarshal([]byte(commit), &c); err != nil || c.Commit == nil || c.Commit.Sequence != m.Record.Sequence || c.Commit.RecordHash != m.Record.RecordHash {
+		t.Fatalf("the last line is %.300s (%v), want the commit of the mark at sequence %d", commit, err, m.Record.Sequence)
 	}
 }
