@@ -169,10 +169,11 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // the shadow-replay manual, "Running it"): an argument that cannot be read,
 // a folder that cannot be listed or holds no log, and such an entry are
 // reported, never skipped, and returned. Each regular file is stat'ed just
-// before visit is called with it, and visit opens it (openShadowLog), reads
-// it and closes it before the next log is stat'ed, so no log waits between
-// the stat that found it and the open checked against that stat while
-// another is replayed, and at most one log is open at a time.
+// before visit is called with it, and visit opens it (openShadowLog, which
+// takes the log's identity from the open file), reads it and closes it
+// before the next log is stat'ed, so no log waits between the stat that
+// found it and its open while another is replayed, and at most one log is
+// open at a time.
 func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogReport {
 	var failures []shadow.LogReport
 	for _, arg := range args {
@@ -233,13 +234,19 @@ type shadowListedLog struct {
 }
 
 // openShadowLog opens the log at path for reading and returns the open file
-// only if it is a regular file and the very file listed there
-// (os.SameFile): a path replaced since it was listed, by a named pipe, a
-// device or another file, is refused and closed unread (fail closed,
-// AGENTS.md rule 5; the shadow-replay manual, "Running it"). It opens
-// non-blocking, so a named pipe cannot hang the open before that check;
-// the flag changes nothing in reading a regular file. The log is then read
-// only through the file returned, which the caller closes.
+// only if it is a regular file and the very file at path while it is open:
+// the descriptor is stat'ed first, then the path is stat'ed again and the
+// two must be the same file (os.SameFile). The open file holds its inode, so
+// no other file can be given that inode before the second stat, and a path
+// replaced between the open and that stat is refused. The open file must
+// also be the file listed there (os.SameFile with listed), which refuses a
+// path replaced since it was listed unless the file swapped in reuses the
+// listed inode; such a file is then the one at the path when opened, read
+// as any log replaced before it is reached. A refused file is closed unread
+// (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
+// It opens non-blocking, so a named pipe cannot hang the open before those
+// checks; the flag changes nothing in reading a regular file. The log is
+// then read only through the file returned, which the caller closes.
 func openShadowLog(path string, listed os.FileInfo) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -254,20 +261,36 @@ func openShadowLog(path string, listed os.FileInfo) (*os.File, error) {
 	case !os.SameFile(info, listed):
 		err = errors.New("the log was replaced since it was listed; copy the logs again and re-run with nothing changing them")
 	}
+	if err == nil && shadowLogDescriptorChecked != nil {
+		shadowLogDescriptorChecked(path)
+	}
+	if err == nil {
+		var atPath os.FileInfo
+		atPath, err = os.Stat(path)
+		switch {
+		case err != nil:
+			err = fmt.Errorf("the log cannot be read: %w", err)
+		case !os.SameFile(info, atPath):
+			err = errors.New("the log was replaced while it was opened; copy the logs again and re-run with nothing changing them")
+		}
+	}
 	if err != nil {
 		_ = file.Close()
 		return nil, err
-	}
-	if shadowLogOpened != nil {
-		shadowLogOpened(path)
 	}
 	return file, nil
 }
 
 // shadowLogOpened, when set, is called with a log's path once its file is
-// open and checked, before any of it is read. Only tests set it, to change
-// the logs on disk at that point.
+// open and checked, before any of it is read, from readShadowLog after the
+// file's Close is deferred, so a test failing in it leaves nothing open.
+// Only tests set it, to change the logs on disk at that point.
 var shadowLogOpened func(path string)
+
+// shadowLogDescriptorChecked, when set, is called with a log's path once its
+// open file has been checked, before the path is stat'ed again. Only tests
+// set it, to replace the log at its path at that point.
+var shadowLogDescriptorChecked func(path string)
 
 // shadowLog re-decides one durable log.
 func shadowLog(ctx context.Context, log shadowListedLog, build string) shadow.LogReport {
@@ -517,6 +540,9 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 		return journal.Recovery{}, err
 	}
 	defer func() { _ = file.Close() }()
+	if shadowLogOpened != nil {
+		shadowLogOpened(log.path)
+	}
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
 	var damage *journal.LogDamageError

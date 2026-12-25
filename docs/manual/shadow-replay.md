@@ -96,13 +96,18 @@ commit:
    The logs are taken one at a time, in that order: each is found, opened,
    checked, read and closed before the next is found, so a replay of many
    logs never holds more than one open. The opened file must be a regular
-   file and the very file found at that path just before, and the log is
-   read only through it, so a path replaced after that open changes nothing
-   read. A path replaced between being found and being opened, by a named
-   pipe or a device, fails as `not a regular file`; by another file, as `the
-   log was replaced since it was listed`. Neither is read, and the open never
-   waits on a named pipe. A log replaced before it is reached, while an
-   earlier one is replayed, is read as the log then at that path. The replay
+   file, and the very file at that path once it is open: the path is looked
+   up again while the file is held open, and a path replaced between the
+   open and that look fails as `the log was replaced while it was opened`.
+   The log is read only through the opened file, so a path replaced after
+   that changes nothing read. A path replaced between being found and being
+   opened, by a named pipe or a device, fails as `not a regular file`; by
+   another file, as `the log was replaced since it was listed`, unless the
+   file system gives the new file the old one's identity (its inode), when
+   it is read as the log then at that path. None of the refused files is
+   read, and the open never waits on a named pipe. A log replaced before it
+   is reached, while an earlier one is replayed, is read as the log then at
+   that path. The replay
    also does not notice a log edited in place while it runs, so copy the logs
    into a folder nothing else writes.
 
@@ -824,6 +829,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `cannot be replayed: the folder cannot be read` | Fails the replay: the folder's entries cannot be listed | Check the folder's permissions and path; copy the logs again |
 | `cannot be replayed: the log is not a regular file` | Fails the replay: an entry named `*.log` in the folder is a folder, a named pipe or another special file, or an argument given directly is a named pipe or device; it is not opened, or, if it became one after it was listed, it is closed unread | Check what the path is (`ls -la` on the folder, or on the argument) and whether it should be a log; only then leave it out of the copy, or replace it with the log it should be |
 | `cannot be replayed: the log was replaced since it was listed` | Fails the replay: the file at the path when it was opened is not the one listed there; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
+| `cannot be replayed: the log was replaced while it was opened` | Fails the replay: the file at the path just after it was opened is not the file opened; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `does not carry its header's strategy identity`, or `its header's strategy version cannot be read`, or `the log's header records rules version "…", which is not dot-separated numbers` (for a log holding only its header: `its header records rules version "…", which is not dot-separated numbers, so it cannot be ordered against the other logs' rules`) | Fails the replay before any input is applied, whatever rules version the header records and whatever is declared: a committed record, input or decision, names another strategy or rules version than the header, `1.2` and `1.2.0` counted as different, or a version that cannot be read. Every committed record is checked: the opening configuration input, every later input (the run approval and Flex inputs the engine stamps, and the adapter's inputs, all of which carry the run's own strategy version) and every decision, refusal marks included. Only the build may differ. The candidate is compared with the recorded version, so such a log proves nothing, and its rules are not classified, so it never makes other logs look older. The message names the first such record by its position. A torn tail is not checked, as it is never replayed (ADR 0027) | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |

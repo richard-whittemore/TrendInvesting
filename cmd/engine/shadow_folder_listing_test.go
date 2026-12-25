@@ -427,3 +427,27 @@ func TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed(t *testing.T) {
 		t.Fatalf("replay = %v, want both logs read whole from the files opened:\n%s", err, out.String())
 	}
 }
+
+// TestALogReplacedWhileItIsOpenedIsRefused: the identity of the log read
+// comes from its open file, checked against a stat of its path taken while
+// that file is open and so holds its inode, never from the stat that found
+// it alone. A path replaced between the open and that stat is refused and
+// never read (fail closed, AGENTS.md rule 5; the shadow-replay manual,
+// "Running it").
+func TestALogReplacedWhileItIsOpenedIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(path, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := listedLog(t, path)
+	shadowLogDescriptorChecked = func(p string) { replaceLog(t, p, p+".opened", recorded) }
+	t.Cleanup(func() { shadowLogDescriptorChecked = nil })
+	report := shadowLog(t.Context(), log, candidateBuild)
+	if !strings.Contains(report.Failure, "replaced while it was opened") || report.Run.Records != 0 {
+		t.Fatalf("failure = %q, records = %d, want it refused as replaced while it was opened", report.Failure, report.Run.Records)
+	}
+}
