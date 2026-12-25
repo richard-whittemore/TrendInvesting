@@ -438,6 +438,20 @@ class ReadStreamKeyTests(unittest.TestCase):
             self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
                                   "raw": {"close": 1, "kind": 1, "\u212aind": 2}})
 
+    def test_a_lone_surrogate_field_name_is_refused(self):
+        # Go's decoder reads each lone surrogate escape as U+FFFD, so two names distinct here are one there.
+        for second in ("\ud801", "\ufffd"):
+            with self.subTest(second=second), self.assertRaisesRegex(engine_log.StreamFault,
+                                                                     "line 2 .*not valid UTF-8"):
+                self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                      "raw": {"close": 1, "\ud800": 1, second: 2}})
+
+    def test_a_field_name_this_reader_cannot_fold_is_refused(self):
+        # A newer Unicode version in the engine's Go could fold a character this Python does not know.
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*Unicode tables do not know"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                  "raw": {"close": 1, "\u0378": 2}})
+
     def test_simple_folding_does_not_expand_one_character_to_two(self):
         self.read(kinds.BAR, {"instrument_id": "AAA", "in\ufb05rument_id": "BBB", "period_end": self.END,
                               "raw": {"close": 1}, "adjusted": {"close": 2}})

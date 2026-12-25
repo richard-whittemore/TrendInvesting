@@ -2070,7 +2070,11 @@ Choose between them only with help.
   engine treats `close`, `CLOSE` and `cloſe` (long s) as the same field.
   It also treats the Kelvin sign (`K`) as `K`. With both `close` and `CLOSE`
   in a bar's `raw` object, the adapter could mark one price while the engine
-  reads another. Keep the file unchanged and ask the developer.
+  reads another. It also refuses a field name holding a broken escape (a
+  lone surrogate, which the engine reads as a replacement character) or a
+  character too new for the adapter's Python to know: the engine could
+  match either onto another field. Keep the file unchanged and ask the
+  developer.
   A different refusal is "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
   or close one session twice: the data job wrote it wrongly or someone

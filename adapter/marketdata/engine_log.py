@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import unicodedata
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -103,6 +104,29 @@ def _duplicate_key(pairs, *, fold=False):
         if name in seen:
             return key
         seen.add(name)
+    return None
+
+
+def _key_fault(pairs):
+    """Why the engine could read one JSON object's field names differently from this reader, else None.
+
+    A lone surrogate escape is refused: Go's decoder reads each one as U+FFFD, so names distinct here can be
+    one name there. So is a character this Python's Unicode tables do not know: the engine's Go may carry a
+    newer Unicode version that folds it onto another name. Unicode's case folding stability policy keeps
+    assigned characters' folds fixed, so the rest is the case-insensitive match _duplicate_key makes (ADR
+    0015, fail closed).
+    """
+    for key, _ in pairs:
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            return "has a field name {!r} that is not valid UTF-8 text".format(key)
+        if any(unicodedata.category(c) == "Cn" for c in key):
+            return "has a field name {!r} holding a character this reader's Unicode tables do not know".format(
+                key)
+    repeated = _duplicate_key(pairs, fold=True)
+    if repeated is not None:
+        return "states {!r} more than once under the engine's case-insensitive match".format(repeated)
     return None
 
 
@@ -736,12 +760,12 @@ def _check_close_instant(n, envelope, session, calendar):
 
 def _stream_envelope(raw, n, kinds):
     """Line n's envelope; StreamFault when it is not one the data job writes."""
-    repeated = None
+    fault = None
 
     def checked_object(pairs):
-        nonlocal repeated
-        if repeated is None:
-            repeated = _duplicate_key(pairs, fold=True)
+        nonlocal fault
+        if fault is None:
+            fault = _key_fault(pairs)
         return dict(pairs)
 
     try:
@@ -776,9 +800,8 @@ def _stream_envelope(raw, n, kinds):
     if kind == kinds.SESSION_CLOSED and tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
         raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
                           "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
-    if repeated is not None:
-        raise StreamFault("line {} states {!r} more than once under the engine's case-insensitive match".format(
-            n, repeated))
+    if fault is not None:
+        raise StreamFault("line {} {}".format(n, fault))
     try:
         payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
     except ValueError:
