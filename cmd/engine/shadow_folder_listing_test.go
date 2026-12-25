@@ -170,3 +170,17 @@ func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 		t.Errorf("dangling.log: failure = %q, missing = %v, want a missing log that cannot be read", got[dangling], missing[dangling])
 	}
 }
+
+// TestALogNamedDirectlyThatIsNotARegularFileFails: a named pipe given as an
+// argument is refused as a listed entry is, never handed to a reader that
+// would block on it (AGENTS.md rule 5; the shadow-replay manual, "Running it").
+func TestALogNamedDirectlyThatIsNotARegularFileFails(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe.log")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	paths, failures := shadowLogPaths([]string{pipe})
+	if len(paths) != 0 || len(failures) != 1 || failures[0].Name != pipe || !strings.Contains(failures[0].Failure, "is not a regular file") {
+		t.Fatalf("paths = %v, failures = %+v, want the pipe refused as not a regular file", paths, failures)
+	}
+}
