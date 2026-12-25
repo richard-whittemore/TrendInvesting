@@ -227,6 +227,68 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.job.write_log([snapshot("C01")])
         return err
 
+    def test_warm_up_syncs_the_chain_left_by_a_refused_check_on_install_and_reuse(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=tidata.Refused("check failed")):
+            status, _, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertIn("check failed", err)
+        self.assertTrue((directory.parent / tidata.LOCK).is_file())
+        self.assertEqual(json.loads((directory / tidata.MANIFEST).read_text())["files"], [])
+        self.assertFalse(stream.exists())
+
+        for firing in ("install", "reuse"):
+            with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
+                self.warm_up()
+                self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
+                                 [directory, directory.parent, self.job.streams, self.job.root, directory])
+
+    def test_a_failed_parent_sync_on_reuse_exits_1_before_the_manifest_is_written(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        self.warm_up()
+        before = stream.read_bytes()
+        manifest = directory / tidata.MANIFEST
+        listed = manifest.read_bytes()
+
+        def sync(path):
+            if Path(path) == directory.parent:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync), \
+                mock.patch.object(tidata, "_write_manifest") as write:
+            status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        write.assert_not_called()
+        self.assertEqual(stream.read_bytes(), before)
+        self.assertEqual(manifest.read_bytes(), listed)
+
+    def test_a_streams_folder_whose_parent_is_missing_is_refused_before_the_lock_is_made(self):
+        # Only the streams folder itself may be created: its parent is the last folder synced (ADR 0018).
+        missing = Path(self.tmp.name) / "missing"
+        self.job.streams = missing / "streams"
+        status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("{} does not exist".format(missing), err)
+        self.assertFalse(missing.exists())
+
+    def test_first_warm_up_syncs_parents_created_for_the_run_and_its_lock_after_the_link(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        synced = []
+
+        def sync(path):
+            if stream.exists():
+                synced.append(Path(path))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        # The updated manifest syncs the run directory again after the stream (ADR 0018).
+        self.assertEqual(synced, [directory, directory.parent, self.job.streams, self.job.root, directory])
+
     def test_the_warm_up_is_the_encoders_compact_stream_from_the_base(self):
         self.warm_up()
         self.assertEqual(self.job.path(self.previous).read_bytes(),

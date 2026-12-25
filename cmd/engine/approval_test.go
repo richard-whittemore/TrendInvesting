@@ -1343,18 +1343,20 @@ func checkPreviousRunApproval(t *testing.T, opts options, logName, reason string
 // An approval cannot carry or clear another account's incident, even with
 // the right final hash and sale attempt (docs/manual/restart.md, "A previous
 // run of another account"). The opening stamp must agree with both the
-// configuration and the header (ADR 0017).
+// configuration and the header (ADR 0017), and the configuration must hash
+// to the configuration hash its stamps and header record (ADR 0016).
 func TestApprovalChecksPreviousRunIdentity(t *testing.T) {
 	const foreign = `names account "other"`
 	for _, tc := range []struct {
-		name, account, want                  string
-		momentumHeader, momentumStamp, clear bool
+		name, account, want                               string
+		momentumHeader, momentumStamp, clear, foreignHash bool
 	}{
 		{name: "same account", account: "joint"},
 		{name: "contradictory header", account: "joint", momentumHeader: true, want: "does not match its header"},
 		{name: "contradictory stamp", account: "joint", momentumHeader: true, momentumStamp: true, want: `names strategy "momentum"`},
 		{name: "carry another account's incident", account: "other", want: foreign},
 		{name: "clear another account's incident", account: "other", clear: true, want: foreign},
+		{name: "another account's configuration hash", account: "joint", foreignHash: true, want: "not the configuration hash"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1364,6 +1366,12 @@ func TestApprovalChecksPreviousRunIdentity(t *testing.T) {
 			}
 			if tc.momentumStamp {
 				comp.configEnvelope.StrategyVersion = comp.strategyVersion
+			}
+			if tc.foreignHash {
+				// Account joint's configuration under account other's
+				// configuration hash, in the header and every stamp.
+				other := previousBoost(t, modeDryRun, "other", 0)
+				comp.configurationHash, comp.configEnvelope.ConfigurationHash = other.configurationHash, other.configurationHash
 			}
 			halted, sale := incidentSale(t, tc.account)
 			previous := craftedLog(t, filepath.Join(dir, "previous.log"), comp, halted, sale)

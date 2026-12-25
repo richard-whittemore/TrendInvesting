@@ -174,9 +174,10 @@ func writeGroups(t *testing.T, path, hash string, groups [][]journal.Entry) {
 // the input report, each envelope given its ID, type, version and payload.
 func reportLog(t *testing.T, path string, decisions []event.Envelope, report event.Envelope) {
 	t.Helper()
+	open := derived(validOpening(t, event.TargetWeightStrategyBoost, "joint"))
 	stamp := func(e event.Envelope, sequence int) event.Envelope {
 		e.EnvelopeVersion, e.EventTime, e.RecordedAt, e.Sequence = event.CurrentEnvelopeVersion, saleClock(sequence), saleClock(sequence), uint64(sequence)
-		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), saleRunVersion, "sha256:cfg", event.HashPayload(e.Payload)
+		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), saleRunVersion, open.hash, event.HashPayload(e.Payload)
 		return e
 	}
 	x := encoded(t, map[string]string{"x": "y"})
@@ -184,9 +185,9 @@ func reportLog(t *testing.T, path string, decisions []event.Envelope, report eve
 	for i, d := range decisions {
 		group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: stamp(d, i+1)})
 	}
-	writeGroups(t, path, "sha256:cfg", [][]journal.Entry{
-		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: 5,
-			Payload: encoded(t, map[string]string{"strategy_id": event.TargetWeightStrategyBoost, "account_id": "joint"})}, 1)}},
+	writeGroups(t, path, open.hash, [][]journal.Entry{
+		{{Kind: journal.KindInput, Envelope: stamp(event.Envelope{ID: "configuration", Type: event.TargetWeightConfigurationEventType, SchemaVersion: open.schema,
+			Payload: encoded(t, open.payload)}, 1)}},
 		group,
 		{{Kind: journal.KindInput, Envelope: stamp(report, 3)}},
 	})
