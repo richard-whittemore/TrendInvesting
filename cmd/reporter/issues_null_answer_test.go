@@ -59,6 +59,22 @@ func TestANullPullRequestKeepsTheMarkedIssue(t *testing.T) {
 	}
 }
 
+func TestAListedPullRequestIsNotTakenForTheAlertIssue(t *testing.T) {
+	a := report.Alert{Key: "halt"}
+	gh := &fakeGitHub{}
+	answer := fmt.Sprintf(`[{"number":7,"state":"open","body":%q,"pull_request":{"url":"https://example.invalid/pulls/7"}}]`, issueMarker(a.Key))
+	s := githubWithIssueAnswer(t, gh, "", answer)
+	if err := s.send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(gh.snapshot()); n != 1 {
+		t.Errorf("got %d issues, want one new issue beside the listed pull request", n)
+	}
+	if g := s.tracker.(*githubTracker); g.listed[7] {
+		t.Error("a pull request was counted as an alert issue")
+	}
+}
+
 func TestListingRejectsMalformedPullRequest(t *testing.T) {
 	for _, value := range []string{`false`, `0`, `""`, `[]`} {
 		gh := &fakeGitHub{}
