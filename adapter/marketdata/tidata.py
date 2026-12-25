@@ -1521,19 +1521,32 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     return manifest, spans
 
 
+# The input IDs the data job writes (encode.py) that end in the session they belong to; a calendar's ends in the
+# day its rules run through and a retraction's in the day it retracts, neither a session the engine has read.
+_SESSION_DATED = ("bar", "universe", "history", "session-closed")
+_NOT_SESSION_DATED = ("calendar", "retracted")
+
+
 def _last_read_session(engine_log):
-    """The last session the engine's durable log has read: the newest of its committed session closes, each
-    under the ID the data job gives it ("marketdata:session-closed:<session>", encode.py); None when it has
-    read none. The log is read strictly again (read_engine_log), so one that cannot be read is Refused."""
-    prefix = "marketdata:session-closed:"
+    """The last session the engine's durable log has read: the newest session of its committed session-dated
+    inputs, each under the ID the data job gives it ("marketdata:<kind>:...:<session>", encode.py), so a session
+    whose bars are committed but whose close is not still counts; None when it has read none. The log is read
+    strictly again (read_engine_log), so one that cannot be read is Refused, and so is a marketdata ID whose
+    session cannot be read or whose kind is not one the data job writes (fail closed)."""
     days = []
     for ident in read_engine_log(engine_log, MOMENTUM).inputs:
-        if isinstance(ident, str) and ident.startswith(prefix):
-            try:
-                days.append(dt.date.fromisoformat(ident[len(prefix):]))
-            except ValueError:
-                raise Refused("the engine's durable log {} holds the session close {}, whose session cannot be "
-                              "read".format(engine_log, ident)) from None
+        if not (isinstance(ident, str) and ident.startswith("marketdata:")):
+            continue
+        kind = ident.split(":", 2)[1]
+        if kind in _NOT_SESSION_DATED:
+            continue
+        try:
+            if kind not in _SESSION_DATED:
+                raise ValueError(kind)
+            days.append(dt.date.fromisoformat(ident.rsplit(":", 1)[1]))
+        except ValueError:
+            raise Refused("the engine's durable log {} holds the input {}, whose session cannot be read".format(
+                engine_log, ident)) from None
     return max(days, default=None)
 
 
@@ -1543,13 +1556,13 @@ def _require_read_through(engine_log, spans):
     lost with the manifest leaves an unbroken chain one file short, and a manifest rebuilt from it would let
     the next firing write a session the engine has already read (ADR 0027: an input the engine may have read
     is never rewritten). The adapter may not have delivered the newest files yet, so a file the log has not
-    read is taken in."""
+    read is taken in. A refusal that already names its owner-stop remedy keeps it, given once."""
     remedy = _owner_stop("keep the run's files as they are")
     try:
         read = _last_read_session(engine_log)
     except Refused as e:
         raise Refused("--rebuild-manifest refused: the engine's log cannot be read to check the run's files against "
-                      "it ({}); {}".format(e, remedy), owner_stop=True) from None
+                      "it: {}".format(e if e.owner_stop else "{}; {}".format(e, remedy)), owner_stop=True) from None
     newest = spans[-1] if spans else None
     if read is not None and (newest is None or newest[1] < read):
         raise Refused("--rebuild-manifest refused: the run's newest stream file {} ends at {}, before {}, the last "

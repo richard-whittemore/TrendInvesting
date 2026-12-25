@@ -1533,15 +1533,18 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   files left still form an unbroken chain, and a manifest rebuilt from them
   would end one file early and let the next firing write that session
   again. So it refuses, writing no manifest, unless the newest stream file
-  ends at or after the last session the engine's log has read (the adapter
-  may not have delivered the newest files yet, so a file the log has not
+  ends at or after the last session the engine's log has read (the newest
+  session of any bar, universe, history or session close it has committed,
+  so a session whose bars it read but whose close it did not still counts;
+  the adapter may not have delivered the newest files yet, so a file the log has not
   read is taken in): "--rebuild-manifest refused: the run's newest stream
   file ... ends at ..., before ..., the last session the engine's log ...
   has read, so a file the job published is gone; write nothing, stop every
   data timer, keep the run's files as they are and bring it to the owner;
   never restore a server snapshot for it". A log it cannot read refuses
   the same way ("--rebuild-manifest refused: the engine's log cannot be
-  read to check the run's files against it"). Either way the timers stay
+  read to check the run's files against it: ..."), and so does a log
+  holding a market-data input whose session cannot be read. Either way the timers stay
   stopped and the owner decides; usually the run is replaced by a fresh
   run with its own warm-up.
   It refuses while the manifest can be read ("--rebuild-manifest refused:

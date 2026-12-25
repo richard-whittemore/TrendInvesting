@@ -1767,6 +1767,63 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertEqual(status, 0, err)
             self.assertEqual(len(json.loads((job.stream_dir() / "manifest.json").read_text())["files"]), 3)
 
+    def test_a_rebuild_refuses_when_the_engine_read_bars_of_a_session_past_the_newest_file(self):
+        # The adapter stopped partway through the newest file's last session: the engine committed its bars but
+        # not its close, and that file was lost with the manifest (ADR 0027).
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            read = [e for d in (D(2026, 11, 25), D(2026, 11, 27)) for e in job.envelopes(d)
+                    if e["type"] == "market.session.closed"]
+            read += [e for e in job.envelopes(D(2026, 11, 30))
+                     if e["type"] == "market.bar.completed" and e["id"].endswith(":2026-11-30")][:1]
+            job.write_log([(e["type"], e["schema_version"], e["payload"], e["id"]) for e in read])
+            os.remove(job.stream_dir() / "manifest.json")
+            os.remove(job.path(D(2026, 11, 30)))
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("ends at 2026-11-27, before 2026-11-30, the last session the engine's log", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_refuses_a_session_dated_input_whose_session_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            closes = [e for e in job.envelopes(D(2026, 11, 25)) if e["type"] == "market.session.closed"]
+            job.write_log([(e["type"], e["schema_version"], e["payload"], "marketdata:session-closed:not-a-date")
+                           for e in closes[:1]])
+            os.remove(job.stream_dir() / "manifest.json")
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("marketdata:session-closed:not-a-date, whose session cannot be read", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_refuses_an_engine_log_that_cannot_be_read_again_and_gives_the_remedy_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            os.remove(job.stream_dir() / "manifest.json")
+            inner = tidata.Refused("the previous log is gone; " + tidata._owner_stop("keep the logs as they are"),
+                                   owner_stop=True)
+            with mock.patch.object(tidata, "_last_read_session", side_effect=inner):
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("--rebuild-manifest refused: the engine's log cannot be read to check the run's files "
+                          "against it: the previous log is gone", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertEqual(err.count("stop every data timer"), 1, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_refuses_an_engine_log_that_cannot_be_read_again_without_its_own_remedy(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            os.remove(job.stream_dir() / "manifest.json")
+            with mock.patch.object(tidata, "_last_read_session", side_effect=tidata.Refused("torn record")):
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("cannot be read to check the run's files against it: torn record", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
 
 class EndedWaitLockTest(unittest.TestCase):
     """A held lock writes nothing. The latest settled session's wait ends at 08:00 on the next
