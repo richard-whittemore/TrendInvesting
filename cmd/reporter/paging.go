@@ -16,6 +16,31 @@ type pagingPolicy struct {
 	session  bool
 	after    time.Duration
 	schedule report.IBKRSchedule
+	// near is a firing's own classification of the session (classified):
+	// when set, every route and receipt of that firing counts as near,
+	// whatever the clock reads at delivery. It is never stored.
+	near bool
+}
+
+// classified is p for one firing classified near (or not): a copy whose
+// routes and receipts count as near when near is set, so a decision made
+// at the firing's sample is not undone by a later clock reading. A route is
+// near when either the firing or the delivery time is, never fewer channels
+// (alerts-and-dashboard.md, "Paging invariant" and "Maintenance windows").
+func (p *pagingPolicy) classified(near bool) *pagingPolicy {
+	if p == nil || !near {
+		return p
+	}
+	c := *p
+	c.near = true
+	return &c
+}
+
+// nearAt is whether a route or receipt at now counts as near: the firing's
+// classification, else the clock (sessionNear, which treats a calendar error
+// as near).
+func (p *pagingPolicy) nearAt(now time.Time) bool {
+	return (p != nil && p.near) || sessionNear(now)
 }
 
 // loadPagingPolicy reads non-secret owner settings for both entry points.
@@ -74,7 +99,7 @@ func (p *pagingPolicy) route(senders []sender, a report.Alert, sent map[string]t
 		return senders, a, every, false, nil
 	}
 	near, err := report.SessionNear(now)
-	if err != nil {
+	if err != nil || p.near {
 		near = true
 	}
 	if a.Kind == report.KindUnitFailed && sent[channelKey("observed", a.Key)].IsZero() {
