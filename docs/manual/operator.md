@@ -701,7 +701,10 @@ wrote <file>; step 5 uses the approval written after steps 1 to 3, with any stat
 The engine checks the approval's rebalance against the log before it starts
 ([restart](restart.md), "Starting a fresh run"). An IRA's first run is
 approved with `operator approve -first-run -strategy momentum ...` (the
-default `-strategy` is `boost`). The engine starts a dry-run first run
+default `-strategy` is `boost`); **leave out `-state-dir`** with `-strategy
+momentum`. A Boost first run requires `-state-dir`, the state directory in
+full, and is refused while its `quarantine/` holds a log
+([A log set aside in quarantine](restart.md#a-log-set-aside-in-quarantine)). The engine starts a dry-run first run
 without an approval, but approve it too when an adapter feeds it: with no
 starting book to compare, its first reading halts the account
 ([first dry-run day](../runbooks/first-dry-run-day.md)).
@@ -860,7 +863,8 @@ and total cash (`TotalCashValue`) in IBKR, then use
 [`engine_account`](#reading-the-account) as above:
 
 ```
-sudo -u ti-trader operator approve -first-run -account "$(engine_account boost)" -by owner \
+sudo -u ti-trader operator approve -first-run -state-dir /var/lib/trend-investing/engines/boost \
+  -account "$(engine_account boost)" -by owner \
   -positions SPY=<shares> -cash <total cash> -currency USD \
   -out /var/lib/trend-investing/engines/boost/first-run-approval.json
 ```
@@ -971,6 +975,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the full key again (read on the server when the phone shows `[redacted]`), in single quotes, on one line |
 | `operator: -log is required: the previous run's durable log (or -first-run for an account's first run)` or `operator: -out is required: where to write the approval` (`approve`) | Nothing written | Name the previous run's log with `-log`, or, for the account's first run (no previous log), add `-first-run` with `-positions`, `-cash` and `-currency`; and name where to write the approval with `-out` |
 | `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, `... which no earlier run left an order for: leave out -never-sent`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out`, and `-strategy momentum` for an IRA |
+| `operator: -state-dir is required for a Boost first run`, `operator: -state-dir is for a Boost first run; leave it out with -strategy momentum`, `operator: -state-dir names a Boost first run's state directory; a fresh run's is the folder of -log: leave it out`, `operator: cannot name the engine's state directory: ...`, or `... quarantine holds ..., set aside, so no Boost start goes on ...` (`approve`) | Nothing written | Give `-state-dir /var/lib/trend-investing/engines/boost` for a Boost first run only, and every `-log` in full; for a log in quarantine follow [A log set aside in quarantine](restart.md#a-log-set-aside-in-quarantine) |
 | `operator: -strategy names a first run's strategy; a fresh run's is read from -log`, or `operator: -strategy "...": the configuration's strategy_id is boost or momentum` (`approve`) | Nothing written | Leave `-strategy` out with `-log`; with `-first-run`, give `boost` or `momentum` |
 | `operator: -<positions, cash or currency> is required: a starting book states the holdings (-positions, empty when none), the total cash (-cash) and its currency (-currency) checked in IBKR` | Nothing written: a starting book is all three or none | Read the holdings and `TotalCashValue` in IBKR and give all three |
 | `operator: -positions "...": "..." is not SYM=shares, a whole number of shares`, `... names <SYM> twice`, or `operator: -cash "..." is not an amount of cash` | Nothing written | Write holdings as `SPY=100` (several as `SPY=100,QQQ=5`), whole shares, each symbol once, and cash as a plain number |

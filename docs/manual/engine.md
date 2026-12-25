@@ -432,7 +432,10 @@ engine prints `listening on <socket>` and waits for the adapter; stop it then.
      the quarantine folder ([durable log runbook](../runbooks/durable-log.md),
      "An unrecoverable log", step 2), reconcile the account with IBKR, and
      start a fresh run from a starting book you have checked, as
-     [restart](restart.md) says. Never edit or delete a log. If the
+     [restart](restart.md) says. For Boost, a log left in `quarantine/`
+     refuses every start: follow [A log set aside in quarantine](restart.md#a-log-set-aside-in-quarantine)
+     (its inbox precautions above still stand) before the start. Never edit
+     or delete a log. If the
      remaining evidence cannot establish a safe restart, keep the account
      stopped for the owner.
 

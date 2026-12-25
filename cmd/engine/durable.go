@@ -15,6 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // createLogFile creates the file this process streams its durable log to,
@@ -27,10 +28,7 @@ func createLogFile(path string) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			if existing, readErr := recoverLogFile(path); readErr == nil && existing.Stopped {
-				return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
-			}
-			return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
+			return nil, existingLogError(path)
 		}
 		return nil, fmt.Errorf("engine: create the durable log: %w", err)
 	}
@@ -322,4 +320,29 @@ func lockInstance(logPath string) (*os.File, error) {
 		return nil, fmt.Errorf("engine: take the instance lock %s: %w: the engine does not start without it, since it is the proof the IBKR adapter's settle-ended-run reads that a run has ended (ADR 0019, amended 2026-10-22); keep the state folder on a local filesystem that supports flock", path, err)
 	}
 	return file, nil
+}
+
+// existingLogError is the refusal for a -log that already exists: a durable
+// log is evidence, never appended to or overwritten (ADR 0018). It names the
+// stopped-run remedy or the resume remedy.
+func existingLogError(path string) error {
+	if existing, readErr := recoverLogFile(path); readErr == nil && existing.Stopped {
+		return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
+	}
+	return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
+}
+
+// admitBoostStart is the last admission check of a Boost start, after every
+// other: a -log that already exists keeps its own refusal, then a start
+// refuses while the folder the log is created in has a quarantine/ that is
+// not a plain folder free of logs and ambiguous entries (restart.
+// QuarantineBlockers; docs/manual/restart.md "A log set aside in
+// quarantine"; fail closed, AGENTS.md). It reads, never writes; the
+// exclusive create stays the final guard against overwriting evidence.
+func admitBoostStart(logPath string) error {
+	if _, err := os.Lstat(logPath); err == nil {
+		return existingLogError(logPath)
+	}
+	dir, _ := journal.SplitAsSpelled(logPath)
+	return restart.QuarantineRefusal("engine", dir)
 }

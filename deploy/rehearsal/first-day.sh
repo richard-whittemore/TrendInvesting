@@ -404,7 +404,7 @@ aside=/root/aside-run-2026-10-24
 install -d "$aside"
 mv "$engines"/run-2026-10-24.* "$aside"/
 test -z "$(ls "$engines"/*.log 2>/dev/null)" || fail "the drill's halted run still has an earlier log"
-runuser -u ti-trader -- operator approve -first-run -account DUX1234567 -by owner \
+runuser -u ti-trader -- operator approve -first-run -state-dir "$engines" -account DUX1234567 -by owner \
   -positions "" -cash 90000.00 -currency USD -out "$engines/first-run-approval-run-2026-10-25.json" >/dev/null || fail "the drill's wrong-book approval was refused"
 printf 'TI_RUN=run-2026-10-25\nTI_AS_OF=2026-10-26T20:00:00Z\nTI_RESTART_ARGS=-approval %s/first-run-approval-run-2026-10-25.json\n' "$engines" >"$engines/run.env"
 chown ti-trader:ti-trader "$engines/run.env"

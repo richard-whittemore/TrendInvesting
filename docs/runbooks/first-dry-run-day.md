@@ -184,7 +184,7 @@ after you read it, with no order working.
 ( set -euo pipefail
 cash=100000.00
 account=$(sudo sed -n 's/^IBKR_ACCOUNT_BOOST=//p' /run/trend-investing/secrets/accounts/boost.env)
-sudo -u ti-trader operator approve -first-run -account "$account" -by owner -positions "" -cash "$cash" -currency USD -out /var/lib/trend-investing/engines/boost/first-run-approval.json
+sudo -u ti-trader operator approve -first-run -state-dir /var/lib/trend-investing/engines/boost -account "$account" -by owner -positions "" -cash "$cash" -currency USD -out /var/lib/trend-investing/engines/boost/first-run-approval.json
 )
 ```
 

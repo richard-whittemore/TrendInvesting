@@ -131,7 +131,7 @@ func TestAnApprovalWhoseFolderFlushFailsSaysItIsWritten(t *testing.T) {
 	}
 
 	first := filepath.Join(approvals, "first.json")
-	out, err = invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "SPY=7", "-cash", "100", "-currency", "USD", "-out", first, "-at", at)
+	out, err = invoke(t, "approve", "-first-run", "-state-dir", filepath.Dir(first), "-account", "joint", "-by", "owner", "-positions", "SPY=7", "-cash", "100", "-currency", "USD", "-out", first, "-at", at)
 	if err == nil || !strings.Contains(err.Error(), "the approval is already written at "+first) {
 		t.Errorf("first run: err %v, want it to say the approval is already written", err)
 	}

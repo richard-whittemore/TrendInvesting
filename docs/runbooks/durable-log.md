@@ -524,14 +524,29 @@ with step 3 as that message says).
 1. **Do not edit or delete the file.** It is recorded evidence (ADR 0018).
 2. **Move it, unchanged, into the quarantine folder** beside the logs:
 
+   If `quarantine` exists, check it is a real directory (`ls -ld` shows `d`,
+   not `l`); if it is anything else, stop for a person and move nothing. If
+   it is absent, create it without `-p`. Then move with `mv -n`, which never
+   overwrites a same-named log already there (ADR 0018):
+
    ```sh
-   sudo -u ti-trader mkdir -p /var/lib/trend-investing/engines/<instance>/quarantine
-   sudo -u ti-trader mv /var/lib/trend-investing/engines/<instance>/<name>.log \
+   sudo -u ti-trader ls -ld /var/lib/trend-investing/engines/<instance>/quarantine \
+     || sudo -u ti-trader mkdir /var/lib/trend-investing/engines/<instance>/quarantine
+   sudo -u ti-trader mv -n /var/lib/trend-investing/engines/<instance>/<name>.log \
      /var/lib/trend-investing/engines/<instance>/quarantine/
    ```
 
-   The engine reads only the state directory's root, never the quarantine
-   folder, so the file is kept and no longer counted as a run. The IBKR
+   Check the move: the source is gone and `quarantine/<name>.log` exists
+   with the original size. If the source is still there (a same-named log
+   already in quarantine: `mv -n` skipped it), stop for a person: both files
+   are evidence; neither is moved again or renamed by guesswork.
+
+   The engine reads only the state directory's root logs; it lists the
+   quarantine folder's entries to refuse a Boost start, and never reads
+   their contents, so the file is kept and no longer counted as a run.
+   **For Boost, a log left in `quarantine/` refuses every start**: follow
+   [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
+   before the start. The IBKR
    adapter still reads a superseded log through the chain of Run approvals
    when it is one of those its manual says to keep ([paper
    trading](../manual/paper-trading.md), "cannot read the engine's durable

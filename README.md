@@ -129,6 +129,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   ([the one sale back to 98%](docs/manual/states-and-kill-switch.md#the-one-sale-back-to-98)).
   The engine is installed by hand, and installing it follows the
   [rules-change procedure](docs/manual/restart.md).
+- **No Boost start while a log sits in quarantine.** The engine and
+  `operator approve` refuse every Boost start while the state directory's
+  `quarantine/` holds a log or anything ambiguous, and a Boost first run's
+  approval names `-state-dir` in full. Built, not yet installed: before the
+  install, the nine Boost logs set aside on 2026-12-24 move to an evidence
+  folder ([A log set aside in quarantine](docs/manual/restart.md#a-log-set-aside-in-quarantine)).
 - **The adapter needs readable cash for both post-close comparisons.**
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null

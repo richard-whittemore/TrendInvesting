@@ -15,7 +15,10 @@
 // committed record is an abandoned start (Classify).
 //
 // ListLogs reads a directory's entries, never a log's contents, to list its
-// logs in OlderLog order. Every other function here is pure over records
+// logs in OlderLog order, and QuarantineBlockers reads the quarantine
+// folder's entries, never their contents, to refuse a Boost start while a
+// log sits there (docs/manual/restart.md "A log set aside in quarantine").
+// Every other function here is pure over records
 // already recovered from the durable logs (internal/journal); reading the
 // logs belongs to the composition root.
 package restart
