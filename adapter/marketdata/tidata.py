@@ -628,12 +628,13 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name; {}. If this run is a crash resume, the owner "
-            "finds its first run's log as the engine wrote it; only if a log is an old run's, once its run has "
-            "ended, {}".format(
+            "and no warm-up is to be run for this run's name; {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
-                _owner_stop("keep the logs and folders as they are", section=CRASH),
-                _move_aside(engine_streams, logs)))
+                _owner_stop("keep the logs and folders as they are",
+                            ", who decides what is done with them: if this run is a crash resume, the owner finds "
+                            "its first run's log as the engine wrote it; only if a log is an old run's and its run "
+                            "has ended does the owner {}".format(_move_aside(engine_streams, logs)),
+                            section=CRASH)))
     if found == [log.run_id]:
         return log.run_id
     if not found:
@@ -1540,9 +1541,10 @@ def _last_read_session(engine_log):
         kind = ident.split(":", 2)[1]
         if kind in _NOT_SESSION_DATED:
             continue
+        if kind not in _SESSION_DATED:
+            raise Refused("the engine's durable log {} holds the input {}, of a kind this job does not write, so "
+                          "the session it belongs to is not known".format(engine_log, ident))
         try:
-            if kind not in _SESSION_DATED:
-                raise ValueError(kind)
             days.append(dt.date.fromisoformat(ident.rsplit(":", 1)[1]))
         except ValueError:
             raise Refused("the engine's durable log {} holds the input {}, whose session cannot be read".format(
@@ -1550,25 +1552,32 @@ def _last_read_session(engine_log):
     return max(days, default=None)
 
 
-def _require_read_through(engine_log, spans):
-    """Refuses a rebuilt manifest unless the run's newest stream file ends at or after the last session the
-    engine's log has read. Without a readable manifest only the log shows what was published: a newest file
-    lost with the manifest leaves an unbroken chain one file short, and a manifest rebuilt from it would let
-    the next firing write a session the engine has already read (ADR 0027: an input the engine may have read
-    is never rewritten). The adapter may not have delivered the newest files yet, so a file the log has not
-    read is taken in. A refusal that already names its owner-stop remedy keeps it, given once."""
+def _require_read_through(engine_log, spans, refused="--rebuild-manifest refused"):
+    """Refuses unless the run's newest stream file ends at or after the last session the engine's log has
+    read: a rebuilt manifest (``spans`` its files), and a run with no stream file at all (``spans`` empty,
+    ``refused`` naming what is refused). Without a readable manifest only the log shows what was published: a
+    newest file lost with the manifest leaves an unbroken chain one file short, and a manifest rebuilt from it
+    would let the next firing write a session the engine has already read; with every file lost, a warm-up
+    would write again the whole history the engine has read (ADR 0027: an input the engine may have read is
+    never rewritten). The adapter may not have delivered the newest files yet, so a file the log has not read
+    is taken in. A refusal that already names its owner-stop remedy keeps it, given once."""
     remedy = _owner_stop("keep the run's files as they are")
     try:
         read = _last_read_session(engine_log)
     except Refused as e:
-        raise Refused("--rebuild-manifest refused: the engine's log cannot be read to check the run's files against "
-                      "it: {}".format(e if e.owner_stop else "{}; {}".format(e, remedy)), owner_stop=True) from None
-    newest = spans[-1] if spans else None
-    if read is not None and (newest is None or newest[1] < read):
-        raise Refused("--rebuild-manifest refused: the run's newest stream file {} ends at {}, before {}, the last "
-                      "session the engine's log {} has read, so a file the job published is gone; {}".format(
-                          newest[2] if newest else "(none)", newest[1] if newest else "(none)", read, engine_log,
-                          remedy), owner_stop=True)
+        raise Refused("{}: the engine's log cannot be read to check the run's files against it: {}".format(
+            refused, e if e.owner_stop else "{}; {}".format(e, remedy)), owner_stop=True) from None
+    if read is None:
+        return
+    if not spans:
+        raise Refused("{}: the run has no stream file, but the engine's log {} has read sessions through {}, so the "
+                      "files the job published are gone and no warm-up is to be run for the run; {}".format(
+                          refused, engine_log, read,
+                          _owner_stop("keep the run's folder and the engine's log as they are")), owner_stop=True)
+    if spans[-1][1] < read:
+        raise Refused("{}: the run's newest stream file {} ends at {}, before {}, the last session the engine's log "
+                      "{} has read, so a file the job published is gone; {}".format(
+                          refused, spans[-1][2], spans[-1][1], read, engine_log, remedy), owner_stop=True)
 
 
 # The start of a line as encode.write_stream writes it, whose ID needs no escape.
@@ -1688,6 +1697,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
     existing = _streams(directory, instance)
+    # ADR 0027: with no file left, only the engine's log shows whether the run's files were published.
+    if not existing:
+        _require_read_through(engine_log, [], "--rebuild-manifest refused" if rebuild_manifest
+                              else "nothing is written for the run {}".format(run_id))
     base = _stream_base(existing[0][1]) if existing else backfill_from
     if existing and backfill_from is not None and backfill_from != base:
         raise Refused("--backfill-from {} is not the run's base {}, where its first file starts: the base is fixed "

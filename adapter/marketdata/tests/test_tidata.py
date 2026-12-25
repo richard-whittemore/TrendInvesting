@@ -958,6 +958,10 @@ class DailyTest(unittest.TestCase):
             # The owner stop holds whatever the logs turn out to be, not only for a crash resume (manual, Market
             # data, "A crash resume").
             self.assertIn("no warm-up is to be run for this run's name; write nothing, stop every data timer", err)
+            # Moving an old run's folder and log aside is the owner's decision, made after the stop.
+            self.assertIn("bring it to the owner, who decides what is done with them: if this run is a crash "
+                          "resume, the owner finds its first run's log as the engine wrote it; only if a log is an "
+                          "old run's and its run has ended does the owner move the folder out of", err)
 
     def test_a_named_log_that_cannot_be_read_stops_for_the_owner(self):
         with tempfile.TemporaryDirectory() as root:

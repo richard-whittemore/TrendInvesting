@@ -1759,9 +1759,19 @@ class ManifestRecoveryTest(unittest.TestCase):
 
     def test_a_rebuild_takes_in_files_the_engine_has_not_read_yet(self):
         # The adapter may not have delivered the newest files yet (manual, Market data, "A job for the IRAs").
+        # A calendar's ID ends in the day its rules run through, and a retraction's in the day it retracts, here
+        # both past the newest file: neither is a session the engine has read. The engine is partway into the
+        # newest file, which opens with its calendar.
         with tempfile.TemporaryDirectory() as root:
             job = warmed(root)
-            self.delivered_through(job, D(2026, 11, 27))
+            read = [e for d in (D(2026, 11, 25), D(2026, 11, 27), D(2026, 11, 30)) for e in job.envelopes(d)
+                    if e["type"] == "market.session.calendar"
+                    or (e["type"] == "market.session.closed" and d < D(2026, 11, 30))]
+            self.assertIn("marketdata:calendar:2026-11-23:2026-12-01", [e["id"] for e in read])
+            inputs = [(e["type"], e["schema_version"], e["payload"], e["id"]) for e in read]
+            inputs.append(("market.session.retracted", 1, {"source": "synthetic", "session": "2026-12-03",
+                                                           "reason": "synthetic"}, "marketdata:retracted:2026-12-03"))
+            job.write_log(inputs)
             os.remove(job.stream_dir() / "manifest.json")
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
             self.assertEqual(status, 0, err)
@@ -1797,6 +1807,36 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertIn("marketdata:session-closed:not-a-date, whose session cannot be read", err)
             assert_stops_for_the_owner(self, err)
             self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_refuses_a_marketdata_input_of_a_kind_the_job_does_not_write(self):
+        # A kind the check does not know may be session-dated, so it is never skipped (fail closed).
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            job.write_log([("market.quote", 1, {"synthetic": True}, "marketdata:quote:2026-11-25")])
+            os.remove(job.stream_dir() / "manifest.json")
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("holds the input marketdata:quote:2026-11-25, of a kind this job does not write", err)
+            self.assertNotIn("whose session cannot be read", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_every_stream_file_lost_with_the_manifest_stops_for_the_owner_not_a_warm_up(self):
+        # The run's folder is empty but its log has read sessions: a warm-up would write again inputs the engine
+        # has read (ADR 0027), so neither a rebuild nor a warm-up writes anything.
+        for extra in (("--rebuild-manifest",), ("--backfill-from", "2026-11-23")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                self.delivered_through(job, D(2026, 11, 30))
+                for name in os.listdir(job.stream_dir()):
+                    os.remove(job.stream_dir() / name)
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), *extra)
+                self.assertEqual(status, 1, err)
+                self.assertIn("the run has no stream file, but the engine's log {} has read sessions through "
+                              "2026-11-30, so the files the job published are gone".format(job.log), err)
+                self.assertNotIn("run the warm-up once first", err)
+                assert_stops_for_the_owner(self, err)
+                self.assertEqual(os.listdir(job.stream_dir()), [])
 
     def test_a_rebuild_refuses_an_engine_log_that_cannot_be_read_again_and_gives_the_remedy_once(self):
         with tempfile.TemporaryDirectory() as root:
