@@ -153,8 +153,15 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // file is one log, a folder every entry named *.log in it, hidden ones
 // included, in name order. The folder is listed as a literal path, never a
 // pattern, so characters such as [ or * in its name cannot omit or swap a
-// log. An argument that cannot be read, or a folder holding no log, is reported as
-// a log that cannot be replayed, never skipped.
+// log, and each log's path is the argument as given plus the entry's name,
+// never lexically cleaned, so it opens the folder that was listed even when
+// the argument passes a symbolic link before "..". An entry that is not a
+// regular file once links are followed (a directory, a named pipe that would
+// block the reader, a dangling link) is reported as a log that cannot be
+// replayed. This is the fail-closed rule (AGENTS.md rule 5; the shadow-replay
+// manual, "Running it"): an argument that cannot be read, a folder that
+// cannot be listed or holds no log, and such an entry are reported, never
+// skipped.
 func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 	var paths []string
 	var failures []shadow.LogReport
@@ -173,17 +180,32 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the folder cannot be read: %v", err)})
 			continue
 		}
-		var matches []string
+		prefix := arg
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		var names []string
 		for _, entry := range entries {
 			if strings.HasSuffix(entry.Name(), ".log") {
-				matches = append(matches, filepath.Join(arg, entry.Name()))
+				names = append(names, entry.Name())
 			}
 		}
-		sort.Strings(matches)
-		if len(matches) == 0 {
+		sort.Strings(names)
+		if len(names) == 0 {
 			failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
 		}
-		paths = append(paths, matches...)
+		for _, name := range names {
+			path := prefix + name
+			entryInfo, err := os.Stat(path)
+			switch {
+			case err != nil:
+				failures = append(failures, shadow.LogReport{Name: path, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
+			case !entryInfo.Mode().IsRegular():
+				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
+			default:
+				paths = append(paths, path)
+			}
+		}
 	}
 	return paths, failures
 }
