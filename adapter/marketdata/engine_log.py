@@ -86,7 +86,13 @@ class _Pairs(list):
 
 
 def _duplicate_key(pairs, *, fold=False):
-    """A repeated field in one JSON object, matching stream fields as Go's encoding/json does (ADR 0015)."""
+    """A repeated key in one JSON object, else None.
+
+    Without fold it matches exact spellings only (the durable-log scan). With fold it refuses every pair
+    Go's encoding/json matches case-insensitively. Python's casefold is a superset of Go's simple folding,
+    so it may refuse a pair the engine keeps apart but never accepts one it folds together (ADR 0015, fail
+    closed).
+    """
     seen = set()
     for key, _ in pairs:
         name = key.casefold() if fold else key

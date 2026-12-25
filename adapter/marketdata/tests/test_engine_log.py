@@ -431,6 +431,13 @@ class ReadStreamKeyTests(unittest.TestCase):
         with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
             self.read(kinds.UNIVERSE, {"session": "2027-01-14", "rows": rows})
 
+    def test_a_kelvin_sign_folds_onto_k(self):
+        # Go's simple folding maps the Kelvin sign (U+212A) onto k, as it maps long s onto s.
+        self.assertEqual(engine_log._duplicate_key([("k", 0), ("\u212a", 0)], fold=True), "\u212a")
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                  "raw": {"close": 1, "kind": 1, "\u212aind": 2}})
+
     def test_simple_folding_does_not_expand_one_character_to_two(self):
         self.read(kinds.BAR, {"instrument_id": "AAA", "in\ufb05rument_id": "BBB", "period_end": self.END,
                               "raw": {"close": 1}, "adjusted": {"close": 2}})
