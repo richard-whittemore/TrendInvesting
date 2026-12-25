@@ -259,8 +259,6 @@ class AppendTest(Base):
             entry(input_id="\ud83d\ude00"),
             entry(input_sequence=None),
             entry(input_event_time=None),
-            entry(read_time="2026-01-05T14:30:00Z"),
-            entry(input_event_time="2026-01-05T14:00:00Z", read_time="2026-01-05T14:00:00.5Z"),
             entry(quantity="1" * 5000),
             entry(quantity="1" * 5000 + ".5"),
             entry(quantity="92233720368547758070"),
@@ -294,6 +292,15 @@ class AppendTest(Base):
         log.append(entry(client_order_id="co-8", read_time="2026-01-05T14:29:59Z"))
         log.append(entry(client_order_id="co-9", side="sell", risk_reducing=True, input_sequence=None))
         self.assertEqual(read_verdicts(self.path).attempt_count(), 9)
+
+    def test_records_a_pass_whose_reading_was_taken_after_the_input(self):
+        # ADR 0019: a post-close snapshot is effective at the close but read by the broker later, so the
+        # recorded read_time may follow the input's event time; limits.py judges freshness on as_of.
+        log = self.log()
+        log.append(entry(input_event_time="2026-01-05T21:00:00Z", read_time="2026-01-06T08:00:00Z"))
+        log.append(entry(client_order_id="co-2", input_event_time="2026-01-05T21:00:00Z",
+                         read_time="2026-01-05T21:00:00.000000001Z"))
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 2)
 
     def test_refuses_an_account_number_in_any_field_and_writes_nothing(self):
         for account, number in ((ACCOUNT, ACCOUNT), (ACCOUNT, "U7654321"), (ODD_ACCOUNT, ODD_ACCOUNT)):
@@ -621,7 +628,7 @@ class StrictRereadTest(Base):
         good = json.loads(self.raw())
         for over in ({"read_time": None, "read_time_fresh": False, "read_time_source": "none"},
                      {"read_time_fresh": False}, {"risk_reducing": True}, {"input_sequence": None},
-                     {"input_event_time": None}, {"read_time": "2026-01-05T14:30:00Z"}, {"quantity": "1" * 5000}):
+                     {"input_event_time": None}, {"quantity": "1" * 5000}):
             with self.subTest(over=over):
                 self.put((json.dumps(dict(good, **over), sort_keys=True, separators=(",", ":")) + "\n").encode())
                 with self.assertRaises(VerdictRecordInvalid):

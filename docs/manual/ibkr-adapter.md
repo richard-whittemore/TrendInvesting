@@ -999,8 +999,8 @@ refusals).
   quantity with more than four decimal places or larger than the engine
   can write, a side other than buy or sell, a pass the mirrored check
   could not have given (a risk-reducing buy, or, unless it is a
-  risk-reducing sell, a pass without a fresh reading, without the input's
-  sequence and time, or with a reading taken after the input), an order
+  risk-reducing sell, a pass without a fresh reading or without the
+  input's sequence and time), an order
   whose mode, input sequence or input time, instrument, side, quantity or
   risk class changes between attempts, a retry under a different
   configuration than an earlier attempt named (a new run is allowed: a

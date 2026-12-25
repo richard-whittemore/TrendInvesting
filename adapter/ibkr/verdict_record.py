@@ -271,11 +271,6 @@ def _utc(v):
         return False
 
 
-def _instant(v):
-    """A valid _utc string as a key that orders exactly: its seconds, then its fraction as nine digits."""
-    return v[:19], v[20:-1].ljust(9, "0")
-
-
 def _sequence(v):
     return _is_int(v) and 1 <= v <= _SEQUENCE_MAX
 
@@ -372,8 +367,10 @@ def _check_pass(obj):
     """Why the mirrored check (limits.py, check_order) could not have passed obj, or None.
 
     It refuses a risk-reducing buy, and anything but a risk-reducing sell without a fresh snapshot's net
-    liquidation; a risk-reducing sell with no snapshot is exempt. Fresh is limits.py _fresh: a triggering input
-    with a sequence and an event time, and a snapshot not taken after that time (ADR 0019: stale is never fresh).
+    liquidation; a risk-reducing sell with no snapshot is exempt. limits.py LimitCheck gives no net liquidation
+    without a triggering input's sequence and event time, so a pass names both. Freshness itself is judged by
+    limits.py _fresh on the snapshot's as_of, which this record does not carry: read_time is the broker's read,
+    which may follow the input for a post-close snapshot (ADR 0019), so it is not compared here.
     """
     if obj["configuration_hash"] is None:
         return "a passed mirror carries the configuration hash"
@@ -383,8 +380,6 @@ def _check_pass(obj):
         return "a passed mirror that is not a risk-reducing sell carries a fresh reading"
     if obj["input_sequence"] is None or obj["input_event_time"] is None:
         return "a passed mirror that is not a risk-reducing sell names its input's sequence and event time"
-    if _instant(obj["read_time"]) > _instant(obj["input_event_time"]):
-        return "a passed mirror's reading is not taken after its input's event time"
     return None
 
 
