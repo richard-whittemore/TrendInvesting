@@ -27,10 +27,12 @@ from fake_tws import ACCOUNT, FakeTWS, contract
 from test_connection import Clock, config
 from test_delivery import RUN, SPY_CON_ID, session_envelopes, write_stream
 from test_scenarios import ScenarioTest
-from test_loop import COMMISSION_WAIT, SUMMARY, Ids, Unanswered
+from test_loop import COMMISSION_WAIT, SUMMARY, Ids, Unanswered, released_order
 from loop import UNCHECKED, AdapterLoop
 from margin_reading import MARGIN_READING_TYPE, reads_margin, tick_at
 from orders import NEW_YORK
+import relay
+from connection import NotConnected
 from relay import EngineUnavailable
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, AccountReading, broker_snapshot_record, read_account
 from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money, SnapshotIncomplete
@@ -439,7 +441,7 @@ class ReadingTests(unittest.TestCase):
         StaleDetail), and calls only a snapshot older than the maximum age stale."""
         for name, read_at, behind in (
                 ("exactly the maximum age at the tick's second", ny(WEDNESDAY, 9, 5), timedelta()),
-                ("IBKR's clock behind", ny(WEDNESDAY, 9, 4, 50), timedelta(seconds=40))):
+                ("IBKR's clock behind", ny(WEDNESDAY, 9, 5, 10), timedelta(seconds=40))):
             with self.subTest(name):
                 self.wall = ny(WEDNESDAY, 9, 31, 30)
                 self.start_engine()
@@ -447,14 +449,14 @@ class ReadingTests(unittest.TestCase):
                     self.snapshot(loop, read_at=read_at, mark=None)
                     loop.step()
                     self.fake.server_clock = lambda behind=behind: self.wall - behind
-                    self.move(ny(WEDNESDAY, 9, 35) + timedelta(milliseconds=300))
+                    self.move(ny(WEDNESDAY, 9, 35) + behind + timedelta(milliseconds=300))
                     asked = self.asked()
                     with self.assertLogs("ibkr", "WARNING") as said:
                         loop.step()
                     self.assertGreater(self.asked(), asked, "stale by the adapter's clock, so it was read")
                     self.assertEqual(self.sent(), [], "fresh at its own time: the sale would be withheld as unreadable")
                     self.assertIn("a holding with no mark", said.output[-1])
-                    self.at(loop, 9, 40)
+                    self.at(loop, 9, 40, behind.seconds)
                     self.assertEqual(len(self.sent()), 1, "stale by both")
 
     def test_a_snapshot_the_adapter_cannot_judge_holds_the_reading_back_and_never_stops_the_loop(self):
@@ -465,18 +467,22 @@ class ReadingTests(unittest.TestCase):
         loop.step()
         real = margin_reading.read_engine_log
 
-        def unsaid(path):
-            found = real(path)
+        built = []
+
+        def unsaid(path, verify_chain=False):
+            found = real(path, verify_chain=verify_chain)
             for record in found.inputs:
                 if record.event_type == margin_reading.BROKER_SNAPSHOT_TYPE:
                     for position in record.payload["positions"]:
                         del position["mark_set"]
+                        built.append(position)
             return found
         self.fake.server_clock = lambda: self.wall - timedelta(seconds=40)
         asked = self.asked()
         with mock.patch("margin_reading.read_engine_log", unsaid), self.assertLogs("ibkr", "WARNING") as said:
             self.at(loop, 9, 35)
         self.assertEqual((self.sent(), self.asked()), ([], asked))
+        self.assertTrue(built, "the stand-in really built the malformed snapshot")
         self.assertIn("the engine's log could not be judged", said.output[-1])
 
     # -- times -------------------------------------------------------------
@@ -506,11 +512,200 @@ class ReadingTests(unittest.TestCase):
         loop.close()
         again = self.loop()
         again.start()
-        self.clock.now += 5  # the start's own read is over, so only the second stands in the way
+        asked = self.asked()
+        self.clock.now += 5  # the start's own read is over
+        with self.assertLogs("ibkr", "INFO") as said:
+            again.step()
+        self.assertEqual(self.asked(), asked, "caught before the read")
+        self.assertIn("ibkr margin reading of 14:35 UTC is already in the engine's log; not read again", said.output[-1])
+        self.assertEqual(len(self.sent()), 1, "the tick's second is already in the run's log")
+
+    # -- a restart inside the grace minute -------------------------------------
+    def restarted(self, at):
+        """A new loop started at at, its start's quiet period over, and the account requests made so far."""
+        self.move(at)
+        again = self.loop()
+        again.start()
+        asked = self.asked()
+        self.clock.now += 5
+        return again, asked
+
+    def test_a_restart_inside_the_grace_minute_sends_no_second_reading_of_its_tick(self):
+        loop = self.started()
+        self.at(loop, 9, 35)
+        self.assertEqual(len(self.sent()), 1)
+        loop.close()
+        again, asked = self.restarted(ny(WEDNESDAY, 9, 35, 20))
+        with self.assertLogs("ibkr", "INFO") as said:
+            again.step()
+            again.step()
+        self.assertEqual((len(self.sent()), self.asked()), (1, asked))
+        self.assertEqual([o for o in said.output if "missed" in o], [])
+        self.assertIn("ibkr margin reading of 14:35 UTC is already in the engine's log; not read again",
+                      "\n".join(said.output))
+        self.at(again, 9, 40)
+        self.assertEqual(len(self.sent()), 2, "the next tick is read as usual")
+
+    def test_a_reading_dropped_unsent_at_a_restart_leaves_its_tick_to_be_read_once(self):
+        loop = self.started()
+        with mock.patch.object(loop, "_drain"):
+            self.at(loop, 9, 35, steps=1)
+        loop.close()
+        again, _ = self.restarted(ny(WEDNESDAY, 9, 35, 30))
+        again.step()
+        again.step()
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_restart_after_a_failed_read_reads_the_tick_once(self):
+        loop = self.started()
+        with mock.patch.object(loop.margin, "_read", return_value=(None, "synthetic failure")):
+            self.at(loop, 9, 35, steps=1)
+        self.assertEqual(self.sent(), [])
+        loop.close()
+        again, _ = self.restarted(ny(WEDNESDAY, 9, 35, 30))
+        again.step()
+        again.step()
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_committed_reading_with_an_input_pending_is_already_in_the_log(self):
+        """The reading is committed and releases an order whose settlement IBKR's link cuts off (a recoverable hold,
+        loop._hold): the reading stays awaiting its reply through a restart and the next tick's margin step."""
+        decide = self.engine.decide
+
+        def releasing(envelope):
+            if envelope["type"] == MARGIN_READING_TYPE:
+                self.engine.decisions[envelope["id"]] = [released_order()]
+            return decide(envelope)
+        cut = NotConnected("synthetic: the link went while IBKR's orders were read")
+        with mock.patch.object(self.engine, "decide", releasing), \
+                mock.patch.object(AdapterLoop, "_order_due_read", side_effect=cut) as read:
+            loop = self.started()
+            self.at(loop, 9, 35)
+            self.assertEqual(len(self.sent()), 1, "committed")
+            self.assertTrue(read.called, "its released order's settlement was cut off")
+            self.assertEqual(loop.pending.load()["type"], MARGIN_READING_TYPE, "settlement held, the input awaits")
+            loop.close()
+            self.move(ny(WEDNESDAY, 9, 35, 20))
+            again = self.loop()
+            again.start()
+            asked = self.asked()
+            self.clock.now += 5
+            self.assertEqual(again.pending.load()["type"], MARGIN_READING_TYPE, "replayed at the start, still held")
+            with self.assertLogs("ibkr", "INFO") as said:
+                again.step()
+        self.assertEqual(again.pending.load()["type"], MARGIN_READING_TYPE, "still awaiting its reply")
+        self.assertEqual((len(self.sent()), self.asked()), (1, asked))
+        self.assertEqual([o for o in said.output if "missed" in o], [])
+        self.assertIn("is already in the engine's log; not read again", "\n".join(said.output))
+
+    def test_a_committed_reading_later_than_the_tick_reads_nothing_and_warns(self):
+        loop = self.started()
+        self.at(loop, 9, 40, 10)
+        self.assertEqual(len(self.sent()), 1)
+        loop.close()
+        self.wall = ny(WEDNESDAY, 9, 35, 10)  # the wall clock stepped back
+        again, asked = self.restarted(self.wall)
         with self.assertLogs("ibkr", "WARNING") as said:
             again.step()
-        self.assertIn("not later than the last reading", said.output[-1])
-        self.assertEqual(len(self.sent()), 1, "the tick's second is already in the run's log")
+        self.assertEqual((len(self.sent()), self.asked()), (1, asked))
+        self.assertIn("later than this tick", said.output[-1])
+        self.assertNotIn("already in the engine's log", said.output[-1])
+
+    def test_a_snapshot_read_inside_the_tick_does_not_count_as_its_reading(self):
+        loop = self.started()
+        self.snapshot(loop, read_at=ny(WEDNESDAY, 9, 35))
+        self.at(loop, 9, 35, 5)
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_chain_broken_after_start_costs_the_reading_unread(self):
+        loop = self.started()
+        path = Path(self.engine_log)
+        data = path.read_text(encoding="utf-8")
+        hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines() if '"record"' in line[:10]]
+        path.write_text(data.replace(hashes[1], "sha256:" + "a" * 64), encoding="utf-8")
+        found = relay._committed_groups(self.engine_log)
+        self.assertTrue(found.chain_break is not None and found.chain_break <= len(found.record_hashes))
+        self.assertTrue(relay.read_engine_log(self.engine_log).inputs, "the log is whole as JSON")
+        asked = self.asked()
+        with self.assertLogs("ibkr", "WARNING") as said:
+            self.at(loop, 9, 35, steps=1)
+        self.assertEqual((self.sent(), self.asked()), ([], asked))
+        self.assertIn("the engine's log could not be judged", said.output[-1])
+
+    def test_a_committed_record_stating_a_name_twice_in_an_intact_chain_costs_the_reading_unread(self):
+        """The chain hashes what the line parses to, so a repeated name with the same value keeps it intact; the
+        record is still ambiguous, and the margin step's checked read refuses it."""
+        for name, old, new in (("an envelope field", '"source":"ibkr",', '"source":"ibkr","source":"ibkr",'),
+                               ("a commit field", '{"commit":{"sequence":2,', '{"commit":{"sequence":2,"sequence":2,')):
+            with self.subTest(name):
+                self.wall = ny(WEDNESDAY, 9, 31, 30)
+                self.start_engine()
+                with closing(self.started()) as loop:
+                    path = Path(self.engine_log)
+                    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+                    at, = (i for i, line in enumerate(lines) if old in line)
+                    lines[at] = lines[at].replace(old, new, 1)
+                    path.write_text("".join(lines), encoding="utf-8")
+                    self.assertIsNone(relay._committed_groups(self.engine_log).chain_break, "the chain is intact")
+                    asked = self.asked()
+                    with self.assertLogs("ibkr", "WARNING") as said:
+                        self.at(loop, 9, 35, steps=1)
+                    self.assertEqual((self.sent(), self.asked()), ([], asked))
+                    self.assertIn("the engine's log could not be judged", said.output[-1])
+
+    def test_a_header_stating_a_name_twice_costs_the_reading_unread(self):
+        loop = self.started()
+        path = Path(self.engine_log)
+        head, rest = path.read_text(encoding="utf-8").split("\n", 1)
+        path.write_text("{" + json.dumps("strategy_version") + ":" + json.dumps(VERSION) + "," + head[1:] + "\n" + rest,
+                        encoding="utf-8")
+        asked = self.asked()
+        with self.assertLogs("ibkr", "WARNING") as said:
+            self.at(loop, 9, 35, steps=1)
+        self.assertEqual((self.sent(), self.asked()), ([], asked))
+        self.assertIn("the engine's log could not be judged", said.output[-1])
+
+    def test_ibkrs_time_outside_the_tick_is_never_sent(self):
+        loop = self.started()
+        self.fake.server_clock = lambda: self.wall - timedelta(seconds=1)
+        self.move(ny(WEDNESDAY, 9, 35) + timedelta(milliseconds=500))
+        with self.assertLogs("ibkr", "WARNING") as said:
+            loop.step()
+        self.assertEqual(self.sent(), [])
+        self.assertIn("IBKR's time 14:34:59 is outside the tick it was read for", said.output[-1])
+        self.fake.server_clock = lambda: self.wall
+        self.move(ny(WEDNESDAY, 9, 40, 10))
+
+        def slow(conn, timeout):
+            self.wall = ny(WEDNESDAY, 9, 45)
+            return int(self.wall.timestamp())
+        with mock.patch("margin_reading._server_time", slow), self.assertLogs("ibkr", "WARNING") as said:
+            loop.step()
+        self.assertEqual(self.sent(), [])
+        self.assertIn("IBKR's time 14:45:00 is outside the tick it was read for", said.output[-1])
+
+    def test_ibkrs_time_outside_the_calendar_is_missed_never_a_stop(self):
+        """A zero time from IBKR falls in no year the calendar knows: the tick check refuses it before the session
+        check could raise."""
+        loop = self.started()
+        self.move(ny(WEDNESDAY, 9, 35))
+        with mock.patch("margin_reading._server_time", return_value=0), \
+                self.assertLogs("ibkr", "WARNING") as said:
+            loop.step()
+        self.assertEqual(self.sent(), [])
+        self.assertIn("IBKR's time 00:00:00 is outside the tick it was read for", said.output[-1])
+        self.at(loop, 9, 40)
+        self.assertEqual(len(self.sent()), 1, "the loop goes on")
+
+    def test_a_lagging_stamp_on_the_opening_tick_names_the_tick_not_the_session(self):
+        self.wall = ny(WEDNESDAY, 9, 29)
+        loop = self.started()
+        self.fake.server_clock = lambda: self.wall - timedelta(seconds=1)
+        self.move(ny(WEDNESDAY, 9, 30) + timedelta(milliseconds=500))
+        with self.assertLogs("ibkr", "WARNING") as said:
+            loop.step()
+        self.assertEqual(self.sent(), [])
+        self.assertIn("IBKR's time 14:29:59 is outside the tick it was read for", said.output[-1])
 
     def test_a_reading_not_after_the_last_full_snapshots_read_is_not_sent(self):
         loop = self.started()
@@ -582,6 +777,10 @@ class ReadingTests(unittest.TestCase):
                 again.start()
                 self.assertEqual(len(self.sent()), before + 1)
                 self.assertEqual(again.outbox.load(), [])
+                asked = self.asked()
+                self.move(ny(WEDNESDAY, 9, minute, 30))  # past the start's quiet period, inside the grace minute
+                again.step()
+                self.assertEqual((len(self.sent()), self.asked()), (before + 1, asked), "the tick is in the log")
                 again.close()
 
     def test_a_reading_left_queued_is_dropped_before_the_link_is_back(self):

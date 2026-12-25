@@ -887,6 +887,17 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 - **A missed time stays missed.** If the link is down or not yet matched, an
   input waits for the engine, a delivery is part sent, or the time is more
   than a minute past, the adapter waits for the next 5-minute mark.
+- **A time already read is never read again.** The adapter checks the
+  engine's log, not its memory. If the log already holds a reading for this
+  5-minute mark, nothing is read, even after a restart a few seconds later.
+  A restart within the minute may try again an attempt that left no trace in
+  the log: a failed read, or a reading dropped unsent. That still gives the
+  engine one reading for the mark at most.
+- **Per engine run.** The check covers one engine log. A fresh engine run
+  has a new log, and sends nothing until its first full snapshot is in it.
+  If that snapshot lands within the minute after a mark the old run already
+  read, the new run may read that mark too. Its alarm reads only its own
+  log, so nothing is counted twice in one alarm.
 - **All or nothing.** If either value is missing, is not a number, has two
   amounts or is not in US dollars, or IBKR does not answer in time, no record
   is made. A failed reading never stops the adapter, never counts as an
@@ -911,7 +922,16 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   drops the link and reconciles. Until then the margin alarm sees nothing new.
 - **Time.** The record carries IBKR's own time. One ahead of the server's
   clock, outside the session, or not later than the last reading in the
-  engine's log is not sent, so a restart never repeats a second.
+  engine's log is not sent, so a restart never repeats a second. IBKR's time
+  must also fall in the mark's own 5 minutes: a reading of 10:05 stamped
+  10:04:59, or 10:10:00 after a slow download, is not sent. If IBKR's clock
+  lags the server's for a while, every mark the adapter reads just after it
+  can be missed this way. You see it in the journal as `missed` lines in a
+  row, each saying `IBKR's time HH:MM:SS is outside the tick it was read
+  for`. That time is in UTC, not New York time (the examples above are New
+  York time). Nothing pages you for it today: check that the adapter server's
+  clock is synchronised, and compare it with the time IBKR reports. The
+  Gateway's own clock is not what is compared here.
 - **Never late.** A reading that could not go to the engine at once is
   dropped at the adapter's next turn or start. Only one already handed to the
   engine is asked for again.
@@ -936,11 +956,26 @@ follow the rows "the engine refused the input" and, once the engine is a fresh
 run, "awaits its reply from an earlier engine run" in
 [Every stop](#every-stop-and-the-command-that-settles-it) below.
 
+**Upgrading from an adapter without the log check.** Two cases can still
+give one mark two readings, once, at the upgrade. First, a reading the old
+adapter left awaiting the engine's reply is asked for again, as any input
+is. If the old adapter had already sent that mark a reading before a restart
+within the minute, the engine commits both. Second, an old reading stamped
+just before its mark (IBKR's clock lagging) does not count as that mark's,
+so a restart within the minute may read the mark again. A second figure can
+turn the alarm urgent, or clear it. After the upgrade neither can happen.
+
 What the journal says: `ibkr margin reading of HH:MM UTC missed: <why>; the
 next tick tries again` for each one missed. When the reason will still hold at
 the next 5-minute mark, the line says instead `no reading until ...` and what
-ends it. Once per start it says `ibkr margin readings are not sent in this run`
-when the engine reads none. Nothing pages you yet when readings stop. A full
+ends it. `ibkr margin reading of HH:MM UTC is already in the engine's log;
+not read again` is an info line: the mark was read before a restart. A
+warning `... not read: the engine's log holds a reading at HH:MM:SS UTC,
+later than this tick (a clock or ordering discrepancy)` means the server's
+clock went back or the log is out of order: check the server's clock. A log
+that cannot be read, or whose records were changed, gives `missed: the
+engine's log could not be judged`. Once per start it says `ibkr margin
+readings are not sent in this run` when the engine reads none. Nothing pages you yet when readings stop. A full
 day adds about 67 KB to the engine's log (78 readings of about 860 bytes).
 
 ## The extra full snapshot for an urgent sale
