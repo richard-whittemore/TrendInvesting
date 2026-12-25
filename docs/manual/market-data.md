@@ -1280,12 +1280,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    unbroken chain from the warm-up. A newest file that the manifest does not
    list yet (the job stopped between the two writes) is taken in only if it
    encodes again byte for byte. One run of the instance's job at a time
-   holds its lock (`streams/trad-ira/.ti-data.lock`); a firing that finds it
-   held writes nothing: quietly before 08:00 New York on the trading day
-   after the session, and as a failure from then on (on a trading day, the
-   08:15 firing, which pages; on a weekday holiday the 08:15 firing is still
-   before that time, so it writes nothing and succeeds). The manifest is
-   written before the run's first file too, so a stop between the two is
+   holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
+   held writes nothing. It succeeds quietly until 08:00 New York on the
+   trading day after the latest settled session, even if you asked for an
+   older `--session`. From 08:00 that day it fails, including a start by
+   hand before the 08:15 firing. On a weekday holiday the 08:15 firing
+   still falls inside the wait, so it writes nothing and succeeds.
+   The manifest is written before the run's first file too, so a stop between the two is
    taken in the same way. The requested file of a firing
    that finds its session already written is always encoded again.
 5. Records first, before asking Massive anything, the latest session's
@@ -1476,17 +1477,27 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   firing checks": run the job once by hand with `--reencode-all` (it names
   the recordings); if a file then differs, see "A file already written
   differs".
-- "another run of the trad-ira data job holds its lock": a warm-up or a
-  start by hand is running. Before 08:00 New York on the trading day after
-  the session the firing wrote nothing and succeeded; from then on it fails
-  ("... the wait for this session ended at 08:00 New York on ..."), and a
-  timer firing pages (on a trading day, 08:15; on a weekday holiday the
-  08:15 firing is still before that time). The run holding the lock has no
-  OnFailure of its own, so it does not page if it fails, and the message promises no page from it: inspect it
-  (`systemctl list-units 'ti-warmup-ira*'` and its journal) and verify that
-  the session's file was published before the 09:00 cutoff. A run by hand is
-  stopped after four hours (`RuntimeMaxSec=4h` above), so a hung one cannot
-  hold the lock for days.
+- "another run of the trad-ira data job holds its lock" means this run
+  wrote nothing. If the message ends with "the latest settled session's
+  wait ended at 08:00 New York on ..., so this run fails", the wait in
+  step 4 has expired. A scheduled firing that fails pages, normally
+  at 08:15 on a trading day. During the wait this run succeeds quietly.
+
+  The lock does not identify its holder. The scheduled instance service
+  (`ti-data@trad-ira.service`) pages on failure and has a one-hour timeout
+  (`TimeoutStartSec=1h`). A transient warm-up or manual run started as
+  above has no `OnFailure` page and stops after four hours
+  (`RuntimeMaxSec=4h`). Either can hold the lock. Check both and read
+  their journals, substituting the actual transient unit name if different.
+
+  ```sh
+  systemctl status ti-data@trad-ira.service
+  systemctl list-units --all 'ti-warmup-ira*'
+  sudo journalctl -u ti-data@trad-ira.service
+  sudo journalctl -u ti-warmup-ira.service
+  ```
+
+  Verify that the session's file was published before the 09:00 New York cutoff.
 - A month's last session cancelled after the session before it was written:
   that earlier session becomes the decision session once the retraction
   arrives with the next file, but its file was written, under the rule
@@ -2478,24 +2489,60 @@ then needs a fresh run anyway, and anything recorded since is lost. The
 re-fetch stays refused while the earlier run's stream folder is under
 `$data/streams`, so leave every folder where it is.
 
+## Restoring ECB recordings
+
+If a run's file "needs ECB conversion input", check for missing recordings
+before considering a fresh run. A firing that finds no ECB recordings
+starts a new chain. Restoring the old files alongside it then gives
+"ECB recording chain is broken".
+
+1. **Stop every data timer.** List them with
+   `systemctl list-timers --all 'ti-data*.timer'`. For `ti-data.timer` and
+   each active `ti-data@*.timer`, note the name and run
+   `sudo systemctl stop NAME`. Let running jobs finish and allow no starts
+   by hand or warm-ups during the repair. While recovery is uncertain,
+   keep every data timer stopped.
+2. Preserve every recording, including any damaged file. Restore missing
+   or damaged files only from a separate, unchanged copy of the recording
+   files. Never roll the server back to a [snapshot](server.md#backups)
+   for this. If there is no such copy, or a later firing has already
+   written a new ECB recording since the loss, leave the files alone,
+   keep the data timers stopped and stop for a person.
+3. **Verify the restored chain offline.** Compare the restored files byte
+   for byte with the separate copy and check that the list reaches the
+   last recording before the loss. A chain missing its tail can still
+   load. From `adapter/` in the matching checkout, run this on a copy of
+   all the restored `fx-ecb_*.json` files together, using their directory
+   in place of `DIR`. It checks the chain described in
+   [Dividend currencies](#dividend-currencies) without fetching or writing.
+
+   ```sh
+   python3 -c 'import sys; from marketdata import fx; print(fx.load(sys.argv[1]).fetched_at)' DIR
+   ```
+
+   Check the printed UTC fetch time against the last known recording.
+   If any check fails or you cannot confirm completeness, keep every
+   data timer stopped and stop for a person.
+4. **Only after verification, restart every data timer you stopped.**
+   For each name, run `sudo systemctl start NAME`, check that
+   `systemctl is-active NAME` says `active` and confirm the next firing
+   with `systemctl list-timers NAME`. A stopped timer sends no failure page.
+   If a firing has passed, check the corresponding service's journal.
+   The timer may already have caught up on restart. If it hasn't, start
+   that job now (`sudo systemctl start ti-data.service` for Boost or
+   `sudo systemctl start ti-data@trad-ira.service` for the Traditional IRA,
+   substituting the instance name for each other IRA). Check the journal
+   and confirm the expected session's file for each affected run.
+
 ## Upgrading to dividend currency conversion
 
 This applies only to an IRA run whose files were written by a data job older
 than the currency conversion (added 2026-11-16). A refusal that the run's file
 "needs ECB conversion input" because the ECB recording is missing does not by
-itself establish such a run: the evidence may only be missing. Check for the
-missing ECB recordings and restore them first ("What can go wrong, and
-what the step does") only from a separate, unchanged copy of those
-recording files, with every data timer stopped
-(`ti-data.timer` and each `ti-data@*.timer`), running jobs finished and no
-start by hand. Never roll the server back to a snapshot
-([server](server.md#backups)) for this. If no such copy exists, keep the
-data timers stopped and stop for a person. A
-firing that finds no ECB recording starts a new chain, and a restore after
-that is refused as "ECB recording chain is broken". If a firing has already
-written a new ECB recording since they went missing, stop for a person and
-preserve every recording. Only once the run is established as
-written before the conversion, replace that run with a fresh run, including
+itself establish such a run. The evidence may only be missing.
+[Check for missing ECB recordings and restore them first](#restoring-ecb-recordings).
+Only once the run is established as written before the conversion,
+replace that run with a fresh run, including
 `operator approve` and the one-time warm-up. Published files may contain
 pre-conversion dividend adjustments outside the recheck window. Preserve the
 old run and its evidence. Boost needs no ECB input for valid positive USD
@@ -2515,10 +2562,10 @@ for the recording and encoding steps.
 | A dividend's currency is uncovered, missing, malformed or has no usable ECB fixing within five calendar days | The job skips the adjustment and records a valid currency code or `null`. A universe member loses the ex-date session so ranking cannot cross the unknown adjustment. A required or held instrument refuses the stream. | Check the dividend's currency and the recorded ECB CSV ("Dividend currencies"). Never substitute dollars or zero |
 | "ECB revised the <date> fixing" or "ECB history no longer contains the <date> fixing" | The firing refuses and preserves existing recordings | Look at the dated fixing on the ECB site. If the ECB really revised it, move the fx recordings aside into quarantine, as for other recordings, and let the next firing bootstrap again. Any IRA run whose files used the old rate needs a fresh run |
 | "ECB published a <date> fixing after <date> was treated as complete" | The firing refuses and preserves existing recordings | Check the dated fixing on the ECB site. If the ECB really revised it, move the fx recordings aside into quarantine and let the next firing bootstrap again. Any IRA run whose files used the old rate needs a fresh run |
-| "ECB recording chain is broken at <name>" | Publication refuses because a recording's predecessor boundary does not match | Restore the missing or moved recordings unchanged from backup and preserve the evidence |
+| "ECB recording chain is broken at <name>" | Publication refuses because a recording's predecessor boundary does not match | [Stop every data timer and preserve the evidence](#restoring-ecb-recordings). Restore missing or moved recordings only from a separate, unchanged copy of the recording files, before any later firing writes a new one. Never roll the server back to a snapshot. If either condition is unmet, keep the data timers stopped and stop for a person. |
 | "stale ECB archive" or "incomplete ECB archive" | The firing warns, writes no FX recording and continues with existing recordings, granting no coverage | Let the next firing retry. Required foreign-dividend conversion refuses while coverage is incomplete |
-| "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
-| The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings. Restore a missing ECB recording only from a separate, unchanged copy of the recording files, with every data timer stopped, running jobs finished, no start by hand, and before any later firing writes a new one (otherwise stop for a person); never roll the server back to a snapshot for this, and if no such copy exists, keep the data timers stopped and stop for a person, before considering a fresh run, which only a run written before the conversion needs ("Upgrading to dividend currency conversion") |
+| "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | [Stop every data timer and preserve the damaged file](#restoring-ecb-recordings). Restore it only from a separate, unchanged copy of the recording files, before any later firing writes a new one. Never roll the server back to a snapshot. If either condition is unmet, keep the data timers stopped and stop for a person. |
+| The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice. Preserve the existing recordings. [Restore missing or malformed ECB files](#restoring-ecb-recordings) only from a separate, unchanged copy of the recording files, with every data timer stopped, running jobs finished, no start by hand and before a later firing writes a new one. Never roll the server back to a snapshot. If any condition is unmet, keep the data timers stopped and stop for a person. Only a run written before conversion needs a fresh run for [the upgrade](#upgrading-to-dividend-currency-conversion). |
 | `ti-data refused:` with `Massive grouped response for <date>` (including `Massive grouped response for <date>: bar N has a missing or repeated ticker T`), `grouped bars: bar N requires a nonblank ticker T` or `invalid result <N> from grouped bars` | The fresh answer failed before it was recorded. No new stream is published. Earlier recordings stay. | If a retraction was moved, [stop for a person](#a-recorded-retraction-with-a-bad-fetch-time). Otherwise, for a scheduled job, let the next firing retry. For `--refetch`, keep both jobs stopped and run the re-fetch again later. If it repeats, tell the orchestrator. |
 | `the grouped and universe recordings of <date> hold different bars` | On replay the two files disagree. During `--refetch` the new answer disagrees with the universe and is not installed. Neither publishes a new stream. | Keep both files unchanged (the quarantined grouped file and the universe in a re-fetch). Stop for a person. Keep both jobs stopped after a refused re-fetch. |
 | `expected adjusted=false`, `bar N timestamp t is <date> in New York, expected <date>`, `bar N has a timestamp t that is not an integer`, `bar N has an out-of-range timestamp t (expected Unix milliseconds)`, `expected kind ...`, `expected session ...`, `Malformed: <file> has fetch time ...` or `Malformed: <file>: bar N has a missing or repeated ticker T (expected unique nonblank text)` naming a recording | The job refuses the recording on disk. No new stream is published. Recordings already made stay. `marketdata retract` can record a closure while bars exist. The jobs refuse the conflict when they reach it. | Never retract a day to bypass bad bars. Run [`marketdata verify`](#checking-recordings-before-an-upgrade). For a bad grouped file see [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe in place and stop for a person. For a `retraction_` file see [A recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time). |

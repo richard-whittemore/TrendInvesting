@@ -1175,14 +1175,14 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
                                  backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
                                  rebuild_manifest, fx_get)
     except Busy as e:
-        # Once the session's wait has ended (quiet_until) a held lock fails the firing, since the run holding
-        # it (a warm-up or a run by hand) has no OnFailure of its own; the message claims only that the wait
-        # has ended, not which firing this is or what runs next (docs/live-trading/lessons-2026-10.md L2;
-        # ADR 0019, "Alerting").
+        # The latest settled session sets the deadline even for an older --session (docs/manual/market-data.md,
+        # "A job for the IRAs"). The holder may be the scheduled service or a manual job without OnFailure,
+        # so this run must fail once the wait ends. The message claims only that the wait has ended, not which
+        # firing this is or what runs next (docs/live-trading/lessons-2026-10.md L2; ADR 0019, "Alerting").
         ended = quiet_until(settled_session(now(), settle))
         if now() >= ended:
-            raise Refused("{}; and the wait for this session ended at {:%H:%M} New York on {:%Y-%m-%d}, so this "
-                          "firing fails".format(e, ended, ended)) from None
+            raise Refused("{}; and the latest settled session's wait ended at {:%H:%M} New York on {:%Y-%m-%d}, "
+                          "so this run fails".format(e, ended, ended)) from None
         raise
 
 
