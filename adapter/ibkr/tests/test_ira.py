@@ -888,7 +888,7 @@ class ProbeTests(unittest.TestCase):
         from cli import main
         out = io.StringIO()
         status = main(["probe", "--journal", str(journal), "--engine-log", str(self.engine_log), "--client-id", "12",
-                       *extra], out=out)
+                       "--mode", "dry-run", *extra], out=out)
         return status, out.getvalue().splitlines()
 
     def test_a_good_start_passes_naming_each_check(self):

@@ -16,10 +16,12 @@ import (
 // version, recorded in in's own group.
 func refusalMark(t *testing.T, in event.Envelope, version uint32) event.Envelope {
 	payload := map[string]string{"input_id": in.ID, "input_type": in.Type, "reason": "synthetic refusal"}
+	prefix := "input-refused:"
 	if version == event.InputProcessingFailedVersion {
 		payload["outcome"] = event.OutcomeProcessingFailed
+		prefix = "input-processing-failed:"
 	}
-	return event.Envelope{ID: "input-refused:" + in.ID, Type: event.InputRefusedEventType, SchemaVersion: version,
+	return event.Envelope{ID: prefix + in.ID, Type: event.InputRefusedEventType, SchemaVersion: version,
 		CausationID: in.ID, Payload: encoded(t, payload)}
 }
 
@@ -122,7 +124,7 @@ func TestAnyUnverifiableMarkRefusesTheApproval(t *testing.T) {
 			[]string{"its engine refused " + event.BrokerSnapshotEventType + " a:snapshot (record input-refused:a:snapshot)"}},
 		{"a snapshot counted and then failed", []journal.Entry{input(snapshot), decision(withPayload(refusalMark(t, snapshot, event.InputProcessingFailedVersion),
 			`{"input_id":"a:snapshot","input_type":"account.broker.snapshot","outcome":"processing_failed","reason":"synthetic failure"}`))},
-			[]string{"its engine counted " + event.BrokerSnapshotEventType + " a:snapshot and then failed (record input-refused:a:snapshot)"}},
+			[]string{"its engine counted " + event.BrokerSnapshotEventType + " a:snapshot and then failed (record input-processing-failed:a:snapshot)"}},
 		{"a mark in another group naming the snapshot", []journal.Entry{input(snapshot), input(session), decision(misplaced)},
 			append([]string{"record input-refused:a:snapshot", event.SessionClosedEventType + " session:2"}, unverifiable...)},
 		{"a misplaced mark with a damaged input type", []journal.Entry{input(snapshot), input(session),
