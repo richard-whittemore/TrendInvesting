@@ -446,8 +446,12 @@ the engine; each is tested on its own, and the whole engine path is
 exercised with fractional increments by `TestFractionalEngineMonth` in
 `cmd/engine`. The parity rerun of the path the IRA actually trades is
 planned (issue #892): it is the rerun this chapter reads ADR 0026 point 2 as
-asking of buffered buy scaling. Its template and comparator are built; its runs are pending, and
-the IRA has traded on paper since 2026-11-30 without it.
+asking of buffered buy scaling. Its template and comparator are built, and
+so is the owner's runbook for making its four backtests by hand in
+QuantConnect's web IDE and comparing them
+([`docs/research/parity-892-runbook.md`](../research/parity-892-runbook.md),
+2026-12-24); its runs are pending, and the IRA has traded on paper since
+2026-11-30 without it.
 
 - **The template.** `momentum/ira_parity_log.py` gains four settings. Only
   `SHARE_QUANTITY` is a switch, `"whole"` by default so the October IRA runs
@@ -601,7 +605,8 @@ hand against the shipped limits:
   D7-F at increment 1 with a 1% cash buffer and a rounding slack, so none of
   the 9,219 planned orders is judged under it. Checking its orders needs the
   D7-F runs (IRA_D7F_PARITY and OOS_IRA_D7F_PARITY, issue #892), not yet
-  made.
+  made; how to make them is in
+  [`docs/research/parity-892-runbook.md`](../research/parity-892-runbook.md).
 - **What the whole-share runs show.** As a trial, not a pass of any deployed
   configuration, they were also checked against a scratch copy of
   `trad-ira.config` set to whole shares with no buffer, its limits

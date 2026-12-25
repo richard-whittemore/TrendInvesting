@@ -318,21 +318,25 @@ account's sale back to 98%.
 2. **Journalled.** Find `engine: recorded operator input <id> at sequence <N>`
    in the engine's output. The `<file>.delivered` marker points to that input
    too. Both can appear **before a refusal**. Check the current run's
-   durable log with the commands below. Match the account, time, action and
-   detail. In a log holding **any** refusal mark (from rules 1.43.0),
-   `journal-query operator` withholds all four for every request in that
-   file, and which input it is too: each row shows only its `journal`
-   column (`<run>.log:line N`) and `seq`, and the rest read `(withheld)`,
-   except a clearance the engine refused, which reads `refused, not
-   cleared` ([Refused reports](journal-query.md#refused-reports)). For such
-   a run, read each indicated line of the log privately on the server
-   (for Boost, `sudo -u ti-trader sed -n '<N>p'
-   /var/lib/trend-investing/engines/boost/<run>.log`), including earlier requests,
-   and match the account, time, action and detail there. Count the header
-   and commit lines as [Refused reports](journal-query.md#refused-reports)
-   explains; `-account` still selects by the account recorded. The report's
-   `seq` counts all records, including decisions, so it can differ from the
-   input number on the marker.
+   durable log with the commands below. If the log has no refusal marks,
+   match the account, time, action and detail in `journal-query operator`.
+
+   If the log holds **any** refusal mark (from rules 1.43.0), the report
+   withholds all four fields, the input type and who recorded it for every
+   request, even earlier ones: every cell but `journal` and `seq` reads
+   `(withheld)`, except that a refused rebalance clearance's action reads
+   `refused, not cleared` ([Refused reports](journal-query.md#refused-reports)).
+   Read each indicated line privately on the server. For example, if the
+   `journal` column says `<run>.log:line 8` for Boost, run
+   `sudo -u ti-trader sed -n '8p' /var/lib/trend-investing/engines/boost/<run>.log`.
+   Use the line number from that column. It counts the header and commit
+   lines. The report's `seq` counts records including decisions, and the
+   delivery marker counts inputs.
+
+   Find your `operator.kill-switch` input by matching the payload's
+   `account_id`, `as_of`, `engaged` (`true` to engage, `false` to release)
+   and `detail` to your request.
+   The `-account` filter still selects by the recorded account.
 3. **Accepted.** Check the engine's output through the end of that delivery
    for the same file. There must be **no** `engine: refused operator record
    <file>` line and **no** `<file>.refused` in `operator-notes`. Check both.
@@ -362,11 +366,12 @@ one. At equal times the later record wins. Your request must pass those
 checks. The **last accepted switch** gives the state now, `engaged` or
 `released`.
 
-`journal-query operator` prints what you asked for, including requests
-journalled and then refused. A rebalance clearance the engine marked refused reads `refused, not cleared`; beyond that it gives no verdict or current switch state. `journal-query
-refusals` can show an **order** refused by the switch, never the refusal
-of the switch instruction. If the evidence is missing or unclear, follow
-the stop procedure above.
+`journal-query operator` lists requests, including those journalled and
+then refused. A rebalance clearance the engine marked refused reads
+`refused, not cleared`. The report gives no verdict on a switch request
+or current switch state. `journal-query refusals` can show an **order**
+refused by the switch, never the refusal of the switch instruction.
+If the evidence is missing or unclear, follow the stop procedure above.
 
 ### After you release the switch
 
@@ -898,11 +903,12 @@ overwrites anything.
 `journal-query operator <log or journal> [...]` lists the kill switches, approvals and clearances
 (not acknowledgements, below): the time to the second, the account, which input, what you asked for, who recorded
 it and why. A refusal mark anywhere in the file withholds all of these for
-every request: each row keeps only its file line and `seq`, and a clearance
-the engine refused reads `refused, not cleared`. Read the indicated lines
-privately ([Refused reports](journal-query.md#refused-reports)), and check
-acceptance and the switch in force separately, as for any run
-([Checking the switch](#checking-the-switch)). Every report
+every request. Each row keeps its file line and `seq`. Other cells read
+`(withheld)`, except that a refused clearance reads `refused, not cleared`.
+Read the lines named in the `journal` column privately in the original file
+([Refused reports](journal-query.md#refused-reports)).
+[Checking the switch](#checking-the-switch) shows how to read a log line
+and check acceptance and the switch in force separately. Every report
 refuses a file with a target-weight fill recorded as a decision or a
 refusal mark beside an input the engine never marks. For example, an
 unmarked file can show the following rows.
@@ -981,6 +987,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `... settlement nesting exceeds 3 levels` (`approve -never-sent`) | The file contains objects or arrays nested more deeply than the adapter writes. The tool writes no approval. | Follow the same steps as for a repeated key above. |
 | `restart: the adapter's settlement of order <id> as never sent is refused: <log> does not bear it out: ...`, `restart: the adapter's settlement of order <id> as never sent names input <input>, but in <log> input <other> released it ...`, or `restart: <file> line <n> is not a settlement as the adapter writes one: ...` for other line errors (`approve -never-sent`) | Nothing written: a settlement retires a sale only when the log bears it out, since a sale that was sent must never be tried again | Do not edit the file. Check IBKR for the order named: if IBKR shows it, it was sent, so, with the adapter stopped, mark it sent (`relay.py resolve PENDING_FILE ID --sent --reason "what IBKR shows"`) and run `settle-ended-run` again, which withdraws its line; otherwise check that `-log` is the run `settle-ended-run` was given, and run that command again. A file with a torn last line is repaired by running `settle-ended-run` again ([re-delivery](redelivery.md)) |
 | `restart: the adapter's settlement of order <id> as never sent names run <run>, but <log> is the log of run <other> ...` (`approve -never-sent`) | Nothing written: the settlement is of another run's release, so it cannot show this log's order was never sent | Do not edit or delete the file: it is evidence. Running `settle-ended-run` again does not repair it, since the command keeps a line the log still bears out without comparing its run. Check that `-log` is the run `settle-ended-run` was given and that the file is the one it wrote for that run; if you gave the wrong one, approve again with the right pair. If they are the right pair and it still refuses, check IBKR for the order named and approve without `-never-sent`: the sale then stays attempted, so the fresh run does not try it again. Open an issue with the file and the log |
+| `engine: the sale attempt in <log> cannot be read back: broker snapshot <input> may list order(s) <ids>, released before it, but the open-order listing ...` (`approve`, with or without `-never-sent`) | Nothing written: a listing recorded after the incident's sale was released cannot show which orders it holds, so the sale may have reached IBKR and no approval can state it never sent | Keep the adapter and engine stopped and leave the log, pending input and any `.never-sent` file in place. Check IBKR's open orders, order history and executions by orderRef for each order named, and open an issue that describes the refusal without the log, account data or what IBKR shows, which stay private (the repository is public). No flag gets past it; the only way on is a first run the owner approves from the book read in IBKR ([restart](restart.md#a-listing-that-could-name-the-sale)) |
 | `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in a decision, reconciliation-result, engine-state, order or withheld-sale record, or saying the last decision `states no boost latched_after` (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <id> in <log> is at schema version <n>, not one of [...] this build reads (ADR 0015)` (`approve`) | Nothing written: another build recorded a decision, kill switch, reconciliation, engine-state, order or withheld-sale record the approval is read from, and this build cannot know what it states | Use the `operator` of the build that wrote the log, or a newer one. A reconciliation reading (`...:account.reconciliation`) is the adapter's record: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter. The engine you start next reads the approval, so it must not be older than the `operator` that wrote it: `ti-release` keeps the two on one build ([server](server.md), "Installing a release") |
 | `engine: <log> cannot be read back: <id> records an approval acceptance but the configuration does not establish Momentum (ADR 0027)` (`approve`; the engine's own check of an approval says the same) | Nothing written: the log records an approval acceptance, which only a Momentum run makes, but its configuration does not name Momentum | Keep the log unchanged and open an issue. See [restart](restart.md), "Starting a fresh run". |

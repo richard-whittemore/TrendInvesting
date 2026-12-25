@@ -1,0 +1,243 @@
+# Runbook: the D7-F IRA parity runs, by hand in QuantConnect (2026-12)
+
+This is the step-by-step for the owner to run the four QuantConnect backtests
+that check the Traditional IRA's real trading path: D7-F at a one-share
+increment, the 1% cash buffer and the $0.10 rounding slack per buy
+(`deploy/etc/engines/trad-ira.config`; ADR 0026, D7-F and the amendment of
+2026-10-31). What the comparison checks, and why it is needed, is in the
+[parity chapter](../manual/parity.md) and in
+[the October parity note](parity-2026-10.md).
+
+**Status (2026-12-24): the runbook is ready; no run has been made.** Results
+are pending. A FAIL is a finding for the supervisor and the owner, never a
+pass.
+
+## Ground rules
+
+- **You run the backtests yourself** in the QuantConnect web IDE. No browser
+  automation and no QuantConnect API (supervisor's note of 2026-12-24).
+- **Four backtests are planned. At most ten in total**, re-runs included.
+  Each one costs 25 QCC of the Christmas credit. Re-run only a pair one of
+  whose runs failed to finish (an error, a timeout, a cancelled run), never
+  one that finished with a result you dislike.
+- **Same-day pairs.** QuantConnect's data changes from day to day (its
+  2026-10-16 data revision), so the two runs of a pair must be run on the
+  same day: the in-sample pair on one day, the out-of-sample pair on another
+  day. If one run of a pair has to be re-run, on that day or a later one,
+  re-run both runs of that pair together on one day, into a new folder.
+- **Nothing you download goes into the repository.** Everything is saved in
+  `~/Desktop/Trend_Investing/data/parity-892/`, outside it.
+- **Each day's downloads go in their own dated folder**, for example
+  `~/Desktop/Trend_Investing/data/parity-892/2026-12-26/`. A re-run on a
+  later day gets a new folder; never overwrite or delete an earlier file,
+  and keep a failed run's files and report as they are (AGENTS.md rule 6).
+
+## The four runs
+
+| Order | Day | QuantConnect project name | What it is |
+| --- | --- | --- | --- |
+| 1 | Day 1 | `IRA_PARITY` | in-sample, 1998 to 2015, whole shares (the control) |
+| 2 | Day 1 | `IRA_D7F_PARITY` | in-sample, D7-F at increment 1, 1% buffer, $0.10 slack |
+| 3 | Day 2 | `OOS_IRA_PARITY` | out-of-sample, 2015 to 2026-06-30, whole shares |
+| 4 | Day 2 | `OOS_IRA_D7F_PARITY` | out-of-sample, D7-F |
+
+The names matter: the comparison expects a D7-F run's name to contain `D7F`
+and refuses a mix-up. The settings (dates, starting cash, sizing) are
+already written into each run's `main.py`; there is nothing to type in
+QuantConnect's Parameters panel.
+
+## Step 1: make the files to paste (once, on the Mac mini)
+
+Open Terminal and run:
+
+```sh
+cd ~/Desktop/Trend_Investing/TrendInvesting
+git pull
+python3 research/edge-search/parity_892_compare.py render
+```
+
+It prints `wrote .../data/parity-892/paste` and creates, for each of the
+four runs, a folder with two files. It never writes over a file already
+rendered: if `paste` already holds any of them, it stops with exit 2
+before writing anything, and you render into a new folder by naming it
+(`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`):
+
+```
+~/Desktop/Trend_Investing/data/parity-892/paste/IRA_PARITY/main.py
+~/Desktop/Trend_Investing/data/parity-892/paste/IRA_PARITY/parity_export.py
+~/Desktop/Trend_Investing/data/parity-892/paste/IRA_D7F_PARITY/...
+~/Desktop/Trend_Investing/data/parity-892/paste/OOS_IRA_PARITY/...
+~/Desktop/Trend_Investing/data/parity-892/paste/OOS_IRA_D7F_PARITY/...
+```
+
+`main.py` is the template `research/edge-search/momentum/ira_parity_log.py`
+with the run's settings filled in. The IRA template has no T-bill rate
+table, so no rates file is needed. The script refuses to write inside the
+repository or through an existing symlink. `parity_export.py` is
+`research/edge-search/momentum/parity_export.py`, copied unchanged. Paste
+these files, not the repository's templates: the template alone will not run.
+
+## Step 2: set up a project in QuantConnect (once per run)
+
+For each run, in the order of the table:
+
+1. Sign in at quantconnect.com and open **Algorithm Lab**.
+2. If a project with the run's name already exists, open it. Otherwise
+   create a new **Python** project and rename it to the run's name exactly
+   (for example `IRA_D7F_PARITY`).
+3. Open the project's `main.py`. Select everything in it and delete it.
+   Open `paste/<RUN>/main.py` on the Mac (TextEdit is fine), select all,
+   copy, and paste it into QuantConnect's `main.py`. Save.
+4. Add a second file to the project named exactly `parity_export.py` (if it
+   already exists, open it and delete everything in it). Paste the whole of
+   `paste/<RUN>/parity_export.py` into it. Save.
+5. The project must hold only these two files (QuantConnect's own
+   `research.ipynb` may stay). Delete any other `.py` file left from an
+   earlier run.
+6. Leave the **Parameters** panel empty and the starting cash, dates and
+   node as QuantConnect sets them; the code sets its own.
+
+## Step 3: run it
+
+1. Press **Build** (the compile check). If it reports an error, stop and
+   send the supervisor the message; do not start the backtest.
+2. Press **Backtest**. A run takes a while (expect an hour or more for the
+   in-sample runs). It runs in QuantConnect's cloud; the page may be closed.
+3. When it has finished, note the **Backtest ID** (in the page address and
+   the results header) and the **status** (Completed, or an error).
+
+## Step 4: save the results
+
+Make the day's folder, named by the date the pair was run, for example
+`mkdir -p ~/Desktop/Trend_Investing/data/parity-892/2026-12-26`. If the
+folder already holds files from an earlier attempt, use a new folder
+(`2026-12-26b`); never save over them. A pair is always run, saved and
+compared together: if one run of a pair has to be re-run, on the same day
+or a later one, re-run its partner on that day too and save both in the new
+folder (the comparison
+reads both runs of a pair from one folder, and their `Fundamentals`
+readings must match). For each finished run, from its
+backtest results page:
+
+| What | Where in QuantConnect | Save as (in the day's folder) |
+| --- | --- | --- |
+| The results, with every order, its tag and its events (**the file the comparison reads**) | **Overview** tab, **Download Results** (a JSON file) | `<RUN>_results.json`, e.g. `IRA_D7F_PARITY_results.json` |
+| The orders, as a table (a backup, not read by the comparison) | **Orders** tab, **Download Orders** (a CSV file) | `<RUN>_orders.csv` |
+| The log | **Logs** tab, **Download Logs** | `<RUN>_logs.txt` |
+
+The download lands in `~/Downloads`; move it and rename it exactly as shown.
+
+The comparison needs each order's events (its fills and cancels, each with
+its `orderId`, `orderEventId` and `fillQuantity`), either inside every
+order or as a separate `orderEvents` list in the same file, not both.
+
+Then add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
+the date, the run name, the backtest ID, the status, and two runtime
+statistics copied from the results page's runtime statistics:
+**`Fundamentals`** (exactly `reads=<n> hits=<n>`) and **`IraParity`**
+(exactly `delay=<n> logged=<n> bytes=<n> dummies=<n> lost=<n>`). The
+`Fundamentals` reading shows which state of QuantConnect's data the run saw
+(the 2026-10-16 data-revision rule); the comparison also reads both from the
+results file. The two runs of a pair must show the same `Fundamentals`
+reading: if they differ, the pair is a FAIL (the runs saw different data).
+`IraParity` must end in `lost=0`; any other count is a FAIL (an IRA record
+was never sent). A reading missing or not in exactly that form (whole
+numbers, single spaces, nothing else; and for `Fundamentals`, at least one
+read and at most two hits per read) stops the comparison with exit 2.
+
+## Step 5: compare (anyone can run it; the supervisor normally does)
+
+After day 1 (the in-sample pair), with the day's folder (here
+`2026-12-26`):
+
+```sh
+setopt pipefail   # zsh; in bash: set -o pipefail
+cd ~/Desktop/Trend_Investing/TrendInvesting
+D=~/Desktop/Trend_Investing/data/parity-892/2026-12-26
+python3 research/edge-search/parity_892_compare.py compare --pair is --dir "$D" \
+  | tee -a "$D/report_is.txt"; echo "exit $?"
+```
+
+`pipefail` makes the line's exit the comparison's, not `tee`'s; `tee -a`
+adds to the report file, so a repeated comparison keeps the earlier report
+above the new one. The pair passes only when **both** the last line printed
+is `exit 0` **and** the report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
+day 2's folder and `report_oos.txt`. Always name the pair and its day's
+folder: `--pair both` (the default) needs all four runs in one folder, which
+the dated folders never hold, so it stops with exit 2.
+
+For each run it reads `<RUN>_results.json` once, writes the orders, each
+with its events, as the list `cmd/parity` reads (in a temporary folder,
+removed afterwards), builds `cmd/parity` (in a temporary folder, removed
+afterwards; at most 15 minutes for the build and 10 for each run) and runs
+`cmd/parity -ira <RUN>=… -ira-months <RUN>=<months>
+-ira-calendar ~/Desktop/Trend_Investing/data/parity/sessions_qc_history.json`,
+with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
+in `research/edge-search/build_variants.py`) and the comparator's own
+thresholds, which the script never sets or changes. It first prints the
+commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
+with exit 2 if the checkout has any local change anywhere, untracked files
+included (`git status --porcelain --untracked-files=all` is not empty), an
+ignored file the build would read (a `.go` file, `go.mod`, `go.sum` or
+`go.work` that `git ls-files --others --ignored --exclude-standard` lists),
+or an index entry marked assume-unchanged or skip-worktree (`git ls-files -v`),
+or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first),
+since the report would then name code that was not compared: the build
+compiles more than `cmd/parity` and `internal/parity`, and runs with
+`GOWORK=off`. It checks again once the build is done, and stops with exit 2
+if the checkout changed or `HEAD` moved meanwhile. It prints each run's
+`cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
+`Overall: FAIL`.
+
+The verdict is `cmd/parity`'s own, read strictly: a run passes only when
+`cmd/parity` exits 0, its report has exactly one line naming `Overall` and
+that line is exactly `**Overall: PASS**`, and the word `FAIL` appears
+nowhere in the report. The script does not read the checks table row by
+row; which checks `cmd/parity -ira` runs and what each must show is
+`cmd/parity`'s (ADR 0026, "Amendment (2026-10-18, owner decision): the
+remaining parity scope"; the [parity chapter](../manual/parity.md), "The one
+rule: no mismatch is ever excused").
+
+PASS = cmd/parity PASS plus format checks. It is not complete evidence for
+the limited-live checklist until #1686 items 2-4 have landed.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
+| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+
+Anything but exit 0 is a FAIL. Send the report file to the supervisor.
+
+- **An unfinished D7-F month.** A month whose buys never went is recorded as
+  unfinished. The template writes the D7-F sizing for such a month too, so it
+  is planned as D7-F, but if `ira-plan` fails on one it is still a FAIL, to be
+  reported, not explained away.
+- **If the comparison stops with exit 2** on a results file (`no orders in
+  …_results.json`, an order without a positive integer id or a text tag,
+  `order … has no events`, an event whose `orderId` is not its order's, a
+  repeated key), QuantConnect's download is not in
+  the shape this script expects. **Stop: do not run any more backtests.**
+  Keep the files as they are and send them to the supervisor, who decides
+  how to read them, before any more of the budget is spent. The orders CSV
+  is kept for that case, but the comparison cannot read it as it stands (it
+  lacks the orders' fill events). The separate `orderEvents` list is read in
+  the shape of the October orders listing's events (`orderId`,
+  `orderEventId`, `time`, `status`, `fillQuantity`); no downloaded results
+  file has been seen yet to confirm that QuantConnect writes it so.
+
+## Budget
+
+| Planned | Re-runs allowed | Total at most |
+| --- | --- | --- |
+| 4 (two same-day pairs) | 6, only for a pair one of whose runs failed to finish (a pair is always re-run together, on the same day or a later one, and counts as 2) | 10 |
+
+## Where this is recorded
+
+When the runs are made, the results (backtest IDs, `Fundamentals`, the
+PASS/FAIL table, each failure) go into `docs/research/` and the
+[parity chapter](../manual/parity.md)'s status. A pass is recorded there as
+provisional: PASS = cmd/parity PASS plus format checks, not complete evidence
+for the limited-live checklist until #1686 items 2-4 have landed (Step 5).
+Only then is it added to the limited-live gate checklist in the manual, as
+the supervisor's note on the issue asks.

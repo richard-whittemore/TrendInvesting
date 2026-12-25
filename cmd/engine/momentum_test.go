@@ -263,7 +263,7 @@ func newMomentumFeed(t *testing.T, socketPath string, cfg event.TargetWeightConf
 	t.Cleanup(func() { _ = client.Close() })
 	return &momentumFeed{
 		t: t, client: client, account: cfg.AccountID, sequence: next,
-		version: event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, build),
+		version: event.ComposeStrategyVersion(cfg.StrategyID, targetweight.MomentumRulesVersion, build),
 		hash:    event.TargetWeightConfigurationHash(cfg),
 	}
 }
@@ -399,7 +399,7 @@ func TestADryRunEngineDecidesASyntheticIRAMonthAndStopsCleanly(t *testing.T) {
 		}
 	}
 	asOf, _ := time.Parse(time.RFC3339, momentumAsOf)
-	handler, err := targetweight.New(event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), cfg, targetweight.Options{DecideFrom: asOf})
+	handler, err := targetweight.New(event.ComposeStrategyVersion(cfg.StrategyID, targetweight.MomentumRulesVersion, "test-build"), cfg, targetweight.Options{DecideFrom: asOf})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,9 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 
 The Traditional IRA runs D7-F at a one-share increment. D7-L is retired
 and kept for replay (ADR 0026). Buy scaling with the cash buffer has its
-own tests. Its [backtest comparison](docs/manual/parity.md) is still pending.
+own tests. Its [backtest comparison](docs/manual/parity.md) is still pending:
+the owner runs it by hand from
+[a runbook](docs/research/parity-892-runbook.md).
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
@@ -106,9 +108,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   or sends the figure as `null`, the engine uses the rest of the record.
   It refuses a snapshot that leaves net liquidation out but states IBKR's
   figure at the read. It also refuses a record of either kind that repeats
-  a top-level field. A field repeated inside a nested row, such as a
-  position, is not yet refused
-  (`docs/manual/reconciliation.md`).
+  a top-level field. From Momentum 1.48.0, the engine also refuses a
+  broker snapshot if an open-order row repeats a field or lists a `tw-`
+  ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
+  check IBKR and cancel working `tw-` orders or let them finish first.
+  Other nested rows, such as positions, still lack this duplicate-field
+  check (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate.
@@ -198,6 +203,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach Pushover only when a session is near by default.
+  The exception is a failed-unit page the reporter cannot record because it
+  cannot lock `unit-failures.json`: that page goes to every channel, routed
+  as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a quiet period ends early, the delay
   still counts from the saved end of that period (a known limitation).
@@ -246,6 +254,14 @@ alert key. Read the full text on the project's own ntfy server or, for alerts
 it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
+
+**Maintenance never holds a near-session trading failure (built, not yet
+installed on the server).** A maintenance window holds only operational
+failures. A failed engine, adapter or Gateway service while a session is near
+pages at once and stops the outside heartbeat, even inside a window
+([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+A wider rule, no heartbeat ping while any capital-safety incident is open, is
+not built yet.
 
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including

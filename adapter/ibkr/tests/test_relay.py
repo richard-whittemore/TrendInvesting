@@ -3232,6 +3232,17 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(self.retired_entries(), [])
         self.assertEqual(self.pending.handovers(), {})
 
+    def test_retire_refuses_a_repeat_before_recording_a_decision_or_mark(self):
+        self.stuck_on_unsendable({}, {"session:0": [released("tw-1")]})
+        raw = json.dumps([_row_entry()]).replace('"id":', '"id": "other", "id":', 1)
+        Path(self.outbox.path).write_text(raw, encoding="utf-8")
+        before = saved_evidence(self.pending, self.outbox)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertEqual(main(["retire", self.pending.path, "tw-1", "--by", "owner", "--reason",
+                                   "no contract for SPY"], today=date(2026, 10, 17)), 1)
+        self.assertIn(f'refused: {self.outbox.path} states the field "id" twice', error.getvalue())
+        self.assertEqual(saved_evidence(self.pending, self.outbox), before)
+
     def test_the_retire_command_line(self):
         log = {}
         decisions = {"session:0": [released("tw-1")]}
@@ -3836,6 +3847,201 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 19)), date(2026, 10, 16))  # Monday
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 18)), date(2026, 10, 16))  # Sunday
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 16)), date(2026, 10, 15))  # Friday
+
+
+
+def _row_entry(ident="daily"):
+    return {"id": ident, "event_type": "broker.snapshot", "schema_version": 3, "event_time": "2027-01-14T22:05:00Z",
+            "payload": {"open_orders": [{"client_order_id": "tw-B", "status": "Submitted"}]}}
+
+
+# Each repeat a saved outbox may hold (docs/manual/ibkr-adapter.md, "What can go wrong"): json.loads would keep the
+# last value under the name, so none of them is read.
+REPEATS = {
+    "client_order_id twice": ('"client_order_id": "tw-B"', '"client_order_id": "tw-A", "client_order_id": "tw-B"'),
+    "another field twice": ('"status": "Submitted"', '"status": "Filled", "status": "Submitted"'),
+    "an escaped equivalent": ('"client_order_id": "tw-B"', '"client_order_id": "tw-A", "client\\u005forder_id": "tw-B"'),
+    "the entry's id": ('"id": "daily"', '"id": "other", "id": "daily"'),
+    "a nested section": ('"open_orders"', '"open_orders": [], "open_orders"'),
+    "identical values": ('"status": "Submitted"', '"status": "Submitted", "status": "Submitted"'),
+}
+
+
+OutboxInvalid = relay_module.OutboxInvalid
+
+
+def saved_evidence(pending, outbox, delivery=None):
+    """Compare existence as well as raw bytes across a refusal (docs/manual/redelivery.md)."""
+    paths = [pending.path, outbox.path, outbox.set_aside_path, pending.handover_path, pending.decisions_path,
+             pending.run_ended_path, pending.run_path, pending.never_sent_path, pending.refused_path,
+             pending.not_handed_over_path]
+    if delivery is not None:
+        paths.extend((delivery.record.path, delivery.staged.path))
+    return {p: Path(p).read_bytes() for p in paths if Path(p).exists()}
+
+
+class RepeatedNameTests(unittest.TestCase):
+    """No read of the saved outbox evidence acts on an object that states one name twice (fail closed, AGENTS.md)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def outbox(self, name, entries=None):
+        outbox = Outbox(str(Path(self.dir.name) / (name.replace(" ", "-").replace("'", "") + ".outbox")))
+        text = json.dumps(entries if entries is not None else [_row_entry()])
+        if name in REPEATS:
+            old, repeat = REPEATS[name]
+            self.assertIn(old, text)
+            text = text.replace(old, repeat, 1)
+        Path(outbox.path).write_text(text, encoding="utf-8")
+        return outbox
+
+    def test_every_outbox_read_and_write_refuses_a_repeat_and_leaves_the_bytes(self):
+        calls = {
+            "load": lambda o: o.load(),
+            "load_texts": lambda o: o.load_texts(),
+            "append": lambda o: o.append(_row_entry("new")),
+            "extend": lambda o: o.extend([_row_entry("new")]),
+            "append_once": lambda o: o.append_once(_row_entry("new")),
+            "strike_all": lambda o: o.strike_all(["daily"]),
+            "strike": lambda o: o.strike("daily"),
+        }
+        for name in REPEATS:
+            for call, run in calls.items():
+                with self.subTest(name, call=call):
+                    outbox = self.outbox(name)
+                    before = Path(outbox.path).read_bytes()
+                    with self.assertRaises(OutboxInvalid) as raised:
+                        run(outbox)
+                    self.assertIn("twice in one object", str(raised.exception))
+                    self.assertEqual(Path(outbox.path).read_bytes(), before)
+
+    def test_a_legacy_set_aside_file_with_a_repeat_is_refused(self):
+        for name in REPEATS:
+            with self.subTest(name):
+                outbox = self.outbox(name)
+                os.replace(outbox.path, outbox.set_aside_path)
+                before = Path(outbox.set_aside_path).read_bytes()
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside_texts()
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside([json.dumps(_row_entry("new"))])
+                self.assertEqual(Path(outbox.set_aside_path).read_bytes(), before)
+
+    def test_set_aside_refuses_a_supplied_text_with_a_repeat_before_writing(self):
+        for name, (old, repeat) in REPEATS.items():
+            with self.subTest(name):
+                outbox = self.outbox("clean " + name)
+                text = json.dumps(_row_entry()).replace(old, repeat, 1)
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside([text])
+                self.assertFalse(Path(outbox.set_aside_path).exists())
+
+    def test_the_same_name_in_sibling_objects_and_plain_files_still_load(self):
+        two = [_row_entry("a"), _row_entry("b")]
+        two[0]["payload"]["open_orders"].append({"client_order_id": "tw-C", "status": "Submitted"})
+        self.assertEqual(self.outbox("siblings", two).load(), two)
+        self.assertEqual(self.outbox("empty", []).load(), [])
+        self.assertEqual(Outbox(str(Path(self.dir.name) / "missing.outbox")).load(), [])
+        written = Outbox(str(Path(self.dir.name) / "written.outbox"))
+        written.append(_row_entry())
+        self.assertEqual(written.load(), [_row_entry()])
+
+    def settlement(self, **extra):
+        entry = {"input": {"id": "session:9"}, "refused": "run ended", "reason": "a fresh run", "run": "run-0",
+                 "unsent": [], "outbox": [_row_entry("struck")], "at": "2026-10-16T12:00:00+00:00",
+                 "session_date": "2026-10-16"}
+        entry.update(extra)
+        return entry
+
+    def test_resolve_sent_keeps_the_broker_finding_before_refusing_a_repeat(self):
+        outbox = self.outbox("the entry's id")
+        pending = PendingInput(outbox.path.removesuffix(OUTBOX_SUFFIX))
+        pending.save(envelope(0))
+        pending.mark("tw-1", relay_module.NEVER_SENT)
+        before = saved_evidence(pending, outbox)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertEqual(main(["resolve", pending.path, "tw-1", "--sent", "--reason", "IBKR shows it"]), 1)
+        self.assertIn(f'refused: {outbox.path} states the field "id" twice', error.getvalue())
+        self.assertEqual(pending.handovers(), {"tw-1": relay_module.AT_BROKER})
+        self.assertEqual([(d["client_order_id"], d["decision"], d["input_id"]) for d in pending.decisions()],
+                         [("tw-1", relay_module.DECIDE_SENT, "session:0")])
+        after = saved_evidence(pending, outbox)
+        for path in (pending.handover_path, pending.decisions_path):
+            before[path] = after[path]
+        self.assertEqual(after, before)
+
+    def test_a_settlement_with_a_repeat_in_its_outbox_or_set_aside_text_is_refused(self):
+        repeated_text = json.dumps(_row_entry()).replace('"status": "Submitted"',
+                                                         '"status": "Filled", "status": "Submitted"', 1)
+        cases = {
+            "an embedded id twice": (json.dumps(self.settlement()).replace(
+                '"id": "struck"', '"id": "unsent", "id": "struck"', 1), "states the field"),
+            "a set-aside text": (json.dumps(self.settlement(set_aside=[repeated_text])), "is not a settled input"),
+        }
+        for name, (line, words) in cases.items():
+            with self.subTest(name):
+                pending = PendingInput(str(Path(self.dir.name) / (name.replace(" ", "-") + ".json")))
+                Path(pending.run_ended_path).write_text(line + "\n", encoding="utf-8")
+                before = Path(pending.run_ended_path).read_bytes()
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    pending.run_ended()
+                for part in ("{} line 1".format(pending.run_ended_path), words):
+                    self.assertIn(part, str(raised.exception))
+                self.assertEqual(Path(pending.run_ended_path).read_bytes(), before)
+
+    def test_a_repeated_mark_or_decision_is_refused_and_the_record_kept(self):
+        # mark() rewrites the whole record, so a lenient read there would
+        # write a repeated mark back as its last value and lose the evidence
+        # (docs/manual/redelivery.md).
+        marks = '{"tw-1":"sent","tw-1":"resend:2026-10-17"}'
+        decision = '{"client_order_id":"tw-1","decision":"sent","decision":"resend"}\n'
+        cases = {
+            "handovers": ("handover_path", marks, lambda p: p.handovers()),
+            "mark": ("handover_path", marks, lambda p: p.mark("tw-2", relay_module.SENT)),
+            "decisions": ("decisions_path", decision, lambda p: p.decisions()),
+        }
+        for name, (record, raw, run) in cases.items():
+            with self.subTest(name):
+                pending = PendingInput(str(Path(self.dir.name) / (name + ".json")))
+                Path(getattr(pending, record)).write_text(raw, encoding="utf-8")
+                before = saved_evidence(pending, Outbox(pending.path + ".outbox"))
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    run(pending)
+                self.assertIn("twice in one object", str(raised.exception))
+                self.assertEqual(saved_evidence(pending, Outbox(pending.path + ".outbox")), before)
+
+    def test_a_record_that_is_not_utf8_is_refused_as_not_json(self):
+        # The start guard catches HandoverRecordInvalid, not a bare decode
+        # error, so every record it reads stops the same way.
+        for record, run in (("decisions_path", lambda p: p.decisions()),
+                            ("run_ended_path", lambda p: p.run_ended())):
+            with self.subTest(record):
+                pending = PendingInput(str(Path(self.dir.name) / (record + ".json")))
+                Path(getattr(pending, record)).write_bytes(b'{"a":"\xff"}\n')
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    run(pending)
+                self.assertIn(getattr(pending, record), str(raised.exception))
+                self.assertIn("is not JSON", str(raised.exception))
+
+    def test_a_client_order_id_is_shown_whole(self):
+        # Only the engine's own ID shape, "tw-" and 24 hex digits (ADR 0026,
+        # point 2, "Order identity"), is shown whole: the owner checks the
+        # order at IBKR by it (docs/manual/redelivery.md). Any other tw- name
+        # is masked, since digits have no case and may be an account number.
+        for cid in ("tw-9f31c20457ab66d1e0c4a7b2", "tw-000000000000000000000000"):
+            with self.subTest(cid):
+                self.assertEqual(relay_module._shown_name(cid), json.dumps(cid))
+        for name, hidden in (("tw-DU1234567", "1234567"), ("tw-1234567", "1234567"),
+                             ("tw-u1234567", "1234567"), ("tw-u1234567-1", "1234567"),
+                             ("tw-du1234567", "1234567"),
+                             ("tw-9f31c20457ab66d1e0c4a7b2-1", "9f31c20457ab66d1e0c4a7b2"),
+                             ("tw-9F31C20457AB66D1E0C4A7B2", "9F31C20457AB66D1E0C4A7B2")):
+            with self.subTest(name):
+                shown = relay_module._shown_name(name)
+                self.assertNotIn(hidden, shown)
+                self.assertIn("<account>", shown)
 
 
 if __name__ == "__main__":

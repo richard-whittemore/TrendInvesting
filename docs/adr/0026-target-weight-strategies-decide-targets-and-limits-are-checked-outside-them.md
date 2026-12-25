@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3)
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3. Note ratified by the supervisor on 2026-12-24 for points 2 and 5, unexplained Momentum listings, rules version 1.48.0)
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -2544,7 +2544,7 @@ same run's log, of an IRA order already retired as never sent proves that
 retirement wrong: the engine refuses the snapshot and the run stops for a
 person.
 
-Known limit: the rule holds within one run's log only. A retirement recorded
+At 1.47.0 the rule holds within one run's log only. A retirement recorded
 in one run's log and a listing in a later run's log (after a fresh run) are
 not compared, as before 1.47.0; carrying retired orders into a fresh run is
 left to its own change.
@@ -2648,3 +2648,29 @@ stops before sending and pages.
    cannot prove both the cash and position movements after a fill, keep
    the mirrored check for that account. The owner rejected waiting for
    the next session's read.
+
+## Note (2026-12-24, ratified by the supervisor): Momentum requires a release in this run
+
+The supervisor ratified this stricter rule for **points 2 and 5** under the
+owner's standing permission. It supersedes the cross-run limit in the
+earlier note of this date. Under ADR 0016 Momentum moves to **1.48.0**.
+Boost stays at **1.47.0**.
+
+For every new broker snapshot admitted to Momentum for its account, check
+the original open-order rows before observing any of them. Refuse repeated
+keys in a row. Preserve the 1.47.0 refusal for an exact account, client
+order ID and instrument match to a retirement. Then, in listing order,
+refuse the whole snapshot at the first client order ID beginning literally
+with `tw-` for which this run has no earlier `risk.order.released`. Record
+`this run has no release for <id>` and stop for a person under ADR 0027.
+A local ID on another instrument remains a non-match for retirement.
+A missing or differently prefixed ID goes through the ordinary checks.
+
+A fresh run starts with no releases. Carrying or clearing a rebalance
+supplies none. Even a legitimate working order from the previous run or a
+hand order using that prefix stops the run. Check IBKR and cancel working
+`tw-` orders or let them finish before a fresh run. Approval reads every
+decodable snapshot of the account in log order by the same checks, even
+under earlier rules and even without a refusal mark. No IDs are copied
+between runs. This cannot detect an omitted listing or distinguish an old
+order if the run has already released the same ID.

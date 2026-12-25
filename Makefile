@@ -159,7 +159,7 @@ scenario-test:
 # rest of history, check out the tag turtle-final.
 research-test:
 	cd research/edge-search/timing && python3 -m unittest discover -s . -p "test_*.py"
-	cd research/edge-search && python3 -m unittest test_followup test_parity_remaining
+	cd research/edge-search && python3 -m unittest test_followup test_parity_remaining test_parity_892_compare
 	cd research/edge-search/tax && python3 -m unittest test_tax_drag test_custodial
 	cd research/edge-search/universe && python3 -m unittest test_universe
 	cd research/edge-search/portfolio && python3 -m unittest test_blend

@@ -37,6 +37,16 @@ Run from `adapter/`. Every command takes `--out DIR`, the recordings folder.
 | `python3 -m marketdata retract --out DIR --session YYYY-MM-DD --reason TEXT` | that the exchange cancelled a session (below) | no |
 | `python3 -m marketdata verify --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD` (give `--asof` the last recorded session, since its default, today, reports today's unrecorded session as missing) | Checks whole-market recordings and gaps, reports the first failure of each independent check per file and exits 1 on failure. A span with no NYSE session is refused. See [Checking recordings before an upgrade](#checking-recordings-before-an-upgrade). | no, and it never uses the network |
 
+`backfill` reads the retractions in `--out DIR`. It skips each cancelled day
+without requesting bars or counting it toward `--sessions`, reaching further
+back for the requested number of sessions. A retracted day whose grouped or
+universe bars are already recorded contradicts its retraction: `backfill`
+stops before any request, exits 1 and leaves both files for you to settle.
+
+`--sessions` must be positive. For `bars` and `actions`, `--lookback-days`
+must be zero or more. Zero selects just the end date. The command rejects
+invalid counts with exit 2 before looking up the key or making a request.
+
 If your recordings hold an older 253-session backfill, extend it to 260
 before a fresh run's first decision: `backfill --sessions 260` resumes and
 records only the missing days. A stock you hold with a missing day is scored
@@ -1429,10 +1439,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   wrote it. Nothing is written; restore the log from the backup, or install
   the build that reads that version.
 - "the run's files are not one unbroken chain", "... is missing: the job
-  published it", "... changed since it was published", or "ends at ...,
-  not at the ... its manifest lists": a file the job wrote for the run is
-  gone or changed. Restore it from the backup, unchanged; never write it
-  again.
+  published it", or "... changed since it was published": a file the job
+  wrote for the run is gone or changed. Restore it from the backup,
+  unchanged; never write it again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
@@ -1448,11 +1457,14 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   It refuses while the manifest can be read: a file the manifest lists that
   is gone is restored from the backup, never forgotten by a rebuild.
 - "the run's manifest lists ... which is not that file's name or a span of
-  sessions": the manifest reads, so it stays the record of what the job
-  published and `--rebuild-manifest` refuses it. Leave `manifest.json` and
-  the run's files unchanged and bring it to the owner; never restore a
-  server snapshot for it (the backup is the whole server, so a restore
-  rolls back both accounts' records).
+  sessions", "the run's manifest ... does not list one unbroken chain of
+  files", "ends at ..., not at the ... its manifest lists", or "manifest
+  without_universe does not match its sha256-checked stream": the manifest
+  reads, so it stays the record of what the job published and
+  `--rebuild-manifest` refuses it. Leave `manifest.json` and the run's files
+  unchanged and bring it to the owner; never restore a server snapshot for
+  it (the backup is the whole server, so a restore rolls back both
+  accounts' records).
 - "split or dividend recordings appeared or changed ... more than one
   firing checks": run the job once by hand with `--reencode-all` (it names
   the recordings); if a file then differs, see "A file already written

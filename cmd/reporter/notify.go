@@ -386,6 +386,13 @@ func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
 func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), unsavedCorrections...)
+}
+
+// deliverClassified is deliver with the session classification its receipts
+// are kept under (keepReceipt), for a caller that has already routed the
+// alert under a firing's classification and passes a nil policy (pageRun).
+func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, near bool, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -468,7 +475,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 			failures = append(failures, fmt.Errorf("%s: %w", s.name(), err))
 			continue
 		}
-		keepReceipt(s, a, seen, now)
+		keepReceipt(s, a, seen, now, near)
 		seen[key] = true
 		if a.Repeat || policy != nil {
 			sent[key] = now

@@ -95,7 +95,7 @@ func check(config, build, path, closeUTC string) error {
 	if len(log.Entries) == 0 {
 		return errors.New("durable log has no committed records")
 	}
-	if build == "" || build == "dev" || log.Header.StrategyVersion != event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, build) {
+	if build == "" || build == "dev" || log.Header.StrategyVersion != event.ComposeStrategyVersion(cfg.StrategyID, targetweight.MomentumRulesVersion, build) {
 		return errors.New("installed strategy version differs")
 	}
 	first := log.Entries[0]

@@ -479,6 +479,46 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(cli.parse(["backfill", "--out", "x"]).sessions, 260)
 
 
+class HistoryCommandTest(unittest.TestCase):
+    def test_backfill_skips_a_recorded_cancellation_without_counting_it(self):
+        from marketdata import __main__ as cli, encode
+        previous = DAY - dt.timedelta(days=1)
+        client, opener, _ = make_client(grouped(bar("A", day=previous)))
+        with (tempfile.TemporaryDirectory() as d,
+              mock.patch.object(massive, "load_key", return_value=KEY),
+              mock.patch.object(massive, "Client", return_value=client),
+              mock.patch.object(logging, "basicConfig"),
+              mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err):
+            encode.record_retraction(d, DAY, "synthetic closure", now=lambda: NOW)
+            result = cli.main(["backfill", "--out", d, "--asof", str(DAY), "--sessions", "1"])
+            self.assertEqual(result, 0, err.getvalue())
+            self.assertEqual(len(opener.requests), 1)
+            self.assertIn(str(previous), opener.requests[0].full_url)
+            self.assertEqual(sorted(os.listdir(d)), ["grouped_2026-03-26.json", "retraction_2026-03-27.json"])
+
+    def test_invalid_history_arguments_are_refused_before_creating_a_client(self):
+        from marketdata import __main__ as cli
+        for command, flag, value in (("backfill", "--sessions", "-1"), ("backfill", "--sessions", "0"),
+                                     ("actions", "--lookback-days", "-1"), ("bars", "--lookback-days", "-1")):
+            with (self.subTest(command=command, flag=flag, value=value), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY) as key,
+                  mock.patch.object(massive, "Client") as client,
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.main([command, "--out", d, "--asof", str(DAY), flag, value])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(flag, err.getvalue())
+                key.assert_not_called()
+                client.assert_not_called()
+                self.assertEqual(os.listdir(d), [])
+
+    def test_zero_lookback_keeps_the_end_day(self):
+        from marketdata import __main__ as cli
+        for command in ("actions", "bars"):
+            self.assertEqual(cli.parse([command, "--out", "x", "--lookback-days", "0"]).lookback_days, 0)
+
+
 class BarsTest(unittest.TestCase):
     def test_bars_cli_refuses_the_whole_list_before_any_request_or_write(self):
         from marketdata import __main__ as cli

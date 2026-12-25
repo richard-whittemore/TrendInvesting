@@ -25,6 +25,7 @@ with SIGTERM, and crash_and_resume_engine kills it with SIGKILL and starts a
 second, resumed from its log.
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -461,6 +462,12 @@ class Scenario:
     def released(self, input_id):
         return [d["payload"] for d in self.decisions(input_id) if d["type"] == RELEASED]
 
+    def releases(self):
+        """Every order release in the engine's log, each with the input whose reply released it, in log order."""
+        if not self.engine_log.exists():
+            return []
+        return [(i, d["payload"]) for i, ds in log_groups(self.engine_log) for d in ds if d["type"] == RELEASED]
+
     def outbox_empty(self):
         return not relay.Outbox(str(self.pending) + relay.OUTBOX_SUFFIX).load()
 
@@ -512,14 +519,84 @@ class IraScenario(Scenario):
         """The synthetic month's envelopes after input after_id (from the first when None) to input last_id, as one
         stream file for last_day, its sequence 1..N, as the data job writes each file (delivery.py); its path."""
         from test_delivery import write_stream
-        from test_ira_engine import month
-        header = json.loads(self.engine_log.read_text().splitlines()[0])
-        envelopes = month(self.run, header["configuration_hash"], header["strategy_version"])
+        envelopes = self.month()
         ids = [e["id"] for e in envelopes]
         part = envelopes[(ids.index(after_id) + 1 if after_id else 0):ids.index(last_id) + 1]
         for n, e in enumerate(part, 1):
             e["sequence"] = n
         return write_stream(self.streams / self.INSTANCE / self.run, last_day, part, prefix=self.INSTANCE)
+
+    def month(self):
+        """test_ira_engine's synthetic month for this run, as the engine's log header names it."""
+        from test_ira_engine import month
+        header = json.loads(self.engine_log.read_text().splitlines()[0])
+        return month(self.run, header["configuration_hash"], header["strategy_version"])
+
+
+class HeldIraScenario(IraScenario):
+    """The IRA's paper account (IraScenario) starting with a holding of HELD_SYMBOL, a stock the synthetic month
+    does not pick, so its rebalance sells it whole before any buy (docs/manual/momentum.md, "Held, with no target"
+    and "Sells first"). The holding, its contract and its cost are synthetic."""
+
+    HELD_SYMBOL = "DDD"
+    START_CASH, START_HELD = Decimal("10000.00"), 100
+
+    def __init__(self, start):
+        # IBKR's settled cash: the starting cash only, as a cash IRA's same-day sale proceeds are not yet settled.
+        self.settled = self.START_CASH
+        super().__init__(start)
+
+    def held_price(self):
+        """HELD_SYMBOL's last close of the synthetic month (test_ira_engine.month), IBKR's synthetic valuation."""
+        from test_ira_engine import LAST, NAMES, price, sessions
+        base, growth = [(n[4], n[5]) for n in NAMES if n[0] == self.HELD_SYMBOL][0]
+        return Decimal(str(price(base, growth, sessions()[:-1].index(LAST))))
+
+    def book(self):
+        """IBKR's account with the holding: net liquidation is the cash plus the holding at its last close; total
+        cash includes any sale proceeds; settled cash does not (synthetic)."""
+        from test_ira_engine import CON_IDS
+        value = str(self.cash + self.held * self.held_price())
+        self.gateway.summary = [(ACCOUNT, "NetLiquidation", value, "USD"),
+                                (ACCOUNT, "TotalCashValue", str(self.cash), "USD"),
+                                (ACCOUNT, "ExcessLiquidity", str(self.cash), "USD"),
+                                (ACCOUNT, "SettledCash", str(self.settled), "USD")]
+        self.gateway.positions = []
+        if self.held:
+            self.gateway.positions = [(ACCOUNT, fake_contract(CON_IDS[self.HELD_SYMBOL], self.HELD_SYMBOL),
+                                       Decimal(self.held), 20.0)]
+
+    def month(self):
+        """The synthetic month with HELD_SYMBOL's daily bars beside the funds', and named in each session's close, as
+        the data job names a holding in an IRA's compact stream (docs/manual/market-data.md: the named instruments'
+        bars are SPY, IEF, SHY and the holdings). Its closes are the month's own for that stock."""
+        from test_ira_engine import NAMES, price
+        base, growth = [(n[4], n[5]) for n in NAMES if n[0] == self.HELD_SYMBOL][0]
+        out, i = [], 0
+        for e in super().month():
+            if e["type"] == "market.session.closed":
+                e = dict(e, payload=dict(e["payload"], instrument_ids=sorted(
+                    e["payload"]["instrument_ids"] + [self.HELD_SYMBOL])))
+                i += 1
+            elif e["type"] == "market.bar.completed" and e["payload"]["instrument_id"] == "SPY":
+                p = price(base, growth, i)
+                held = dict(e["payload"], instrument_id=self.HELD_SYMBOL)
+                for view in ("split_adjusted", "raw", "adjusted"):
+                    held[view] = dict(held[view], open=p, high=p, low=p, close=p)
+                out.append(rehashed(dict(e, id=e["id"].replace(":SPY:", ":" + self.HELD_SYMBOL + ":"), payload=held)))
+            out.append(rehashed(e))
+        return out
+
+    def approval_state(self):
+        state = super().approval_state()
+        state["starting_book"]["positions"] = [{"instrument_id": self.HELD_SYMBOL, "quantity": self.held}]
+        return state
+
+
+def rehashed(envelope):
+    """envelope with its payload_hash made again from its payload, as the data job computes it (test_delivery)."""
+    raw = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False)
+    return dict(envelope, payload_hash=hashlib.sha256(raw.encode()).hexdigest())
 
 
 def close_id(day):

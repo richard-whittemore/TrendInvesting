@@ -1,9 +1,11 @@
 package journal
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -68,15 +70,78 @@ func Refusals(entries []Entry) map[int]Refusal {
 			continue
 		}
 		var reason string
-		var err error
-		if entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
+		err := statedOnce(entries[input].Envelope, entry.Envelope)
+		switch {
+		case err != nil:
+			// Damaged whichever copy would read: nothing is taken from it.
+		case entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion:
 			err = processingFailureOf(entries[input].Envelope, entry.Envelope)
-		} else {
+		default:
 			reason, err = refusalOf(entries[input].Envelope, entry.Envelope)
 		}
 		out[input] = Refusal{Reason: reason, Damaged: err}
 	}
 	return out
+}
+
+// statedOnce refuses a mark, of either version, whose payload does not read
+// as JSON stating each top-level field once, in any case: encoding/json keeps
+// the last copy, so its reading would depend on the order of the copies, and
+// such a mark is ambiguous evidence (ADR 0015, fail closed; docs/manual/engine.md,
+// "A venue report the engine refuses"). A processing failure's mark says by
+// its version that the engine counted the report and then failed, so it stays
+// under ErrProcessingFailed when every copy of input_id and input_type names
+// input, its own group's: no reader then takes the report as uncounted and
+// asks again for what was already done. A copy naming any other input, or
+// none, leaves it plain damage, as a mark beside another input is.
+func statedOnce(input, mark event.Envelope) error {
+	err := event.RefuseDuplicateKeys(mark.Payload, "payload")
+	switch {
+	case err == nil:
+		return nil
+	case mark.SchemaVersion == event.InputProcessingFailedVersion && namesOnly(mark.Payload, input):
+		return fmt.Errorf("%s %s does not read as a mark stating each field once (%w), so what it says of the failure is unknown: %w", mark.Type, mark.ID, err, ErrProcessingFailed)
+	default:
+		return fmt.Errorf("%s %s does not read as a mark stating each field once: %w", mark.Type, mark.ID, err)
+	}
+}
+
+// namesOnly reports whether payload is one whole JSON object stating input_id
+// and input_type at least once each, in any case, and every copy of them as
+// strings equal to input's ID and type. Anything else, a cut-off payload or
+// data after the object included, is false (ADR 0015; fail closed, AGENTS.md).
+func namesOnly(payload json.RawMessage, input event.Envelope) bool {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); !json.Valid(payload) || err != nil || tok != json.Delim('{') {
+		return false
+	}
+	var ids, types int
+	for dec.More() {
+		// payload is one valid object, so each member reads as a string key and
+		// a value; this guard only fails closed should that ever not hold.
+		tok, err := dec.Token()
+		key, isKey := tok.(string)
+		var raw json.RawMessage
+		if err != nil || !isKey || dec.Decode(&raw) != nil {
+			return false
+		}
+		var want *int
+		var value string
+		switch {
+		case strings.EqualFold(key, "input_id"):
+			want, value = &ids, input.ID
+		case strings.EqualFold(key, "input_type"):
+			want, value = &types, input.Type
+		default:
+			continue
+		}
+		var got string
+		if json.Unmarshal(raw, &got) != nil || got != value {
+			return false
+		}
+		*want++
+	}
+	return ids > 0 && types > 0
 }
 
 // refusalOf reads mark as the refusal of input.

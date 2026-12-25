@@ -165,8 +165,10 @@ const (
 	modeLive   = "live"
 )
 
-// serverConfig admits one adapter connection (ADR 0014) and lets the guard
-// stop serving after a refusal (ADR 0025, point 3).
+// serverConfig serves the socket and its framing (ADR 0014), admits one
+// adapter connection at a time (ADR 0025, point 3, and its status note of
+// 2026-12-15) and lets the guard stop serving after a refusal (ADR 0025,
+// point 3).
 func (g *wireGuard) serverConfig(timeout time.Duration) transport.ServerConfig {
 	return transport.ServerConfig{
 		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
@@ -505,7 +507,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// gave up on: Server.decideWithTimeout races a Decider call against its
 	// own deadline in a goroutine Server.wg never tracks, so that goroutine
 	// can still be running, inside the reducer, after ServeContext returns
-	// control here. guard.awaitIdle(), immediately below, is this run's own
+	// control here. guard.close(), immediately below, is this run's own
 	// wait for that goroutine — see decider.go's wireGuard doc comment for
 	// why this is necessary and what it costs — so recorder.Header()/
 	// WriteJournal() cannot race a decision still writing to the recorder.
@@ -528,14 +530,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// ServeContext waits for every accepted CONNECTION's own goroutine, but
 	// not for a decision transport itself gave up waiting on
 	// (decider.go's wireGuard doc comment: Server.decideWithTimeout spawns
-	// that goroutine without ever tracking it). awaitIdle is this run's own
+	// that goroutine without ever tracking it). close is this run's own
 	// wait for that goroutine, whichever call currently holds guard's lock
 	// — so recorder.Header()/WriteJournal() below can never read the recorder
 	// while a decision it does not know has finished is still writing to
-	// it.
-	guard.awaitIdle()
-	// A decision that had not reached the guard by now is refused, so what
-	// is journalled and marked below is everything the run records.
+	// it. A decision that had not reached the guard by then is refused, so
+	// what is journalled and marked below is everything the run records.
 	guard.close()
 	if failure := guard.failure(); failure != nil {
 		serveErr = errors.Join(serveErr, failure)

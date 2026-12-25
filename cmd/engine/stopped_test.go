@@ -490,7 +490,6 @@ func TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop(t *testing.T) {
 			if _, err := decide(ctx, adapterInput(t, "adapter:2", 2, hash)); err == nil {
 				t.Error("the cancelled decision was answered")
 			}
-			guard.awaitIdle()
 			guard.close()
 			switch cause := guard.failure(); {
 			case tc.refused == nil && cause != nil:
