@@ -113,12 +113,6 @@ func loadHostClock(path string) (hostClock, error) {
 	return h, nil
 }
 
-// incidentOpen applies the same two-check threshold to paging and the
-// outside heartbeat (alerts-and-dashboard.md, "Maintenance windows").
-func (h hostClock) incidentOpen() bool {
-	return h.Last != nil && !h.Last.Passed && h.Failures >= clockPagesAfter
-}
-
 // clockStep checks the host's clock, under an exclusive lock on the shared
 // clock state so that the host's reporters page and clear once between them.
 // An instance that finds the lock held skips the check, since another is
@@ -132,24 +126,24 @@ func (h hostClock) incidentOpen() bool {
 // incident on each working channel that took it and can close it, and forgets
 // it for every channel, so the next failure pages anew; the one exception is
 // such a channel set aside this run or whose resolve failed, whose record is
-// kept until a run in which it works (resolveAndForget). The recorded check
-// and failure count feed the summary and outside heartbeat
-// (alerts-and-dashboard.md, "Maintenance windows").
-func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (hostClock, error) {
+// kept until a run in which it works (resolveAndForget). It returns the check
+// the summary shows, if any.
+func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (*report.ClockCheck, error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return hostClock{}, fmt.Errorf("reporter: the host clock state's lock: %w", err)
+		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
 	}
 	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return loadHostClock(path)
+			h, err := loadHostClock(path)
+			return h.Last, err
 		}
-		return hostClock{}, fmt.Errorf("reporter: the host clock state's lock: %w", err)
+		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
 	}
 	h, err := loadHostClock(path)
 	if err != nil {
-		return hostClock{}, err
+		return nil, err
 	}
 	// The time is taken now, under the lock, not carried from the start of
 	// the firing: the alerts delivered before this step can take seconds, and
@@ -178,7 +172,7 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	// of; the drop is saved even when no check is made this period.
 	if pruneReceipts(seen, sent, repeats, now) {
 		if err := record(); err != nil {
-			return h, err
+			return h.Last, err
 		}
 	}
 	age := time.Duration(0)
@@ -200,7 +194,7 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		}
 		h.Last = &c
 		if err := record(); err != nil {
-			return h, err
+			return h.Last, err
 		}
 	}
 	key := report.ClockDriftKey(host)
@@ -208,16 +202,16 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	case h.Last.Passed && deliveredAnywhere(seen, key):
 		resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
 		if err := record(); err != nil {
-			return h, errors.Join(resolveErr, err)
+			return h.Last, errors.Join(resolveErr, err)
 		}
-		return h, resolveErr
-	case h.incidentOpen():
+		return h.Last, resolveErr
+	case !h.Last.Passed && h.Failures >= clockPagesAfter:
 		// No paging policy: a clock fault is capital-safety, which the policy
 		// sends to every channel at once (alerts-and-dashboard.md, "Paging
 		// invariant").
-		return h, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record, nil)
+		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record, nil)
 	}
-	return h, nil
+	return h.Last, nil
 }
 
 // steppedBack is the failed check for a clock found set back by about the

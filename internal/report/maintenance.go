@@ -40,19 +40,3 @@ func HeldDuringMaintenance(a Alert, near bool) bool {
 	}
 	return false
 }
-
-// HoldsHeartbeat reports whether this firing observes an open capital-safety
-// incident (alerts-and-dashboard.md, "Maintenance windows"). Standing alerts
-// persist until recovery, repeating ones until acknowledgement. A failed unit,
-// lost heartbeat, overdue order or incomplete read is reported only while
-// observed. A one-time event in the journal is not itself an open incident.
-func (a Alert) HoldsHeartbeat(near bool) bool {
-	if a.History || a.Ended || a.Class(near) != CapitalSafety {
-		return false
-	}
-	switch a.Kind {
-	case KindUnitFailed, KindHeartbeat, KindUnacknowledged, KindIncompleteRead, KindIncompleteReadDelivery:
-		return true
-	}
-	return a.Standing || a.Repeat && !a.Acknowledged
-}

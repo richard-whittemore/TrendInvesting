@@ -276,7 +276,7 @@ func TestAUnitRecoveryWhileIssuesAreSetAsideClosesTheIssueWhenTheyWork(t *testin
 			t.Fatal(err)
 		}
 		samples := map[string]unitSample{unit: {state: "active", invocation: "x"}}
-		if _, err := unitStep(state, []string{unit}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, time.Hour, nil, nil, nil, nil); err != nil {
+		if _, err := unitStep(state, []string{unit}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, sessionNear(at), time.Hour, nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -531,7 +531,7 @@ func unitsStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd
 		return twoChannels()(k)
 	}
 	before := len(r.to(hb))
-	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	args = append(args, extra...)
 	err := run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
@@ -1291,7 +1291,7 @@ func TestAStaleSampleOfAFailedRunIsNotCountedTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	sampled := map[string]unitSample{unit: {failed: true, invocation: secondRun}}
-	if _, err := unitStep(path, []string{unit}, nil, sampled, base.Add(60*time.Minute), systemd.journalctl(), nil, senders, setAside, base.Add(60*time.Minute), time.Hour, nil, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, sampled, base.Add(60*time.Minute), systemd.journalctl(), nil, senders, setAside, base.Add(60*time.Minute), sessionNear(base.Add(60*time.Minute)), time.Hour, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, repeats, _, err := loadState(path)
@@ -1427,7 +1427,7 @@ func TestAFailedDataJobSampledByTheReporterIsNeverNamedAndLeavesTheHeartbeatAlon
 		}
 		return twoChannels()(k)
 	}
-	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, getenv, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
@@ -1526,7 +1526,7 @@ func TestADataJobPageThatCannotBeDeliveredIsLoggedRetriedAndNeverFailsTheFiringO
 		return twoChannels()(k)
 	}
 	fire := func(at time.Time, out *bytes.Buffer) error {
-		args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 			"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 		return run(args, getenv, func() time.Time { return at }, out, &http.Client{Transport: flaky})
 	}
@@ -1567,7 +1567,7 @@ func dataStep(t *testing.T, r http.RoundTripper, path string, systemd standInSys
 	if len(stale) > 0 {
 		samples[dataJob] = stale[0]
 	}
-	return unitStep(path, nil, []string{dataJob}, samples, time.Time{}, systemd.journalctl(), nil, senders, setAside, at, time.Hour, nil, now, nil, nil)
+	return unitStep(path, nil, []string{dataJob}, samples, time.Time{}, systemd.journalctl(), nil, senders, setAside, at, sessionNear(at), time.Hour, nil, now, nil, nil)
 }
 
 func TestAStaleFailedDataJobSampleCannotPageOrResolveOnItsOwnWord(t *testing.T) {

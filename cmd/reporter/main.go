@@ -21,8 +21,9 @@
 // reporter on the engine's own host cannot be the external dead-man's switch
 // ADR 0019 asks for, which is a separate service.
 //
-// Maintenance holds only operational unit failures and Gateway logouts.
-// Open capital-safety incidents withhold the outside heartbeat
+// Maintenance holds only operational unit failures and Gateway logouts; a
+// held failure alone does not withhold the outside heartbeat, and a trading
+// unit failure that is capital-safety is never held
 // (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 package main
 
@@ -121,7 +122,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	runEnv := flags.String("run-env", "", "the engine's run.env (/var/lib/trend-investing/engines/<instance>/run.env): while it is missing or empty and nothing shows a run (no *.log in its folder, no <account>.ran marker beside -state; -account is required with it) the firing logs that it is waiting for the account's first run and skips only the journal step; every other check still runs, and the firing pings the outside heartbeat only when nothing else is wrong. With any sign of a run it is an urgent alert and a failed firing")
 	journalctl := flags.String("journalctl", "journalctl", "the journal reader that gives a failed unit's last line")
 	incompleteRead := flags.String("incomplete-read", "", "the account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: one urgent page once a start-up or reconnect read has stayed incomplete for 60 minutes and one at once for each delivery waiting behind it, each once per episode; no record is no episode, and one that cannot be read is said once (ADR 0025, amended 2026-12-14)")
-	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json, written by ti-maintenance): hold operational unit failures and Gateway logouts only. Capital-safety incidents page immediately and withhold the outside heartbeat while open")
+	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json, written by ti-maintenance): while a window is open, operational unit failures and a logged-out Gateway are recorded and not paged, and the first firing after the window closes pages what is still wrong; a capital-safety failure is never held and, like any failed trading unit not held, stops the outside heartbeat")
 	err := flags.Parse(args)
 	if err != nil {
 		return err
@@ -490,7 +491,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the hook also waits on; unitsErr has already failed the firing, so the
 	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
-		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
+		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), near, *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
@@ -505,7 +506,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// hung check never holds one back (ADR 0019, "Alerting"; its bounds are in
 	// clock.go). The clock is the host's: its state is shared by every
 	// reporter instance on the host.
-	var clock hostClock
+	var clock *report.ClockCheck
 	if *clockCheck != "" {
 		path := *clockState
 		if path == "" {
@@ -544,7 +545,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		// (report.LoadCashLedgerFor).
 		ledger := report.LoadCashLedgerFor(*cashLedger, filepath.Base(filepath.Dir(*journalPath)), os.ReadFile)
 		costs := report.LoadCostLedgerFor(*cashLedger, filepath.Base(filepath.Dir(*journalPath)), os.ReadFile)
-		a, due, err := summaryAlert(history, ledger, costs, envelopes, *date, *benchmark, clock.Last)
+		a, due, err := summaryAlert(history, ledger, costs, envelopes, *date, *benchmark, clock)
 		switch {
 		case err != nil:
 			failures = append(failures, fmt.Errorf("reporter: the daily summary was not sent: %w", err))
@@ -570,25 +571,23 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			failures = append(failures, err)
 		}
 	}
-	// Ping last, only after a clean firing. A held operational failure
-	// alone permits a ping (alerts-and-dashboard.md, "Maintenance windows").
+	// The outside heartbeat is last, and only for a firing that finished
+	// without a fault and found no trading unit failed unless maintenance
+	// holds that failure: a ping means every step ran and the engine and the
+	// reporter are healthy (ADR 0019, "Alerting": the outside heartbeat;
+	// alerts-and-dashboard.md, "Maintenance windows"). A ping that fails is
+	// logged by pingHeartbeat and never fails the run.
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	if heartbeatOff || clock.incidentOpen() {
-		return nil
-	}
-	for _, a := range alerts {
-		if a.HoldsHeartbeat(near) {
-			return nil
-		}
-	}
 	for unit, failed := range failedNow {
-		if failed && holdFor(unitFailure(unit), sessionNear(now()), windowNow).IsZero() {
+		if failed && holdFor(unitFailure(unit), near, windowNow).IsZero() {
 			return nil
 		}
 	}
-	pingHeartbeat(heartbeatEnv, &bounded, out)
+	if !heartbeatOff {
+		pingHeartbeat(heartbeatEnv, &bounded, out)
+	}
 	return nil
 }
 

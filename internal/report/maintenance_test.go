@@ -71,33 +71,9 @@ func TestMaintenanceFollowsUnitClass(t *testing.T) {
 		a := report.Alert{Kind: report.KindUnitFailed, Key: report.UnitFailedKey(unit, "run")}
 		for _, near := range []bool{false, true} {
 			capital := a.Class(near) == report.CapitalSafety
-			if report.HeldDuringMaintenance(a, near) == capital || a.HoldsHeartbeat(near) != capital {
-				t.Errorf("%s near=%t: only an operational failure may be held and allow a ping", unit, near)
+			if report.HeldDuringMaintenance(a, near) == capital {
+				t.Errorf("%s near=%t: only an operational failure may be held", unit, near)
 			}
-		}
-	}
-}
-
-func TestOnlyOpenCapitalSafetyAlertsHoldTheHeartbeat(t *testing.T) {
-	for _, a := range []report.Alert{
-		{Kind: report.KindHalted, Repeat: true},
-		{Kind: report.KindSnapshotUnreadable, Standing: true},
-		{Kind: report.KindHeartbeat}, {Kind: report.KindUnacknowledged},
-		{Kind: report.KindIncompleteRead}, {Kind: report.KindIncompleteReadDelivery},
-	} {
-		if !a.HoldsHeartbeat(false) {
-			t.Errorf("open %s allowed a ping", a.Kind)
-		}
-	}
-	for _, a := range []report.Alert{
-		{Kind: report.KindHalted, Repeat: true, Acknowledged: true},
-		{Kind: report.KindSnapshotUnreadable, History: true},
-		{Kind: report.KindReconciliation, Standing: true, Ended: true},
-		{Kind: report.KindGatewayLoggedOut, Repeat: true},
-		{Kind: report.KindRefusal}, {Kind: report.KindAcknowledged},
-	} {
-		if a.HoldsHeartbeat(true) {
-			t.Errorf("%+v withheld a ping", a)
 		}
 	}
 }

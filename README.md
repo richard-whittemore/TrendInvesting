@@ -247,6 +247,14 @@ it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
 
+**Maintenance never holds a near-session trading failure (built, not yet
+installed on the server).** A maintenance window holds only operational
+failures. A failed engine, adapter or Gateway service while a session is near
+pages at once and stops the outside heartbeat, even inside a window
+([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+A wider rule, no heartbeat ping while any capital-safety incident is open, is
+not built yet.
+
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
