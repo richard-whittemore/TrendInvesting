@@ -36,11 +36,20 @@ def failing_rehearsal(message, files):
     return rehearse
 
 
+def crashing_rehearsal(error, files):
+    """A stand-in for rehearse that writes files into its work folder, then raises an unexpected error."""
+    def rehearse(work, account):
+        for name, text in files.items():
+            (Path(work) / name).write_text(text)
+        raise error
+    return rehearse
+
+
 class RehearsalFailureMaskingTests(unittest.TestCase):
-    def fail_with(self, message, files, account=""):
+    def fail_with(self, message, files, account="", stand_in=None):
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"TI_REHEARSAL_ACCOUNT": account}), \
-                mock.patch.object(rehearse_paper, "rehearse", failing_rehearsal(message, files)), \
+                mock.patch.object(rehearse_paper, "rehearse", stand_in or failing_rehearsal(message, files)), \
                 redirect_stdout(out):
             status = rehearse_paper.main()
         self.assertEqual(status, 1, out.getvalue())
@@ -75,6 +84,20 @@ class RehearsalFailureMaskingTests(unittest.TestCase):
                              {"engine.out": "configured {}\n".format(account)}, account=account)
         self.assertNotIn(account, out)
         self.assertIn("FAIL: the engine stopped at its start: configured <account>", out)
+
+    def test_an_unexpected_error_is_masked_and_its_logs_are_printed(self):
+        # Any other error out of the rehearsal (a KeyError from a payload, a
+        # ValueError reading a log) is still a failure whose text and logs are
+        # masked before printing, never a raw traceback.
+        error = KeyError("no fill for {} in the payload".format(OTHER))
+        out = self.fail_with(None, None, stand_in=crashing_rehearsal(
+            error, {"engine.out": "run on {}\n".format(CONFIGURED),
+                    "adapter.log": "reconciling account {}\n".format(CONFIGURED)}))
+        self.assertIn("FAIL: unexpected KeyError: 'no fill for <account> in the payload'", out)
+        self.assertIn("adapter log:\nreconciling account <account>", out)
+        self.assertIn("engine.out:\nrun on <account>", out)
+        self.assertNotIn(CONFIGURED, out)
+        self.assertNotIn(OTHER, out)
 
 
 if __name__ == "__main__":

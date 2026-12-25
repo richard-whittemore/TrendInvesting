@@ -922,6 +922,24 @@ def rehearse(work, account):
         log.close()
 
 
+def _print_failure(work, account, text):
+    """Print a failed rehearsal's text, the adapter's log and every captured engine .out file, each masked.
+
+    The failure's text and the captured logs can name account numbers (the
+    engine's approval mismatch names both), and so can an unexpected error's
+    text: each is masked before it is printed (ADR 0028;
+    docs/manual/paper-trading.md, "your account number is never printed").
+    """
+    print("FAIL: {}".format(mask_accounts(text, account)))
+    adapter_log = work / "adapter.log"
+    if adapter_log.exists():
+        print("adapter log:\n" + mask_accounts(adapter_log.read_text(), account))
+    else:
+        print("adapter.log does not exist yet")
+    for out in sorted(work.glob("*.out")):
+        print("{}:\n{}".format(out.name, mask_accounts(out.read_text(), account)))
+
+
 def main(argv=None):
     account = os.environ.get("TI_REHEARSAL_ACCOUNT") or SYNTHETIC_ACCOUNT
     if not is_paper_account(account):
@@ -933,18 +951,10 @@ def main(argv=None):
         try:
             rehearse(Path(work), account)
         except RehearsalFailed as failed:
-            # The failure's text and the captured logs can name account
-            # numbers (the engine's approval mismatch names both): each is
-            # masked before it is printed (ADR 0028; docs/manual/paper-trading.md,
-            # "your account number is never printed").
-            print("FAIL: {}".format(mask_accounts(str(failed), account)))
-            adapter_log = Path(work) / "adapter.log"
-            if adapter_log.exists():
-                print("adapter log:\n" + mask_accounts(adapter_log.read_text(), account))
-            else:
-                print("adapter.log does not exist yet")
-            for out in sorted(Path(work).glob("*.out")):
-                print("{}:\n{}".format(out.name, mask_accounts(out.read_text(), account)))
+            _print_failure(Path(work), account, str(failed))
+            return 1
+        except Exception as error:  # noqa: BLE001 - any other error is a failure, shown masked
+            _print_failure(Path(work), account, "unexpected {}: {}".format(type(error).__name__, error))
             return 1
     print("rehearsal passed: nothing was sent to IBKR")
     return 0
