@@ -1976,6 +1976,25 @@ expect "an upgrade from a six-program release whose dashboard fails is refused" 
 expect "the previous ti-gateway-heal is put back after the failed upgrade" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
 expect "the previous universe-rank is put back after the failed upgrade" "echo universe-rank previous" "$(installed universe-rank)"
 expect "the six-program reporter is put back after the failed upgrade" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+# A kept copy that is gone by the time a failed upgrade is put back fails
+# recovery: its recorded checksum says the copy is needed, so the mark and the
+# checksum stay and the run says it could NOT put the build back
+# (docs/manual/server.md, "If a release fails part way").
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+cat >"$work/stub/systemctl-lose" <<STUB
+#!/bin/bash
+if test "\$1" = restart; then rm -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed"; fi
+exec "$work/stub/systemctl" "\$@"
+STUB
+chmod +x "$work/stub/systemctl-lose"
+expect "a failed upgrade whose kept copy is lost is refused" nonzero "$(nonzero "$(TI_SYSTEMCTL=$work/stub/systemctl-lose run v1.2.0)")"
+grep -Fq 'could NOT be put back' "$work/out" || fail "a lost kept copy does not say recovery failed: $(cat "$work/out")"
+grep -q '\.ti-gateway-heal-installed' "$work/out" || fail "a lost kept copy is not named: $(cat "$work/out")"
+test -e "$TI_PREFIX/releases/installing" || fail 'a lost kept copy dropped the unfinished-run mark'
+test -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed.sha256" || fail 'a lost kept copy dropped its recorded checksum'
 
 fresh_server
 run --engine v1.0.0 >/dev/null
