@@ -1771,3 +1771,31 @@ class CopiesAtStartTests(unittest.TestCase):
                 loop.outbox.append(entry)
                 message = self.refused('"daily"', "committed, other content")
                 self.assertNotIn("committed, same content", message)
+
+
+class CommittedCopyTests(unittest.TestCase):
+    """A saved copy is struck as committed only when it is the committed input, type for type
+    (docs/manual/paper-trading.md)."""
+
+    fresh = StartTests.fresh
+    started = RunningTests.started
+
+    def test_drain_never_strikes_a_copy_differing_from_the_commit_by_type(self):
+        for field, saved, logged in (("market_open", False, 0), ("market_open", True, 1),
+                                     ("excess_liquidity", 40, 40.0)):
+            with self.subTest(field=field, saved=saved, logged=logged):
+                loop = self.started(streams=False)
+                entry = snapshot("typed")
+                entry["payload"][field] = saved
+                committed = snapshot("typed")
+                committed["payload"][field] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                before = Path(loop.outbox.path).read_bytes()
+                with mock.patch.object(relay.Outbox, "strike") as strike, \
+                        self.assertRaisesRegex(relay.OutboxInvalid, "carries other content than the input the engine "
+                                                                    "committed"):
+                    loop.step()
+                strike.assert_not_called()
+                self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+                loop.close()
