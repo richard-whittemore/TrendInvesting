@@ -627,7 +627,9 @@ The `Makefile` names the exceptions:
   `test_bounded_read`), rather than loosening the bound.
 
 Interrupted by a TERM, HUP or INT, the runner ends only the processes it
-started ("Ending processes", below). `make parallel-tests-test` runs its tests.
+started ("Ending processes", below), even while it is blocked writing to a
+full pipe, except that a child ignoring TERM then gets no KILL until the
+reader drains. `make parallel-tests-test` runs its tests.
 
 ## The uncovered-branch audit
 
@@ -730,7 +732,8 @@ session):
   below, so its target is never -1 (every process) or 0 (the caller's own
   group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
   narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
-  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers in Go
+  (run.py's handler, below, is the one Python exception).
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one
@@ -755,37 +758,64 @@ session):
   whether that `sleep` still runs, and KILL to stand for a crash, where the
   command left running ends on a go-ahead file, never on a signal.
 - `scripts/parallel-tests/run.py` signals only the test processes it started
-  and has not reaped, each through its own `Popen` handle, and only when it is
-  itself interrupted: TERM, then KILL after ten seconds. Its signal handler
-  only records the signal, and the run ends at its own check between one
-  `Popen` call and the next: an exception raised from inside the handler can
-  land just after a poll has taken a handle's waitpid lock, and the later wait
-  on that child then never returns. It checks again just before each
-  child's `Popen`, so a signal recorded since the start loop's check, up to
-  that check, launches no child, and before its summary, so a signal
-  recorded as the last child is read prints no success summary. Before its
-  last check it flushes its output and puts back each signal's default
-  action, so a signal after that check ends the run as that signal rather
-  than letting it return success. Its tests send TERM to one
-  run they started, the same way, or raise it inside a driver process they
-  started: at exactly that point, during the start loop, as a start line is
-  printed, as the last child is read, after the last child ends and just
-  after the last check. Known
-  limits of the record-only handler: a run blocked writing to a stdout pipe
-  whose reader has stopped draining but not closed retries the write after
-  the handler returns, so it reaches no check and its children run on until
-  the reader drains or closes (every reader here drains: `make`, CI and the
-  factory's `mc.sh` logs; a closed reader fails the write and the run ends
-  its children). A signal that arrives while the summary itself is being
-  printed still lets that line show before the run fails. A signal that
-  arrives after the check before a child's `Popen` (while its arguments are
-  built or during the call) is only recorded, so that child still starts;
-  the next check ends it. A signal that arrives inside one of the
-  `signal.signal` calls that put the default actions back, after that call
-  has run any pending handler and before the system's action is swapped,
-  can be dropped by Python, and the run then returns its own status. Ending
-  the children from the handler by their pids is not done: once a child has
-  been reaped its pid may belong to another process.
+  and still holds, and only when it is itself interrupted. Its signal handler
+  makes the one direct `os.kill` call outside a `Popen` handle in this
+  repository's Python, and a source test pins it as run.py's only kill call
+  site (no `killpg`, `send_signal`, `os.wait` or `os.waitpid` either). It
+  records the first signal, then sends TERM, by its exact pid, to each child
+  it started whose "may be reaped" flag is clear, and only when the pid is an
+  exact `int` with 1 < pid <= 2^31 - 1, so never -1, 0, 1 or a pid kill(2)
+  would narrow to one; it swallows any error and raises nothing. The flag is
+  set just before every `Popen` call that can reap the child (poll, wait,
+  terminate, kill) and cleared only when a poll says the child still runs, so
+  a pid the run may have reaped is never a target. The handler avoids `Popen`
+  itself: CPython's poll reaps the child before it sets `returncode`, and a
+  handler run in between would see a running child whose pid is already free.
+  This relies on SIGCHLD's default action, under which an ended child stays a
+  zombie, its pid not reusable, until the run reaps it; an ignored SIGCHLD
+  (inherited across exec on Linux) would let the kernel reap it, free its
+  pid and lose its status, so the run sets SIGCHLD to its default before it
+  installs its handlers. The run itself ends at its own check between one
+  `Popen` call and the next, never from inside the handler: an exception
+  raised there can land just after a poll has taken a handle's waitpid lock,
+  and the later wait on that child then never returns. It checks right after
+  each sweep of polls, before any result is printed, so a child the handler
+  skipped because it was being polled is never left behind a write; again
+  just before each child's `Popen`, so a signal recorded since the start
+  loop's check, up to that check, launches no child; and before its summary,
+  so a signal recorded as the last child is read prints no success summary.
+  Its ending ignores the signals, sends TERM to every child through its
+  `Popen` handle, waits for each and sends KILL after ten seconds, and only
+  then prints each one's output, so no KILL waits behind a print that blocks.
+  Before its last check it flushes its output and puts back each signal's
+  default action, so a signal after that check ends the run as that signal
+  rather than letting it return success. Its tests send TERM to one run or
+  driver process they started, by that process's own handle, or raise it
+  inside a driver process they started: at exactly that point, during the
+  start loop, as a start line is printed, inside a poll, between a reap and
+  its status, as the last child is read, after the last child ends and just
+  after the last check. Some leave the run's stdout pipe unread until it is
+  full, so the run is blocked writing when the TERM arrives. In a driver,
+  run.py's kill is a recorder that forwards a TERM only to a child that run
+  started and has neither reaped nor is reaping; one in-process test of the
+  pid bounds replaces `os.kill` itself and run.py's kill with recorders that
+  send nothing; and one driver ignores SIGCHLD and sends no signal at all.
+  Known limits: a child that ignores TERM while the run is blocked writing to
+  a stdout pipe whose reader has stopped draining but not closed gets no KILL
+  until the reader drains (KILL from the handler would need a timer), and
+  the run itself, blocked in a write, ends only once the reader drains or
+  closes, or by KILL while blocked in its ending's print, where the other
+  signals are ignored (every reader here drains: `make`, CI and the factory's
+  `mc.sh` logs; a closed reader fails the write and the run ends its
+  children). A signal that arrives while the summary itself is being printed
+  still lets that line show before the run fails. A signal that arrives
+  after the check before a child's `Popen` (while its arguments are built or
+  during the call) is only recorded, so that child still starts; the next
+  check ends it. A signal that arrives inside one of the `signal.signal`
+  calls that put the default actions back, after that call has run any
+  pending handler and before the system's action is swapped, can be dropped
+  by Python, and the run then returns its own status. Grandchildren are
+  never signalled.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
