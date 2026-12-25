@@ -1175,8 +1175,9 @@ The probe reads `execution.share_quantity` from the engine configuration:
 `fractional` requires the fractional cash snapshot version (currently 6).
 The retired D7-L (`minimum-lot`) never reaches this step: the engine refuses
 it at start (ADR 0026, "Note (2026-12-23): D7-L is retired").
-The block is for a dry-run: for an account running in paper, add
-`--mode paper` to the probe command, or the probe fails a good start.
+The probe requires `--mode`. The block below expects a dry-run. If you
+expect a paper start, replace `--mode dry-run` with `--mode paper`. Omitting
+`--mode` stops the command with exit 2 before it runs any checks.
 
 <!-- rehearsed: ira-probe -->
 ```sh
@@ -1196,7 +1197,8 @@ invocation=$(systemctl show -p InvocationID --value ti-adapter@trad-ira)
 sudo journalctl _SYSTEMD_INVOCATION_ID="$invocation" --no-pager -o cat >/tmp/ti-adapter-trad-ira.journal
 cd /opt/trend-investing/adapter
 sudo -u ti-trader /opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr probe --journal /tmp/ti-adapter-trad-ira.journal \
-  --engine-log /var/lib/trend-investing/engines/trad-ira/"$run".log --client-id 12 --snapshot-version "$snapshot_version" --expect-batch
+  --engine-log /var/lib/trend-investing/engines/trad-ira/"$run".log --client-id 12 --snapshot-version "$snapshot_version" \
+  --mode dry-run --expect-batch
 )
 ```
 

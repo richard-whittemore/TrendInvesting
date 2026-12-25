@@ -568,10 +568,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
   damaged mark beside or naming a retirement, fill or order status that
   may name one of those orders, or the input a settlement names, stops the command
   (`the sale attempt in ... cannot be read back`). A fill or status with
-  an unknown order ID may name any order already released. A mark whose
-  input ID can't be read may name any input, so it stops the command
-  wherever it stands once the log plans a sale of the incident or a
-  settlement is supplied. Any mark that cannot be fully validated stops
+  an unknown order ID may name any order already released. Any mark that cannot be fully validated stops
   `operator approve` before these checks, wherever it stands and whatever it
   names: stop for a person. The `CHECK IBKR FIRST` warning and its book
   ([operator](operator.md), "A refused report on a sale") are for other
