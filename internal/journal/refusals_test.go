@@ -72,3 +72,38 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 		t.Errorf("a log with no mark reads %+v", got)
 	}
 }
+
+// TestRefusalsRefusesAMarkStatingAFieldTwice: a mark of either version whose
+// payload states a top-level field twice, in any case, is damaged whichever
+// copy reads, and never under ErrProcessingFailed: encoding/json keeps the
+// last copy, so the reading would depend on order (ADR 0015, fail closed).
+func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
+	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
+	for name, c := range map[string]struct {
+		version uint32
+		payload string
+	}{
+		"refused, reason malformed then valid": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"","reason":"already terminal"}`},
+		"refused, reason valid then malformed": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal","reason":""}`},
+		"refused, input id another then own":   {1, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`},
+		"refused, reason under another case":   {1, `{"input_id":"fill:1","input_type":"execution.fill","Reason":"x","reason":"already terminal"}`},
+		"failed, reason malformed then valid":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"","reason":"no buys"}`},
+		"failed, reason valid then malformed":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys","reason":""}`},
+		"failed, input id another then own":    {2, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`},
+		"failed, outcome under another case":   {2, `{"input_id":"fill:1","input_type":"execution.fill","OUTCOME":"x","outcome":"processing_failed","reason":"no buys"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := journal.Refusals([]journal.Entry{fill, markOf(c.version, c.payload)})
+			r, ok := got[0]
+			if len(got) != 1 || !ok || r.Reason != "" {
+				t.Fatalf("read %+v, want one damaged refusal at 0", got)
+			}
+			if r.Damaged == nil || !strings.Contains(r.Damaged.Error(), "input-refused:x states a field twice") {
+				t.Errorf("damaged: %v, want it to name the mark and say it states a field twice", r.Damaged)
+			}
+			if errors.Is(r.Damaged, journal.ErrProcessingFailed) {
+				t.Errorf("damaged: %v is under ErrProcessingFailed; a mark stating a field twice says nothing of the run", r.Damaged)
+			}
+		})
+	}
+}

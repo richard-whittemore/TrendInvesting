@@ -68,15 +68,30 @@ func Refusals(entries []Entry) map[int]Refusal {
 			continue
 		}
 		var reason string
-		var err error
-		if entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
+		err := statedOnce(entry.Envelope)
+		switch {
+		case err != nil:
+			// Damaged whichever copy would read: nothing is taken from it.
+		case entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion:
 			err = processingFailureOf(entries[input].Envelope, entry.Envelope)
-		} else {
+		default:
 			reason, err = refusalOf(entries[input].Envelope, entry.Envelope)
 		}
 		out[input] = Refusal{Reason: reason, Damaged: err}
 	}
 	return out
+}
+
+// statedOnce refuses a mark, of either version, whose payload states a
+// top-level field twice, in any case: encoding/json keeps the last copy, so
+// its reading would depend on the order of the copies, and such a mark is
+// ambiguous evidence (ADR 0015, fail closed; docs/manual/engine.md, "A venue
+// report the engine refuses"). It never says the run counted the report.
+func statedOnce(mark event.Envelope) error {
+	if err := event.RefuseDuplicateKeys(mark.Payload, "payload"); err != nil {
+		return fmt.Errorf("%s %s states a field twice: %w", mark.Type, mark.ID, err)
+	}
+	return nil
 }
 
 // refusalOf reads mark as the refusal of input.
