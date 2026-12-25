@@ -478,7 +478,10 @@ expect "interrupted retry restores original engine bytes" "$engine_before" "$(sh
 expect "interrupted retry restores original BUILD bytes" "$build_before" "$(sha "$TI_PREFIX/bin/BUILD")"
 expect "interrupted retry keeps original snapshot" "$engine_before" "$(sha "$saved_engine/initial/ti-engine")"
 grep -q 'keeping.*pending.*engine snapshot' "$work/out" || fail 'retry does not explain pending snapshot preservation'
-test ! -e "$saved_engine/pending" || fail 'completed engine recovery leaves pending marker'
+# No operator was kept with the engine put back, so the engine install stays
+# unfinished until --engine completes (docs/manual/server.md, "If a release fails part way").
+test -e "$saved_engine/pending" || fail 'engine recovery with no kept operator drops the pending marker'
+grep -Fq 'pending is kept, so the engine install counts as unfinished' "$work/out" || fail 'engine recovery with no kept operator does not say the pending marker is kept'
 expect "recovered engine snapshot status" 0 "$(run --status)"
 grep -qx 'engine before last --engine: hand-build' "$work/out" || fail 'completed recovery loses saved engine identity'
 
@@ -660,7 +663,7 @@ for tag in v1.0.0 v1.1.0; do
     # The operator may not match, so the engine install stays unfinished.
     test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "a failed retry without the engine's build dropped the engine's mark"
     expect "status after a failed retry without the engine's build" 0 "$(run --status)"
-    says "status after a failed retry without the engine's build" "operator: WARNING: UNPROVED"
+    says "status after a failed retry without the engine's build" "operator: WARNING: an --engine install did not finish"
   fi
 done
 
