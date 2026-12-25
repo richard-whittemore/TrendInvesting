@@ -640,10 +640,10 @@ difference in the order the logs are given, and is then spent. When it
 takes the difference a broader entry naming the log would have covered,
 the broader entry is listed as "declared but not seen" if it covered no
 other difference, and an identical difference in a log given later stays
-undeclared and fails the replay rather than passing unseen. Given in the
-other order, the exact entry takes the later log's difference first and
-the broader entry covers its own log's, so both pass: to hold an exact
-entry to one log, name the log in it. A `log` is matched by base name, so when an entry names a log
+undeclared and fails the replay rather than passing unseen. When the log
+the broader entry does not name is given first, the exact entry takes that
+log's difference and the broader entry covers its own log's, so both pass:
+to hold an exact entry to one log, name the log in it. A `log` is matched by base name, so when an entry names a log
 and two of the logs given have that file name (copies from two folders, or
 the same log named twice, as a file and in its folder), the replay is
 refused before any result: name each log once, and replay copies
