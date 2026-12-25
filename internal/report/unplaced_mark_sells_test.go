@@ -99,15 +99,31 @@ func checkNoVerdict(t *testing.T, entries []journal.Entry, instruments ...string
 	checkReporterRefuses(t, entries)
 }
 
-// checkReporterRefuses asserts that the reporter's list refuses the log: the
-// withheld card shares the counted page's key, so it must never reach a
-// channel (docs/manual/alerts-and-dashboard.md, "the reporter cannot read the
-// journal" row).
+// checkReporterRefuses asserts that the reporter's list refuses the log, and
+// for the placement check's refusal, not another: the withheld card shares
+// the counted page's key, so it must never reach a channel
+// (docs/manual/alerts-and-dashboard.md, "the reporter cannot read the
+// journal" row). TestAPlacedRefusalMarkKeepsTheSellVerdicts is its control:
+// the same hand-built records with the mark placed read cleanly.
 func checkReporterRefuses(t *testing.T, entries []journal.Entry) {
 	t.Helper()
+	unplaced := report.PlacementProblem(entries)
+	if unplaced == nil {
+		t.Fatal("setup: the placement check places every mark")
+	}
 	got, orders, err := report.JournalAlerts(envelopesOf(entries), entries, iraInstance)
-	if err == nil || len(got) != 0 || len(orders) != 0 {
-		t.Errorf("the reporter read a log with an unplaced mark: err %v, %d alerts, %d orders", err, len(got), len(orders))
+	if err == nil || err.Error() != "report: "+unplaced.Error() || len(got) != 0 || len(orders) != 0 {
+		t.Errorf("the reporter did not refuse the log for its unplaced mark (%v): err %v, %d alerts, %d orders", unplaced, err, len(got), len(orders))
+	}
+}
+
+// checkDatedBy asserts that each card's key and title name day.
+func checkDatedBy(t *testing.T, cards []report.Alert, day string) {
+	t.Helper()
+	for i, a := range cards {
+		if !strings.Contains(a.Title, "after the session ending "+day+" ") || !strings.HasPrefix(a.Key, "sell-incomplete:") || !strings.Contains(a.Key, ":"+day+"@") {
+			t.Errorf("card %d: key %q title %q, want both dated %s", i, a.Key, a.Title, day)
+		}
 	}
 }
 
@@ -148,6 +164,8 @@ func TestAnUnplacedMarkWithholdsTheSellEndedPage(t *testing.T) {
 		log.markRefused("X", event.OrderLifecycleEventType, unplacedClosed)
 		log.closeAt(unplacedClosed.AddDate(0, 0, 1))
 		checkNoVerdict(t, log.out, bothSells...)
+		// Dated by the latest session closed, not the release's.
+		checkDatedBy(t, report.IncompleteSellAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum), lastCloseDay(t, log.out))
 	})
 }
 
@@ -276,12 +294,7 @@ func TestDashboardUnplacedMarkShowsNoSellVerdictBesideTheWarning(t *testing.T) {
 		}
 		cards := ofKind(got, report.KindSellIncomplete)
 		checkWithheld(t, cards, bothSells...)
-		day := lastCloseDay(t, log.out)
-		for i, a := range cards {
-			if !strings.Contains(a.Title, "after the session ending "+day+" ") || !strings.HasPrefix(a.Key, "sell-incomplete:") || !strings.Contains(a.Key, ":"+day+"@") {
-				t.Errorf("card %d: key %q title %q, want both dated %s", i, a.Key, a.Title, day)
-			}
-		}
+		checkDatedBy(t, cards, lastCloseDay(t, log.out))
 		checkReporterRefuses(t, log.out)
 	})
 }
@@ -301,6 +314,53 @@ func TestAPlacedRefusalMarkKeepsTheSellVerdicts(t *testing.T) {
 	if len(inc) != 1 || !strings.HasSuffix(inc[0].Title, "(40 shares outstanding)") {
 		t.Errorf("incomplete %+v, want EEE's with its count", inc)
 	}
+	// The reporter reads the same hand-built records cleanly and pages both
+	// counted sells, so its refusal beside an unplaced mark comes from the
+	// placement check (checkReporterRefuses).
+	if err := report.PlacementProblem(log.out); err != nil {
+		t.Fatalf("setup: the mark is not placed: %v", err)
+	}
+	got, _, err := report.JournalAlerts(envelopesOf(log.out), log.out, iraInstance)
+	if err != nil {
+		t.Fatalf("the reporter refused a log whose marks are all placed: %v", err)
+	}
+	if len(ofKind(got, report.KindSellEnded)) != 1 || len(ofKind(got, report.KindSellIncomplete)) != 1 ||
+		!strings.HasSuffix(ofKind(got, report.KindSellIncomplete)[0].Title, "(40 shares outstanding)") {
+		t.Errorf("the reporter's list %+v, want DDD's sell-ended page and EEE's counted page", got)
+	}
+}
+
+// With no session close the reader can read, the withheld card is still
+// given for each sell sent, never dated by the zero time: its day reads
+// "(none read)" and it takes its time from the log's latest record (fail
+// closed, AGENTS.md).
+func TestAnUnplacedMarkWithNoReadableCloseCardsEachSellUndated(t *testing.T) {
+	log, sells := twoSellLog(t)
+	for i := range log.out {
+		if log.out[i].Envelope.Type == event.SessionClosedEventType {
+			log.out[i].Envelope.SchemaVersion = 99
+		}
+	}
+	log.cancelOf("X", sells[1], unplacedFilled)
+	log.unplacedMark()
+	cards := report.IncompleteSellAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum)
+	if len(cards) != len(bothSells) {
+		t.Fatalf("got %d sell cards, want withheld cards for %v: %+v", len(cards), bothSells, cards)
+	}
+	latest := log.out[len(log.out)-1].Envelope.EventTime
+	for i, a := range cards {
+		want := fmt.Sprintf("sell of %s incomplete after the session ending (none read) (an unverified number of shares outstanding)", bothSells[i])
+		if !strings.HasSuffix(a.Title, want) || strings.Contains(a.Title+a.Key, "0001-01-01") || !strings.Contains(a.Key, ":none-read@") {
+			t.Errorf("card %d: key %q title %q, want %q", i, a.Key, a.Title, want)
+		}
+		if !a.At.Equal(latest) {
+			t.Errorf("card %d: at %v, want the latest record's %v", i, a.At, latest)
+		}
+		if !strings.Contains(a.Body, "may have filled in full, ended or still be working") || strings.Contains(a.Body, "rebalance-cleared") {
+			t.Errorf("card %d is not withheld: %s", i, a.Body)
+		}
+	}
+	checkReporterRefuses(t, log.out)
 }
 
 // A dry-run release never pages (ADR 0026, point 3), beside an unplaced mark
