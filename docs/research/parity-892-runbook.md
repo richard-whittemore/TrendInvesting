@@ -83,10 +83,14 @@ The comparison refuses a results file that does not carry its own
 `backtestId` (Step 4), and no Download Results file from the web IDE has
 been checked for one yet. Before running any of the four backtests, open
 the **Download Results** file of any backtest you have already made (any
-project; it costs nothing) in TextEdit and search it for `backtestId`. If it
-is there, go on. If it is not, **stop and tell the supervisor before
-spending any credits**: the comparison would refuse every run's file with
-exit 2.
+project; it costs nothing) in TextEdit. Look for a field named exactly
+`"backtestId"` at the top level of the file (directly inside its outermost
+`{ … }`, not inside `orders` or any other part), whose value is a non-empty
+text in quotes, for example `"backtestId": "<letters and digits>"`. The
+word appearing somewhere else in the file does not count. If the field is
+there, go on. If it is not, or its value is empty or `null`, **stop and
+tell the supervisor before spending any credits**: the comparison would
+refuse every run's file with exit 2.
 
 ## Step 2: set up a project in QuantConnect (once per run)
 
@@ -140,7 +144,7 @@ The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
 The comparison needs each order's events (its fills and cancels, each with
 its `orderId`, `orderEventId` and `fillQuantity`), either inside every
-order or as a separate `orderEvents` list (its name in any letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. Field names are read in any ASCII letter case; a name spelled with other characters that only look alike (a ligature, the Kelvin sign, a long s) is refused.
+order or as a separate `orderEvents` list (its name in any ASCII letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. Only these field names are read in any ASCII letter case: `backtestId`, `orders` and `orderEvents` in the results file, and the execution settings in each IRA export record; every other field is read in its exact case. A name spelled with non-ASCII characters that only look alike (a ligature, the Kelvin sign, a long s) is refused.
 
 Then record each finished run in the day's folder, in a plain text file
 named `runs.txt` (TextEdit: Format, Make Plain Text), one line per run,

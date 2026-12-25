@@ -694,7 +694,7 @@ class CompareTest(unittest.TestCase):
     def test_a_field_name_that_only_unicode_folds_to_one_read_is_an_input_error(self):
         # Field names are matched in ASCII letter case only; a look-alike
         # (a ligature, the Kelvin or long s sign) is refused, never read.
-        for name in ("backte\ufb06Id", "bac\u212atestId", "back\u017ftestId"):
+        for name in ("backte\ufb06Id", "bac\u212atestId", "backte\u017ftId"):
             with self.subTest(name=name):
                 self._pair()
                 body = json.load(open(self._path("IRA_PARITY")))

@@ -204,7 +204,10 @@ ABSENT = object()
 def _one(body, name, where, absent=None):
     # Any ASCII letter case, as Go's encoding/json matches field names. A
     # non-ASCII name that only Unicode folding makes this one (a ligature,
-    # the Kelvin or long s sign) is refused, never read nor ignored.
+    # the Kelvin or long s sign) is refused, never read nor ignored. Go's
+    # encoding/json would read the Kelvin and long s spellings as this
+    # field; refusing them is deliberately stricter than Go (fail closed,
+    # AGENTS.md rule 5).
     lookalike = [k for k in body if not k.isascii() and k.casefold() == name.casefold()]
     if lookalike:
         raise InputError("{}: field {!r} is not an ASCII spelling of {}".format(where, lookalike[0], name))
