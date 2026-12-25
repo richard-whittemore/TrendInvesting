@@ -215,8 +215,8 @@ func (d Declaration) Matches(strategy, log string, diff Difference) bool {
 // record ID (no trailing "*"). Such a declaration covers exactly one
 // difference across the whole replay, the first it is offered: when it
 // names a log, in that log; when it names none, the first matching
-// difference no entry naming its log took (docs/manual/shadow-replay.md,
-// "Declaring an expected difference").
+// difference no exact entry naming its log took
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
 func (d Declaration) Exact() bool {
 	return d.Session != "" && d.RecordID != "" && !strings.HasSuffix(d.RecordID, "*")
 }
@@ -230,9 +230,11 @@ func (d Declaration) Exact() bool {
 // never takes a difference another entry of its kind is bound to. A bound
 // broad entry an unbound exact one leaves unused is listed as declared but
 // not seen, never left to cover nothing silently. An exact declaration covers
-// one difference across the replay (docs/manual/shadow-replay.md,
-// "Declaring an expected difference"). Share the same declarations and
-// used map across all runs.
+// one difference across the replay, and an exact entry naming no log covers
+// the first matching difference in the order the logs are given, so which
+// log's difference it takes depends on that order
+// (docs/manual/shadow-replay.md, "Declaring an expected difference"). Share
+// the same declarations and used map across all runs.
 func Declare(strategy, log string, run *Run, declarations []Declaration, used map[int]bool) {
 	for i := range run.Differences {
 		declareOne(strategy, log, &run.Differences[i], declarations, used)
