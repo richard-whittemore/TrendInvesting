@@ -207,8 +207,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		if note != nil {
 			note(unit.skipped)
 		}
+		// RestartOnly goes only with the closure below, never in an open
+		// record a stop could leave (server.md, "The Gateway is logged out").
 		h.Restarts, h.Baseline, h.Quiet = nil, nil, 0
-		h.StartFailing, h.RestartOnly = false, false
+		h.StartFailing = false
 	} else {
 		ev, checkErr = check(now)
 	}
@@ -224,10 +226,10 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// evidence to page below, and then fails the firing (ADR 0019, "Alerting").
 	defer func() { retErr = errors.Join(retErr, sampleErr) }()
 	out, said := ev.out, ev.said
-	restartOut, restartClosed := false, false
+	restartOut := false
 	if sampleErr == nil && !skipped {
 		var detail string
-		restartOut, restartClosed, detail = h.advanceRestartRule(unit)
+		restartOut, _, detail = h.advanceRestartRule(unit)
 		said += strings.ReplaceAll(detail, gatewayUnit, target.unit())
 	} else if sampleErr != nil {
 		// A firing whose sample failed leaves the baseline alone and counts no
@@ -240,16 +242,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 	}
 	out = out || restartOut
-	// Only an outage the restart rule opened alone is closed by the unit being
-	// quiet: the journal's evidence is closed only by a completed login or a
-	// restoration newer than the outage's start. With a silent journal the
-	// reporter can only tell that the start loop has ended.
-	if ev.out {
-		h.RestartOnly = false
-	}
-	if restartClosed && !ev.out && h.RestartOnly {
-		ev.recoveredAt = now
-	}
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	for _, k := range h.Keys {
 		seen[k] = true
@@ -259,6 +251,31 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	for k, n := range h.Repeats {
 		repeats[k] = n
+	}
+	// A restart-only incident (RestartOnly) never gives the hand restart and
+	// is never closed by quiet: two quiet firings end the start loop only, and
+	// the incident then closes as any other, on a completed login or restored
+	// link at or after its start. Link loss keeps it. Only IBC's own logout or
+	// refused-login evidence hands it to the logout's handling. Once the loop
+	// has ended that evidence is a new outage: the start moves to this
+	// observation, so older recovery cannot close it, and each channel's
+	// reminder clock restarts, so its page goes at once (docs/manual/server.md,
+	// "The Gateway is logged out"; ADR 0019, "Alerting").
+	handedOver := false
+	if ev.ibcOut && h.RestartOnly {
+		h.RestartOnly = false
+		if !h.StartFailing && h.Since != nil {
+			handedOver = true
+			t := now
+			h.Since = &t
+			// Delivery times and the incident's clocks go; receipts and
+			// pending cancellations (kept in seen) stay with their page.
+			for k := range sent {
+				if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && !strings.Contains(ch, ":") {
+					delete(sent, k)
+				}
+			}
+		}
 	}
 	// A stored start or delivery time ahead of the clock was written before
 	// the clock stepped back (docs/manual/server.md, "After a clock step"; ADR
@@ -462,6 +479,17 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
 			known, h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
 	}
+	// A restart-only incident refuses a hand restart at every page, whatever
+	// this firing's sample and over saved link wording: the journals never
+	// showed why the Gateway is out (docs/manual/server.md, "The Gateway is
+	// logged out").
+	if h.RestartOnly {
+		a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
+		a.Body = fmt.Sprintf("Treat IBKR's servers as unreachable. The Gateway's start loop opened this incident alone, and the journals do not establish its cause or whether the Gateway is logged in. The Gateway outage has been observed since about %s (checked at %s). "+
+			"Remedy: Do not restart the Gateway or start its adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only, then stop and tell the developer, and give them the healer's row for this outage, if any. "+
+			"The incident stays open after the start loop ends, until a completed login or restored link at or after its start. The check said: %s",
+			h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
+	}
 	if ev.resetWait {
 		a = report.GatewayResetWaitAlert(host, now, said)
 	}
@@ -493,7 +521,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	pagedAfterGrace := slices.ContainsFunc(movedDeliveries, func(k string) bool {
 		return resetNightEnd(h.Sent[k].In(sched.loc)).IsZero()
 	})
-	waitForGrace := savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
+	waitForGrace := !handedOver && savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
 	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {
 			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
@@ -525,7 +553,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Resolving = false
 	}
 	every := gatewayRemindEvery
-	delayPassed := !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	delayPassed := handedOver || !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
 	if delayPassed && policy != nil && policy.after > 0 {
 		// Waive only the initial delay. Preserve the reminder interval,
 		// quiet windows and other incidents' routing (alerts-and-dashboard.md,

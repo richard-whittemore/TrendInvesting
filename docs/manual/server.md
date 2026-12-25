@@ -2189,7 +2189,9 @@ each Pushover emergency with that warning. The reporter cannot cancel an
 emergency whose receipt it lost. If the Gateway logs in before any delivery
 is saved, you may get no all-clear. An all-clear can itself repeat until a
 save works. If the check also clears an expired Pushover receipt, the
-all-clear waits for that change to be saved.
+all-clear waits for that change to be saved. These limits apply to an
+incident the restart count alone opened as well: if no write of it survives,
+a later page of the same outage can be classed afresh.
 
 If the reporter cannot save the outage start, it pages without the ten-minute
 grace or any duration set in `TI_ESCALATE_AFTER`. The default `session`
@@ -2462,15 +2464,24 @@ construction: the longest cycle of a failing start is 155 seconds with the
 default settings, and `TI_GATEWAY_SINK_TIMEOUT` and `TI_GATEWAY_STOP_DEADLINE`
 are capped at 60 seconds, which keeps the worst cycle under six minutes. A fall in the count (a start
 by hand, `reset-failed`) re-bases and counts as neither. The usual 10 minutes
-outside the restart windows then page you. Such an outage closes after two
-good firings in a row with the unit active and no new restarts (a firing
-where systemd could not be asked breaks the streak); with a silent journal
-that is all the reporter can tell, namely that the start loop has ended, not
-that IBKR has accepted the login. An outage the journal evidences (a refused
-login, a login screen, a lost link) is never closed that way: it needs a
-completed login or a restored link newer than its start, and an outage the
-restart rule opened that later gains journal evidence is the journal's from
-then on. This does not depend on the journal, so the 10-minute promise holds
+outside the restart windows then page you. An outage the restart count alone
+opened is titled “IB Gateway: IBKR's servers treated as unreachable (login status unknown)” at
+every page and reminder, whatever a later sample shows and even over the
+IBKR-unreachable wording: the journals never said why the Gateway is out, so
+do not restart the Gateway or start its adapters by hand. Read only this
+Gateway's healer journal for diagnosis, then stop and tell the developer.
+Two good firings in a row with the unit active and no new restarts end the
+start loop (a firing where systemd could not be asked breaks the streak),
+but never close the incident, even if nothing has paged yet: with a silent
+journal that is all the reporter can tell, not that IBKR has accepted the
+login. Once the loop has ended, the incident closes as any other, on a
+completed login or a restored or reconciled link at or after its start. A
+lost link alone keeps the refusal. Only IBC's own logout or refused login
+hands the incident to the logged-out remedy above; if the loop had already
+ended, that is a new outage: its start moves to that observation, so older
+recovery cannot close it, and its page goes at once to every channel. An
+outage the journal evidenced from its first observation (a refused login, a
+login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If
 `systemctl` itself fails, a page the journal evidences still goes out and the
 failure is the firing's error.

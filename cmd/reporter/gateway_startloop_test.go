@@ -1,0 +1,217 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+)
+
+// The refusal a restart-only incident gives (docs/manual/server.md, "The
+// Gateway is logged out").
+const startLoopRefusal = "IBKR's servers treated as unreachable (login status unknown)"
+
+// startLoop runs a standalone start loop (a silent journal since an old
+// login): the rise is seen at 14:05 and pages at 14:16.
+func startLoop(t *testing.T) (*relay, standInGateway, string) {
+	t.Helper()
+	r := &relay{sent: map[string][]string{}}
+	g := newStandInGateway(t)
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted))
+	dir := t.TempDir()
+	g.unit(0, "active", "running")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
+	for i, minute := range []int{5, 10, 16} {
+		g.unit(10*(i+1), "activating", "start")
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
+	}
+	return r, g, dir
+}
+
+func gatewayMessages(r *relay) []string {
+	var out []string
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
+		for _, m := range r.to(host) {
+			if !strings.Contains(m, `"event_action":"resolve"`) && strings.Contains(m, "IB Gateway") {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+func checkRefusals(t *testing.T, msgs []string) {
+	t.Helper()
+	if len(msgs) == 0 {
+		t.Fatal("no Gateway page was sent")
+	}
+	for _, m := range msgs {
+		if !strings.Contains(m, startLoopRefusal) || strings.Contains(m, "systemctl restart") || !strings.Contains(m, "ti-gateway-heal@ti-adapter-boost.service.service") {
+			t.Errorf("a restart-only page does not refuse a hand restart: %s", m)
+		}
+	}
+}
+
+// Every first page of a standalone start loop refuses a hand restart.
+func TestAStartLoopFirstPageRefusesAHandRestart(t *testing.T) {
+	r, _, _ := startLoop(t)
+	checkRefusals(t, gatewayMessages(r))
+}
+
+// A good sample after a refusal still refuses: a reminder after a firing that
+// could not ask systemd never brings back the restart remedy.
+func TestAGoodSampleAfterARefusalStillRefuses(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	g := newStandInGateway(t)
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted))
+	dir := t.TempDir()
+	g.unit(0, "active", "running")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 0))
+	g.unit(10, "activating", "start")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 5))
+	fail := filepath.Join(g.dir, "systemctl-fail")
+	_ = os.WriteFile(fail, nil, 0o600)
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 16))
+	_ = os.Remove(fail)
+	before := len(gatewayMessages(r))
+	g.unit(20, "activating", "start")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(15, 20))
+	msgs := gatewayMessages(r)
+	if len(msgs) <= before {
+		t.Fatal("no reminder after the good sample")
+	}
+	checkRefusals(t, msgs)
+}
+
+// Two quiet firings end the loop but never close the incident.
+func TestTwoQuietFiringsLeaveARestartOnlyIncidentOpen(t *testing.T) {
+	r, g, dir := startLoop(t)
+	g.unit(30, "active", "running")
+	for _, minute := range []int{20, 25, 30, 45} {
+		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute))
+	}
+	if resolvesOf(r) != 0 {
+		t.Fatalf("%d resolves on quiet alone, want 0", resolvesOf(r))
+	}
+	before := len(gatewayMessages(r))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(15, 20))
+	msgs := gatewayMessages(r)
+	if len(msgs) <= before {
+		t.Fatal("no reminder after the loop went quiet")
+	}
+	checkRefusals(t, msgs)
+	// A completed login at or after the start then resolves it.
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(15, 22), ibcCompleted))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(15, 25))
+	if resolvesOf(r) != 1 {
+		t.Fatalf("%d resolves after a completed login newer than the start, want 1", resolvesOf(r))
+	}
+}
+
+// An IBC refusal on a quiet-ended start loop hands the incident to the
+// logout's handling and its page goes at once, not at the old incident's
+// reminder time.
+func TestAnIBCRefusalOnAQuietEndedLoopPagesAtOnce(t *testing.T) {
+	r, g, dir := startLoop(t)
+	g.unit(30, "active", "running")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 28), ibcRefused))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 30))
+	msgs := gatewayMessages(r)
+	logout := 0
+	for _, m := range msgs {
+		if strings.Contains(m, "IB Gateway is logged out") && strings.Contains(m, "systemctl restart ti-gateway") {
+			logout++
+		}
+	}
+	if logout != 2 {
+		t.Fatalf("%d logout pages at the refusal's first firing, want one per channel: %q", logout, msgs)
+	}
+}
+
+// Recovery evidence older than the logout observation that took over a
+// quiet-ended loop cannot resolve it once the logout's lines rotate away.
+func TestRecoveryBeforeAHandedOverLogoutDoesNotResolveIt(t *testing.T) {
+	r, g, dir := startLoop(t)
+	g.unit(30, "active", "running")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
+	g.adapter(stamp(tuesday(14, 27), linkReconciled))
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 28), ibcRefused))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 30))
+	g.ibc() // the refusal rotates away; the reconciliation at 14:27 remains
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 35))
+	if resolvesOf(r) != 0 {
+		t.Fatalf("%d resolves from a reconciliation older than the logout, want 0", resolvesOf(r))
+	}
+}
+
+// The replay of a standalone start loop with real samples: every page and
+// reminder refuses, two quiet firings and a login dated ahead of the clock
+// leave it open, and a renewed rise reminds the same incident, from its first
+// start, on a channel that never took it.
+func TestAStartLoopReminderAfterQuietStaysARefusal(t *testing.T) {
+	g := newStandInGateway(t)
+	g.ibc()
+	start := tuesday(12, 0)
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := gatewayUnitSample{active: true}
+	p := &policyRecorder{channel: "ntfy"}
+	senders := []sender{p}
+	step := func(minutes int) {
+		t.Helper()
+		at := start.Add(time.Duration(minutes) * time.Minute)
+		if err := gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) { return unit, nil },
+			"synthetic", sched, nil, "", nil, senders, nil, func() time.Time { return at }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuses := func(a report.Alert) {
+		t.Helper()
+		if a.Title != "synthetic: IB Gateway: "+startLoopRefusal {
+			t.Fatalf("title %q, want the refusal", a.Title)
+		}
+		for _, message := range []string{a.Body, pushoverMessage(a)} {
+			if strings.Contains(message, "systemctl restart") || !strings.Contains(message, "Do not restart the Gateway") {
+				t.Errorf("a restart-only page does not refuse a hand restart: %s", message)
+			}
+		}
+	}
+	step(-5) // the restart baseline
+	unit = gatewayUnitSample{restarts: 3}
+	step(0)
+	step(10)
+	step(70)
+	if len(p.alerts) != 2 {
+		t.Fatalf("want a page and a reminder, got %+v", p.alerts)
+	}
+	refuses(p.alerts[0])
+	refuses(p.alerts[1])
+	unit = gatewayUnitSample{restarts: 3, active: true}
+	g.login(start.Add(3 * time.Hour))
+	step(125)
+	step(130)
+	if len(p.alerts) != 3 || p.alerts[2].Key != p.alerts[0].Key {
+		t.Fatalf("want a reminder of the same incident, got %+v", p.alerts)
+	}
+	refuses(p.alerts[2])
+	fresh := &policyRecorder{channel: "github"}
+	senders = append(senders, fresh)
+	unit = gatewayUnitSample{restarts: 6}
+	step(135)
+	if len(fresh.alerts) != 1 || fresh.alerts[0].Key != p.alerts[0].Key {
+		t.Fatalf("want the same incident on the fresh channel, got %+v", fresh.alerts)
+	}
+	refuses(fresh.alerts[0])
+	if !strings.Contains(fresh.alerts[0].Body, "since about "+start.UTC().Format(time.RFC3339)) {
+		t.Errorf("the renewed rise moved the incident's start: %s", fresh.alerts[0].Body)
+	}
+}
