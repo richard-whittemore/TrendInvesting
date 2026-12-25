@@ -403,9 +403,17 @@ func TestTheSelfResolveGetsALockReleasedWithinItsBound(t *testing.T) {
 	const unit = "ti-adapter-boost.service"
 	path, key, _ := selfResolveRecord(t, unit)
 	release := heldLock(t, path)
-	timer := time.AfterFunc(200*time.Millisecond, release)
-	t.Cleanup(func() { timer.Stop() })
-	if err := clearUnit(path, unit, "", nil, nil, lockSaturday); err != nil {
+	// The holder releases from its own goroutine, and the test waits for it
+	// before the cleanup closes the lock, so the release happens before it.
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(200 * time.Millisecond)
+		release()
+	}()
+	err := clearUnit(path, unit, "", nil, nil, lockSaturday)
+	<-released
+	if err != nil {
 		t.Fatalf("a lock released within the bound failed the self-resolve: %v", err)
 	}
 	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
