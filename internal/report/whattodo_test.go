@@ -542,3 +542,25 @@ func TestPhoneAcknowledgementOnlyChangesHiddenKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestARetiredOrdersPhoneInstructionChecksIBKRFirst: the retirement title is
+// shared by Boost, Momentum and every IRA, and a retired order may have
+// reached IBKR (a broker listing the notice does not read may have named
+// it), so the phone never says there is nothing to do: it opens with the
+// IBKR check of open orders and executions by orderRef, tells the owner to
+// heed any page saying approval from this history is blocked, and gives no
+// fresh-start step (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestARetiredOrdersPhoneInstructionChecksIBKRFirst(t *testing.T) {
+	for _, title := range []string{"joint: order tw-1 retired (session over)", "joint: order tw-1 retired (owner retired)", "trad-ira: order tw-2 retired (session over)"} {
+		got := WhatToDo(title)
+		if strings.HasPrefix(got, "Nothing") || strings.Contains(got, "fresh run") || strings.Contains(got, "operator approve") {
+			t.Errorf("%s: %q, want no all-clear and no fresh-start step", title, got)
+		}
+		if !strings.HasPrefix(got, "Before acting, check IBKR open orders and executions by orderRef") {
+			t.Errorf("%s: %q, want it to open with the IBKR check by orderRef", title, got)
+		}
+		if !strings.Contains(got, "approval from this history is blocked") {
+			t.Errorf("%s: %q, want it to say to heed a blocked-history page", title, got)
+		}
+	}
+}

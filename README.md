@@ -323,7 +323,12 @@ when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
 dashboard will warn "Retirements not read". An order retired that day may
 then show as released or be missing. If a mark says the engine failed on an
-input, that update pages instead of sending a summary. When something goes wrong, start with
+input, that update pages instead of sending a summary. Boost's routine
+"order ... retired" message is also built and not yet installed in its new
+wording: it says the order may have reached IBKR and asks you to check IBKR
+open orders and executions by orderRef, instead of saying it was never sent,
+and the phone asks every account for that check first
+([order lifecycle](docs/manual/order-lifecycle.md)). When something goes wrong, start with
 `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (an annotated

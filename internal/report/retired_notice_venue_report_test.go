@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestARetiredNoticeNeverSaysNoVenueReceivedAnOrderTheVenueReportedOn(t *test
 					t.Fatal(err)
 				}
 				// Before the notice's first delivery: nothing has been sent yet.
-				got := report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+				got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
 				key := "order-retired:tw-1@joint"
 				if late != nil {
 					key = "order-retired-reported:tw-1@joint"
@@ -59,8 +60,10 @@ func TestARetiredNoticeNeverSaysNoVenueReceivedAnOrderTheVenueReportedOn(t *test
 				}
 				body := got[0].Body
 				if late == nil {
-					if !strings.Contains(body, "No venue received it") || strings.Contains(body, "check IBKR") {
-						t.Errorf("body %q, want a plain retirement to keep saying no venue received it", body)
+					if strategy == event.TargetWeightStrategyBoost {
+						checkQualifiedRetirement(t, body, "tw-1", event.OrderRetiredSessionOver)
+					} else if !strings.Contains(body, "No venue received it") || strings.Contains(body, "check IBKR") {
+						t.Errorf("body %q, want a plain Momentum retirement to keep saying no venue received it", body)
 					}
 					if len(unread) != 0 {
 						t.Errorf("unread %+v, want none", unread)
@@ -156,7 +159,8 @@ func TestTheCorrectedRetiredNoticeIsToldAfterThePlainOneWasDelivered(t *testing.
 // without regard to case, keeping the last; ADR 0015), may be about any order, so no retired order in that log can be said to
 // have reached no venue (fail closed, AGENTS.md;
 // docs/manual/order-lifecycle.md). Well-formed reports naming other orders
-// leave the plain notice as it is.
+// leave the plain notice as it is: Momentum's says no venue received the
+// order, Boost's asks for the IBKR check.
 func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.T) {
 	for name, c := range map[string]struct {
 		typ      string
@@ -191,11 +195,15 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				got := report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+				got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
 				if len(got) != 1 || got[0].Kind != report.KindRetired {
 					t.Fatalf("alerts %+v, want one retirement notice", got)
 				}
 				body := got[0].Body
+				if !c.cautious && strategy == event.TargetWeightStrategyBoost {
+					checkQualifiedRetirement(t, body, "tw-1", event.OrderRetiredSessionOver)
+					return
+				}
 				if c.cautious && (strings.Contains(body, "No venue received it") || !strings.Contains(body, "check IBKR")) {
 					t.Errorf("body %q, want the cautious wording: an unreadable report may name this order", body)
 				}
@@ -204,5 +212,205 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 				}
 			})
 		}
+	}
+}
+
+// sessionOverDetail and preCloseDetail are the adapter's own SessionOver
+// messages as it journals them in a retirement's detail
+// (adapter/ibkr/sender.py); ownerDetail is the kind of free-form reason an
+// owner can give the relay's retire command. Each says the order was never
+// sent, which a notice that may follow a venue's report must not repeat.
+const (
+	sessionOverDetail = "order %[1]s was released for the session of 2026-01-01, not today's (2026-01-02); its session is over, so it is never sent (docs/manual/paper-trading.md)"
+	preCloseDetail    = "order %[1]s was released for the session of 2026-01-02 and reached the sender at 15:57:00 New York, within 5 minutes of its session's 16:00 close; its session is over, so it is never sent (docs/manual/order-lifecycle.md)"
+	ownerDetail       = "no contract ID for %[1]s; it was never sent and no venue received it"
+)
+
+// checkQualifiedRetirement fails unless body, a retirement notice for order
+// id retired for reason, gives no assurance that the order never reached a
+// venue and asks for the IBKR check of open orders and executions by its
+// orderRef: a broker listing the notice does not read may have named it
+// (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func checkQualifiedRetirement(t *testing.T, body, id, reason string) {
+	t.Helper()
+	for _, unsafe := range []string{"No venue received it", "no venue received it", "never sent", "none will acknowledge it"} {
+		if strings.Contains(body, unsafe) {
+			t.Errorf("body %q, want no assurance of non-delivery (%q)", body, unsafe)
+		}
+	}
+	for _, want := range []string{"The engine recorded this retirement", "may have reached IBKR", "check IBKR open orders and executions", "orderRef " + id, "reason: " + reason} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body %q, want %q", body, want)
+		}
+	}
+}
+
+// retiredOrdersLog is a log, for strategy, in which each of ids is released
+// at session 0 and retired at session 1 for reason, by by, with detail (a
+// format whose one value is the order's ID).
+func retiredOrdersLog(t *testing.T, strategy string, ids []string, reason, by, detail string) *logRun {
+	t.Helper()
+	r := &logRun{t: t}
+	if strategy == event.TargetWeightStrategyBoost {
+		boostDecisionOf(r, releasedOrder(ids[0], event.TradingModePaper).Tag)
+	}
+	r.session(0)
+	for _, id := range ids {
+		r.release(0, releasedOrder(id, event.TradingModePaper))
+	}
+	r.session(1)
+	retiredAt := day(1).Add(time.Minute)
+	for _, id := range ids {
+		order := releasedOrder(id, event.TradingModePaper)
+		r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:"+id, retiredAt,
+			event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: id, InstrumentID: "SPY", Side: order.Side, Quantity: order.Quantity, LimitPrice: order.LimitPrice,
+				Reason: reason, Detail: fmt.Sprintf(detail, id), RetiredBy: by, RetiredAt: retiredAt})
+	}
+	return r
+}
+
+// TestARetiredNoticeWithoutAKnownStrategyAsksForTheIBKRCheck: only a
+// Momentum run's plain notice may say no venue received the order. A notice
+// rendered with no strategy, or one this build does not know, gets the
+// cautious IBKR-check wording (fail closed, AGENTS.md;
+// docs/manual/order-lifecycle.md). Key and severity are unchanged.
+func TestARetiredNoticeWithoutAKnownStrategyAsksForTheIBKRCheck(t *testing.T) {
+	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+		r, _, _ := retiredLog(t, strategy)
+		orders, _, err := report.OrderLifecycles(r.out, strategy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, render := range map[string]func() []report.Alert{
+			"no strategy": func() []report.Alert {
+				return report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+			},
+			"an unknown strategy": func() []report.Alert {
+				return report.UnacknowledgedAlertsFor("synthetic-strategy", orders, day(2), 10*time.Minute, func(string) bool { return false })
+			},
+		} {
+			t.Run(strategy+"/"+name, func(t *testing.T) {
+				got := render()
+				if len(got) != 1 || got[0].Key != "order-retired:tw-1@joint" || got[0].Severity != report.Routine || got[0].Kind != report.KindRetired {
+					t.Fatalf("alerts %+v, want one routine notice under the ordinary key", got)
+				}
+				checkQualifiedRetirement(t, got[0].Body, "tw-1", event.OrderRetiredSessionOver)
+			})
+		}
+	}
+}
+
+// TestABoostRetiredNoticeShowsTheReasonNotTheDetail: the adapter's
+// SessionOver message says the order "is never sent", and an owner's retire
+// reason may say the same; the journal keeps either verbatim. Boost's plain
+// notice, which says the order may have reached IBKR, shows the
+// retirement's reason code instead, so the detail cannot certify
+// non-delivery beside it (docs/manual/order-lifecycle.md).
+func TestABoostRetiredNoticeShowsTheReasonNotTheDetail(t *testing.T) {
+	for name, c := range map[string]struct{ reason, by, detail string }{
+		"late session":     {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, sessionOverDetail},
+		"pre-close margin": {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, preCloseDetail},
+		"owner detail":     {event.OrderRetiredByOwnerReason, "owner", ownerDetail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := retiredOrdersLog(t, event.TargetWeightStrategyBoost, []string{"tw-1"}, c.reason, c.by, c.detail)
+			detail := fmt.Sprintf(c.detail, "tw-1")
+			orders, _, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.UnacknowledgedAlertsFor(event.TargetWeightStrategyBoost, orders, day(2), 10*time.Minute, func(string) bool { return false })
+			if len(got) != 1 || got[0].Key != "order-retired:tw-1@joint" || got[0].Severity != report.Routine {
+				t.Fatalf("alerts %+v, want one routine notice under the ordinary key", got)
+			}
+			if strings.Contains(got[0].Body, detail) {
+				t.Errorf("body %q, want the reason code, not the detail", got[0].Body)
+			}
+			checkQualifiedRetirement(t, got[0].Body, "tw-1", c.reason)
+		})
+	}
+}
+
+// TestTheCorrectedRetiredNoticeShowsTheReasonNotTheDetail: once IBKR has
+// reported on a retired order, the corrected notice warns that the order
+// may have reached the venue. For either strategy it then shows the
+// retirement's reason code, never the free-form detail: the adapter's
+// session-over message and an owner's reason can say the order is never
+// sent or that no venue received it, which must not stand beside the
+// warning (docs/manual/order-lifecycle.md).
+func TestTheCorrectedRetiredNoticeShowsTheReasonNotTheDetail(t *testing.T) {
+	for name, c := range map[string]struct{ reason, by, detail string }{
+		"late session":     {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, sessionOverDetail},
+		"pre-close margin": {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, preCloseDetail},
+		"owner detail":     {event.OrderRetiredByOwnerReason, "owner", ownerDetail},
+	} {
+		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+			t.Run(strategy+"/"+name, func(t *testing.T) {
+				r := retiredOrdersLog(t, strategy, []string{"tw-1"}, c.reason, c.by, c.detail)
+				detail := fmt.Sprintf(c.detail, "tw-1")
+				at := day(1).Add(time.Hour)
+				r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "late", at,
+					event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "tw-1", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, Price: 100, FilledAt: at})
+				orders, _, err := report.OrderLifecycles(r.out, strategy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
+				if len(got) != 1 || got[0].Key != "order-retired-reported:tw-1@joint" || got[0].Severity != report.Routine {
+					t.Fatalf("alerts %+v, want the routine corrected notice", got)
+				}
+				body := got[0].Body
+				for _, unsafe := range []string{detail, "never sent", "no venue received it", "No venue received it"} {
+					if strings.Contains(body, unsafe) {
+						t.Errorf("body %q, want no assurance of non-delivery (%q)", body, unsafe)
+					}
+				}
+				for _, want := range []string{"reason: " + c.reason, "IBKR reported on it", "orderRef is tw-1"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("body %q, want %q", body, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestAnUnreadableVenueReportCostsEveryRetiredOrderNotOnlyTheOneNamed: a
+// venue's report that states the client order ID twice names one retired
+// order to encoding/json and maybe another to the venue, so every retired
+// order in the log loses the reassurance, not only the one it seems to
+// name, and none of their notices repeats a detail that says it was never
+// sent (fail closed, AGENTS.md; ADR 0015; docs/manual/order-lifecycle.md).
+func TestAnUnreadableVenueReportCostsEveryRetiredOrderNotOnlyTheOneNamed(t *testing.T) {
+	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+		t.Run(strategy, func(t *testing.T) {
+			ids := []string{"tw-1", "tw-2"}
+			r := retiredOrdersLog(t, strategy, ids, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, sessionOverDetail)
+			r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "odd", day(1).Add(time.Hour), map[string]any{})
+			last := &r.out[len(r.out)-1].Envelope
+			last.Payload = []byte(`{"client_order_id": "tw-1", "client_order_id": "tw-9"}`)
+			last.PayloadHash = event.HashPayload(last.Payload)
+			orders, _, err := report.OrderLifecycles(r.out, strategy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
+			if len(got) != len(ids) {
+				t.Fatalf("alerts %+v, want one notice per retired order", got)
+			}
+			for i, a := range got {
+				if a.Key != "order-retired-reported:"+ids[i]+"@joint" {
+					t.Errorf("notice %d key %q, want the corrected notice for %s", i, a.Key, ids[i])
+				}
+				for _, unsafe := range []string{"never sent", "No venue received it", "no venue received it"} {
+					if strings.Contains(a.Body, unsafe) {
+						t.Errorf("%s: body %q, want no assurance of non-delivery (%q)", ids[i], a.Body, unsafe)
+					}
+				}
+				if !strings.Contains(a.Body, "check IBKR") || !strings.Contains(a.Body, "reason: "+event.OrderRetiredSessionOver) {
+					t.Errorf("%s: body %q, want the IBKR check and the reason code", ids[i], a.Body)
+				}
+			}
+		})
 	}
 }
