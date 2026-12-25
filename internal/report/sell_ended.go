@@ -55,6 +55,12 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 		instance = ""
 	}
 	log := readSells(entries)
+	if log.unplaced != nil {
+		// A mark the reader cannot place keeps no verdict
+		// (docs/manual/alerts-and-dashboard.md, the paragraph on a mark the
+		// reader cannot place; ADR 0027, note of 2026-12-17).
+		return nil
+	}
 	var out []Alert
 	for _, id := range log.order {
 		end, ok := log.ended[id]
