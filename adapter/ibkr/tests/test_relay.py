@@ -165,6 +165,11 @@ LOG_CONFIGURATION = "sha256:" + "0" * 64
 LOG_STRATEGY = "target-weight-ira/1.0.0+test"
 # The session the run-chain tests are read against (New York date).
 TODAY = date(2026, 10, 17)
+# A run's opening configuration and another input, for the hand-built logs of
+# the chain of runs: the engine records the Run approval it applies straight
+# after the configuration (ADR 0027, amended 2026-10-17).
+CONFIGURATION = ("input", "strategy.target-weight.configuration", 7, {})
+BAR = ("input", "market.session.closed", 1, {"session": "2026-10-16"})
 
 
 def log_header():
@@ -3484,11 +3489,19 @@ class RunLogsTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
 
     def write(self, name, previous=(), at="2026-10-17T13:30:00Z", final_hash=None):
-        """A run's log: one Run approval per name in previous, each with that log's final record hash, else one input."""
-        lines = [log_header()]
-        lines += log_group(1, [("input", "operator.run.approved", 2, {
-            "previous_log": p, "previous_log_final_hash": final_hash or self.final_hash(p)}) for p in previous]
-                           or [("input", "market.session.closed", 1, {"session": "2026-10-16"})], at=at)
+        """A run's log: its configuration, then one Run approval per name in previous, each in its own group with that
+        log's final record hash, else one input.
+
+        Every log opens with its configuration, as the engine writes one, so
+        the first approval is the run's second record, the one the engine
+        applies (ADR 0027, amended 2026-10-17); each is recorded at at.
+        """
+        lines = [log_header()] + log_group(1, [CONFIGURATION], at=at)
+        entries = [("input", "operator.run.approved", 2, {
+            "previous_log": p, "previous_log_final_hash": final_hash or self.final_hash(p)}) for p in previous] or [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})]
+        for n, entry in enumerate(entries, 2):
+            lines += log_group(n, [entry], at=at)
         path = Path(self.dir.name) / name
         path.write_text(chained(lines), encoding="utf-8")
         return str(path)
@@ -3535,24 +3548,28 @@ class RunLogsTests(unittest.TestCase):
         # states the starting book; the comparison of a fresh run's first
         # reading walks back however old the runs are (ADR 0019 and ADR
         # 0027, amended 2026-10-18), where run_logs stops at IBKR's lists.
-        lines = [log_header()] + log_group(1, [("input", "operator.run.approved", 3, {
-            "previous_log": "", "previous_log_final_hash": "",
-            "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})], at="2026-10-01T13:30:00Z")
+        lines = [log_header()] + log_group(1, [CONFIGURATION], at="2026-10-01T13:30:00Z") + log_group(
+            2, [("input", "operator.run.approved", 3, {
+                "previous_log": "", "previous_log_final_hash": "",
+                "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})], at="2026-10-01T13:30:00Z")
         first = Path(self.dir.name) / "a.log"
         first.write_text(chained(lines), encoding="utf-8")
         second = self.write("b.log", ["a.log"])
         self.assertEqual(run_logs(second, today=date(2026, 10, 20)), [second])
         walked = [(path, approval["previous_log"] if approval else None) for path, _, approval in run_chain(second)]
         self.assertEqual(walked, [(second, "a.log"), (str(first), "")])
-        self.assertEqual(run_identity(str(first)), "e:1", "the first run is named by its approval")
+        self.assertEqual(run_identity(str(first)), "e:2", "the first run is named by its approval")
 
     def test_an_approval_naming_no_log_and_no_starting_book_is_refused(self):
-        lines = [log_header()] + log_group(1, [("input", "operator.run.approved", 3, {
+        lines = [log_header()] + log_group(1, [CONFIGURATION]) + log_group(2, [("input", "operator.run.approved", 3, {
             "previous_log": "", "previous_log_final_hash": "", "starting_book": None})])
         path = Path(self.dir.name) / "a.log"
         path.write_text(chained(lines), encoding="utf-8")
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             list(run_chain(str(path)))
+        self.assertIn("names previous_log ''", str(caught.exception))
+        self.assertIn("not a log file name", str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_the_chain_stops_at_a_run_that_ended_before_yesterdays_session(self):
         # IBKR's lists reach back only to today's session (the day's DAY
@@ -3594,7 +3611,7 @@ class RunLogsTests(unittest.TestCase):
                                     ("decision", "risk.order.released", 1, {"client_order_id": "tw-1", "quantity": 9,
                                                                              "send": True})]],
                          at="2026-10-16T21:00:00Z")
-        second = self.log("b.log", [[("input", "operator.run.approved", 2, {
+        second = self.log("b.log", [[CONFIGURATION], [("input", "operator.run.approved", 2, {
             "previous_log": "a.log", "previous_log_final_hash": self.final_hash("a.log")})]],
             at="2026-10-16T23:00:00Z")
         third = self.write("c.log", ["b.log"])
@@ -3838,12 +3855,12 @@ class RunLogsTests(unittest.TestCase):
         for name, b_reports, kept in (("still open", [], True),
                                       ("ended in the later run", [("execution.order.lifecycle", 2, canceled)], False)):
             with self.subTest(name):
-                lines = [log_header()]
-                lines += log_group(1, [("input", "operator.run.approved", 2, {
+                lines = [log_header()] + log_group(1, [CONFIGURATION], at="2026-10-16T21:00:00Z")
+                lines += log_group(2, [("input", "operator.run.approved", 2, {
                     "previous_log": "a.log", "previous_log_final_hash": self.final_hash("a.log")}),
                     ("decision", "risk.order.released", 1, {"client_order_id": "tw-2", "quantity": 1,
                                                              "send": True})], at="2026-10-16T21:00:00Z")
-                for n, (event_type, version, payload) in enumerate(b_reports, 3):
+                for n, (event_type, version, payload) in enumerate(b_reports, 4):
                     lines += log_group(n, [("input", event_type, version, payload)], at="2026-10-16T21:00:00Z")
                 second = Path(self.dir.name) / "b.log"
                 second.write_text(chained(lines), encoding="utf-8")
@@ -3860,29 +3877,209 @@ class RunLogsTests(unittest.TestCase):
         for bad in ("", "f" * 64, 7, None):
             with self.subTest(final_hash=bad):
                 path = Path(self.dir.name) / "bad.log"
-                path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 2, {
-                    "previous_log": "a.log", "previous_log_final_hash": bad})])), encoding="utf-8")
-                with self.assertRaises(ResolveRefused):
+                path.write_text(chained([log_header()] + log_group(1, [CONFIGURATION]) + log_group(
+                    2, [("input", "operator.run.approved", 2, {"previous_log": "a.log", "previous_log_final_hash": bad})])),
+                    encoding="utf-8")
+                with self.assertRaises(ResolveRefused) as caught:
                     run_logs(str(path), today=TODAY)
+                self.assertIn("final record hash", str(caught.exception))
+                self.assertNotIn("second record", str(caught.exception))
         # A named log with no committed group has no final record to match.
         Path(self.dir.name, "empty.log").write_text(log_header(), encoding="utf-8")
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             run_logs(self.write("e.log", ["empty.log"]), today=TODAY)
+        for part in ("final record hash", "it holds no commit"):
+            self.assertIn(part, str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_a_log_with_two_approvals_or_a_chain_that_loops_is_refused(self):
         self.write("a.log")
-        for name, previous in (("two.log", ["a.log", "a.log"]), ("self.log", ["self.log"])):
-            with self.subTest(name), self.assertRaises(ResolveRefused):
+        for name, previous, said in (("two.log", ["a.log", "a.log"], "holds 2 Run approvals"),
+                                     ("self.log", ["self.log"], "name self.log twice")):
+            with self.subTest(name), self.assertRaises(ResolveRefused) as caught:
                 run_logs(self.write(name, previous), today=TODAY)
+            self.assertIn(said, str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
         self.write("x.log", ["y.log"])
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             run_logs(self.write("y.log", ["x.log"]), today=TODAY)
+        self.assertIn("name y.log twice", str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_an_approval_naming_no_log_file_name_is_refused(self):
         for previous in ("", ".", "..", "../a.log", "d/a.log", 7):
-            with self.subTest(previous=previous), self.assertRaises(ResolveRefused):
+            with self.subTest(previous=previous), self.assertRaises(ResolveRefused) as caught:
                 run_logs(self.write("n.log", [previous]), today=TODAY)
+            self.assertIn("not a log file name", str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
 
+
+class PlacedApprovalTests(unittest.TestCase):
+    """The chain walk follows only the approval the engine applies: the log's second record, straight after its
+    configuration (ADR 0027, amended 2026-10-17)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def log(self, name, groups, at="2026-10-17T13:30:00Z"):
+        """A run's log of the given groups of (kind, type, schema version, payload), each recorded at at."""
+        lines = [log_header()]
+        n = 1
+        for entries in groups:
+            lines += log_group(n, entries, at=at)
+            n += len(entries)
+        path = Path(self.dir.name) / name
+        path.write_text(chained(lines), encoding="utf-8")
+        return str(path)
+
+    def final_hash(self, name):
+        commits = [json.loads(line)["commit"] for line in (Path(self.dir.name) / name).read_text(
+            encoding="utf-8").splitlines() if line.startswith('{"commit"')]
+        return commits[-1]["record_hash"]
+
+    def approval(self, previous, payload=None):
+        """A Run approval input naming the log called previous, with its final record hash, or of payload given."""
+        return ("input", "operator.run.approved", 2, payload if payload is not None else {
+            "previous_log": previous, "previous_log_final_hash": self.final_hash(previous)})
+
+    def first_run(self, name="a.log"):
+        """A first run's placed log: its configuration, then its approval stating the starting book."""
+        return self.log(name, [[CONFIGURATION], [self.first_approval()]])
+
+    @staticmethod
+    def first_approval():
+        return ("input", "operator.run.approved", 3, {
+            "previous_log": "", "previous_log_final_hash": "", "approved_at": "2026-10-17T13:30:00Z",
+            "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})
+
+    def opened(self, read):
+        """(the exception read raised or None, the paths of every log the walk opened)."""
+        paths = []
+        real = relay_module._committed_groups
+
+        def spy(path):
+            paths.append(os.path.basename(path))
+            return real(path)
+        with mock.patch.object(relay_module, "_committed_groups", side_effect=spy):
+            try:
+                read()
+            except ResolveRefused as err:
+                return err, paths
+        return None, paths
+
+    def bytes_of(self):
+        return {p.name: p.read_bytes() for p in Path(self.dir.name).iterdir()}
+
+    def assert_misplaced(self, current, read, never=("a.log",)):
+        before = self.bytes_of()
+        err, paths = self.opened(read)
+        self.assertIsNotNone(err, "the walk refuses the misplaced approval")
+        self.assertIn(current, str(err))
+        self.assertIn("second record", str(err))
+        for name in never:
+            self.assertNotIn(name, paths, "the log the misplaced approval names is never opened")
+        self.assertEqual(self.bytes_of(), before, "every log stays as it was")
+        return err
+
+    def test_a_misplaced_approval_stops_the_walk_before_the_log_it_names_is_read(self):
+        self.first_run()
+        current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("a.log")]])
+        for name, read in (("run_chain", lambda: list(run_chain(current))),
+                           ("run_logs", lambda: run_logs(current, today=TODAY))):
+            with self.subTest(name):
+                self.assert_misplaced("b.log", read)
+
+    def test_an_approval_anywhere_but_straight_after_the_configuration_is_refused(self):
+        self.first_run()
+        look_alike = ("decision", "operator.run.approved", 2, {"previous_log": "z.log"})
+        shapes = {
+            "two inputs before it": [[CONFIGURATION], [BAR], [BAR], [self.approval("a.log")]],
+            "first, no configuration": [[self.approval("a.log")]],
+            "after another input": [[BAR], [self.approval("a.log")]],
+            "after the configuration's decision": [[CONFIGURATION, ("decision", "strategy.x", 1, {})],
+                                                   [self.approval("a.log")]],
+            "after an approval-type decision": [[CONFIGURATION, look_alike], [self.approval("a.log")]],
+            "a list payload": [[CONFIGURATION], [BAR], [self.approval("a.log", payload=["a.log"])]],
+            "a null payload": [[CONFIGURATION], [BAR], [("input", "operator.run.approved", 2, None)]],
+        }
+        for name, groups in shapes.items():
+            with self.subTest(name):
+                current = self.log("b.log", groups)
+                self.assert_misplaced("b.log", lambda: list(run_chain(current)))
+
+    def test_a_misplaced_first_runs_approval_is_refused_by_every_reader_of_its_book(self):
+        # Taken as placed, it would end the chain with its starting book.
+        import book_basis
+        import flex
+        current = self.log("a.log", [[CONFIGURATION], [BAR], [self.first_approval()]])
+        for name, read in (("run_chain", lambda: list(run_chain(current))),
+                           ("flex.read_chain", lambda: flex.read_chain(current)),
+                           ("book_basis.previous_close",
+                            lambda: book_basis.previous_close(current, fresh=True, account_id="DU1234567"))):
+            with self.subTest(name):
+                self.assert_misplaced("a.log", read, never=())
+
+    def test_a_run_with_no_committed_approval_still_ends_the_chain(self):
+        for name, groups in (("configuration alone", [[CONFIGURATION]]),
+                             ("a dry-run first run", [[CONFIGURATION], [BAR]])):
+            with self.subTest(name):
+                current = self.log("a.log", groups)
+                walked = [(path, approval) for path, _, approval in run_chain(current)]
+                self.assertEqual(walked, [(current, None)])
+        with self.subTest("a torn approval after the configuration"):
+            current = self.log("a.log", [[CONFIGURATION]])
+            with open(current, "a", encoding="utf-8") as f:
+                f.write(log_group(2, [self.first_approval()], committed=False)[0])
+            self.assertEqual([(path, approval) for path, _, approval in run_chain(current)], [(current, None)])
+
+    def test_a_misplaced_approval_is_refused_as_misplaced_whatever_it_names(self):
+        self.first_run()
+        self.log("other.log", [[CONFIGURATION], [BAR]])
+        named = {
+            "a missing log": {"previous_log": "gone.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "another final hash": {"previous_log": "a.log", "previous_log_final_hash": "sha256:" + "f" * 64},
+            "a path": {"previous_log": "../a.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "a NUL": {"previous_log": "a\x00.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "itself": {"previous_log": "b.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+        }
+        for name, payload in named.items():
+            with self.subTest(name):
+                current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("", payload=payload)]])
+                err = self.assert_misplaced("b.log", lambda: list(run_chain(current)), never=("a.log", "gone.log"))
+                for wrong in ("put it back", "final record hash", "not a log file name", "twice"):
+                    self.assertNotIn(wrong, str(err))
+
+    def test_a_misplaced_approval_in_an_earlier_log_stops_the_walk_there(self):
+        self.first_run("z.log")
+        self.log("a.log", [[CONFIGURATION], [BAR], [self.approval("z.log")]])
+        self.log("b.log", [[CONFIGURATION], [self.approval("a.log")]])
+        current = self.log("c.log", [[CONFIGURATION], [self.approval("b.log")]])
+        walked = []
+
+        def walk():
+            for path, _, _ in run_chain(current):
+                walked.append(os.path.basename(path))
+        err = self.assert_misplaced("a.log", walk, never=("z.log",))
+        self.assertIn("whose chain reaches this log", str(err))
+        self.assertEqual(walked, ["c.log", "b.log"])
+
+    def test_approvals_are_checked_in_the_engines_order(self):
+        self.first_run()
+        with self.subTest("a second approval beside a placed one (a pin)"):
+            current = self.log("b.log", [[CONFIGURATION], [self.approval("a.log")], [BAR], [self.approval("a.log")]])
+            with self.assertRaises(ResolveRefused) as caught:
+                list(run_chain(current))
+            self.assertIn("holds 2 Run approvals", str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
+        with self.subTest("two approvals, the first misplaced"):
+            current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("a.log")], [self.approval("a.log")]])
+            err = self.assert_misplaced("b.log", lambda: list(run_chain(current)))
+            self.assertNotIn("holds 2", str(err))
+        with self.subTest("an approval-type decision after a placed approval (a pin)"):
+            look_alike = ("decision", "operator.run.approved", 2, {"previous_log": "z.log"})
+            current = self.log("b.log", [[CONFIGURATION], [self.approval("a.log"), look_alike]])
+            self.assertEqual([os.path.basename(p) for p, _, _ in run_chain(current)], ["b.log", "a.log"])
 
 
 class RunIdentityTests(unittest.TestCase):

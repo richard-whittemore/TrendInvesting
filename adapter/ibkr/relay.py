@@ -176,6 +176,11 @@ RELEASED = "risk.order.released"
 # names, without a directory, the durable log of the run before it, beside
 # the fresh run's own (internal/event.OperatorRunApprovedPayload).
 RUN_APPROVED = engine_log.RUN_APPROVED
+# The input every target-weight run's log opens with, the record its Run
+# approval comes straight after (ADR 0027, amended 2026-10-17). Only this
+# configuration opens a chain the adapter follows: it serves only
+# target-weight runs (margin_reading.py names the same type for its own use).
+CONFIGURATION_TYPE = "strategy.target-weight.configuration"
 # The write-ahead record holds one of five marks for a client order ID:
 # HANDING_OVER, SENT, NEVER_SENT, AT_BROKER, or a resend permission
 # "resend:YYYY-MM-DD".
@@ -3260,7 +3265,11 @@ def run_logs(path, today=None, settled=None):
     order ("no order the engine released explains"), never sends past it
     (docs/manual/paper-trading.md). today defaults to today in New York.
     Fail closed (ResolveRefused): a log that cannot be
-    read, more than one Run approval in a log, a previous_log that is not a
+    read, a log whose Run approval is not its second record, straight after
+    its configuration (ADR 0027, amended 2026-10-17: the engine applies only
+    that one, so any other names no earlier run; cmd/engine's
+    checkRecordedApproval and internal/report's appliedApproval hold the same
+    rule), more than one Run approval in a log, a previous_log that is not a
     bare file name, a previous_log_final_hash that is not the named log's
     last committed record hash (the engine checks the same at the fresh
     run's start; a log that differs is not the one approved), a named log
@@ -3301,7 +3310,14 @@ def run_chain(path):
     (book_basis), and run_logs, so the start reconciliation's order matching
     and the report journal it seeds, which run at every adapter start long
     after the engine checked the chain at the run's own start (AGENTS.md:
-    fail closed).
+    fail closed). A log's approval is followed only when it is the one the
+    engine applies, its second record straight after its configuration
+    (_placed); any other is refused before the log is given and before the
+    log it names is opened. Because the walk is lazy, a misplaced approval
+    in a log older than a reader asks for is never met, as with every other
+    fault in an older log; and book_basis.previous_close without fresh may
+    take its kept bases in place of the earlier logs, unchecked by this rule
+    (docs/manual/ibkr-adapter.md, "The book basis").
     """
     def read(log):
         return _chain_held(log, _committed_groups(log))
@@ -3318,6 +3334,7 @@ def run_chain(path):
         # processing failure stays counted.
         for group in groups:
             _mark(current, group, conflict_stops=True)
+        _placed(current, groups, path)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:
@@ -3359,6 +3376,36 @@ def run_chain(path):
                                                                  earlier.final_hash or "none (it holds no commit)"))
         seen.add(os.path.realpath(previous))
         current, groups = previous, earlier.groups
+
+
+def _placed(current, groups, started):
+    """Refuse (ResolveRefused) the log at current when its first Run approval is not its second record, straight after
+    its configuration: the engine applies only that approval, so any other names no earlier run (ADR 0027, amended
+    2026-10-17).
+
+    Records are counted as the engine's recovery counts them, every committed
+    record, inputs and decisions alike, so a decision in the configuration's
+    group moves the approval off its place. The first approval input decides,
+    as the engine's resume check meets it; a second one, after a placed
+    approval, is the caller's "holds N Run approvals" refusal. started is the
+    log the walk began at, so a refusal in an earlier log says which run's
+    chain reaches it.
+    """
+    records = [(kind, envelope) for group in groups for _, kind, envelope in group]
+    for i, (kind, envelope) in enumerate(records):
+        if kind != LOG_INPUT or envelope["type"] != RUN_APPROVED:
+            continue
+        if i == 1 and records[0][0] == LOG_INPUT and records[0][1]["type"] == CONFIGURATION_TYPE:
+            return
+        where = ("do not start on this log" if current == started else
+                 "do not start the adapter on a run whose chain reaches this log, as the chain from {} does"
+                 .format(started))
+        raise ResolveRefused(
+            "the engine's durable log {} holds its Run approval {} as record {}, not as its second record straight "
+            "after its configuration, so the engine did not apply it and it names no earlier run (ADR 0027, amended "
+            "2026-10-17). The run stopped for a person: keep the log unchanged, do not restore or move the log it "
+            "names, and {} (docs/manual/restart.md, \"Investigating a Boost approval\"; for an IRA, \"Resuming after "
+            "a crash\")".format(current, _shown_id(envelope.get("id")), i + 1, where))
 
 
 def _yesterdays_session(today):
