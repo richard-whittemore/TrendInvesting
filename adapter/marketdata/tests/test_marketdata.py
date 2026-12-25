@@ -782,8 +782,9 @@ class RecordTest(unittest.TestCase):
             record.write(d, self.rec())
             removal = OSError(13, "EACCES")
             with mock.patch.object(record.os, "remove", side_effect=removal):
-                with self.assertRaises(record.AlreadyRecorded):
+                with self.assertRaises(record.AlreadyRecorded) as cm:
                     record.write(d, self.rec())
+            self.assertEqual(cm.exception.__notes__, ["the temporary file could not be removed: EACCES"])
 
     def test_no_partial_file_is_left_when_serialising_fails(self):
         bad = self.rec()
