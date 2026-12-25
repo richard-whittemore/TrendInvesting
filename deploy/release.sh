@@ -1362,6 +1362,8 @@ with os.fdopen(fd, "wb") as f:
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
+  # The first release record after the waits for a window and an answer.
+  require_publish releases/installing
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
     || ! mv -f "$releases/moved.next.new" "$releases/moved.next" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
@@ -2032,6 +2034,8 @@ report() { # FROM TO BEFORE_HASHES
 # or engine recovery completes (server manual, "If a release fails part way").
 keep_engine() {
   test "$engine" = 1 || return 0
+  # It follows the wait for a window (server.md, Installing a build).
+  require_publish releases/.engine-before
   local d=$releases/.engine-before/initial
   if test -f "$releases/.engine-before/pending"; then
     log "keeping the pending engine snapshot from the unfinished install"

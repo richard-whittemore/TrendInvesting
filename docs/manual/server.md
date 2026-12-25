@@ -45,7 +45,8 @@ Just before each change to an installed file, the installer checks again
 that the `pid` file still names it. For `provision.sh services` that is each
 program, `BUILD` and the engine backup. For `ti-release` it is also each
 release record (`current`, `previous`, `moved`, `installing`, a build's
-`.tags`), each move of a saved build or `.replaced`, the prune, and every
+`.tags`, the engine copy in `.engine-before`, each written after the waits
+for a maintenance window and an answer), each move of a saved build or `.replaced`, the prune, and every
 step of putting a build back. If the check fails, either installer stops at
 once with `lost the install lock before publishing NAME; NAME unchanged. The
 install was taken over, so nothing further was changed`, and exits non-zero.

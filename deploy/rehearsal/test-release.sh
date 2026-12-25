@@ -915,7 +915,8 @@ done
 # and another holder's pid is recorded. The paused command then returns, and
 # the run changes nothing more in bin or the release state, leaving every
 # marker as it is (server.md, Installing a build). TAKEOVER_AT names the pause:
-# the staging of a program or BUILD (just before its rename), or the
+# the staging of a program or BUILD (just before its rename), the wait for a
+# maintenance window (before any release record is written), or the
 # dashboard's first settle check (after the last rename, before the release
 # state is written); PAUSE_FAIL=1 then fails that check, as a dashboard that
 # did not stay up does. The tree is listed, inode and checksum, at the takeover
@@ -941,6 +942,10 @@ if test -n "\${TAKEOVER_AT:-}" && test "\${*: -1}" = "\$TI_PREFIX/bin/\$TAKEOVER
 STUB
 cat >"$work/paused/sleep" <<STUB
 #!/bin/bash
+if test "\${TAKEOVER_AT:-}" = window; then
+  test -e "$work/paused-tree" || "$work/paused/takeover"
+  exit 0
+fi
 if test "\${TAKEOVER_AT:-}" = settle && test ! -e "$work/paused-tree"; then
   "$work/paused/takeover"
   if test "\${PAUSE_FAIL:-0}" = 1; then exit 1; fi
@@ -980,6 +985,12 @@ all_are "a release that lost the lock before a program" hand
 fresh_server
 TAKEOVER_AT=last-program paused_release "an engine release that lost the lock before BUILD" BUILD --engine v1.0.0
 expect "an engine release that lost the lock before BUILD: BUILD" hand-build "$(cat "$TI_PREFIX/bin/BUILD")"
+fresh_server
+FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 TI_RELEASE_SLEEP=$work/paused/sleep TAKEOVER_AT=window paused_release "a release that lost the lock waiting for a window" releases/installing --auto-only v1.0.0
+all_are "a release that lost the lock waiting for a window" hand
+fresh_server
+FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 TI_RELEASE_SLEEP=$work/paused/sleep TAKEOVER_AT=window paused_release "an engine release that lost the lock waiting for a window" releases/.engine-before --engine v1.0.0
+all_are "an engine release that lost the lock waiting for a window" hand
 fresh_server
 TAKEOVER_AT=settle paused_release "a release that lost the lock before its records" "" --auto-only v1.0.0
 fresh_server
