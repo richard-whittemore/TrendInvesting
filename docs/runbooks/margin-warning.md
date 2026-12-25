@@ -102,7 +102,9 @@ If a page says approval from this history is blocked, the steps below are not fo
    - *The program sells back to 98% of net liquidation once for this alarm*:
      it did not wait. The sale may still have been withheld or refused and
      left to you, so also look for "sale of ... withheld, sell by hand" and
-     "sale back to 98% refused, sell by hand" alerts (step 2).
+     "sale back to 98% refused, sell by hand" alerts, or, where approval from
+     this history is blocked, the same alerts ending "check IBKR by orderRef
+     first" in place of "sell by hand" (step 2).
 
    **If you cannot read the dashboard or those channels**, read the durable log
    on the server, as `ti-trader`. `journal-query refusals <log>` lists a
@@ -161,9 +163,10 @@ If a page says approval from this history is blocked, the steps below are not fo
      (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
      urgent alarm's own full text says its sale was withheld to wait; a
-     non-positive one pages "sale withheld, sell by hand" once per sale,
-     with the hand-sale steps in its full text, since nothing sells until a
-     positive snapshot comes.
+     non-positive one pages "sale withheld, sell by hand" once per sale
+     ("check IBKR by orderRef first" where approval from this history is
+     blocked), with the hand-sale steps in its full text, since nothing
+     sells until a positive snapshot comes.
      If the snapshots stay bad (the gateway is down: `gateway-login.md`), act
      by hand, but stop the adapter, then the engine, first ("Selling by hand
      safely", step 1, with its guard): the attempt is unspent, so the program
@@ -172,7 +175,10 @@ If a page says approval from this history is blocked, the steps below are not fo
      IBKR's holding): the refusal spends the attempt, and the urgent "sale
      back to 98% refused, sell by hand" page says so. Check the holding at
      IBKR and, if still above 98%, sell back to 98% by hand, following the
-     steps the alert's full text gives ("Selling by hand safely").
+     steps the alert's full text gives ("Selling by hand safely"). Where
+     approval from this history is blocked the page is "sale back to 98%
+     refused, check IBKR by orderRef first" instead: sell nothing, check IBKR
+     by orderRef as its full text says, and raise it.
    - **The adapter stopped with "the engine refused the input"** after the
      sale went out: the engine could not accept IBKR's report on it. Treat the
      sale as sent, and check its order and trades at IBKR before any sale by

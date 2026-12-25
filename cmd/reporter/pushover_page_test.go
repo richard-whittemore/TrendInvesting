@@ -260,3 +260,20 @@ func TestAPagesKeyThatFitsIsKeptWhole(t *testing.T) {
 		t.Errorf("page is %d characters", n)
 	}
 }
+
+// TestTheLongestBlockedSalePageKeepsItsAlertKeyWhole: the longest phone lines,
+// a withheld sale's for an unreadable value or an unknown working sell, leave
+// room on the page for its title and its whole key, which the owner needs for
+// operator acknowledge (docs/manual/alerts-and-dashboard.md, "Pushover
+// details"). The key is the withheld sale's, a realistic event ID.
+func TestTheLongestBlockedSalePageKeepsItsAlertKeyWhole(t *testing.T) {
+	const key = "sale-by-hand:sale-withheld:tw-0123456789abcdef01234567:broker-snapshot:0001@joint"
+	for _, reason := range []string{"broker-values-unreadable", "unknown-working-sell"} {
+		a := report.Alert{Key: key, Kind: report.KindSaleByHand, AccountID: "joint",
+			Title: "joint: sale of SPY withheld, sell by hand (" + reason + ")", Body: strings.Repeat("b", 5000)}
+		msg := pushoverMessage(a)
+		if want := "\n\nAlert: " + key + " (joint)"; !strings.HasSuffix(msg, want) {
+			t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", reason, utf8.RuneCountInString(msg), utf8.RuneCountInString(report.WhatToDoAbout(a)), msg)
+		}
+	}
+}

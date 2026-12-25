@@ -8,3 +8,7 @@ var AppliedApproval = appliedApproval
 // reporter refuses a log for a mark the reader cannot place and for no other
 // reason.
 var PlacementProblem = placementProblem
+
+// MatchFormat is matchFormat, for the external tests that check which title
+// format a blocked page's title takes.
+var MatchFormat = matchFormat
