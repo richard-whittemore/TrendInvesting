@@ -243,9 +243,11 @@ func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.Ope
 		if placed {
 			applied, err := appliedApproval(recovery.Entries, i, name)
 			switch {
-			case errors.Is(err, errAcceptedNone):
+			case errors.Is(err, errAcceptedNone) && onlyApproval(recovery.Entries):
 				// The engine writes this log when its run refuses the
-				// approval, and restart.md gives it its own remedy.
+				// approval, and restart.md gives it its own remedy; a log
+				// of more than one approval keeps the stop for a person
+				// (ADR 0027: a run holds at most one).
 				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): check the log's identity, then move it unchanged into the quarantine folder and approve the run before it, as docs/manual/restart.md says for `its run refused its approval ... and accepted none`", env.ID, err)}
 			case err != nil:
 				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID, err)}
@@ -260,6 +262,18 @@ func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.Ope
 		found = &approval
 	}
 	return found, nil
+}
+
+// onlyApproval reports whether entries hold exactly one run approval input
+// (ADR 0027: a run holds at most one).
+func onlyApproval(entries []journal.Entry) bool {
+	n := 0
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {
+			n++
+		}
+	}
+	return n == 1
 }
 
 // appliedApproval returns the approval at index i of entries, already in

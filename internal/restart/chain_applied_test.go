@@ -289,6 +289,22 @@ func TestFollowChainRefusesAnIRAApprovalItsRunDidNotAccept(t *testing.T) {
 	}
 }
 
+// TestFollowChainRefusesAnIRALogOfTwoApprovalsAcceptingNoneForAPerson: a
+// log holds at most one approval (ADR 0027), so a second one, with no
+// acceptance, is a stop for a person, never the quarantine remedy for an
+// approval its run accepted none of (docs/manual/restart.md).
+func TestFollowChainRefusesAnIRALogOfTwoApprovalsAcceptingNoneForAPerson(t *testing.T) {
+	for _, at := range []string{"b.log", "a.log"} {
+		for _, want := range []string{"keep the log unchanged and stop for a person"} {
+			checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, want, func(_ *testing.T, e []journal.Entry) []journal.Entry {
+				second := e[1]
+				second.Envelope.ID, second.Envelope.Sequence = "approved:second", 3
+				return []journal.Entry{e[0], e[1], second}
+			})
+		}
+	}
+}
+
 // TestFollowChainRefusesAnIRAAcceptanceThatDoesNotFit: the acceptance names
 // the approval's ID, sequence, account and rebalance, inside its group, at
 // a version this build reads, once.
