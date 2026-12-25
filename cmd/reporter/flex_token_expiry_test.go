@@ -20,8 +20,9 @@ func flexFiring(t *testing.T, instance string) func(time.Time, string) *relay {
 		"-channel", "ntfy,pushover", "-account", instance, "-cash-ledger", dir + "/cash-movements.jsonl"}
 	config := dir + "/reporter.env"
 	get := env(map[string]string{
-		"TI_REPORTER_CONFIG": config, "TI_IBKR_MAINTENANCE_FILE": dir + "/missing.json",
-		"TI_NTFY_TOPIC": "synthetic", "TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic",
+		"TI_REPORTER_CONFIG": config, "TI_ESCALATE_AFTER": "session",
+		"TI_IBKR_MAINTENANCE_FILE": "../../deploy/etc/ibkr-maintenance.json.example",
+		"TI_NTFY_TOPIC":            "synthetic", "TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic",
 	})
 	return func(at time.Time, settings string) *relay {
 		t.Helper()
@@ -125,6 +126,166 @@ func TestFlexTokenConfiguredWithoutSummaryWaitsForSession(t *testing.T) {
 		}
 		if len(r.to("ntfy.sh")) != 1 || len(r.to("api.pushover.net")) != pages {
 			t.Errorf("%s: wanted one alert and %d page(s), got %v", at, pages, r.sent)
+		}
+	}
+}
+
+func TestFlexTokenConfigurationFaultKeepsEmergency(t *testing.T) {
+	fire := flexFiring(t, "boost")
+	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
+	const original = "TI_FLEX_EXPIRY_BOOST=2026-10-29"
+	if got := fire(at, original).to("api.pushover.net"); len(got) != 1 {
+		t.Fatalf("expected one emergency, got %q", got)
+	}
+	for _, tc := range []struct{ config, notice string }{
+		{"", "not recorded"},
+		{"TI_FLEX_EXPIRY_BOOST=bad-input", "invalid"},
+		{original, ""},
+	} {
+		at = at.Add(time.Minute)
+		r := fire(at, tc.config)
+		if got := r.to("api.pushover.net"); len(got) != 0 {
+			t.Errorf("unexpected cancellation or second page: %q", got)
+		}
+		got := r.to("ntfy.sh")
+		if len(got) != boolCount(tc.notice != "") || len(got) == 1 && !strings.Contains(got[0], tc.notice) {
+			t.Errorf("expected only %q, got %q", tc.notice, got)
+		}
+	}
+	if got := fire(at.Add(time.Minute), "TI_FLEX_EXPIRY_BOOST=2027-12-31").to("api.pushover.net"); len(got) != 1 || strings.Contains(got[0], "priority=") {
+		t.Errorf("only renewal should cancel the original emergency: %q", got)
+	}
+}
+
+func TestFlexTokenExpiryDuringMaintenance(t *testing.T) {
+	fire := flexFiring(t, "boost")
+	// Every date here is before the autumn clock change. 04:00 UTC is midnight in New York.
+	midnight := time.Date(2026, 10, 30, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		days, minutes int
+		notes, pages  int
+	}{
+		{30, 0, 1, 0},
+		{23, 0, 0, 0},
+		{23, 60, 1, 0},
+		{7, 0, 1, 0},
+		{7, 330, 0, 1},
+	} {
+		at := midnight.AddDate(0, 0, -tc.days).Add(time.Duration(tc.minutes) * time.Minute)
+		r := fire(at, "TI_FLEX_EXPIRY_BOOST=2026-10-30")
+		notes := r.to("ntfy.sh")
+		if len(notes) != tc.notes || len(r.to(poHost)) != tc.pages || strings.Contains(strings.Join(notes, ""), "scheduled IBKR interruption") {
+			t.Errorf("%s: want %d expiry notices and %d pages, got %v", at, tc.notes, tc.pages, r.sent)
+		}
+	}
+}
+
+func TestFlexTokenFailureHook(t *testing.T) {
+	const unit = "ti-flex@boost.service"
+	const reason = "error 1012: token expired: generate a new one with that account's paper login"
+	systemd := newStandInSystemd(t)
+	systemd.say("flex: " + reason)
+	get := func(k string) string {
+		if v := monitored(unit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	r := &relay{sent: map[string][]string{}}
+	if err := notifyAt(t, r, t.TempDir(), systemd, get, tuesday(15, 30), unit, "-channel", "ntfy,pushover"); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{strings.Join(r.to(ntfyHost), ""), singlePushoverForm(t, r).Get("message")} {
+		if !strings.Contains(text, reason) {
+			t.Errorf("missing expiry instruction: %s", text)
+		}
+	}
+}
+
+// Each step starts from disk, including firings where no sender was eligible.
+func flexStep(t *testing.T, path, date string, at time.Time, ch sender) {
+	t.Helper()
+	seen, sent, repeats, baselines, err := loadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func() error { return saveState(path, seen, sent, repeats, baselines) }
+	p := &pagingPolicy{after: 30 * time.Minute, flexExpiry: map[string]string{"boost": date}}
+	if errs := p.flexTokenStep("boost", "ledger", []sender{ch}, nil, seen, sent, repeats, at, save); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if err := save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFlexTokenUndeliveredExpiryGetsFreshDelay(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	phone := &policyRecorder{channel: "pushover"}
+	start := time.Date(2026, 10, 24, 14, 0, 0, 0, time.UTC)
+	const date = "2026-10-29"
+	for _, tc := range []struct {
+		minutes int
+		date    string
+		pages   int
+	}{
+		{0, date, 0},
+		{5, "2027-12-31", 0},
+		{40, date, 0},
+		{69, date, 0},
+		{70, date, 1},
+	} {
+		flexStep(t, path, tc.date, start.Add(time.Duration(tc.minutes)*time.Minute), phone)
+		if len(phone.alerts) != tc.pages {
+			t.Errorf("minute %d: got %d pages, want %d", tc.minutes, len(phone.alerts), tc.pages)
+		}
+		if tc.minutes == 5 {
+			_, sent, _, _, err := loadState(path)
+			if err != nil || len(sent) != 0 {
+				t.Errorf("clocks after replacement: %v, %v", sent, err)
+			}
+		}
+	}
+}
+
+func TestFlexTokenIssuesResolveOnce(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	tr := &fakeTracker{}
+	expiry := time.Date(2026, 10, 30, 14, 0, 0, 0, time.UTC)
+	const date = "2026-10-30"
+	for i, tc := range []struct {
+		days        int
+		date, stage string
+	}{
+		{31, "", "missing"},
+		{30, date, "routine:" + date},
+		{7, date, "urgent:" + date},
+		{6, "2027-12-31", ""},
+	} {
+		flexStep(t, path, tc.date, expiry.AddDate(0, 0, -tc.days), newIssues(tr))
+		seen, sent, repeats, _, err := loadState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := boolCount(tc.stage != "")
+		key := "flex-token-expiry:boost:" + tc.stage
+		current := channelKey(issuesChannel, key)
+		if len(seen) != active || len(repeats) != 0 || active == 1 && (!seen[current] || sent[current].IsZero()) {
+			t.Errorf("%q: unexpected delivery state: %v %v %v", tc.stage, seen, sent, repeats)
+		}
+		for k := range sent {
+			if active == 0 || !strings.HasSuffix(k, "|"+key) {
+				t.Errorf("%q: stale entry %q", tc.stage, k)
+			}
+		}
+		// Each resolution writes a comment, closes the issue and changes its label.
+		if len(tr.issues) != i+active || tr.writes != len(tr.issues)+3*i {
+			t.Fatalf("%q: %d issues, %d writes", tc.stage, len(tr.issues), tr.writes)
+		}
+		for j, issue := range tr.issues {
+			if issue.open != (j == i) || len(issue.comments) != boolCount(j < i) || issue.open && !strings.Contains(issue.body, issueMarker(key)) {
+				t.Errorf("%q: unexpected issue %+v", tc.stage, issue)
+			}
 		}
 	}
 }

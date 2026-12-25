@@ -2124,12 +2124,27 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not this instance's account", said)
 
-    def test_a_set_aside_exits_1_naming_why_and_never_the_token(self):
-        code, said = self.run_command(FakeFlex(send="send_expired.xml"))
+    def assert_expiry_for_failure_hook(self, service):
+        code, said = self.run_command(service)
         self.assertEqual(code, 1)
-        self.assertIn("1012", said)
-        self.assertIn("token expired: generate a new one with that account's paper login", said)
-        self.assertNotIn(TOKEN, said)
+        self.assertEqual(said.splitlines()[-1],
+                         "flex: error 1012: token expired: generate a new one with that account's paper login")
+        for secret in (TOKEN, ACCOUNT, QUERY, "654321"):
+            self.assertNotIn(secret, said)
+
+    def test_cash_expiry_is_last_even_without_a_trades_query(self):
+        self.assert_expiry_for_failure_hook(FakeFlex(send="send_expired.xml"))
+
+    def test_trades_expiry_is_last_after_successful_cash_read(self):
+        class ExpiredTrades(FakeFlex):
+            def __call__(self, url, params):
+                if url == flex.SEND_REQUEST_URL and params.get("q") == "654321":
+                    return fixture("send_expired.xml")
+                return super().__call__(url, params)
+
+        self.secrets.write_text(self.secrets.read_text() + "TI_IBKR_FLEX_TRADES_QUERY_ID=654321\n")
+        self.assert_expiry_for_failure_hook(ExpiredTrades())
+        self.assertEqual(json.loads(Path(str(self.ledger) + flex.STATUS_SUFFIX).read_text())["state"], "read")
 
     def test_resolve_records_the_owners_decision_and_reads_nothing(self):
         err = io.StringIO()

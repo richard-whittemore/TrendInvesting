@@ -331,6 +331,7 @@ TOKEN_COOLDOWN = 61
 # rejected. Every other code is the service's own (busy, not ready, a
 # statement that could not be generated): set aside as unavailable.
 REJECTED_CODES = frozenset(("1010", "1011", "1012", "1013", "1014", "1015", "1016", "1020"))
+TOKEN_EXPIRED = "token expired: generate a new one with that account's paper login"
 
 # A posting is dated by its dateTime alone, the only date field read (a
 # report date or settle date is not when the cash moved). IBKR's
@@ -430,7 +431,7 @@ class FlexRejected(Exception):
         # docs/manual/reconciliation.md, "What you set up once", steps 2–3,
         # and docs/runbooks/lightsail-deployment.md, "The Flex reader".
         if code == "1012":
-            message = "token expired: generate a new one with that account's paper login. " + message
+            message = TOKEN_EXPIRED + ". " + message
         super().__init__("IBKR's Flex Web Service rejected the token or the query (error {}: {})".format(
             code, message))
         self.code = code
@@ -1654,7 +1655,11 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
         finally:
             token_lock.release()
         if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", say) or proof_unwritten:
-            return False
+            ok = False
+        # The failed-unit hook reads only the last line. Either query can report expiry
+        # (docs/manual/reconciliation.md, "Flex token expiry"). Keep IBKR's text out of it.
+        if status.get("code") == "1012" or proof.get("code") == "1012":
+            say("flex: error 1012: " + TOKEN_EXPIRED)
     return ok and costs_status["state"] == "read" and proof["state"] != PROOF_SET_ASIDE
 
 

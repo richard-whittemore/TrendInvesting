@@ -64,6 +64,8 @@ The reporter reads the adapter's `/etc/trend-investing/ibkr-maintenance.json`.
 A missing file means no windows. Outside session-near, an operational incident
 inside a window is marked **scheduled IBKR interruption**, reaches only the
 alerts repository and ntfy, and never reaches Pushover while the window lasts.
+[Flex token expiry](reconciliation.md#flex-token-expiry) follows the same
+timing without the marking, since maintenance does not cause an expiry.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
 incident until the window closes, when its reminders resume.
@@ -1250,7 +1252,10 @@ ellipsis). A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
 information says "Nothing now, if you moved money that day; otherwise check
 IBKR's activity for the transfer" in place of its title's sentence, which
-points to the recovery runbook. The test of the manual
+points to the recovery runbook. When the Flex reader's final line reports
+[error 1012](reconciliation.md#flex-token-expiry), the page gives the fixed
+token renewal instruction in place of the general failed-unit advice.
+The test of the manual
 (`internal/manualaudit`) holds every alert's sentence to its row, so editing
 the first sentence of a row's "What you do" cell changes the page with it.
 One alert is always one
@@ -2971,6 +2976,8 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: the run's settings file is missing` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
+| `<account>: Flex token expiry date <problem>` | Class: operational. routine once per problem, never paged | [Flex token expiry](reconciliation.md#flex-token-expiry) |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry | [Flex token expiry](reconciliation.md#flex-token-expiry) |
 | `<account>: the history of earlier runs is unavailable` | Class: operational. routine | this chapter, below |
 | `<account>: a restored log looks newer than the current run` | Class: operational. routine | this chapter, below |
 | `<account>: engine <state> (<reason>)` (Degraded or Halted). A reconciliation's own state is announced by its reconciliation alert instead, so this one is mostly the risk gate's, `risk-limit-breached`. A Degraded alert's text names its scope (instruments, orders, cash; for a reconciliation's reason, "What differed"; for `risk-limit-breached`, that the gate refused an order that broke a hard limit, named in the order-refused alert), the account, what is withheld and what still goes, and the runbook section to follow: `docs/runbooks/halted-account.md`, "First, in every case", for `risk-limit-breached`, and `docs/runbooks/reconciliation.md`, "First, in every case", for a reconciliation's reason. A Halted alert points the same way. On cash alone: every buy is withheld and every sell still goes. On an instrument: every buy and every order on the named instrument are withheld; sells of other instruments still go. On an order: its instrument, shown in brackets after it, is frozen and sells of others still go; when the record gives an order no instrument, or says the orders are unknown ("orders no record states"), every instrument is frozen and no other sell goes. Only the joint account's text adds the exception, the one sale back toward 98% of the instrument Boost holds when Boost's exit fires or the margin alarm is urgent; an IRA's names no sale back to 98%, Degraded or Halted, since that sale does not apply to the IRAs | Class: capital-safety. urgent, repeated until acknowledged | [states and kill switch](states-and-kill-switch.md); a reconciliation's own reasons in [reconciliation](reconciliation.md) |

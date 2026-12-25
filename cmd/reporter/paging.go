@@ -110,7 +110,7 @@ func (p *pagingPolicy) route(senders []sender, a report.Alert, sent map[string]t
 	if a.Class(near) == report.CapitalSafety {
 		return senders, a, every, false, err
 	}
-	if p.after > every {
+	if p.after > every && a.Kind != report.KindFlexExpiry {
 		every = p.after
 	}
 	observed := channelKey("observed", a.Key)
@@ -142,9 +142,13 @@ func (p *pagingPolicy) route(senders []sender, a report.Alert, sent map[string]t
 	quiet := !near && !until.IsZero()
 	if quiet {
 		sent[key] = until
-		a.Body = "scheduled IBKR interruption. " + a.Body
-		if a.PublicBody != "" {
-			a.PublicBody = "scheduled IBKR interruption. " + a.PublicBody
+		// A token expires independently of IBKR maintenance. The quiet
+		// window still defers repeats and pages (reconciliation.md, "Flex token expiry").
+		if a.Kind != report.KindFlexExpiry {
+			a.Body = "scheduled IBKR interruption. " + a.Body
+			if a.PublicBody != "" {
+				a.PublicBody = "scheduled IBKR interruption. " + a.PublicBody
+			}
 		}
 	}
 	escalated := near || !p.session && !quiet && now.Sub(sent[key]) >= p.after

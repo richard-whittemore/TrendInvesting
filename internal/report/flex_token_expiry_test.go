@@ -26,8 +26,8 @@ func TestFlexTokenExpiryUsesNewYorkCalendarDays(t *testing.T) {
 		{"2026-02-28", report.Urgent, false},
 	} {
 		t.Run(tc.date, func(t *testing.T) {
-			a, ok := report.FlexTokenExpiryAlert("boost", tc.date, at)
-			if ok != (tc.want != "") || a.Severity != tc.want || a.Repeat != tc.repeat {
+			a, ok, valid := report.FlexTokenExpiryAlert("boost", tc.date, at)
+			if !valid || ok != (tc.want != "") || a.Severity != tc.want || a.Repeat != tc.repeat {
 				t.Fatalf("got %+v, %t", a, ok)
 			}
 			if tc.date == "2026-02-28" && !strings.Contains(a.Title, "expired") {
@@ -45,10 +45,32 @@ func TestFlexTokenExpiryUsesNewYorkCalendarDays(t *testing.T) {
 func TestFlexTokenExpirySettingWarnings(t *testing.T) {
 	at := time.Date(2026, 3, 2, 15, 0, 0, 0, time.UTC)
 	for _, raw := range []string{"", "2026-02-29", "2026-3-02", "2026-03-02x", "bad-input"} {
-		a, ok := report.FlexTokenExpiryAlert("trad-ira", raw, at)
-		if !ok || a.Severity != report.Routine || a.Repeat || a.AccountID != "trad-ira" ||
+		a, ok, valid := report.FlexTokenExpiryAlert("trad-ira", raw, at)
+		if valid || !ok || a.Severity != report.Routine || a.Repeat || a.AccountID != "trad-ira" ||
 			!strings.Contains(a.Body, "YYYY-MM-DD") || raw != "" && strings.Contains(fmt.Sprint(a), raw) {
 			t.Errorf("input %q should warn once without echoing it: %+v", raw, a)
+		}
+	}
+}
+
+func TestFlexTokenFailureInstructionOnlyForReaderExpiry(t *testing.T) {
+	const expired = "flex: error 1012: token expired: generate a new one with that account's paper login"
+	for _, tc := range []struct {
+		unit, line string
+		renew      bool
+	}{
+		{"ti-flex@trad-ira.service", expired, true},
+		{"ti-flex@trad-ira.service", "flex: error 1015: invalid token", false},
+		{"ti-flex@trad-ira.service", "unrelated diagnostic quoting " + expired, false},
+		{"ti-engine@boost.service", expired, false},
+	} {
+		a := report.UnitFailedAlert("host", tc.unit, "run", report.UnitFailedReason(tc.line, nil), time.Time{})
+		want := report.WhatToDo(a.Title)
+		if tc.renew {
+			want = "Flex error 1012: token expired: generate a new one with that account's paper login."
+		}
+		if got := report.WhatToDoAbout(a); got != want || strings.Contains(a.PublicBody, tc.line) {
+			t.Errorf("%s, %q: instruction %q, public text %q", tc.unit, tc.line, got, a.PublicBody)
 		}
 	}
 }
