@@ -264,7 +264,7 @@ func TestNoRefusalSuggestsResumingACleanlyStoppedRun(t *testing.T) {
 		if !stopped {
 			asCrashed(t, first.logPath)
 		}
-		old := committedPrefix(t, first.logPath, dir, "elsewhere", 2, time.Now())
+		old := committedPrefix(t, first.logPath, t.TempDir(), "elsewhere.log", 2, time.Now())
 		empty := committedPrefix(t, first.logPath, dir, "empty.log", 0, time.Now().Add(time.Hour))
 		attempt := committedPrefix(t, first.logPath, dir, "attempt.log", 2, time.Now().Add(2*time.Hour))
 		resume := func(path string) options {
