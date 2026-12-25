@@ -780,11 +780,12 @@ session):
   printed still lets that line show before the run fails. A signal that
   arrives after the check before a child's `Popen` (while its arguments are
   built or during the call) is only recorded, so that child still starts;
-  the next check ends it. A signal that arrives while the default actions
-  are being put back, between the handler's swap and the last check, can
-  be dropped by Python, and the run then returns its own status. Ending the children from the handler
-  by their pids is not done: once a child has been reaped its pid may belong
-  to another process.
+  the next check ends it. A signal that arrives inside one of the
+  `signal.signal` calls that put the default actions back, after that call
+  has run any pending handler and before the system's action is swapped,
+  can be dropped by Python, and the run then returns its own status. Ending
+  the children from the handler by their pids is not done: once a child has
+  been reaped its pid may belong to another process.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
