@@ -332,19 +332,51 @@ class StartStructureTests(StructureCases, unittest.TestCase):
         stage(loop, [entry])
         self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
 
+    def test_staged_entry_missing_fields_on_both_copies_is_refused(self):
+        """A field absent from either copy is a difference, so resume refuses rather than striking (fail closed, AGENTS.md)."""
+        loop = self.prepare()
+        kept = snapshot("tail")
+        stage(loop, [{"id": "tail", "envelope": {"id": "tail"}}])
+        loop.outbox.append(kept)
+        self.reject(f"cannot be judged: {DIFFER}", f"staged {loop.delivery.staged.path} line 1")
+        self.assertEqual([e["id"] for e in loop.outbox.load()], ["tail"])
+
+    def test_copies_that_cannot_be_written_as_json_differ(self):
+        """A non-finite value the adapter's writers refuse (relay._canonical) counts as differing (fail closed, AGENTS.md)."""
+        entry = snapshot()
+        entry.pop("run")
+        entry["envelope"] = guard.fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT,
+                                                     copy.deepcopy(entry["payload"]), 1)
+        self.assertIsNone(outbox_guard._problem(entry, "staged"))
+        # As decoded, 1e400 beside Infinity: both read back as inf.
+        entry["payload"]["note"] = entry["envelope"]["payload"]["note"] = float("inf")
+        self.assertEqual(outbox_guard._problem(entry, "staged"), f"cannot be judged: {DIFFER}")
+
+    def test_deeply_nested_pending_file_gets_the_check(self):
+        """A decoder RecursionError stops with its own type, the check-IBKR line and the do-not-edit line."""
+        self.prepare()
+        deep = RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        with mock.patch.object(relay.PendingInput, "load", side_effect=deep), \
+                self.assertRaises(RecursionError) as caught:
+            self.loop.start()
+        for word in (CHECK_ANY, guard.STOP):
+            self.assertIn(word, str(caught.exception))
+
     def test_pending_reader_failure_of_any_kind_gets_the_check(self):
         """A pending file the reader cannot load stops with its own error type and the check-IBKR line."""
         loop = self.prepare()
         Path(loop.pending.path).write_text('{"id": %s}' % ("9" * 5000))
         self.reject(CHECK_ANY, exception=ValueError)
         self.prepare()
-        denied = PermissionError(13, "Permission denied")
+        denied = PermissionError(13, "Permission denied", "/x/pending.json")
         with mock.patch.object(relay.PendingInput, "load", side_effect=denied), \
                 self.assertRaises(PermissionError) as caught:
             self.loop.start()
         for word in (CHECK_ANY, guard.STOP):
             self.assertIn(word, str(caught.exception))
         self.assertEqual(caught.exception.errno, 13)
+        # The restated stop chains the reader's own error, its filename and traceback.
+        self.assertIs(caught.exception.__cause__, denied)
 
     def test_staged_value_on_unreadable_excess_liquidity(self):
         loop = self.prepare()
