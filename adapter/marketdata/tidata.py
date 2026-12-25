@@ -1076,8 +1076,8 @@ def _check_chain(spans, retracted):
         if begins != expected:
             raise Refused("the run's files are not one unbroken chain: {} begins at {}, but the sessions from {} "
                           "are in no file, so a file written for the run is missing; nothing more is written for "
-                          "the run: this stops the job for a person (restore the file from the backup, unchanged: "
-                          "docs/manual/market-data.md, \"A job for the IRAs\")".format(path, begins, expected))
+                          "the run: this stops the job for a person ({})".format(
+                              path, begins, expected, _owner_stop("keep the run's files as they are")))
 
 
 def _session_before(day):
@@ -1252,9 +1252,18 @@ def _manifest_entry(path, first, last, without):
             "without_universe": [d.isoformat() for d in without]}
 
 
-MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, rebuild it by hand with "
-                   "--rebuild-manifest, which takes in every file only if it encodes again byte for byte "
-                   "(docs/manual/market-data.md, \"A job for the IRAs\")")
+def _owner_stop(keep, then=""):
+    """The remedy for a published file or manifest gone or changed: the job stops for the owner. The only backup is
+    a whole-server snapshot, which rolls back both accounts (docs/manual/server.md, "Backups"), so it is never the
+    remedy; ``keep`` says what is kept as it is, ``then`` what the owner does next."""
+    return ("write nothing, stop every data timer, {} and bring it to the owner{}; never restore a server snapshot "
+            "for it (docs/manual/market-data.md, \"A job for the IRAs\")".format(keep, then))
+
+
+MANIFEST_REMEDY = _owner_stop("keep manifest.json, if there is one, and the run's files as they are",
+                              ", who rebuilds it by hand with --rebuild-manifest (it takes in every file only if it "
+                              "encodes again byte for byte) only once the newest stream file ends at or after the "
+                              "last session the engine's log holds")
 # A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
 # manifest that contradicts itself or its files is kept as it is and stops for a person.
 MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
@@ -1424,9 +1433,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         manifest = None   # unreadable: what --rebuild-manifest is for
     if rebuild and manifest is not None:
         raise Refused("--rebuild-manifest refused: the run's manifest {} can be read, so it is kept as the record of "
-                      "what the job published (a file it lists that is gone is restored from the backup, never "
-                      "forgotten); the rebuild is only for a lost or unreadable manifest".format(
-                          os.path.join(directory, MANIFEST)))
+                      "what the job published (a file it lists that is gone is never forgotten); the rebuild is "
+                      "only for a lost or unreadable manifest; if a file it lists is gone or changed, {}".format(
+                          os.path.join(directory, MANIFEST),
+                          _owner_stop("keep the manifest and the run's files as they are")))
     # The split and dividend recordings the rebuild checks the files against, read before it encodes any.
     checked_actions = _action_set(data) if rebuild else None
     if manifest is None:
@@ -1445,12 +1455,12 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         first, last = _manifest_span(directory, instance, e, MANIFEST_READABLE_REMEDY)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
-                          "is written for the run: this stops the job for a person (restore it from the backup, "
-                          "unchanged; docs/manual/market-data.md, \"A job for the IRAs\")".format(path))
+                          "is written for the run: this stops the job for a person ({})".format(
+                              path, _owner_stop("keep the run's other files as they are")))
         if os.path.getsize(path) != e["bytes"] or _file_digest(path) != e["sha256"]:
             raise Refused("{} changed since it was published (its manifest gives {} bytes, sha256 {}); nothing more is "
-                          "written for the run: this stops the job for a person (restore it from the backup, "
-                          "unchanged)".format(path, e["bytes"], e["sha256"]))
+                          "written for the run: this stops the job for a person ({})".format(
+                              path, e["bytes"], e["sha256"], _owner_stop("keep the file as it is")))
         if _last_session_of(path) != last:
             raise Refused("{} ends at {}, not at the {} its manifest lists; this stops the job for a person: {}".format(
                 path, _last_session_of(path), last, MANIFEST_READABLE_REMEDY))

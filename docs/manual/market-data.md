@@ -1499,8 +1499,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   data timer (`ti-data.timer` and each `ti-data@*.timer`), run neither
   `provision.sh` nor a server restart while it waits (either one starts
   the timers again), keep the file as it is if it is there, and bring it
-  to the owner. The message itself says to restore the file from the
-  backup: do not. The backup is the whole-server snapshot ("Backups" in
+  to the owner. The message says the same: "write nothing, stop every data
+  timer, keep ... and bring it to the owner; never restore a server
+  snapshot for it". The backup is the whole-server snapshot ("Backups" in
   the server chapter), so a restore rolls back both accounts' records.
   Never write the file again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
@@ -1508,8 +1509,8 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   below, says what is left on disk and what to do.
 - "holds stream files but no manifest" or "the run's manifest ... cannot
   be read": never restore `manifest.json` from the backup (the
-  whole-server snapshot, which rolls back both accounts), even though the
-  message offers it. Write nothing and stop the data timers as the
+  whole-server snapshot, which rolls back both accounts); the message
+  says so too. Write nothing and stop the data timers as the
   "... is missing: the job published it" entry above says, and bring it
   to the owner. Without a readable manifest nothing checks the files on
   disk against what the engine's log has already read: if the newest file
@@ -1525,9 +1526,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   refuses, writing no manifest, if any differs (then the run's history no
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
-  It refuses while the manifest can be read: a file the manifest lists that
-  is gone is never forgotten by a rebuild: write nothing, stop, and
-  bring it to the owner.
+  It refuses while the manifest can be read ("--rebuild-manifest refused:
+  the run's manifest ... can be read"): a file the manifest lists that
+  is gone is never forgotten by a rebuild: write nothing, stop the data
+  timers, and bring it to the owner, as the message says.
 - "the run's manifest lists ... which is not that file's name or a span of
   sessions", "the run's manifest ... does not list one unbroken chain of
   files", "ends at ..., not at the ... its manifest lists", or "manifest
@@ -1674,9 +1676,9 @@ If the new file fails, the job fails (exit status 1, and it pages) with
 - **"No manifest is written ... do not move it"**: a rebuild by hand
   (`--rebuild-manifest`) reads every file of the run this way, and one
   failed. Without the list, the job can't tell a leftover from a file the
-  engine has already read, so leave every file where it is. Restore
-  `manifest.json` from the backup if there is one; otherwise keep the message
-  and get help.
+  engine has already read, so leave every file where it is. Never restore a
+  server snapshot for it (it rolls back both accounts); keep the message
+  and bring it to the owner.
 
 Apart from that rebuild, a file the list already holds is not read this way
 again: the job checks its length and checksum, as before. What to do with one the adapter refuses is
@@ -2112,10 +2114,15 @@ Choose between them only with help.
   It also treats the Kelvin sign (`K`) as `K`. With both `close` and `CLOSE`
   in a bar's `raw` object, the adapter could mark one price while the engine
   reads another. It also refuses a field name holding a broken escape (a
-  lone surrogate, which the engine reads as a replacement character) or a
-  character too new for the adapter's Python to know: the engine could
-  match either onto another field. Keep the file unchanged and ask the
-  developer.
+  lone surrogate, which the engine reads as a replacement character):
+  "line <n> has a field name '<name>' that is not valid UTF-8 text". And it
+  refuses a field name holding a character the adapter's Python does not
+  know (unassigned, or a noncharacter such as U+FFFE or U+FDD0 to U+FDEF):
+  "line <n> has a field name '<name>' holding a character this reader's
+  Unicode tables do not know". Either way the engine could match the name
+  onto another field. The name is shown in Python's quoted form, with such
+  a character written as an escape (`'close\ufffe'`, say). Keep the file
+  unchanged and ask the developer.
   A different refusal is "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
   or close one session twice: the data job wrote it wrongly or someone
