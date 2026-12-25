@@ -933,6 +933,20 @@ class WriteStreamDurableTest(unittest.TestCase):
             self.assertEqual(cm.exception.path, path)
             self.assertIs(cm.exception.__cause__, removal)
 
+    def test_a_failed_temporary_removal_never_hides_why_the_file_was_refused(self):
+        refused = ValueError("refused by its check")
+
+        def check(_):
+            raise refused
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "stream.jsonl")
+            with mock.patch.object(encode.os, "remove", side_effect=OSError(13, "EACCES")):
+                with self.assertRaises(ValueError) as cm:
+                    encode.write_stream(path, [{"n": 1}], check=check)
+            self.assertIs(cm.exception, refused)
+            self.assertFalse(os.path.exists(path))
+
 
 class GoContractTest(unittest.TestCase):
     """The stream decodes and validates against internal/event's contracts."""

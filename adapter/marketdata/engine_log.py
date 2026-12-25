@@ -591,8 +591,8 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ne
                     previous, closed = closed, closed_session(envelope["payload"], new_york)
                     if closed is None:
                         raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
-                    # A file's sessions close strictly in order, a session at a time; a gap is a session the
-                    # calendar has none of (docs/manual/market-data.md, "What happens to the file").
+                    # A file's sessions close strictly in order. A gap between closes is not refused here:
+                    # the engine judges a missing session (docs/manual/market-data.md, "What happens to the file").
                     if previous is not None and closed <= previous:
                         raise StreamFault("line {} closes session {}, which is not after the session {} an earlier "
                                           "line closes".format(n, closed, previous))

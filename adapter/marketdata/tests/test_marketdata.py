@@ -775,6 +775,16 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(cm.exception.path, os.path.join(d, "universe_2026-03-27.json"))
             self.assertIs(cm.exception.__cause__, removal)
 
+    def test_a_failed_temporary_removal_never_hides_why_the_link_failed(self):
+        # An existing recording is still reported as one (AlreadyRecorded),
+        # not as the stray temporary file's removal error.
+        with tempfile.TemporaryDirectory() as d:
+            record.write(d, self.rec())
+            removal = OSError(13, "EACCES")
+            with mock.patch.object(record.os, "remove", side_effect=removal):
+                with self.assertRaises(record.AlreadyRecorded):
+                    record.write(d, self.rec())
+
     def test_no_partial_file_is_left_when_serialising_fails(self):
         bad = self.rec()
         bad["bars"] = [object()]

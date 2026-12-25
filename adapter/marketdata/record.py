@@ -92,7 +92,6 @@ def write(directory, record):
     os.makedirs(directory, exist_ok=True)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
-    linked = False
     try:
         with os.fdopen(fd, "w") as f:
             f.write(doc)
@@ -102,9 +101,10 @@ def write(directory, record):
             os.link(tmp, final)   # fails if the recording exists
         except FileExistsError:
             raise AlreadyRecorded(final) from None
-        linked = True
-    finally:
-        removal = remove_after_link(tmp, linked)
+    except BaseException as failure:
+        remove_temporary(tmp, failure)
+        raise
+    removal = remove_temporary(tmp)
     try:
         for d in [os.path.abspath(directory)] + [os.path.dirname(c) for c in created]:
             _sync_dir(d)
@@ -115,14 +115,20 @@ def write(directory, record):
     return final
 
 
-def remove_after_link(tmp, linked):
-    """Removes the temporary file tmp. Before the link a failure is raised; once linked it is returned, so the
-    directory sync that makes the name durable is still made (ADR 0018) and the failure raised after it."""
+def remove_temporary(tmp, failure=None):
+    """Removes the temporary file tmp and returns the error if it cannot, or None.
+
+    After the link the caller still makes the directory sync that makes the
+    name durable (ADR 0018), then raises the returned error. With failure,
+    the exception that stopped the install, a removal error is only noted on
+    failure, which the caller re-raises: why nothing was installed is what is
+    reported, never the stray file's removal.
+    """
     try:
         os.remove(tmp)
     except OSError as e:
-        if not linked:
-            raise
+        if failure is not None:
+            failure.add_note("the temporary file could not be removed: {}".format(e.strerror or e))
         return e
     return None
 

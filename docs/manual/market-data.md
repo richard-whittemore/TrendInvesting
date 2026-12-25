@@ -2043,8 +2043,8 @@ Choose between them only with help.
   so a refused file leaves nothing behind in the outbox.
   One case of this: "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
-  or close one session twice; a gap of days between them (a holiday, a
-  cancelled session) is fine. The data job wrote it wrongly or someone edited
+  or close one session twice. A gap between closes is not refused by this
+  check: the engine judges a missing session. The data job wrote it wrongly or someone edited
   it. Keep the file as it is (it is evidence) and ask the developer; the IRA's
   job refuses such a new file before it lists it ("A file the adapter would
   refuse", above).
