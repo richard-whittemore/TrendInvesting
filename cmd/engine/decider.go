@@ -345,7 +345,10 @@ func (e *recordingFailed) Unwrap() error { return e.err }
 
 // namedRecording is the failure to record the operator record or Flex input
 // that what names, around its journal.DurabilityError. withoutWrappers keeps
-// what, so the text says which record it was, and drops the rest.
+// what, so the text says which record it was, and drops the rest. Invariant:
+// the text keeps the record's identity but claims no sequence and no
+// delivery outcome, since the record may or may not be in the log (ADR 0027
+// §§4-5).
 type namedRecording struct {
 	what string
 	err  error

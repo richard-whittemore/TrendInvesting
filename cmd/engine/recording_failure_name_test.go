@@ -40,10 +40,10 @@ func TestRecordingFailureNamesTheInstructionOrFlexInput(t *testing.T) {
 			}
 			inbox := directInbox(t, r, flexHash)
 			guard := &wireGuard{}
-			want := "ibkr-flex:T1"
+			want := "Flex input ibkr-flex:T1:"
 			if kind == "operator" {
 				writeOperatorRecord(t, inbox.dir, at)
-				want = operatorRecord(t, at).FileName()
+				want = "operator record " + operatorRecord(t, at).FileName() + ":"
 			} else {
 				inbox = nil
 				writeFile(t, ledgerPath, ledgerRecord("T1"))
@@ -72,10 +72,10 @@ func TestRecordingFailureNamesTheInstructionOrFlexInput(t *testing.T) {
 	}
 }
 
-// A record that stops the run on the emission ceiling is not delivered at
-// the next start: the next run applies it again and trips the ceiling
-// again, so the text says it stays pending and the run stops, and does not
-// promise delivery (ADR 0017; docs/manual/operator.md, troubleshooting).
+// A record that stops the run on the emission ceiling is not recorded and
+// the run stops; the text says so and promises no future delivery, since a
+// later run may stop on it again (ADR 0017; docs/manual/operator.md,
+// troubleshooting).
 func TestTheEmissionCeilingPromisesNoDeliveryAtTheNextStart(t *testing.T) {
 	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"operator", "flex"} {
