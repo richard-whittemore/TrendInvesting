@@ -548,7 +548,7 @@ class MorningTests(unittest.TestCase):
                            "positions": [{"instrument_id": "SPY", "quantity": 147}], "net_liquidation": 145937.5})
         commit_at(between, recon, "2027-01-13T22:05:00Z", kind="account.reconciliation", version=1,
                   payload={"account_id": ACCOUNT, "as_of": "2027-01-13T22:05:00Z", "total_cash": 100000.0,
-                           "unreadable": []})
+                           "currency": "USD", "unreadable": []})
         fresh = RUN + "-3"
         self.engine_log = str(Path(self.dir.name) / (fresh + ".log"))
         self.engine = LoggedEngine(self.engine_log, approval=run_approval(
