@@ -364,7 +364,29 @@ BROKEN = (
     ("it is not this run's", _edit(0, correlation_id="another-run"), None),
     ("it is not this run's", _edit(0, configuration_hash="sha256:" + "2" * 64), None),
     ("it is not this run's", _edit(0, strategy_version="target-weight-momentum/0.0.1"), None),
-    ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday"}), None),
+    ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday",
+                                                                "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("closes a session with no period_end", _edit(-1, payload={"period_end": "0001-01-01T00:00:00Z",
+                                                                "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("with event time 0001-01-01T00:00:00+01:00, which cannot be read as an instant",
+     _edit(-1, event_time="0001-01-01T00:00:00+01:00"), None),
+    # The engine matches field names without regard to case and keeps the last copy: it would read 01:00Z on the
+    # 15th as this close's period_end.
+    ("closes a session with a payload that does not carry exactly the fields instrument_ids, period_end",
+     _edit(-1, payload={"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "SHY", "SPY"],
+                        "PERIOD_END": "2027-01-15T01:00:00Z"}), None),
+    # 01:00Z on the 15th is 8 p.m. New York on the 14th: its New York date is the file's, its UTC date the next day's.
+    ("closes session 2027-01-14 at 2027-01-15T01:00:00Z, which is not that session's NYSE close 2027-01-14T21:00:00Z",
+     _edit(-1, event_time="2027-01-15T01:00:00Z", payload={"period_end": "2027-01-15T01:00:00Z",
+                                                           "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("with event time 2027-01-14T20:00:00Z, which is not its period_end 2027-01-14T21:00:00Z (ADR 0021)",
+     _edit(-1, event_time="2027-01-14T20:00:00Z"), None),
+    ("closes session 2027-01-16, which is not an NYSE trading day", _edit(-1, event_time="2027-01-16T21:00:00Z",
+                                                                          payload={"period_end": "2027-01-16T21:00:00Z",
+                                                                                   "instrument_ids": ["SPY"]}), None),
+    ("closes session 2031-01-15, in a year the NYSE calendar does not cover", _edit(
+        -1, event_time="2031-01-15T21:00:00Z", payload={"period_end": "2031-01-15T21:00:00Z",
+                                                        "instrument_ids": ["SPY"]}), None),
     ("its last line is not a session's close", lambda e: e[:-1], None),
     ("which is not after the session 2027-01-14 an earlier line closes", lambda e: [
         dict(x, sequence=n) for n, x in enumerate(e[:-1] + [dict(e[-1], id="marketdata:closed-again"), e[-1]], 1)],
@@ -372,11 +394,21 @@ BROKEN = (
     ("but its last line closes session", lambda e: e, "trad-ira-2027-01-15.jsonl"),
     ("carries no instrument and raw close", _edit(0, payload={
         "instrument_id": "IEF", "period_end": "2027-01-14T21:00:00Z", "raw": {"close": 0}}), None),
+    ("has a period_end that cannot be read", _edit(0, payload={
+        "instrument_id": "IEF", "period_end": "9999-12-31T23:59:59-23:59", "raw": {"close": 101.5}}), None),
+    ("closes a session whose instrument_ids is not a non-empty list", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": []}), None),
+    ("closes a session whose instrument id 2 is not a non-empty string", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "", "SPY"]}), None),
+    ("closes a session whose instrument ids are not strictly ascending: 'IEF' follows 'SHY'", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SHY", "IEF", "SPY"]}), None),
+    ("closes a session whose instrument id 3 is not valid UTF-8 text", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "SHY", "\ud800"]}), None),
     ("names no instrument", _edit(4, payload={"session": "2027-01-14"}), None),
     ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
     ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(
-        [dict(e[-1], id="marketdata:again", **{k: v for k, v in _edit(0, payload={
-            "period_end": "2027-01-13T21:00:00Z"})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
+        [dict(e[-1], id="marketdata:again", event_time="2027-01-13T21:00:00Z", **{k: v for k, v in _edit(0, payload={
+            "period_end": "2027-01-13T21:00:00Z", "instrument_ids": ["IEF", "SHY", "SPY"]})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
     ("which trad-ira-2027-01-13.jsonl names too", _edit(0, id="marketdata:bar:SPY:2027-01-13"), None),
     ("which trad-ira-2027-01-13.jsonl names too", _led_by("another reason"), None),
 )

@@ -278,6 +278,11 @@ it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
 
+**Flex token reminders (built, pending installation).** The reporter uses
+each paper login's [expiry date](docs/manual/reconciliation.md#flex-token-expiry)
+in `reporter.env` to warn weekly from 30 days out and page once in the
+last 7 days under the operational paging policy.
+
 **Maintenance never holds a near-session trading failure (built, not yet
 installed on the server).** A maintenance window holds only operational
 failures. A failed engine, adapter or Gateway service while a session is near

@@ -155,6 +155,18 @@ def _problem(item, where, zero_rule=True):
     return f"{why} (excess_liquidity={excess}, {net_field}={nl})"
 
 
+def _shown_id(ident):
+    """A saved input's ID as both margin stop messages show it, or "no usable ID" when it is not nonempty text.
+
+    Shown as relay._shown_name shows a name: account numbers masked (ADR
+    0028), then quoted and escaped, then cut to 64 characters. A saved ID is
+    damage-prone text, so it can never break a refusal into extra lines, bury
+    its reason in an unbounded line or carry an account number past the
+    stop's masking (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    return relay._shown_name(ident) if relay._is_text(ident) else "no usable ID"
+
+
 def start_refusals(pending, outbox, delivery):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
@@ -277,7 +289,7 @@ def check_while_running(pending, outbox, delivery=None):
         why = _problem(item, source, zero_rule=False)
         if why:
             ident = item.get("id")
-            refusals.append(f"{where}: {ident if relay._is_text(ident) else 'no usable ID'}: {why}")
+            refusals.append(f"{where}: {_shown_id(ident)}: {why}")
 
     try:
         waiting = pending.load()
@@ -418,7 +430,7 @@ def _handover(pending, path, current, unread=None):
     ident = waiting.get("id")
     if not relay._is_text(ident):
         return warning + f"pending {pending.path} has no usable ID to check for released orders"
-    prefix = f"pending input {ident}"
+    prefix = f"pending input {_shown_id(ident)}"
     if current is None:
         why = f": {unread}" if unread is not None else ""
         return warning + f"{prefix}: released orders could not be judged against the engine log{why}; {_CHECK_ANY}"
@@ -490,7 +502,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
         committed = {i.id: i for i in current.inputs} if current is not None else None
         lines = ["Saved margin readings refused at start:"]
         for refusal in refusals:
-            ident = refusal.ident or "no usable ID"
+            ident = _shown_id(refusal.ident)
             other = [where for where in locations[refusal.ident] if where != refusal.where]
             copies = "; also in " + ", ".join(other) if other else ""
             lines.append(f"{refusal.where}: {ident}: {refusal.why}; {_log_view(refusal, committed)}{copies}")
