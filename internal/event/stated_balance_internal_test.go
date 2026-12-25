@@ -73,8 +73,30 @@ func TestFoldedKeyMatchesEqualFoldForEveryRune(t *testing.T) {
 // a field exactly when strings.EqualFold matches the key to its name. Every
 // one-rune key below U+20000 (all cased scripts) is decoded against the field
 // names i, k and s, whose orbits hold the dotted and dotless i, the Kelvin
-// sign and the long s; a toolchain whose json folds differently fails here.
+// sign and the long s. Multi-rune keys are decoded against total_cash and ss,
+// so a json that folds ß to ss or ignores "_" or "-" fails here too.
 func TestJSONFieldMatchIsEqualFold(t *testing.T) {
+	for _, key := range []string{
+		"total_cash", "TOTAL_CASH", "Total_Cash", "total_caſh", "totalcash", "total-cash", "total cash", "totalCash",
+		"ss", "SS", "sS", "ſſ", "ſs", "ß", "ẞ", "s", "sss",
+	} {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields struct {
+			TotalCash *int `json:"total_cash"`
+			SS        *int `json:"ss"`
+		}
+		if err := json.Unmarshal([]byte("{"+string(encoded)+":1}"), &fields); err != nil {
+			t.Fatalf("decoding key %q: %v", key, err)
+		}
+		for name, set := range map[string]bool{"total_cash": fields.TotalCash != nil, "ss": fields.SS != nil} {
+			if want := strings.EqualFold(key, name); set != want {
+				t.Fatalf("json sets field %q from key %q: %v; strings.EqualFold says %v", name, key, set, want)
+			}
+		}
+	}
 	for r := rune(0); r < 0x20000; r++ {
 		if 0xD800 <= r && r <= 0xDFFF {
 			continue
