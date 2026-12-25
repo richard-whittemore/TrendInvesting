@@ -766,8 +766,10 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 // engine recorded the retirement and that the order may have reached IBKR:
 // a broker listing the notice does not read may have named it, so the
 // notice never certifies non-delivery (ADR 0019, amended 2026-10-17,
-// reading 4; docs/manual/order-lifecycle.md). Key, severity and delivery
-// are the same either way.
+// reading 4; docs/manual/order-lifecycle.md). That notice shows the
+// retirement's reason code, never its free-form detail: the adapter's
+// session-over detail says the order "is never sent", and the journal keeps
+// it verbatim. Key, severity and delivery are the same either way.
 func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
 	var out []Alert
 	for _, o := range orders {
@@ -781,8 +783,8 @@ func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, wit
 			body := fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
 				order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail)
 			if !isMomentum(strategy) {
-				body = fmt.Sprintf("Order %s was retired by %s at %s: %s. The engine recorded this retirement, has stopped counting the order and re-plans at its next decision. The order may have reached IBKR: check IBKR open orders and executions by orderRef %s before acting.",
-					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail, o.ClientOrderID)
+				body = fmt.Sprintf("Order %s was retired by %s at %s (reason: %s). The engine recorded this retirement, has stopped counting the order and re-plans at its next decision. The order may have reached IBKR: check IBKR open orders and executions by orderRef %s before acting.",
+					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.Retirement, o.ClientOrderID)
 			}
 			if o.venueReported {
 				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (%s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",

@@ -1397,7 +1397,11 @@ func adapterUnitOf(instance string) string {
 // book after the sale: no fill of a hand sale is committed, so the previous
 // close adjusted by the fills is not the book, and a first reading that is
 // not the book halts the account as unverifiable (ADR 0019, amended
-// 2026-10-18).
+// 2026-10-18). On a blocked history (attemptBlocked) the warning and its
+// orderRef check come before the cancelling, and the executions and holding
+// are checked again after it, before any sale: an automatic order can fill
+// while its cancellation is pending (step 5). The unknown-instance fallback
+// keeps that warning, which needs no unit names.
 //
 // The units are named by the engine instance, not by the account it
 // decides, which the journal records: the steps come only from Boost's
@@ -1411,11 +1415,15 @@ func adapterUnitOf(instance string) string {
 // operator.md).
 func handSaleSteps(account, instance string, attempt attemptAdvice) string {
 	if instance == "" {
-		return unknownInstance + ". Before selling by hand, follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded (docs/manual/states-and-kill-switch.md, 'Selling by hand safely')."
+		fallback := unknownInstance + ". Before selling by hand, follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded (docs/manual/states-and-kill-switch.md, 'Selling by hand safely')."
+		if attempt == attemptBlocked {
+			fallback += " " + string(attempt)
+		}
+		return fallback
 	}
 	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
 	if attempt == attemptBlocked {
-		return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[1]s, then sudo systemctl stop %[2]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[1]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. %[3]s Never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", adapter, engine, attempt)
+		return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[1]s, then sudo systemctl stop %[2]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[1]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. %[3]s Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included. Then check IBKR's executions by orderRef and the holding again, with net liquidation and the price, and do not sell if you cannot check them; only then sell, and only what still holds the account over 98%% of net liquidation (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5). Never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", adapter, engine, attempt)
 	}
 	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt)
 }

@@ -43,6 +43,19 @@ type allowance struct {
 // key (alerts-and-dashboard.md, "Account numbers on the phone").
 const acknowledgeAlert = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
 
+// readFullAlertFirst opens the line of every page whose body can say that
+// approval from this history is blocked: the line is chosen by the title
+// alone and the phone shows no body, so it cannot be conditional on the body
+// and sends the owner to the full alert, stopped, before any sale or fresh
+// run (fail closed, AGENTS.md; ADR 0019, amended 2026-10-17, reading 4).
+const readFullAlertFirst = "Read the full alert before acting: if it says approval from this history is blocked, or you cannot read it, keep the adapter and engine stopped and raise it"
+
+// recheckAfterCancel is the hand sale's step after cancelling: an automatic
+// order can fill while its cancellation is pending, so the sale is worked
+// out again from IBKR (states-and-kill-switch.md, "Selling by hand safely",
+// step 5).
+const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only what still holds the account over 98% of net liquidation, not at all if you cannot check them"
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -71,7 +84,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
 		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
-		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it; then, if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start a fresh run you approve.", nil, nil},
+		readFullAlertFirst + "; otherwise find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, then start a fresh run you approve.", nil, nil},
 	{"%s: decision withheld (%s)",
 		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil, nil},
 	{"%s: no engine heartbeat",
@@ -133,7 +146,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: broker snapshot could not read %s",
 		"Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA).", nil, nil},
 	{"%s: broker snapshot record could not be read",
-		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
+		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if a sale of the program's went out before this record, approval from this log may be blocked, so keep the adapter and engine stopped and check IBKR orders and executions by orderRef first; if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, &byHand{exempt: map[string]allowance{"": {"it warns that an earlier sale of the program's may block approval, and orders no sale", []string{"a sale of the program's went out"}}}}},
 	{"%s: sale back to 98%% released for sending (%s)",
 		"Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
@@ -145,10 +158,10 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale back to 98%% complete after IBKR reported %s (%s)",
 		"Check IBKR's executions and do not place another order.", nil, nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
-		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, and sell back to 98% by hand; then, if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start again as a fresh run whose approval states the book after your sale.", nil, &byHand{}},
+		readFullAlertFirst + "; otherwise, before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; then start again as a fresh run whose approval states the book after your sale.", nil, &byHand{}},
 	{"%s: sale of %s withheld, sell by hand (%s)",
-		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
-			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, and sell back to 98% of net liquidation at IBKR; then, if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
+		readFullAlertFirst + "; otherwise, before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
+			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; then start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
 			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},

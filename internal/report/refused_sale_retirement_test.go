@@ -632,37 +632,137 @@ func TestAnAlarmsSalePageAfterAnAmbiguousListingWarns(t *testing.T) {
 	}
 }
 
-// TestStoppedRejectionPhoneInstructionHonoursABlockedHistory: the
-// stopped-rejection page's what-to-do is one line for every history, so it
-// must not tell the owner to start a fresh run where the page says approval
-// from this history is blocked (fail closed, AGENTS.md; ADR 0019, amended
-// 2026-10-17, reading 4).
-func TestStoppedRejectionPhoneInstructionHonoursABlockedHistory(t *testing.T) {
-	got := report.WhatToDo("joint: order b-3 rejected: another rejection while Boost's buys are stopped (1st since the stop)")
-	if strings.Contains(got, "and start a fresh run you approve") {
-		t.Errorf("the instruction starts a fresh run unconditionally: %q", got)
-	}
-	if !strings.Contains(got, "approval from this history is blocked") {
-		t.Errorf("the instruction does not heed a blocked history: %q", got)
+// stopFirst is the fixed check that opens each phone instruction a blocked
+// history can reach: the phone shows the title and that one sentence, never
+// the page's body, so it cannot say whether the page warns that approval is
+// blocked, and it sends the owner to the full alert, stopped, first (fail
+// closed, AGENTS.md; ADR 0019, amended 2026-10-17, reading 4).
+const stopFirst = "Read the full alert before acting: if it says approval from this history is blocked, or you cannot read it, keep the adapter and engine stopped and raise it"
+
+// TestPhoneInstructionsStopForAPersonBeforeAnySale: the stopped-rejection,
+// refused and withheld sale pages can carry the blocked-history warning, so
+// their one-line what-to-do opens with the fixed check, never a condition on
+// a body the phone does not show, and says nothing of a sale or a fresh run
+// before it.
+func TestPhoneInstructionsStopForAPersonBeforeAnySale(t *testing.T) {
+	for _, title := range []string{
+		"joint: order b-3 rejected: another rejection while Boost's buys are stopped (1st since the stop)",
+		"joint: sale back to 98% refused, sell by hand (SPY)",
+		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+		"joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"joint: sale of SPY withheld, sell by hand (non-positive-broker-values)",
+	} {
+		got := report.WhatToDo(title)
+		if !strings.HasPrefix(got, stopFirst) {
+			t.Errorf("%s: the instruction does not open with the fixed check: %q", title, got)
+		}
+		if strings.Contains(got, "if the page says") {
+			t.Errorf("%s: the instruction is conditional on a body the phone never shows: %q", title, got)
+		}
 	}
 }
 
-// TestHandSalePhoneInstructionsHonourABlockedHistory: the refused and the
-// unreadable-values withheld sale pages can carry the blocked-history
-// warning, so their one-line what-to-do must not tell the owner to start a
-// fresh run unconditionally (fail closed, AGENTS.md; ADR 0019, amended
-// 2026-10-17, reading 4).
-func TestHandSalePhoneInstructionsHonourABlockedHistory(t *testing.T) {
+// TestPhoneHandSaleChecksExecutionsAfterCancelling: after cancelling, the
+// refused and unreadable-values pages' one line checks IBKR's executions by
+// orderRef and the holding again, sells only what is still above 98%, and
+// sells nothing if they cannot be checked: an automatic order can fill while
+// its cancellation is pending (docs/manual/states-and-kill-switch.md,
+// "Selling by hand safely", step 5).
+func TestPhoneHandSaleChecksExecutionsAfterCancelling(t *testing.T) {
 	for _, title := range []string{
 		"joint: sale back to 98% refused, sell by hand (SPY)",
 		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
 	} {
 		got := report.WhatToDo(title)
-		if strings.Contains(got, ", and start again as a fresh run") {
-			t.Errorf("%s: the instruction starts a fresh run unconditionally: %q", title, got)
+		confirm, check, sell := strings.Index(got, "confirm none is open"), strings.Index(got, "check IBKR's executions by orderRef and the holding again"), strings.Index(got, "only what still holds the account over 98%")
+		if confirm < 0 || check < confirm || sell < check || !strings.Contains(got, "not at all if you cannot check them") {
+			t.Errorf("%s: want cancel, then the executions check, then the sale of what is still above 98%%, and none unchecked: %q", title, got)
 		}
-		if !strings.Contains(got, "if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start again as a fresh run whose approval states the book after your sale") {
-			t.Errorf("%s: the instruction does not heed a blocked history: %q", title, got)
+	}
+}
+
+// TestUnreadSnapshotPhoneWarnsOfABlockedApproval: an unreadable broker
+// snapshot record can be the listing that blocks approval from the log
+// (restart.ReadEndState), and the engine can stop at it with no later page,
+// so its one line warns of that before it points to a fresh run.
+func TestUnreadSnapshotPhoneWarnsOfABlockedApproval(t *testing.T) {
+	got := report.WhatToDo("joint: broker snapshot record could not be read")
+	warn, fresh := strings.Index(got, unreadBlockedWarning), strings.Index(got, "after an approved fresh run")
+	if warn < 0 || fresh < warn {
+		t.Errorf("the instruction does not warn of a blocked approval before the fresh run: %q", got)
+	}
+}
+
+// unreadBlockedWarning is the unread snapshot record's fixed warning.
+const unreadBlockedWarning = "if a sale of the program's went out before this record, approval from this log may be blocked, so keep the adapter and engine stopped and check IBKR orders and executions by orderRef first"
+
+// TestUnreadSnapshotPageWarnsOfABlockedApproval: the unread record's page,
+// public text too, warns before its settling steps that approval from the
+// log may be blocked, even when the log ends at that record.
+func TestUnreadSnapshotPageWarnsOfABlockedApproval(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.unreadableListing(1)
+	alerts, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range alerts {
+		if a.Kind != report.KindSnapshotRecordUnread {
+			continue
+		}
+		for name, text := range map[string]string{"private": a.Body, "public": a.PublicBody} {
+			warn, fresh := strings.Index(text, "If a sale of the program's went out before this record, approval from this log may be blocked: keep the adapter and engine stopped and check IBKR orders and executions by orderRef first"), strings.Index(text, "approved a fresh run")
+			if warn < 0 || fresh < warn {
+				t.Errorf("%s: the page does not warn of a blocked approval before the fresh run:\n%s", name, text)
+			}
+		}
+		return
+	}
+	t.Fatalf("no unread snapshot page in %+v", alerts)
+}
+
+// TestBlockedHandSaleStepsCheckExecutionsBeforeAnySale: on a blocked
+// history the steps warn and check IBKR by orderRef before cancelling, and
+// after cancelling check executions and the holding again before any sale,
+// selling nothing unchecked (docs/manual/states-and-kill-switch.md, "Selling
+// by hand safely", step 5).
+func TestBlockedHandSaleStepsCheckExecutionsBeforeAnySale(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.unreadableListing(1)
+	s.rejectedTwice()
+	alerts, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := pageOn(t, alerts, "replan-withheld:")
+	blocked, cancel := strings.Index(body, "Approval from this history is blocked"), strings.Index(body, "Then cancel every open order")
+	recheck, sell := strings.Index(body, "check IBKR's executions by orderRef and the holding again"), strings.Index(body, "only then sell")
+	if blocked < 0 || cancel < blocked || recheck < cancel || sell < recheck || !strings.Contains(body, "do not sell if you cannot check them") {
+		t.Errorf("want the blocked warning, then cancel, then the executions check, then the sale:\n%s", body)
+	}
+}
+
+// TestUnknownInstanceKeepsTheBlockedWarning: a copied journal read with no
+// instance still gets the blocked-history warning and the orderRef check,
+// which need no deployment units.
+func TestUnknownInstanceKeepsTheBlockedWarning(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.unreadableListing(1)
+	s.rejectedTwice()
+	alerts, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := pageOn(t, alerts, "replan-withheld:")
+	for _, want := range []string{"instance unknown", "Approval from this history is blocked", "check IBKR orders and executions by orderRef"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q:\n%s", want, body)
 		}
 	}
 }

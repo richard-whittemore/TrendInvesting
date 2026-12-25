@@ -246,3 +246,52 @@ func TestUnacknowledgedAlertsWithoutStrategyQualifiesRetirement(t *testing.T) {
 	}
 	checkQualifiedBoostRetirement(t, got[0].Body)
 }
+
+// TestQualifiedBoostRetirementShowsTheReasonNotTheDetail: the adapter's
+// SessionOver message says the order "is never sent", and an owner's retire
+// detail may say the same; the relay keeps either verbatim. A Boost notice
+// that says the order may have reached IBKR shows the retirement's reason
+// code, never that free-form detail, so it cannot certify non-delivery
+// (ADR 0019, amended 2026-10-17, reading 4; docs/manual/order-lifecycle.md).
+func TestQualifiedBoostRetirementShowsTheReasonNotTheDetail(t *testing.T) {
+	for name, c := range map[string]struct{ reason, by, detail string }{
+		"late session": {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter,
+			"order tw-1 was released for the session of 2026-01-01, not today's (2026-01-02); its session is over, so it is never sent (docs/manual/paper-trading.md)"},
+		"pre-close margin": {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter,
+			"order tw-1 was released for the session of 2026-01-02 and reached the sender at 15:57:00 New York, within 5 minutes of its session's 16:00 close; its session is over, so it is never sent (docs/manual/order-lifecycle.md)"},
+		"owner detail": {event.OrderRetiredByOwnerReason, "owner",
+			"no contract ID; it was never sent and no venue received it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			order := releasedOrder("tw-1", event.TradingModePaper)
+			retiredAt := day(1).Add(time.Minute)
+			r := &logRun{t: t}
+			boostDecisionOf(r, order.Tag)
+			r.session(0)
+			r.release(0, order)
+			r.session(1)
+			r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:tw-1", retiredAt,
+				event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "tw-1", InstrumentID: "SPY", Side: order.Side, Quantity: order.Quantity, LimitPrice: order.LimitPrice,
+					Reason: c.reason, Detail: c.detail, RetiredBy: c.by, RetiredAt: retiredAt})
+			orders, _, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.UnacknowledgedAlertsFor(event.TargetWeightStrategyBoost, orders, day(2), 10*time.Minute, func(string) bool { return false })
+			if len(got) != 1 || got[0].Kind != report.KindRetired {
+				t.Fatalf("alerts %+v, want one retirement notice", got)
+			}
+			body := got[0].Body
+			for _, unsafe := range []string{"never sent", "no venue received it", c.detail} {
+				if strings.Contains(body, unsafe) {
+					t.Errorf("body %q, want no assurance of non-delivery (%q)", body, unsafe)
+				}
+			}
+			for _, want := range []string{c.reason, "may have reached IBKR", "orderRef tw-1"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body %q, want %q", body, want)
+				}
+			}
+		})
+	}
+}
