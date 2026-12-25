@@ -879,8 +879,8 @@ func TestABoostLogKeepsItsListingRule(t *testing.T) {
 	}
 }
 
-// A log whose configuration states no strategy, or one that cannot be read,
-// is not read as Boost's: it gets the stricter listing rule, so a tw- ID it
+// A log whose configuration states no strategy, one that cannot be read, or
+// a strategy that is neither Boost nor Momentum, is not read as Boost's: it gets the stricter listing rule, so a tw- ID it
 // never released is not read back (ADR 0026, points 2 and 5, notes of
 // 2026-12-24): only a log that reads as Boost's keeps Boost's rule.
 func TestALogOfNoReadableStrategyGetsTheMomentumListingRule(t *testing.T) {
@@ -890,6 +890,7 @@ func TestALogOfNoReadableStrategyGetsTheMomentumListingRule(t *testing.T) {
 	}{
 		{"no strategy_id", json.RawMessage(`{"account_id":"` + iraLogAccount + `"}`)},
 		{"unreadable strategy_id", json.RawMessage(`{"strategy_id":7,"account_id":"` + iraLogAccount + `"}`)},
+		{"unknown strategy_id", json.RawMessage(`{"strategy_id":"turtle","account_id":"` + iraLogAccount + `"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := recorded(t, journal.KindInput, "configuration:unknown", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, tc.config)

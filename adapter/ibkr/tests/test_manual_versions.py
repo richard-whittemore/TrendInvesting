@@ -109,6 +109,9 @@ class ManualVersionsTable(unittest.TestCase):
     def test_rules_version(self):
         self.assertEqual(go_const("internal/targetweight/handler.go", "RulesVersion"),
                          self.first_token("Target-weight rules"))
+        # Momentum has its own rules version (ADR 0016); the same row names it.
+        momentum = go_const("internal/targetweight/handler.go", "MomentumRulesVersion")
+        self.assertIn("Momentum {} ".format(momentum), row(self.rows, "Target-weight rules"))
 
     def test_broker_snapshot_and_mark(self):
         cell = row(self.rows, "IBKR broker snapshot")

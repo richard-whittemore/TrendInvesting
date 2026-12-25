@@ -225,13 +225,16 @@ on a copy of the log off the server: `operator approve -log <copy>
 -account <the IRA's account ID> -by owner -out <scratch file>`, then
 discard the scratch file ([operator, "An
 approval"](../manual/operator.md#an-approval)). This is the required check.
-Install only if the log reads back. A refusal saying the log `cannot be
-read back`, `this run has no release for <id>`, or a field stated twice in
-an open-order row (`open order <n>: key ... is stated more than once`) blocks the install: do not install and do not
-stop the old engine for the upgrade; leave the log unchanged and open an
-issue ([restart](../manual/restart.md#starting-a-fresh-run), step 2). A
-refusal asking for a stated book, a cash figure or an incident clearance
-is not a read-back refusal; handle it as that operator section says. The
+Install only if the log reads back. Only a refusal asking you to state
+the book (`-positions`, `-cash` and `-currency`) lets the install go
+ahead: the log read back, and you handle it as that operator section says
+when you approve the real fresh run. Every other refusal blocks the
+install, whether or not it is named here; for example one saying the log
+`cannot be read back`, `this run has no release for <id>`, or a field
+stated twice in an open-order row (`open order <n>: key ... is stated
+more than once`). Then do not install and do not stop the old engine for
+the upgrade; leave the log unchanged and open an issue
+([restart](../manual/restart.md#starting-a-fresh-run), step 2). The
 1.48.0 `ti-engine shadow-replay -expected
 cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>` is an
 additional check only, as it does not run the restart read-back; a FAIL
