@@ -2503,8 +2503,11 @@ possible). Restoring the old files alongside it then gives
    each active `ti-data@*.timer`, note the name and run
    `sudo systemctl stop NAME`. Let running jobs finish: for each matching
    service, wait until `systemctl is-active` no longer says `active` or
-   `activating`, and check `systemctl list-units 'ti-data*'` shows no
-   transient job or warm-up still running. Allow no starts by hand or
+   `activating`, and check that no warm-up or run by hand is still going:
+   `systemctl list-units --state=active,activating 'ti-data*' 'ti-warmup*'
+   'run-u*'` lists none, and `pgrep -af tidata` shows no data process (a
+   warm-up such as `ti-warmup-ira` runs for hours and can write a new ECB
+   recording). Allow no starts by hand or
    warm-ups during the repair. `stop` leaves the timers enabled, so do not
    reboot the server or run `provision.sh` (which enables and starts them)
    until the repair is done. If either happens, check the timers, running
