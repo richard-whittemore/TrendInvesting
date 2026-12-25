@@ -1100,12 +1100,13 @@ The delivery rules:
   Boost stop, only as a record that cannot be read), the kill
   switch if it is engaged, every pending cash read, the margin-cushion alarm
   if it is not clear, every open alert, and, while a session is near, any
-  failed trading unit. The page lists pending cash reads in log order, one
-  per line. Each stays in the account's standing until a later result for
-  that same reconciliation input decides it. A result for another input
-  leaves it pending. Each open alert (a Degraded, Halted or reconciliation
-  alert you have not
-  acknowledged) is then sent to it, its title beginning "state at reporter
+  failed trading unit. The page names each pending cash read in log order.
+  Each stays in the account's standing until a later result for that same
+  reconciliation input decides it. A result for another input leaves it
+  pending. If the log records a reconciliation result as an input, the
+  reporter refuses the journal and names the record by ID. Each open alert
+  (a Degraded, Halted or reconciliation alert you have not acknowledged)
+  is then sent to it, its title beginning "state at reporter
   start:", and repeats every `-repeat-interval` until you acknowledge it, as
   on any channel. A pending cash read that is for information is sent to it
   the same way, once, with no repeat. This is per channel: adding Pushover to an account that has

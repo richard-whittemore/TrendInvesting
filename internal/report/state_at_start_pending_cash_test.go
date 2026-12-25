@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -92,6 +93,21 @@ func TestStateAtStartPendingCash(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("explanation recorded as an input", func(t *testing.T) {
+		s := newStream(t)
+		s.add(event.ReconciliationResultEventType, pendingA.SchemaVersion(), "pending:A", day(1), pendingA)
+		s.add(event.ReconciliationResultEventType, explained.SchemaVersion(), "explained:A", day(2), explained)
+		entries := entriesOf(s)
+		if _, _, err := report.JournalAlerts(s.out, entries, "boost"); err != nil {
+			t.Fatalf("explanation recorded as a decision was refused: %v", err)
+		}
+		entries[len(entries)-1].Kind = journal.KindInput
+		alerts, orders, err := report.JournalAlerts(s.out, entries, "boost")
+		if err == nil || !strings.Contains(err.Error(), "explained:A") || alerts != nil || orders != nil {
+			t.Errorf("got %d alerts, %d orders, error = %v, want refusal naming explained:A", len(alerts), len(orders), err)
+		}
+	})
 
 	t.Run("unreadable result", func(t *testing.T) {
 		s := newStream(t)
