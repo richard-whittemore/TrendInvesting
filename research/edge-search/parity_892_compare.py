@@ -18,17 +18,19 @@ what he saves.
         (build_variants.PARITY_MONTHS_IS or _OOS) under the comparator's own
         thresholds, which this script never sets.
 
-compare prints PASS or FAIL for every check of every run and exits 0 only
-when every run passes: cmd/parity exits 0, its report holds each of its
-checks exactly once and passing and one verdict, **Overall: PASS**; the
-run's IraParity statistic says lost=0; and the two runs of each pair report
-the same Fundamentals reading (the runbook's same-day pairs). It exits 1
-when a check fails or is missing, a run lost an export, or a pair's
-Fundamentals readings differ; 2 when an input is missing, unreadable or of
-the wrong shape (an order without events, a duplicate key or id, no
-Fundamentals or IraParity reading), or the comparator cannot be built, run
-or read (fail closed, AGENTS.md rule 6). An unfinished D7-F month that fails
-ira-plan is a FAIL like any other.
+compare prints cmd/parity's report and PASS or FAIL for every run, and
+exits 0 only when every run passes. The verdict is cmd/parity's own: a run
+passes only when cmd/parity exits 0, its report has exactly one line
+**Overall: PASS** and no line naming Overall otherwise, and the word FAIL
+appears nowhere in it; the run's IraParity statistic says lost=0; and the
+two runs of each pair report the same Fundamentals reading (the runbook's
+same-day pairs). It exits 1 when any of these does not hold; 2 when an
+input is missing, unreadable or of the wrong shape (an order without
+events, an event not of its order or twice, a duplicate key in any case, a
+Fundamentals or IraParity reading not in the exact form the template
+writes), or the comparator cannot be built, run or read, or exits other
+than 0 or 1 (fail closed, AGENTS.md rule 6). An unfinished D7-F month that
+fails ira-plan is a FAIL like any other.
 
 Run it from anywhere; cmd/parity is built at the repository root with
 GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits.
@@ -54,22 +56,20 @@ DEFAULT_CALENDAR = os.path.join(DATA, "parity", "sessions_qc_history.json")
 #: The same-day pairs: whole shares and D7-F, in-sample, then held out.
 PAIRS = {"is": ["IRA_PARITY", "IRA_D7F_PARITY"], "oos": ["OOS_IRA_PARITY", "OOS_IRA_D7F_PARITY"]}
 MONTHS = {"is": build_variants.PARITY_MONTHS_IS, "oos": build_variants.PARITY_MONTHS_OOS}
-#: Every check cmd/parity -ira reports (internal/parity/ira.go CompareIRA),
-#: each required exactly once and passing: ADR 0026, "Amendment
-#: (2026-10-18, owner decision): the remaining parity scope", sets a
-#: threshold for each, and docs/manual/parity.md, "The one rule: no
-#: mismatch is ever excused", lets none be left out. Only differences may
-#: compare nothing (internal/parity/parity.go Check.Pass).
-REQUIRED = ("ira-months", "ira-export", "ira-plan", "ira-scale", "ira-orders", "ira-sequence", "differences")
-MAY_BE_EMPTY = ("differences",)
 HELPER = os.path.join(HERE, "momentum", "parity_export.py")
 BUILD_TIMEOUT, RUN_TIMEOUT = 900, 600
 MAX_ID = 2 ** 63 - 1
 
-_HEADER = "| Run | Check | Threshold | Compared | Failures | Max difference | Result |"
-_RULE = "| --- | --- | --- | --- | --- | --- | --- |"
-_VERDICT = re.compile(r"^\*\*Overall: (PASS|FAIL)\*\*$")
-_LOST = re.compile(r"(?:^| )lost=(\S*)")
+#: The verdict line cmd/parity writes for a pass (internal/parity/parity.go
+#: Markdown), matched whole.
+_PASS_LINE = "**Overall: PASS**"
+#: The runtime statistics exactly as the IRA template writes them
+#: (momentum/ira_parity_log.py, its end of algorithm; momentum/parity_export.py
+#: stat): ASCII decimal counts without leading zeros, single spaces, nothing
+#: before or after. Anything else is refused, never parsed loosely.
+_COUNT = r"(0|[1-9][0-9]{0,17})"
+_FUNDAMENTALS = re.compile(r"reads={0} hits={0}".format(_COUNT))
+_IRA_PARITY = re.compile(r"delay={0} logged={0} bytes={0} dummies={0} lost={0}".format(_COUNT))
 
 
 class InputError(Exception):
@@ -113,11 +113,14 @@ def render_all(out_dir):
 
 
 def _no_duplicates(pairs):
-    # Last-value-wins decoding would drop the earlier evidence unseen.
-    out = {}
+    # Last-value-wins decoding would drop the earlier evidence unseen, and
+    # Go's encoding/json matches field names regardless of case, so keys
+    # are compared case-folded, in every object at every level.
+    out, seen = {}, set()
     for k, v in pairs:
-        if k in out:
+        if k.casefold() in seen:
             raise ValueError("duplicate key {!r}".format(k))
+        seen.add(k.casefold())
         out[k] = v
     return out
 
@@ -139,13 +142,34 @@ def _one(body, names, where):
     return body[present[0]] if present else None
 
 
+def _events(oid, events, where):
+    """One order's events, checked and put in orderEventId order; the same
+    for events nested in the order and events listed apart. Each names this
+    order in orderId, has an integer orderEventId of its own and a numeric
+    fillQuantity: cmd/parity reads an event without one as fills unknown, a
+    bad download, refused here as an input error."""
+    if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
+        raise InputError("{}: order {} has no events (cmd/parity reads its fills from them)".format(where, oid))
+    for e in events:
+        if e.get("orderId") != oid or type(e.get("orderId")) is not int:
+            raise InputError("{}: order {} has an event whose orderId is not {}".format(where, oid, oid))
+        if type(e.get("orderEventId")) is not int:
+            raise InputError("{}: order {} has an event without an integer orderEventId".format(where, oid))
+        q = e.get("fillQuantity")
+        if isinstance(q, bool) or not isinstance(q, (int, float)):
+            raise InputError("{}: order {} has an event without a numeric fillQuantity".format(where, oid))
+    if len({e["orderEventId"] for e in events}) != len(events):
+        raise InputError("{}: order {} has an event twice".format(where, oid))
+    return sorted(events, key=lambda e: e["orderEventId"])
+
+
 def orders_of(body, where):
     """The run's orders, in ID order, each with its events: cmd/parity's
     DecodeOrders (internal/parity/ira.go) reads fills and cancel times only
     from an order's events, so an order without them is refused rather than
-    compared as unfilled. Events listed apart (orderEvents, LEAN's order
-    events, the shape of the orders listing's own events) are attached to
-    the order their orderId names, in orderEventId order."""
+    compared as unfilled. Events come either nested in every order or listed
+    apart for every order (orderEvents, LEAN's order events), never both in
+    one file; either way each order's are checked alike (_events)."""
     if not isinstance(body, dict):
         raise InputError("{}: not a results file".format(where))
     orders = _one(body, ("orders", "Orders"), where)
@@ -167,50 +191,31 @@ def orders_of(body, where):
         by_id[oid] = o
     listed = _one(body, ("orderEvents", "OrderEvents"), where)
     if listed is not None:
-        if not isinstance(listed, list):
-            raise InputError("{}: orderEvents is not a list".format(where))
+        if not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
+            raise InputError("{}: orderEvents is not a list of events".format(where))
+        if any("events" in o for o in by_id.values()):
+            raise InputError("{}: events both nested in orders and listed apart".format(where))
         attached = {}
         for e in listed:
-            oid = e.get("orderId") if isinstance(e, dict) else None
-            if type(oid) is not int or type(e.get("orderEventId")) is not int:
-                raise InputError("{}: an order event without an integer orderId and orderEventId".format(where))
-            if oid not in by_id:
-                raise InputError("{}: an event for order {}, which is not listed".format(where, oid))
-            if "events" in by_id[oid]:
-                raise InputError("{}: order {} has events of its own and listed apart".format(where, oid))
+            oid = e.get("orderId")
+            if type(oid) is not int or oid not in by_id:
+                raise InputError("{}: an event for order {!r}, which is not listed".format(where, oid))
             attached.setdefault(oid, []).append(e)
-        for oid, events in attached.items():
-            if len({e["orderEventId"] for e in events}) != len(events):
-                raise InputError("{}: order {} has an event twice".format(where, oid))
-            by_id[oid] = dict(by_id[oid], events=sorted(events, key=lambda e: e["orderEventId"]))
-    for oid, o in by_id.items():
-        events = o.get("events")
-        if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
-            raise InputError("{}: order {} has no events (cmd/parity reads its fills from them)".format(where, oid))
-        for e in events:
-            # cmd/parity reads an event without a numeric fillQuantity as
-            # fills unknown: a bad download, refused here as an input error.
-            q = e.get("fillQuantity")
-            if isinstance(q, bool) or not isinstance(q, (int, float)):
-                raise InputError("{}: order {} has an event without a numeric fillQuantity".format(where, oid))
-    return [by_id[k] for k in sorted(by_id)]
+        by_id = {oid: dict(o, events=attached.get(oid)) for oid, o in by_id.items()}
+    return [dict(by_id[oid], events=_events(oid, by_id[oid].get("events"), where)) for oid in sorted(by_id)]
 
 
-def _statistic(body, name, where):
+def _statistic(body, name, form, where):
+    """The runtime statistic name, matched whole against form, with its
+    counts; anything else is an InputError."""
     stats = body.get("runtimeStatistics")
     value = stats.get(name) if isinstance(stats, dict) else None
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         raise InputError("{}: no {} reading".format(where, name))
-    return value
-
-
-def _lost(reading, where):
-    """The IRA records the run never sent (momentum/parity_export.py
-    stat): exactly one lost= count, a whole number."""
-    found = _LOST.findall(reading)
-    if len(found) != 1 or not found[0].isdigit():
-        raise InputError("{}: IraParity {!r} has no single lost= count".format(where, reading))
-    return int(found[0])
+    m = form.fullmatch(value)
+    if m is None:
+        raise InputError("{}: {} {!r} is not in the form the template writes".format(where, name, value))
+    return value, [int(x) for x in m.groups()]
 
 
 def go_build_command(binary):
@@ -265,81 +270,51 @@ class GoRunner:
             self.folder = None
 
 
-def checks_of(run, report):
-    """The run's checks and verdict, read strictly: one checks table, each
-    row of this run with seven cells, whole-number counts and a result that
-    agrees with them (internal/parity/parity.go Check.Pass), no check twice
-    or unknown, and exactly one verdict line, agreeing with the rows.
-    Anything else is a report this script cannot trust: InputError."""
-    lines = report.splitlines()
-    if lines.count(_HEADER) != 1:
-        raise InputError("{}: not exactly one checks table in the report".format(run))
-    at = lines.index(_HEADER) + 1
-    if at >= len(lines) or lines[at] != _RULE:
-        raise InputError("{}: the checks table has no rule line".format(run))
-    found = {}
-    for line in lines[at + 1:]:
-        if not line.startswith("|"):
-            break
-        cells = line.split("|")
-        if len(cells) != 9 or cells[-1]:
-            raise InputError("{}: a malformed row: {}".format(run, line))
-        row_run, name, _, compared, failures, _, result = [x.strip() for x in cells[1:-1]]
-        if row_run != run or name not in REQUIRED or name in found or result not in ("PASS", "FAIL") \
-                or not compared.isdigit() or not failures.isdigit():
-            raise InputError("{}: an unexpected, repeated or malformed row: {}".format(run, line))
-        passes = int(failures) == 0 and (int(compared) > 0 or name in MAY_BE_EMPTY)
-        if (result == "PASS") != passes:
-            raise InputError("{}: a row whose result contradicts its counts: {}".format(run, line))
-        found[name] = result
-    verdicts = [line for line in lines if "Overall:" in line]
-    if len(verdicts) != 1 or not _VERDICT.match(verdicts[0]):
-        raise InputError("{}: not exactly one verdict line in the report".format(run))
-    verdict = _VERDICT.match(verdicts[0]).group(1)
-    if (verdict == "PASS") != all(r == "PASS" for r in found.values()):
-        raise InputError("{}: the verdict {} contradicts the checks".format(run, verdict))
-    return found, verdict
+def passed(status, report):
+    """cmd/parity's own verdict, read strictly: a pass only when it exited
+    0, its report has exactly one line naming Overall and that line is
+    **Overall: PASS**, and FAIL appears nowhere in the report."""
+    verdicts = [line for line in report.splitlines() if "Overall" in line]
+    return status == 0 and verdicts == [_PASS_LINE] and "FAIL" not in report
 
 
 def _compare_run(run, listing, months, calendar, runner, out):
-    """One run's comparison: 0 pass, 1 fail; InputError when it cannot be
-    compared or its report cannot be trusted."""
+    """One run's comparison: 0 pass, 1 fail; InputError when cmd/parity
+    could not compare (any exit but 0 or 1)."""
     status, report = runner(["-ira", run + "=" + listing, "-ira-months", run + "=" + months,
                              "-ira-calendar", calendar])
     print(report, file=out)
     if status not in (0, 1):
         raise InputError("{} could not compare (exit {})".format(run, status))
-    checks, verdict = checks_of(run, report)
-    if (status == 0) != (verdict == "PASS"):
-        raise InputError("{}: cmd/parity exited {} with Overall: {}".format(run, status, verdict))
-    failed = status != 0
-    for name in REQUIRED:
-        result = checks.get(name, "MISSING")
-        failed = failed or result != "PASS"
-        print("{} {} {}".format(run, name, result), file=out)
-    return 1 if failed else 0
+    return 0 if passed(status, report) else 1
 
 
 def _read_all(directory, pairs):
     """Each run's results file, read once: (pair, run, orders, Fundamentals,
-    IraParity), so the readings printed are of the orders compared."""
+    IraParity, its lost count), so the readings printed are of the orders
+    compared."""
     planned = []
     for p in pairs:
         for run in PAIRS[p]:
             path = os.path.join(directory, run + "_results.json")
             body = _load(path)
             orders = orders_of(body, path)
-            fundamentals, ira = _statistic(body, "Fundamentals", path), _statistic(body, "IraParity", path)
-            _lost(ira, path)
-            planned.append((p, run, orders, fundamentals, ira))
+            fundamentals, (reads, hits) = _statistic(body, "Fundamentals", _FUNDAMENTALS, path)
+            # A Momentum run reads fundamentals; each read gives at most two
+            # hits (momentum/ira_parity_log.py, its fundamentals read).
+            if reads == 0 or hits > 2 * reads:
+                raise InputError("{}: Fundamentals {!r} is not a possible reading".format(path, fundamentals))
+            ira, counts = _statistic(body, "IraParity", _IRA_PARITY, path)
+            planned.append((p, run, orders, fundamentals, ira, counts[-1]))
     return planned
 
 
 def compare(directory, pair, calendar, runner, out):
     """Compare the pair's runs; returns the exit code (see the module
     docstring) and writes the per-check results to out."""
-    # Absolute at once: cmd/parity runs at the repository root.
-    directory, calendar = os.path.abspath(directory), os.path.abspath(calendar)
+    # Resolved at once, through symlinks before any "..": cmd/parity runs at
+    # the repository root, and a lexical parent can name other inputs.
+    directory, calendar = os.path.realpath(directory), os.path.realpath(calendar)
     pairs = ["is", "oos"] if pair == "both" else [pair]
     try:
         if not os.path.isfile(calendar):
@@ -351,7 +326,7 @@ def compare(directory, pair, calendar, runner, out):
         return 2
     code = 0
     for p in pairs:
-        readings = [(run, f) for q, run, _, f, _ in planned if q == p]
+        readings = [(run, f) for q, run, _, f, _, _ in planned if q == p]
         if len({f for _, f in readings}) != 1:
             # Same-day pairs (runbook, "Ground rules"): differing readings
             # mean the two runs saw different states of QuantConnect's data.
@@ -360,8 +335,8 @@ def compare(directory, pair, calendar, runner, out):
             code = 1
     try:
         with tempfile.TemporaryDirectory(prefix="parity-892-work-") as work:
-            for p, run, orders, fundamentals, ira in planned:
-                code = max(code, _one_run(p, run, orders, fundamentals, ira, work, calendar, runner, out))
+            for p, run, orders, fundamentals, ira, lost in planned:
+                code = max(code, _one_run(p, run, orders, fundamentals, ira, lost, work, calendar, runner, out))
     except OSError as e:
         print("INPUT ERROR: {}".format(e), file=out)
         code = 2
@@ -369,11 +344,11 @@ def compare(directory, pair, calendar, runner, out):
     return code
 
 
-def _one_run(p, run, orders, fundamentals, ira, work, calendar, runner, out):
+def _one_run(p, run, orders, fundamentals, ira, lost, work, calendar, runner, out):
     print("{} Fundamentals {}".format(run, fundamentals), file=out)
     print("{} IraParity {}".format(run, ira), file=out)
     result = 0
-    if _lost(ira, run) != 0:
+    if lost != 0:
         print("{} lost IRA exports: FAIL".format(run), file=out)
         result = 1
     try:

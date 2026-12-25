@@ -16,22 +16,13 @@ import parity_892_compare as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-_ALL_PASS = tuple((n, "PASS") for n in c.REQUIRED)
-
-
-def _row(run, name, result):
-    compared = 0 if name == "differences" else 3
-    failures = 0 if result == "PASS" else 1
-    return "| {} | {} | t | {} | {} | 0 | {} |\n".format(run, name, compared, failures, result)
-
-
-def _table(run, results, verdict=None):
+def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
-    if verdict is None:
-        verdict = "PASS" if all(r == "PASS" for _, r in results) else "FAIL"
-    rows = "".join(_row(run, n, r) for n, r in results)
-    return "- {}: 3 months\n\n{}\n{}\n{}\n**Overall: {}**\n\nNo differences.\n".format(
-        run, c._HEADER, c._RULE, rows, verdict)
+    if rows is None:
+        rows = "| {} | ira-plan | t | 3 | {} | 0 | {} |\n".format(run, 0 if verdict == "PASS" else 1, verdict)
+    return "- {}: 3 months\n\n| Run | Check | Threshold | Compared | Failures | Max difference | Result |\n" \
+        "| --- | --- | --- | --- | --- | --- | --- |\n{}\n**Overall: {}**\n\nNo differences.\n".format(
+            run, rows, verdict)
 
 
 def _event(order_id, n, status="filled"):
@@ -45,6 +36,7 @@ def _orders():
 
 
 _STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=2 bytes=9 dummies=0 lost=0"}
+_LOST_1 = "delay=1 logged=2 bytes=9 dummies=0 lost=1"
 
 
 class _Runner:
@@ -62,7 +54,7 @@ class _Runner:
 
 
 def _passing(pair):
-    return _Runner({r: (0, _table(r, _ALL_PASS)) for r in c.PAIRS[pair]})
+    return _Runner({r: (0, _report(r)) for r in c.PAIRS[pair]})
 
 
 def _script(body):
@@ -108,6 +100,10 @@ class CompareTest(unittest.TestCase):
         code = c.compare(self.dir, pair, self.calendar, runner, out)
         return code, out.getvalue()
 
+    def _compare_at(self, directory, pair, runner):
+        out = io.StringIO()
+        return c.compare(directory, pair, self.calendar, runner, out), out.getvalue()
+
     def _go(self, runner):
         try:
             return self._compare("is", runner)
@@ -124,8 +120,7 @@ class CompareTest(unittest.TestCase):
         self._pair()
         code, out = self._compare("is", _passing("is"))
         self.assertEqual(code, 0, out)
-        self.assertIn("IRA_D7F_PARITY ira-plan PASS", out)
-        self.assertIn("IRA_D7F_PARITY differences PASS", out)
+        self.assertIn("IRA_D7F_PARITY: PASS", out)
         self.assertIn("IRA_PARITY Fundamentals reads=1 hits=2", out)
         self.assertIn("Overall: PASS", out)
 
@@ -137,7 +132,7 @@ class CompareTest(unittest.TestCase):
         args = runner.calls[0]
         self.assertIn("-ira", args)
         self.assertIn("OOS_IRA_PARITY=" + months, args)
-        self.assertEqual(args[args.index("-ira-calendar") + 1], self.calendar)
+        self.assertEqual(args[args.index("-ira-calendar") + 1], os.path.realpath(self.calendar))
         orders = args[args.index("-ira") + 1].split("=", 1)[1]
         self.assertFalse(orders.startswith(self.dir))   # a per-invocation folder, not DIR/work
         self.assertFalse(os.path.exists(orders))        # removed when the comparison ends
@@ -150,7 +145,7 @@ class CompareTest(unittest.TestCase):
             with open(args[args.index("-ira") + 1].split("=", 1)[1]) as f:
                 seen.append(json.load(f))
             run = args[1].split("=", 1)[0]
-            return 0, _table(run, _ALL_PASS)
+            return 0, _report(run)
         self.assertEqual(self._compare("is", runner)[0], 0)
         self.assertEqual([o["id"] for o in seen[0]], [1, 2])
         self.assertEqual(len(seen[0][0]["events"]), 2)
@@ -170,75 +165,41 @@ class CompareTest(unittest.TestCase):
         args = runner.calls[0]
         self.assertEqual(args[args.index("-ira-calendar") + 1], os.path.realpath(self.calendar))
 
-    # The report, read strictly.
+    # The verdict is cmd/parity's own.
 
-    def test_a_failing_check_fails_the_run_and_exits_one(self):
+    def _with_report(self, status, report):
         self._pair()
-        failing = tuple((n, "FAIL" if n == "ira-plan" else r) for n, r in _ALL_PASS)
-        runner = _Runner({"IRA_PARITY": (0, _table("IRA_PARITY", _ALL_PASS)),
-                          "IRA_D7F_PARITY": (1, _table("IRA_D7F_PARITY", failing))})
-        code, out = self._compare("is", runner)
-        self.assertEqual(code, 1)
-        self.assertIn("IRA_D7F_PARITY ira-plan FAIL", out)
-        self.assertIn("Overall: FAIL", out)
-
-    def test_each_check_missing_from_a_report_fails(self):
-        for name in c.REQUIRED:
-            with self.subTest(name=name):
-                self._pair()
-                short = tuple(x for x in _ALL_PASS if x[0] != name)
-                runner = _Runner({r: (0, _table(r, short)) for r in c.PAIRS["is"]})
-                code, out = self._compare("is", runner)
-                self.assertEqual(code, 1, out)
-                self.assertIn("IRA_PARITY {} MISSING".format(name), out)
-
-    def test_every_check_cmd_parity_emits_is_required(self):
-        self.assertEqual(c.REQUIRED, ("ira-months", "ira-export", "ira-plan", "ira-scale", "ira-orders",
-                                      "ira-sequence", "differences"))
-
-    def _bad_report(self, report, status=0):
-        self._pair()
-        runner = _Runner({"IRA_PARITY": (0, _table("IRA_PARITY", _ALL_PASS)), "IRA_D7F_PARITY": (status, report)})
+        runner = _Runner({"IRA_PARITY": (0, _report("IRA_PARITY")), "IRA_D7F_PARITY": (status, report)})
         return self._compare("is", runner)
 
-    def test_a_check_reported_twice_is_an_input_error(self):
-        code, out = self._bad_report(_table("IRA_D7F_PARITY", _ALL_PASS + (("ira-plan", "PASS"),)))
-        self.assertEqual(code, 2, out)
+    def test_a_failing_check_fails_the_run_and_exits_one(self):
+        code, out = self._with_report(1, _report("IRA_D7F_PARITY", "FAIL"))
+        self.assertEqual(code, 1)
+        self.assertIn("IRA_D7F_PARITY: FAIL", out)
+        self.assertIn("Overall: FAIL", out)
 
-    def test_a_malformed_row_is_an_input_error(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS).replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
-                                                             "| ira-plan | t | 3 | 0 | 0 | FAIL")
-        self.assertEqual(self._bad_report(report)[0], 2)
+    def test_a_pass_needs_the_tool_to_exit_zero(self):
+        code, out = self._with_report(1, _report("IRA_D7F_PARITY"))
+        self.assertEqual(code, 1, out)
 
-    def test_a_row_whose_result_contradicts_its_counts_is_an_input_error(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS).replace("| ira-plan | t | 3 | 0 |", "| ira-plan | t | 3 | 2 |")
-        self.assertEqual(self._bad_report(report)[0], 2)
+    def test_a_fail_anywhere_in_the_report_fails_the_run(self):
+        # A failing row after a blank line, apart from the checks table.
+        report = _report("IRA_D7F_PARITY").replace(
+            "\n**Overall", "\n| IRA_D7F_PARITY | ira-plan | t | 3 | 1 | 0 | FAIL |\n\n**Overall")
+        code, out = self._with_report(0, report)
+        self.assertEqual(code, 1, out)
 
-    def test_a_check_that_compared_nothing_cannot_pass(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS).replace("| ira-orders | t | 3 |", "| ira-orders | t | 0 |")
-        self.assertEqual(self._bad_report(report)[0], 2)
-
-    def test_a_verdict_contradicting_the_rows_is_an_input_error(self):
-        self.assertEqual(self._bad_report(_table("IRA_D7F_PARITY", _ALL_PASS, verdict="FAIL"), status=1)[0], 2)
-
-    def test_two_verdicts_are_an_input_error(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS) + "\n**Overall: PASS**\n"
-        self.assertEqual(self._bad_report(report)[0], 2)
-
-    def test_no_verdict_is_an_input_error(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS).replace("**Overall: PASS**", "")
-        self.assertEqual(self._bad_report(report)[0], 2)
-
-    def test_a_pass_needs_the_tool_to_exit_zero_too(self):
-        self.assertEqual(self._bad_report(_table("IRA_D7F_PARITY", _ALL_PASS), status=1)[0], 2)
-
-    def test_a_report_saying_fail_while_the_tool_exits_zero_is_an_input_error(self):
-        failing = tuple((n, "FAIL" if n == "ira-scale" else r) for n, r in _ALL_PASS)
-        self.assertEqual(self._bad_report(_table("IRA_D7F_PARITY", failing), status=0)[0], 2)
-
-    def test_a_row_of_another_run_is_an_input_error(self):
-        report = _table("IRA_D7F_PARITY", _ALL_PASS).replace("| IRA_D7F_PARITY | ira-plan", "| IRA_PARITY | ira-plan")
-        self.assertEqual(self._bad_report(report)[0], 2)
+    def test_a_pass_needs_exactly_one_canonical_verdict_line(self):
+        base = _report("IRA_D7F_PARITY")
+        for report in (base.replace("**Overall: PASS**", ""),
+                       base + "\n**Overall: PASS**\n",
+                       base.replace("**Overall: PASS**", "**Overall: pass**"),
+                       base.replace("**Overall: PASS**", "Overall: PASS"),
+                       base.replace("**Overall: PASS**", "**Overall: PASS** "),
+                       base.replace("**Overall: PASS**", "**Overall: FAIL**")):
+            with self.subTest(report=report):
+                code, out = self._with_report(0, report)
+                self.assertEqual(code, 1, out)
 
     def test_the_tool_unable_to_compare_is_an_input_error(self):
         self._pair()
@@ -282,8 +243,20 @@ class CompareTest(unittest.TestCase):
 
     def test_both_orders_and_Orders_is_an_input_error(self):
         self._results("IRA_PARITY", extra={"Orders": _orders()})
-        with self.assertRaisesRegex(c.InputError, "both"):
+        with self.assertRaisesRegex(c.InputError, "duplicate key"):
             self._orders_of("IRA_PARITY")
+
+    def test_a_case_variant_duplicate_key_at_any_level_is_an_input_error(self):
+        # Go's encoding/json matches field names without regard to case, so
+        # the later of fillQuantity and FillQuantity would win there unseen.
+        event = json.dumps(_event(1, 1))[:-1]
+        for order in ('{"id": 1, "ID": 2, "tag": "a", "events": [%s}]}' % event,
+                      '{"id": 1, "tag": "a", "Tag": "b", "events": [%s}]}' % event,
+                      '{"id": 1, "tag": "a", "events": [%s, "FillQuantity": 0.0}]}' % event):
+            with self.subTest(order=order):
+                self._raw("IRA_PARITY", '{"runtimeStatistics": {}, "orders": [%s]}' % order)
+                with self.assertRaisesRegex(c.InputError, "duplicate key"):
+                    c._load(self._path("IRA_PARITY"))
 
     def test_an_order_key_that_is_not_its_id_is_an_input_error(self):
         self._results("IRA_PARITY", orders={"7": _orders()["1"]})
@@ -362,6 +335,25 @@ class CompareTest(unittest.TestCase):
         self._results("IRA_PARITY", extra={"orderEvents": [_event(1, 3)]})
         with self.assertRaises(c.InputError):
             self._orders_of("IRA_PARITY")
+        # Order 2 nested, order 1 listed apart: one file, two shapes.
+        self._results("IRA_PARITY", orders={"2": _orders()["2"], "1": {"id": 1, "tag": "a"}},
+                      extra={"orderEvents": [_event(1, 1)]})
+        with self.assertRaisesRegex(c.InputError, "both"):
+            self._orders_of("IRA_PARITY")
+
+    def test_nested_events_get_the_checks_of_listed_events(self):
+        for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
+                            ([dict(_event(1, 1), orderId=None)], "orderId"),
+                            ([_event(1, 1), _event(1, 1)], "twice"),
+                            ([dict(_event(1, 1), orderEventId="1")], "orderEventId")):
+            with self.subTest(why=why):
+                self._results("IRA_PARITY", orders={"1": {"id": 1, "tag": "a", "events": events}})
+                with self.assertRaises(c.InputError):
+                    self._orders_of("IRA_PARITY")
+
+    def test_nested_events_are_put_in_event_order(self):
+        self._results("IRA_PARITY", orders={"1": {"id": 1, "tag": "a", "events": [_event(1, 2), _event(1, 1)]}})
+        self.assertEqual([e["orderEventId"] for e in self._orders_of("IRA_PARITY")[0]["events"]], [1, 2])
 
     # The runtime statistics.
 
@@ -378,7 +370,7 @@ class CompareTest(unittest.TestCase):
 
     def test_a_pair_whose_fundamentals_readings_differ_fails(self):
         self._results("IRA_PARITY")
-        self._results("IRA_D7F_PARITY", stats=dict(_STATS, Fundamentals="reads=1 hits=3"))
+        self._results("IRA_D7F_PARITY", stats=dict(_STATS, Fundamentals="reads=2 hits=3"))
         code, out = self._compare("is", _passing("is"))
         self.assertEqual(code, 1, out)
         self.assertIn("pair is: FAIL", out)
@@ -387,13 +379,20 @@ class CompareTest(unittest.TestCase):
 
     def test_a_run_that_lost_an_export_fails(self):
         self._results("IRA_PARITY")
-        self._results("IRA_D7F_PARITY", stats=dict(_STATS, IraParity="delay=1 logged=2 bytes=9 dummies=0 lost=1"))
+        self._results("IRA_D7F_PARITY", stats=dict(_STATS, IraParity=_LOST_1))
         code, out = self._compare("is", _passing("is"))
         self.assertEqual(code, 1, out)
         self.assertIn("IRA_D7F_PARITY lost IRA exports: FAIL", out)
 
     def test_a_missing_or_unreadable_iraparity_reading_is_an_input_error(self):
-        for reading in (None, "delay=1 logged=2", "lost=x", "lost=0 lost=0"):
+        for reading in (None, "delay=1 logged=2", "lost=x", "lost=0 lost=0", "lost=0", "lost=0\tlost=3",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=0\tlost=3",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=0 lost=3",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=\u00b2",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=0\n",
+                        " delay=1 logged=2 bytes=9 dummies=0 lost=0",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=00",
+                        "delay=1 logged=2 bytes=9 dummies=0 lost=" + "9" * 40):
             with self.subTest(reading=reading):
                 stats = dict(_STATS)
                 if reading is None:
@@ -404,7 +403,33 @@ class CompareTest(unittest.TestCase):
                 self._results("IRA_D7F_PARITY", stats=stats)
                 self.assertEqual(self._compare("is", _Runner({}))[0], 2)
 
+    def test_a_fundamentals_reading_not_in_its_exact_form_is_an_input_error(self):
+        # Both runs of the pair carry the same reading, so only its form,
+        # not the equality gate, can refuse it.
+        for reading in ("not recorded", "reads=1 hits=3", "reads=0 hits=0", "reads=1 hits=2\n",
+                        "reads=1  hits=2", "reads=01 hits=2", "Reads=1 hits=2", "reads=\u00b9 hits=0"):
+            with self.subTest(reading=reading):
+                for run in c.PAIRS["is"]:
+                    self._results(run, stats=dict(_STATS, Fundamentals=reading))
+                runner = _passing("is")
+                code, out = self._compare("is", runner)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(runner.calls, [])
+
     # Other inputs.
+
+    def test_paths_are_resolved_through_symlinks_before_parent_steps(self):
+        # link/.. is the link's physical parent, not the folder lexically
+        # above it.
+        real = os.path.join(os.path.realpath(self.dir), "real")
+        os.makedirs(os.path.join(real, "sub"))
+        os.makedirs(os.path.join(real, "runs"))
+        os.symlink(os.path.join(real, "sub"), os.path.join(self.dir, "link"))
+        for run in c.PAIRS["is"]:
+            self._results(run)
+            os.rename(self._path(run), os.path.join(real, "runs", run + "_results.json"))
+        code, out = self._compare_at(os.path.join(self.dir, "link", "..", "runs"), "is", _passing("is"))
+        self.assertEqual(code, 0, out)
 
     def test_a_missing_calendar_is_an_input_error(self):
         self._pair()

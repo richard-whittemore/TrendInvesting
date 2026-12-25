@@ -124,20 +124,22 @@ backtest results page:
 The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
 The comparison needs each order's events (its fills and cancels, each with
-its `fillQuantity`), either
-inside each order or as a separate `orderEvents` list in the same file.
+its `orderId`, `orderEventId` and `fillQuantity`), either inside every
+order or as a separate `orderEvents` list in the same file, not both.
 
 Then add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
 the date, the run name, the backtest ID, the status, and two runtime
 statistics copied from the results page's runtime statistics:
-**`Fundamentals`** (for example `reads=… hits=…`) and **`IraParity`**. The
+**`Fundamentals`** (exactly `reads=<n> hits=<n>`) and **`IraParity`**
+(exactly `delay=<n> logged=<n> bytes=<n> dummies=<n> lost=<n>`). The
 `Fundamentals` reading shows which state of QuantConnect's data the run saw
 (the 2026-10-16 data-revision rule); the comparison also reads both from the
 results file. The two runs of a pair must show the same `Fundamentals`
-reading: if they differ, the pair is a FAIL (the runs saw different data),
-and if a run has none, the comparison stops with exit 2. `IraParity` must
-end in `lost=0`; any other count is a FAIL (an IRA record was never sent),
-and a run with no readable `lost=` count stops with exit 2.
+reading: if they differ, the pair is a FAIL (the runs saw different data).
+`IraParity` must end in `lost=0`; any other count is a FAIL (an IRA record
+was never sent). A reading missing or not in exactly that form (whole
+numbers, single spaces, nothing else; and for `Fundamentals`, at least one
+read and at most two hits per read) stops the comparison with exit 2.
 
 ## Step 5: compare (anyone can run it; the supervisor normally does)
 
@@ -149,12 +151,13 @@ setopt pipefail   # zsh; in bash: set -o pipefail
 cd ~/Desktop/Trend_Investing/TrendInvesting
 D=~/Desktop/Trend_Investing/data/parity-892/2026-12-26
 python3 research/edge-search/parity_892_compare.py compare --pair is --dir "$D" \
-  | tee "$D/report_is.txt"; echo "exit $?"
+  | tee -a "$D/report_is.txt"; echo "exit $?"
 ```
 
-`pipefail` makes the line's exit the comparison's, not `tee`'s. The pair
-passes only when **both** the last line printed is `exit 0` **and** the
-report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
+`pipefail` makes the line's exit the comparison's, not `tee`'s; `tee -a`
+adds to the report file, so a repeated comparison keeps the earlier report
+above the new one. The pair passes only when **both** the last line printed
+is `exit 0` **and** the report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
 day 2's folder and `report_oos.txt`. Always name the pair and its day's
 folder: `--pair both` (the default) needs all four runs in one folder, which
 the dated folders never hold, so it stops with exit 2.
@@ -167,22 +170,24 @@ afterwards; at most 15 minutes for the build and 10 for each run) and runs
 -ira-calendar ~/Desktop/Trend_Investing/data/parity/sessions_qc_history.json`,
 with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
-thresholds, which the script never sets or changes. It prints each check of
-each run as PASS, FAIL or MISSING, then `Overall: PASS` or `Overall: FAIL`.
+thresholds, which the script never sets or changes. It prints each run's
+`cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
+`Overall: FAIL`.
 
-Every check `cmd/parity -ira` reports is required, exactly once, and must
-pass: `ira-months`, `ira-export`, `ira-plan`, `ira-scale`, `ira-orders`,
-`ira-sequence` and `differences` (ADR 0026, "Amendment (2026-10-18, owner
-decision): the remaining parity scope"; the
-[parity chapter](../manual/parity.md), "The one rule: no mismatch is ever
-excused"). `cmd/parity` must also exit 0 and print exactly one verdict,
-`**Overall: PASS**`.
+The verdict is `cmd/parity`'s own, read strictly: a run passes only when
+`cmd/parity` exits 0, its report has exactly one line naming `Overall` and
+that line is exactly `**Overall: PASS**`, and the word `FAIL` appears
+nowhere in the report. The script does not read the checks table row by
+row; which checks `cmd/parity -ira` runs and what each must show is
+`cmd/parity`'s (ADR 0026, "Amendment (2026-10-18, owner decision): the
+remaining parity scope"; the [parity chapter](../manual/parity.md), "The one
+rule: no mismatch is ever excused").
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | every run passed every one of those checks, `cmd/parity` exited 0 with one `**Overall: PASS**`, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
-| 1 | a check failed or is missing, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
-| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, a repeated key or order id, no `Fundamentals` or `IraParity` reading, no calendar), or `cmd/parity` could not be built, run (or timed out) or compare it, or printed a report that contradicts itself (a check twice, a malformed row, a verdict that disagrees with the rows or with its exit) |
+| 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
+| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, no calendar), or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -192,7 +197,8 @@ Anything but exit 0 is a FAIL. Send the report file to the supervisor.
   reported, not explained away.
 - **If the comparison stops with exit 2** on a results file (`no orders in
   …_results.json`, an order without a positive integer id or a text tag,
-  `order … has no events`, a repeated key), QuantConnect's download is not in
+  `order … has no events`, an event whose `orderId` is not its order's, a
+  repeated key), QuantConnect's download is not in
   the shape this script expects. **Stop: do not run any more backtests.**
   Keep the files as they are and send them to the supervisor, who decides
   how to read them, before any more of the budget is spent. The orders CSV
