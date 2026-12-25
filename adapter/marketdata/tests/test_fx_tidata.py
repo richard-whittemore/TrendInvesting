@@ -240,7 +240,11 @@ class FXJobTest(unittest.TestCase):
                                         mock.Mock(required=['SPY', 'IEF']),
                                         dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
             message = str(caught.exception)
-            self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them unchanged from backup first')
+            self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them first only from a '
+                                      r'separate, unchanged copy of those recording files')
+            self.assertRegex(message, r'never roll the server back to a snapshot for this')
+            self.assertRegex(message, r'if no such copy exists, keep the data timers stopped and stop for a person')
+            self.assertNotIn('from backup', message)
             self.assertRegex(message, r'every data timer stopped, running jobs finished and no start by hand')
             self.assertRegex(message, r'later firing has already written a new ECB recording.*stop for a person')
             self.assertRegex(message, r'only if .*written before dividend currency conversion.*fresh run')

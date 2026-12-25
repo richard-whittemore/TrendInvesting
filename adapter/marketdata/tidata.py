@@ -994,10 +994,14 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
             # Absent ECB recordings do not by themselves establish a run written before the conversion: the
             # advice puts restoring them first (docs/manual/market-data.md, "What can go wrong, and what the
             # step does"); a firing that finds none starts a new chain, so a restore after it breaks the chain.
+            # The only automatic backup is a whole-server snapshot (docs/manual/server.md, "Backups"), which rolls
+            # back both accounts, so the advice names a separate copy of the recording files and nothing else.
             # The refusal itself is unchanged.
             raise Refused("the run's file {} needs ECB conversion input ({}): check for the missing ECB recordings "
                           "and, with every data timer stopped, running jobs finished and no start by hand, restore them "
-                          "unchanged from backup first; if a "
+                          "first only from a separate, unchanged copy of those recording files; never roll the server "
+                          "back to a snapshot for this; if no such copy exists, keep the data timers stopped and stop "
+                          "for a person; if a "
                           "later firing has already written a new ECB recording, the restored chain is refused as "
                           "broken, so stop for a person (docs/manual/market-data.md, \"What can go wrong, and what "
                           "the step does\"); only if the run's files were written before dividend "
@@ -1171,12 +1175,14 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
                                  backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
                                  rebuild_manifest, fx_get)
     except Busy as e:
-        # At the last morning firing nothing asks again before the 09:00 cutoff, and the run holding the lock
-        # (a warm-up or a run by hand) has no OnFailure of its own: the firing fails, so it pages
-        # (docs/live-trading/lessons-2026-10.md L2; ADR 0019, "Alerting").
-        if now() >= quiet_until(settled_session(now(), settle)):
-            raise Refused("{}; and this is the last morning firing: nothing asks again before the 09:00 cutoff, "
-                          "so this firing fails".format(e)) from None
+        # Once the session's wait has ended (quiet_until) a held lock fails the firing, since the run holding
+        # it (a warm-up or a run by hand) has no OnFailure of its own; the message claims only that the wait
+        # has ended, not which firing this is or what runs next (docs/live-trading/lessons-2026-10.md L2;
+        # ADR 0019, "Alerting").
+        ended = quiet_until(settled_session(now(), settle))
+        if now() >= ended:
+            raise Refused("{}; and the wait for this session ended at {:%H:%M} New York on {:%Y-%m-%d}, so this "
+                          "firing fails".format(e, ended, ended)) from None
         raise
 
 
@@ -1189,8 +1195,8 @@ def _instance_lock(streams, instance):
     """The instance's lock (STREAMS/<instance>/.ti-data.lock), held from the reading of the run's folder to the
     publication of its file and manifest, so a start by hand, a warm-up and a timer firing never publish
     overlapping files (ADR 0027: one run's stream is one chain of files). Not waited for: a firing that finds
-    it held writes nothing, quietly before the last morning firing, which asks again, and as a failure that
-    pages at the last one (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
+    it held writes nothing, quietly before the session's wait ends (quiet_until) and as a failure from then on
+    (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, LOCK), "a") as f:

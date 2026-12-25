@@ -1276,10 +1276,12 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    list yet (the job stopped between the two writes) is taken in only if it
    encodes again byte for byte. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`); a firing that finds it
-   held writes nothing: quietly at 06:15 and 07:15, which the next firing
-   follows, and as a failure that pages at 08:15, the last before the 09:00
-   cutoff. The manifest is written before the run's first file too, so a stop
-   between the two is taken in the same way. The requested file of a firing
+   held writes nothing: quietly before 08:00 New York on the trading day
+   after the session, and as a failure from then on (on a trading day, the
+   08:15 firing, which pages; on a weekday holiday the 08:15 firing is still
+   before that time, so it writes nothing and succeeds). The manifest is
+   written before the run's first file too, so a stop between the two is
+   taken in the same way. The requested file of a firing
    that finds its session already written is always encoded again.
 5. Records first, before asking Massive anything, the latest session's
    sector labels (the sources serve only that session's files, so a morning
@@ -1470,10 +1472,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the recordings); if a file then differs, see "A file already written
   differs".
 - "another run of the trad-ira data job holds its lock": a warm-up or a
-  start by hand is running. At 06:15 and 07:15 the firing wrote nothing and
-  succeeded; at 08:15 it fails and pages ("... this is the last morning
-  firing"). The run holding the lock has no OnFailure of its own, so it does
-  not page if it fails, and the message promises no page from it: inspect it
+  start by hand is running. Before 08:00 New York on the trading day after
+  the session the firing wrote nothing and succeeded; from then on it fails
+  ("... the wait for this session ended at 08:00 New York on ..."), and a
+  timer firing pages (on a trading day, 08:15; on a weekday holiday the
+  08:15 firing is still before that time). The run holding the lock has no
+  OnFailure of its own, so it does not page if it fails, and the message promises no page from it: inspect it
   (`systemctl list-units 'ti-warmup-ira*'` and its journal) and verify that
   the session's file was published before the 09:00 cutoff. A run by hand is
   stopped after four hours (`RuntimeMaxSec=4h` above), so a hung one cannot
@@ -2475,10 +2479,13 @@ This applies only to an IRA run whose files were written by a data job older
 than the currency conversion (added 2026-11-16). A refusal that the run's file
 "needs ECB conversion input" because the ECB recording is missing does not by
 itself establish such a run: the evidence may only be missing. Check for the
-missing ECB recordings and restore them unchanged from backup first ("What
-can go wrong, and what the step does"), with every data timer stopped
+missing ECB recordings and restore them first ("What can go wrong, and
+what the step does") only from a separate, unchanged copy of those
+recording files, with every data timer stopped
 (`ti-data.timer` and each `ti-data@*.timer`), running jobs finished and no
-start by hand: a
+start by hand. Never roll the server back to a snapshot
+([server](server.md#backups)) for this. If no such copy exists, keep the
+data timers stopped and stop for a person. A
 firing that finds no ECB recording starts a new chain, and a restore after
 that is refused as "ECB recording chain is broken". If a firing has already
 written a new ECB recording since they went missing, stop for a person and
@@ -2506,7 +2513,7 @@ for the recording and encoding steps.
 | "ECB recording chain is broken at <name>" | Publication refuses because a recording's predecessor boundary does not match | Restore the missing or moved recordings unchanged from backup and preserve the evidence |
 | "stale ECB archive" or "incomplete ECB archive" | The firing warns, writes no FX recording and continues with existing recordings, granting no coverage | Let the next firing retry. Required foreign-dividend conversion refuses while coverage is incomplete |
 | "invalid ECB recording <name>: ..." or "unreadable ECB recording" | A recorded ECB file fails the checks when it is loaded, so the run refuses; waiting does not clear it, because the file is already on disk | Restore the named recording from the backup if it was damaged. If it cannot be restored, quarantine the fx recordings as for other recordings and let the next firing bootstrap again. Any IRA run whose files used the old rates then needs a fresh run |
-| The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings. Restore a missing ECB recording unchanged from backup, with every data timer stopped, running jobs finished, no start by hand, and before any later firing writes a new one (otherwise stop for a person), before considering a fresh run, which only a run written before the conversion needs ("Upgrading to dividend currency conversion") |
+| The ECB recording is missing or malformed, or converted dividend cash is outside 0 < cash < prior close | Missing or malformed ECB input refuses publication. Invalid converted cash refuses required or held instruments, naming ticker and ex-date. For universe members it removes that date's actions and excludes one session | Check the recorded input and the issuer's dividend notice; preserve the existing recordings. Restore a missing ECB recording only from a separate, unchanged copy of the recording files, with every data timer stopped, running jobs finished, no start by hand, and before any later firing writes a new one (otherwise stop for a person); never roll the server back to a snapshot for this, and if no such copy exists, keep the data timers stopped and stop for a person, before considering a fresh run, which only a run written before the conversion needs ("Upgrading to dividend currency conversion") |
 | `ti-data refused:` with `Massive grouped response for <date>` (including `Massive grouped response for <date>: bar N has a missing or repeated ticker T`), `grouped bars: bar N requires a nonblank ticker T` or `invalid result <N> from grouped bars` | The fresh answer failed before it was recorded. No new stream is published. Earlier recordings stay. | If a retraction was moved, [stop for a person](#a-recorded-retraction-with-a-bad-fetch-time). Otherwise, for a scheduled job, let the next firing retry. For `--refetch`, keep both jobs stopped and run the re-fetch again later. If it repeats, tell the orchestrator. |
 | `the grouped and universe recordings of <date> hold different bars` | On replay the two files disagree. During `--refetch` the new answer disagrees with the universe and is not installed. Neither publishes a new stream. | Keep both files unchanged (the quarantined grouped file and the universe in a re-fetch). Stop for a person. Keep both jobs stopped after a refused re-fetch. |
 | `expected adjusted=false`, `bar N timestamp t is <date> in New York, expected <date>`, `bar N has a timestamp t that is not an integer`, `bar N has an out-of-range timestamp t (expected Unix milliseconds)`, `expected kind ...`, `expected session ...`, `Malformed: <file> has fetch time ...` or `Malformed: <file>: bar N has a missing or repeated ticker T (expected unique nonblank text)` naming a recording | The job refuses the recording on disk. No new stream is published. Recordings already made stay. `marketdata retract` can record a closure while bars exist. The jobs refuse the conflict when they reach it. | Never retract a day to bypass bad bars. Run [`marketdata verify`](#checking-recordings-before-an-upgrade). For a bad grouped file see [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe in place and stop for a person. For a `retraction_` file see [A recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time). |
