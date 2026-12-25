@@ -843,7 +843,7 @@ func NewSaleRetirements(account string) SaleRetirements {
 // reading 4); the approval's own reading refuses the log over it.
 //
 // Observe returns the client order IDs released before such a listing, which
-// it may name, and nil for any other record. The approval's reading refuses
+// it may name, sorted, and nil for any other record. The approval's reading refuses
 // the log when one of them is a sale of the incident it reads, so a caller
 // giving advice from the same log must treat that history as blocked from
 // that record on.
@@ -857,6 +857,7 @@ func (s SaleRetirements) Observe(env event.Envelope) (couldName []string) {
 		for id := range s.r.released {
 			couldName = append(couldName, id)
 		}
+		slices.Sort(couldName)
 	}
 	return couldName
 }

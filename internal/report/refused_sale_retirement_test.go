@@ -646,3 +646,32 @@ func TestStoppedRejectionPhoneInstructionHonoursABlockedHistory(t *testing.T) {
 		t.Errorf("the instruction does not heed a blocked history: %q", got)
 	}
 }
+
+// TestHandSalePhoneInstructionsHonourABlockedHistory: the refused and the
+// unreadable-values withheld sale pages can carry the blocked-history
+// warning, so their one-line what-to-do must not tell the owner to start a
+// fresh run unconditionally (fail closed, AGENTS.md; ADR 0019, amended
+// 2026-10-17, reading 4).
+func TestHandSalePhoneInstructionsHonourABlockedHistory(t *testing.T) {
+	for _, title := range []string{
+		"joint: sale back to 98% refused, sell by hand (SPY)",
+		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+	} {
+		got := report.WhatToDo(title)
+		if strings.Contains(got, ", and start again as a fresh run") {
+			t.Errorf("%s: the instruction starts a fresh run unconditionally: %q", title, got)
+		}
+		if !strings.Contains(got, "if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start again as a fresh run whose approval states the book after your sale") {
+			t.Errorf("%s: the instruction does not heed a blocked history: %q", title, got)
+		}
+	}
+}
+
+// TestRetiredPhoneInstructionFitsEveryAccount: the retired-order line goes
+// out on Boost and IRA notices alike, so it must not say only Boost's case.
+func TestRetiredPhoneInstructionFitsEveryAccount(t *testing.T) {
+	got := report.WhatToDo("ira: order m-1 retired (session over)")
+	if strings.Contains(got, "a Boost retirement") || !strings.Contains(got, "unless the notice says no venue received it") {
+		t.Errorf("the retired instruction is not true for both accounts: %q", got)
+	}
+}

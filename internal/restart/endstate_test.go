@@ -1170,3 +1170,23 @@ func TestAmbiguousListingRetainsEarlierReleases(t *testing.T) {
 		t.Error("the retirement after a clear listing was not applied")
 	}
 }
+
+// TestObserveNamesPossiblyNamedOrdersInOrder: the client order IDs an
+// ambiguous listing could name come back sorted, so the advice built from
+// them reads the same on every run.
+func TestObserveNamesPossiblyNamedOrdersInOrder(t *testing.T) {
+	for name, raw := range ambiguousListings {
+		t.Run(name, func(t *testing.T) {
+			r := restart.NewSaleRetirements("joint")
+			var want []string
+			for i := range 12 {
+				id := fmt.Sprintf("joint-sale-%02d", i)
+				want = append(want, id)
+				r.Observe(saleReleased(t, id).Envelope)
+			}
+			if got := r.Observe(listingInput(raw).Envelope); !slices.Equal(got, want) {
+				t.Errorf("Observe = %v, want %v", got, want)
+			}
+		})
+	}
+}
