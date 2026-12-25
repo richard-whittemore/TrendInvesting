@@ -1,6 +1,6 @@
 # ADR 0019: Broker reconciliation is an input, and unexplained differences halt
 
-- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell)
+- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell; note 2026-12-25: a fresh run's approval reads every reconciliation group whole)
 - Date: 2026-09-17
 
 ## In plain English
@@ -1869,3 +1869,48 @@ listed sell.** From Boost rules 1.49.0:
 The margin alarm's own sale with the switch off is unchanged (ADR 0026,
 point 4), and a released sell that the snapshot does not list yet is still
 netted. The rule only withholds, so it is stricter.
+
+### Note (2026-12-25, #1739): a fresh run's approval reads every reconciliation group whole
+
+**Status.** Fail-closed note, ratified by the supervisor under the
+standing permission of 2026-12-16 (stricter notes). It narrows point 6 of
+the amendment of 2026-10-21 ("a journalled deposit or withdrawal explains
+the cash difference"); that text is not edited.
+
+A fresh run's approval, in `operator approve` and at the engine's start,
+reads the pending cash difference from the approved log only through
+whole groups. A group is one committed input and the decisions recorded
+after it whose causation is that input. Three shapes hold a
+reconciliation result: (i) an `account.reconciliation` input, with any
+settlements of earlier pending differences first and then exactly one
+result of its own, naming the input and its reconciliation ID; (ii) a
+broker snapshot read under the settled-cash rule without settled cash,
+whose own result is named `snapshot-cash:` and the snapshot's ID, is
+never pending, and never shares its group with a shape (iii) result, with
+settlements allowed before it under the same rules; (iii) a broker
+snapshot whose holdings check records a result named `close-snapshot:`
+and its anchor, with no settlement and never pending.
+
+The approval is refused, **whether or not it states the starting book**,
+when any such group fails: a reconciliation with no result of its own or
+more than one; a result outside its group (causation, account, result ID,
+input or reconciliation ID); a `snapshot-cash:` result whose snapshot
+states settled cash, or that is pending, or that shares its group with a
+`close-snapshot:` result; a settlement without its group's own result,
+after it, in the same group as its pending, not later in time than the
+original pending reading (for a repeat too, the family's original), not
+`explained` or `unexplained`, or naming no open
+earlier pending in this log; a repeat that names no open original, or a
+family not settled as one in the same group; or an input that must be
+read and cannot be read at its recorded version (ADR 0015). Point 6's
+rule that a stated book supersedes a pending difference still holds when
+every group is whole: a broken group means the log's record cannot be
+trusted for the latch, the incident or the scope either, so a book stated
+beside it does not make it safe. The refusal is for a person: keep the
+log and the adapter's pending input unchanged; no built route exists.
+
+This is read-back of recorded state (ADR 0027), never recomputation: the
+check does not verify that a settlement's evidence (the anchor, the Flex
+coverage, the transfers, the session count) would decide the same way.
+That rule is deliberately left to a later note. No engine decision,
+emission or replay byte changes, so the rules version does not change.
