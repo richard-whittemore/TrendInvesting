@@ -87,28 +87,41 @@ for how diagnostics display them.
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
 name unchanged. Earlier files from the same run stay in place.
-After the link the whole file is visible. The job syncs the directory
-and, for recordings, the parent of each directory it created. If a sync
-fails, the command reports `NotDurable` and exits 1. The file is already
-installed but its name may not survive a power cut. Check that it reads,
-keep it in place and resolve the disk fault. A second write to that name
-will be refused.
-If the sync succeeds but the temporary file (`<random>.part` in the same
+After the link the whole file is visible. For a recording, the job syncs
+the file's directory, then the parent of each directory it created to
+reach it, innermost first. The standalone `marketdata encode` command
+syncs only the stream's existing destination directory.
+
+Every time `ti-data` installs or reuses a stream, it syncs the run folder,
+then the instance folder (`boost` or the Momentum instance), then the
+streams root and finally the root's parent (ADR 0018). This includes
+folders left by a refused or interrupted firing, even if Momentum wrote
+only the lock file and an empty manifest.
+The folder holding the streams root must already exist. The job
+creates at most the streams root itself, so the last folder it syncs
+already holds every name it creates. Otherwise it refuses and exits 1
+before making any folder: create that folder, then run it again.
+
+If any of these directory syncs fails, the command reports `NotDurable`
+and exits 1. The file is already installed but its name may not survive
+a power cut. Check that it reads, keep it in place and resolve the disk
+fault. A second write to that name will be refused.
+
+If all syncs succeed but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
 The message names the installed file first and the temporary file after it.
-The installed file is whole: keep it, and do not record or re-fetch it
-again (the second write is refused). A recording is also durable by then.
-Fix the fault (a full disk or wrong permissions, say), then delete the
-`.part` file it names by hand. The next run reuses the installed file. When
-both fail, `NotDurable` is the one reported.
-A stream written into a newly created run folder is not yet guaranteed to
-survive a power cut: the job syncs only the stream's own folder, not the
-parent folders it created. After a power cut, check that the stream and
-its run folder are still there. If either is gone, write nothing and stop:
-stop every data timer (`ti-data.timer` and each `ti-data@*.timer`), do not
-run `provision.sh` or restart the server (either one starts the timers
-again) while it waits, and bring it to the owner. Do not restore the server
-snapshot for it, since that rolls back both accounts.
+The installed recording or stream is durable by then. Keep it in place
+and do not record or re-fetch it again. Fix the fault (a full disk or
+wrong permissions, say), then delete the named `.part` file by hand.
+The next run reuses the installed file.
+If both a directory sync and cleanup fail, the job reports `NotDurable`.
+
+After a power cut, check that the stream and its run folder are still
+there. If either is gone, write nothing and stop: stop every data timer
+(`ti-data.timer` and each `ti-data@*.timer`), do not run `provision.sh` or
+restart the server (either one starts the timers again) while it waits,
+and alert the owner. Do not restore the server snapshot for it, since that
+rolls back both accounts.
 
 If the whole run folder is gone, a firing that runs anyway writes nothing
 and refuses. A timer firing cannot start a run's stream over, because only
