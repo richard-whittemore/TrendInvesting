@@ -254,3 +254,43 @@ func TestALogOfOnlyARefusalMarkIsNotResumed(t *testing.T) {
 		t.Errorf("an approval was written (%v)", statErr)
 	}
 }
+
+// TestAnOverlongFragmentKeepsTheRefusedObservationStop: a final fragment
+// longer than any line the writer writes is damage, but `operator approve
+// -log` never lets it hide a committed refusal: the approval is refused with
+// the same stop for a person, never the durable-log recovery procedure that
+// sets the log aside (ADR 0027, note of 2026-12-25, second;
+// docs/manual/restart.md, "When the engine refuses a broker snapshot or
+// reconciliation"; fail closed, AGENTS.md).
+func TestAnOverlongFragmentKeepsTheRefusedObservationStop(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	kind := event.BrokerSnapshotEventType
+	observed := event.Envelope{ID: "a:" + kind, Type: kind, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})}
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{observed.ID: refusalMark(t, observed, event.InputRefusedSchemaVersion)}, observed)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(strings.Repeat("x", 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil {
+		t.Fatalf("approved past a refused %s behind an overlong fragment; printed %q", kind, said)
+	}
+	for _, want := range []string{"run-1.log", kind + " " + observed.ID, "Stop for a person", "keep the log and the adapter's pending input unchanged"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "cannot be read as a durable log") {
+		t.Errorf("refusal %q gives the durable-log recovery procedure", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Errorf("an approval was written: %v", statErr)
+	}
+}

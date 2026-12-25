@@ -190,3 +190,24 @@ func TestAMarkThatRepeatsAKeyIsRefusedNotTorn(t *testing.T) {
 		wantRepeatAt(t, "the mark then "+name, []byte(string(committed)+mark+after), lines+1, at)
 	}
 }
+
+// The reader keeps one byte past the line bound of a final fragment, room
+// for the newline it looks for, and walks that byte too: a repeated key
+// whose closing quote is that byte is refused as a repeat, not as damage
+// (docs/manual/restart.md, "the prefix the reader keeps"; ADR 0027, note of
+// 2026-12-25, second).
+func TestARepeatClosedOnTheByteKeptPastTheBoundIsARepeat(t *testing.T) {
+	lines := bytes.SplitAfter(logHolding(t, `{"n":3}`), []byte("\n"))
+	committed := bytes.Join(lines[:4], nil)
+	tail := []byte(`"k":1,"k"`)
+	pad := bytes.Repeat([]byte(" "), lineBound+1-1-len(tail))
+	fragment := append(append([]byte("{"), pad...), tail...)
+	if len(fragment) != lineBound+1 {
+		t.Fatalf("fragment is %d bytes, want %d", len(fragment), lineBound+1)
+	}
+	data := append(append([]byte(nil), committed...), fragment...)
+	var repeated *journal.RepeatedKeyError
+	if _, err := journal.RecoverLog(bytes.NewReader(data)); !errors.As(err, &repeated) {
+		t.Fatalf("err = %v, want the repeat closed on the kept byte", err)
+	}
+}

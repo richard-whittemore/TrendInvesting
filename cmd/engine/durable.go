@@ -58,7 +58,11 @@ var durableRecordLimit = journal.DefaultMaxRecords
 // *unrecoverableLogError; a failure to open or read the file is not, since
 // the file may be intact, and neither is a log that repeats a key, which
 // stops for a person and is never set aside (docs/runbooks/durable-log.md,
-// "A log that repeats a key").
+// "A log that repeats a key"). One damaged log is returned as recovered: a
+// final fragment past the line bound after a committed refusal that stops
+// both starts, so that refusal's stop, never advice to set the log aside,
+// answers. A start from such a log stops on refusalStop before it acts on
+// the recovery (ADR 0027, note of 2026-12-25, second).
 func recoverLogFile(path string) (journal.Recovery, error) {
 	file, err := openDurableLog(path)
 	if err != nil {

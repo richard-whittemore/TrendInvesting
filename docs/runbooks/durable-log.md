@@ -482,7 +482,7 @@ There is no way in the system today to set such a log aside: the engine stays st
 Known exceptions, not covered yet:
 
 - **The live path.** There is no general recursive check on live inputs yet: the engine refuses a repeated key on a live input only at the top level. The one existing exception is the Traditional IRA's broker snapshot: from Momentum 1.48.0 the engine refuses a snapshot whose open-order row repeats a field, checking each row's own fields, and stops ([restart](../manual/restart.md), "When the engine refuses a broker snapshot or reconciliation"). Any other input whose payload repeats a nested key is still decided and committed, and which copy counts is not known from the line alone: `encoding/json` may keep the later copy, keep an earlier one (a `null` after a number leaves the number), or merge two objects. The next start then refuses the log as above.
-- **Bytes the reader does not decode in full.** An incomplete header, a header or line longer than the line bound (the first 8 MiB of it), the partial line at the end of a log, and bytes after a clean stop's mark are walked for a repeat too, across every JSON value they hold, up to the first bytes that are not JSON. A repeat found there is refused as above, ahead of a torn tail, a clean stop and damage. Bytes past that point, past the first 8 MiB, and bytes with no repeat keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
+- **Bytes the reader does not decode in full.** An incomplete header, a header or line longer than the line bound (the first 8 MiB of it, and one byte more for the partial line at the end of a log), the partial line at the end of a log, and bytes after a clean stop's mark are walked for a repeat too, across every JSON value they hold, up to the first bytes that are not JSON. A repeat found there is refused as above, ahead of a torn tail, a clean stop and damage. Bytes past that point, past that kept prefix, and bytes with no repeat keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
 
@@ -576,9 +576,12 @@ reads as a crash; bytes after the whole mark are damage, since the engine
 writes none. A partial line at the end that repeats a key, the mark's own
 keys included, is not a torn tail either: it is refused as in "A log that
 repeats a key". A partial line at the end longer than the line bound
-(8 MiB) is not a torn tail: the writer never writes a line that long, so no
-crash leaves one, and it is damage, refused as in "An unrecoverable log".
-When the log's committed groups hold a refusal that stops both starts for a
-person, that stop still comes first and the log is not set aside. A partial
+(8 MiB) is not a torn tail: the writer never writes a line that long, and it
+is damage, refused as in "An unrecoverable log". A power loss can still leave
+one, as a zero-filled region with no newline, on a filesystem that keeps a
+file's new length before its data; it is refused as damage too, failing
+closed. When the log's committed groups hold a refusal that stops both starts
+for a person, that stop still comes first, from the engine and from `operator
+approve`, and the log is not set aside. A partial
 line anywhere but the end is not a torn tail: it is damage, refused as in
 "An unrecoverable log".

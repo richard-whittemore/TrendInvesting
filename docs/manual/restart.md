@@ -95,14 +95,15 @@ still decided, on whichever copy the decoder keeps (the later one, an earlier
 one, or the two merged), and only the next start refuses its log. The
 one existing exception is the Momentum open-order check above: from Momentum
 1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
-a field, and stops. The same check covers the bytes the reader keeps but
+a field, and stops. The durable log reader's repeated-key check also covers the bytes the reader keeps but
 does not decode in full: an incomplete or oversized header or line, the
 partial line at the end of a log, and anything after a clean stop's mark.
 A repeat found there stops for a person in the same way, ahead of a torn
 tail, a clean stop and damage, so a partial line shaped like the mark that
 repeats a key is never resumed as a crash. The check stops at the first
-bytes that are not JSON; bytes past that point, or past the first 8 MiB of
-an oversized line, keep their outcome below. A line with anything else after
+bytes that are not JSON; bytes past that point, or past the prefix the reader
+keeps of an oversized line (its first 8 MiB, and one byte more for a partial
+line at the end of a log), keep their outcome below. A line with anything else after
 its object is refused as damage.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not

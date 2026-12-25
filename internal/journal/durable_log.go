@@ -541,7 +541,9 @@ func (s *logScan) recovery(header LogHeader, stopped bool) Recovery {
 // anything else is a torn tail (ADR 0027, amended 2026-12-15, note of
 // 2026-12-25, second). The writer refuses any line past maxLineBytes
 // (checkLogLine), so such a fragment cannot be part of a line it wrote and
-// is refused rather than read as a crash. That damage is returned beside the
+// is refused rather than read as a crash. A power loss can still leave one,
+// as a zero-filled region of a group's single write with no newline (ADR
+// 0027 §5); it is refused as damage too, failing closed. That damage is returned beside the
 // recovery read before the fragment, its torn tail included, so a caller
 // that stops for a person on a committed refusal still sees it, and the
 // fragment never turns that stop into advice to set the log aside

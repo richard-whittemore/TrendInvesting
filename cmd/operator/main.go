@@ -464,6 +464,17 @@ func approve(args []string, out io.Writer) error {
 	}
 	recovery, err := journal.RecoverLog(file)
 	_ = file.Close()
+	var damage *journal.LogDamageError
+	if err != nil && errors.As(err, &damage) && len(recovery.Entries) > 0 {
+		// A final fragment past the line bound is damage returned beside
+		// what was committed before it. A committed refusal there is the
+		// engine's stop for a person, so it answers first and the damage
+		// never turns it into advice to set the log aside (ADR 0027, note
+		// of 2026-12-25, second; fail closed, AGENTS.md).
+		if refusal := refusedObservation(filepath.Base(*logPath), recovery.Entries); refusal != nil {
+			return refusal
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("operator: %s cannot be read as a durable log (docs/runbooks/durable-log.md): %w", *logPath, err)
 	}
