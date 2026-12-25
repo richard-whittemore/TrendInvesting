@@ -18,6 +18,7 @@ import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
 import margin_reading
+import outbox_guard
 import relay
 import urgent_snapshot
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
@@ -1717,3 +1718,56 @@ class NullPendingPresenceTests(unittest.TestCase):
         for word in (f"pending {self.pending.path}", "not an input object", STOP):
             self.assertIn(word, message)
         self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)
+
+
+class CopiesAtStartTests(unittest.TestCase):
+    """At start, saved copies of one input that differ are never resumed, struck or shown as the commit's
+    content (docs/manual/ibkr-adapter.md, "The margin ratio" and the stop table)."""
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+
+    def test_staged_and_outbox_copies_disagreeing_stop_before_resume(self):
+        for queued, change in ((0, dict(excess=41)), (0, dict(close=True)), (None, dict(excess=41))):
+            with self.subTest(queued=queued, change=change):
+                loop = self.fresh()
+                tail = snapshot("tail")
+                stage(loop, [tail] if queued == 0 else [snapshot(), tail], queued)
+                loop.outbox.append(snapshot("tail", **change))
+                self.engine.decide(loop._envelope(tail, relay.read_engine_log(self.site.engine_log)))
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    message = self.refused('"tail"', loop.delivery.staged.path, "cannot be judged: its copies disagree")
+                resume.assert_not_called()
+                self.assertNotIn("committed, same content", message)
+                self.assertIn("could not be judged against the engine log", message)
+
+    def test_identical_staged_and_outbox_copies_keep_resume_accounting(self):
+        loop = self.fresh()
+        tail = snapshot("tail")
+        stage(loop, [tail], queued=0)
+        loop.outbox.append(tail)
+        self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+
+    def test_log_view_is_unjudged_when_copies_of_the_id_differ(self):
+        loop = self.fresh()
+        entry = snapshot(excess=0)
+        self.engine.decide(loop._envelope(entry, relay.read_engine_log(self.site.engine_log)))
+        self.waiting(snapshot(excess=40), record_run=False)
+        loop.outbox.append(entry)
+        message = self.refused('"daily"', "zero")
+        self.assertNotIn("committed, same content", message)
+        self.assertIn("could not be judged against the engine log", message)
+
+    def test_log_view_tells_a_boolean_from_a_number(self):
+        for saved, logged in ((False, 0), (True, 1)):
+            with self.subTest(saved=saved, logged=logged):
+                loop = self.fresh()
+                entry = snapshot(excess=0)
+                entry["payload"]["market_open"] = saved
+                committed = snapshot(excess=0)
+                committed["payload"]["market_open"] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                message = self.refused('"daily"', "committed, other content")
+                self.assertNotIn("committed, same content", message)
