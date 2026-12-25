@@ -159,6 +159,10 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		repair   = "Repair the defect or obtain complete, valid evidence."
 		review   = "Fix unintended differences. Declare only reviewed, intentional changes."
 		copyLogs = "Copy the complete running logs and re-run."
+		// An account with no compared session has the manual's own remedies
+		// beside copying ("Logs under a former account name").
+		noSession = "For an account with no session compared: after an upgrade with no session closed yet, wait for one close; " +
+			"for an account name no engine runs any more, follow \"Logs under a former account name\"."
 	)
 	current := LogReport{Name: "run.log", Strategy: "boost", Account: "joint", Run: Run{Sessions: []string{"2026-01-05"}}}
 	unreadable := LogReport{Name: "damaged.log", Failure: "the log cannot be read"}
@@ -193,7 +197,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		advice string
 	}{
 		{"no log", nil, copyLogs},
-		{"no session", []LogReport{current, empty}, copyLogs},
+		{"no session", []LogReport{current, empty}, copyLogs + " " + noSession},
 		{"missing file beside a valid run", []LogReport{current, missing}, copyLogs},
 		{"unreadable log", []LogReport{unreadable}, repair},
 		{"stopped replay", []LogReport{stopped}, repair},
@@ -203,7 +207,7 @@ func TestFailureAdviceMatchesTheCause(t *testing.T) {
 		{"wrong strategy identity", []LogReport{identity}, repair},
 		{"older log with a strategy identity difference", []LogReport{current, olderIdentity}, repair},
 		{"older log whose candidate identity was refused", []LogReport{current, olderRefused}, repair},
-		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs},
+		{"configuration hash mismatch", []LogReport{rehashed}, repair + " " + copyLogs + " " + noSession},
 		{"undeclared difference", []LogReport{changed}, review},
 		{"multiple causes", []LogReport{changed, unreadable, missing}, repair + " " + review + " " + copyLogs},
 	} {
