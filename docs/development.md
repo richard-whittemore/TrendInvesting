@@ -760,20 +760,23 @@ session):
   only records the signal, and the run ends at its own check between one
   `Popen` call and the next: an exception raised from inside the handler can
   land just after a poll has taken a handle's waitpid lock, and the later wait
-  on that child then never returns. Its tests send TERM to one run they
-  started, the same way, or raise it inside a driver process they started:
-  at exactly that point, during the start loop and after the last child
-  ends. Known
+  on that child then never returns. It checks again just before each
+  child's `Popen`, so a signal recorded since the start loop's check launches
+  no child, and before its summary, so a signal recorded as the last child is
+  read prints no success summary. Before its last check it puts back each
+  signal's default action, so a signal after that check ends the run as that
+  signal rather than letting it return success. Its tests send TERM to one
+  run they started, the same way, or raise it inside a driver process they
+  started: at exactly that point, during the start loop, as a start line is
+  printed, as the last child is read, after the last child ends and just
+  after the last check. Known
   limits of the record-only handler: a run blocked writing to a stdout pipe
   whose reader has stopped draining but not closed retries the write after
   the handler returns, so it reaches no check and its children run on until
   the reader drains or closes (every reader here drains: `make`, CI and the
   factory's `mc.sh` logs; a closed reader fails the write and the run ends
-  its children). A signal in the few steps after the last check, as the
-  interpreter exits, can still let the run return success, and one during
-  the last poll can let it print its success summary before it fails. A
-  signal recorded after the start loop's check but before that child's
-  `Popen` still starts that one child, which the next check then ends. Ending the children from the handler
+  its children). A signal that arrives while the summary itself is being
+  printed still lets that line show before the run fails. Ending the children from the handler
   by their pids is not done: once a child has been reaped its pid may belong
   to another process.
 - No other source names `kill`, `pkill` or `killall` as a command, and none

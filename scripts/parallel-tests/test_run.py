@@ -295,10 +295,12 @@ class RunTest(unittest.TestCase):
     def test_an_interrupt_while_children_start_starts_no_more(self):
         # The run ends at its own check between one Popen call and the next (docs/development.md, "Ending
         # processes"): a signal recorded as the first test child starts must stop the start loop before the
-        # second.
+        # second, and still end the one it started. The driver waits for that child to hang, holding its lock,
+        # so its end is seen.
         self.write_hanging("test_a", "test_b")
         (self.root / "driver.py").write_text(textwrap.dedent("""
-            import importlib.util, signal, sys
+            import importlib.util, signal, sys, time
+            from pathlib import Path
             spec = importlib.util.spec_from_file_location("run", sys.argv[1])
             run = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(run)
@@ -306,6 +308,9 @@ class RunTest(unittest.TestCase):
             def signalled_start(self, *args):
                 start(self, *args)
                 if not self.listing:
+                    deadline = time.monotonic() + 20
+                    while not (Path("suite") / (self.name + ".hung")).exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
                     signal.raise_signal(signal.SIGTERM)
             run.Unit.start = signalled_start
             sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
@@ -315,7 +320,8 @@ class RunTest(unittest.TestCase):
                               stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
                               timeout=60)
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
-        self.assertEqual(len(re.findall(r"(?m)^start +test_[ab]$", done.stdout)), 1, done.stdout)
+        self.assertEqual(re.findall(r"(?m)^start +(test_[ab])$", done.stdout), ["test_a"], done.stdout)
+        self.assertEnded("test_a")
 
     def test_a_signal_after_the_last_child_ended_still_fails_the_run(self):
         # The handler only records a signal, so one that arrives after every child has ended must still fail
@@ -340,6 +346,82 @@ class RunTest(unittest.TestCase):
                               timeout=60)
         self.assertIn("parallel-tests: ok", done.stdout)  # the suite itself passed
         self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
+
+    def drive(self, patch):
+        """Run run.py's main in a driver process after patch, Python source given run (the loaded run.py module),
+        has changed it; return the driver's exit status and output."""
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, sys
+            from pathlib import Path
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+        """) + textwrap.dedent(patch) + textwrap.dedent("""
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                              timeout=60)
+        return done.returncode, done.stdout
+
+    def test_a_signal_just_after_the_final_check_still_fails_the_run(self):
+        # Once the last check has passed, nothing reads a recorded signal, so main puts back each signal's default
+        # action first: a TERM after that check ends the run as TERM, never with the suite's own status 0.
+        self.write("test_a.py", PASSING)
+        status, out = self.drive("""
+            parent, check, done = run.parent, run.check_interrupted, []
+            def parent_then_done(*args):
+                status = parent(*args)
+                done.append(True)
+                return status
+            def signalled_after_the_final_check():
+                check()
+                if done:
+                    signal.raise_signal(signal.SIGTERM)
+            run.parent, run.check_interrupted = parent_then_done, signalled_after_the_final_check
+        """)
+        self.assertEqual(status, -signal.SIGTERM, out)
+
+    def test_an_interrupt_during_the_last_poll_prints_no_success_summary(self):
+        # A signal recorded as the last child is read, after the start loop's last check, must fail the run before
+        # its summary, so no "ok" summary is printed for a run that exits as interrupted.
+        self.write("test_a.py", PASSING)
+        status, out = self.drive("""
+            finish = run.Unit.finish
+            def signalled_finish(self):
+                finish(self)
+                if not self.listing:
+                    signal.raise_signal(signal.SIGTERM)
+            run.Unit.finish = signalled_finish
+        """)
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertNotIn("parallel-tests: ok", out)
+
+    def test_an_interrupt_before_a_child_is_launched_launches_none(self):
+        # A signal recorded after the start loop's check, here as the start line is printed, must stop the run
+        # before that child's Popen, and the unit's half-made temporary folder must still be removed.
+        self.write("test_a.py", PASSING)
+        status, out = self.drive("""
+            import builtins
+            def signalled_print(*args, **kwargs):
+                builtins.print(*args, **kwargs)
+                if args and str(args[0]).startswith("start") and "test_a" in str(args[0]):
+                    signal.raise_signal(signal.SIGTERM)
+            run.print = signalled_print
+            start = run.Unit.start
+            def recorded_start(self, *args):
+                try:
+                    start(self, *args)
+                finally:
+                    if not self.listing and self.process is not None:
+                        Path("launched").touch()
+            run.Unit.start = recorded_start
+        """)
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertRegex(out, r"(?m)^start +test_a$")
+        self.assertFalse((self.root / "launched").exists(), "test_a's child was launched: " + out)
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_a_run_interrupted_twice_ends_every_child(self):
         def first(run):
