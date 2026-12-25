@@ -326,7 +326,7 @@ func TestASettlementOfNoOpenPendingRefusesTheFreshRun(t *testing.T) {
 func TestAReconciliationWithNoResultOfItsOwnRefusesTheFreshRun(t *testing.T) {
 	const log = "run-1.log"
 	input := func(id string) journal.Entry {
-		return recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion, map[string]string{})
+		return recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion, event.ReconciliationPayload{Unreadable: []string{}})
 	}
 	pending := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), input("reconciliation:7"))
 	settlement := caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", event.ReconciliationExplained), input("reconciliation:8"))

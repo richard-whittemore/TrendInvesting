@@ -916,6 +916,9 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 	}
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
 		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+	// Its own result: a reconciliation with none refuses (ADR 0019, note of
+	// 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for _, tc := range []struct {
 		name    string
 		entries []journal.Entry
@@ -924,9 +927,9 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"none", nil, false},
 		{"other account", []journal.Entry{snapshot("a:account.snapshot", "other")}, true},
 		{"unpaired", []journal.Entry{snapshot("a:account.snapshot", "joint")}, true},
-		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading}, true},
-		{"paired before snapshot", []journal.Entry{reading, snapshot("a:account.snapshot", "joint")}, false},
-		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, snapshot("b:account.snapshot", "other")}, true},
+		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading, own}, true},
+		{"paired before snapshot", []journal.Entry{reading, own, snapshot("a:account.snapshot", "joint")}, false},
+		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, own, snapshot("b:account.snapshot", "other")}, true},
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1031,6 +1034,10 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 		_, err := restart.ReadEndState(started(
 			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
 			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
+			// Its own result: a reconciliation with none refuses (ADR 0019,
+			// note of 2026-12-25).
+			caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained),
+				journal.Entry{Envelope: event.Envelope{ID: "a:account.reconciliation"}}),
 		), "joint", "run-1.log")
 		return err
 	}

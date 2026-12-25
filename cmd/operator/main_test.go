@@ -372,10 +372,33 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 	for i, env := range readings {
 		env.Sequence = uint64(i + 3)
 		env.StrategyVersion, env.ConfigurationHash = version, open.hash
-		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
+		if env.Type == event.ReconciliationEventType {
+			group = append(group, ownReconciliationResult(t, env))
+		}
+		if err := log.Append(group); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// ownReconciliationResult is the result the engine records of reading,
+// explained: a reconciliation with none of its own refuses the approval
+// (ADR 0019, note of 2026-12-25).
+func ownReconciliationResult(t *testing.T, reading event.Envelope) journal.Entry {
+	t.Helper()
+	var r event.ReconciliationPayload
+	if err := json.Unmarshal(reading.Payload, &r); err != nil {
+		t.Fatal(err)
+	}
+	raw := encoded(t, event.ReconciliationResultPayload{AccountID: r.AccountID, ReconciliationID: r.ReconciliationID, InputID: reading.ID,
+		Classification: event.ReconciliationExplained, Action: event.ReconciliationActionContinue, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Explained: true, Explanations: []string{"cash-movement:x"}}},
+		Detail:     "explained: x"})
+	result := reading
+	result.ID, result.Type, result.SchemaVersion, result.CausationID = "reconciliation-result:"+r.AccountID+":"+reading.ID, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, reading.ID
+	result.Payload, result.PayloadHash = raw, event.HashPayload(raw)
+	return journal.Entry{Kind: journal.KindDecision, Envelope: result}
 }
 
 func approvalReading(t *testing.T, reading string, reconciliation bool, unreadable ...string) event.Envelope {
@@ -1235,7 +1258,7 @@ func momentumLog(t *testing.T, path string) []string {
 		Type: event.ReconciliationEventType, SchemaVersion: event.ReconciliationSchemaVersion, EnvelopeVersion: event.CurrentEnvelopeVersion,
 		EventTime: lastSnapshot.AsOf, RecordedAt: lastSnapshot.AsOf, Sequence: sequence + 1, Source: "test", StrategyVersion: version,
 		ConfigurationHash: h.ConfigurationHash(), PayloadHash: event.HashPayload(rawReading), Payload: rawReading}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}, ownReconciliationResult(t, env)}); err != nil {
 		t.Fatal(err)
 	}
 	var orders []string

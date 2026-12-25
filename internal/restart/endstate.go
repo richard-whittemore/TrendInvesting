@@ -1066,8 +1066,35 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // A result that cannot be read at its schema version refuses, naming it in
 // logName (readDecision), and so does a settlement of a pending difference
 // classified other than explained or unexplained, or naming no pending
-// difference still open earlier in the log (ADR 0019, note of 2026-12-25).
+// difference still open earlier in the log, and so does a reconciliation
+// input with no result of its own (ADR 0019, note of 2026-12-25).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
+	// A committed reconciliation input has its own result after it, not only
+	// settlements; checked before any settlement applies (ADR 0019, note of
+	// 2026-12-25).
+	own := map[string]bool{}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind == journal.KindDecision && env.Type == event.ReconciliationResultEventType && !strings.Contains(env.ID, pendingCashSettlementMark) {
+			own[env.CausationID] = true
+		}
+	}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind != journal.KindInput || env.Type != event.ReconciliationEventType {
+			continue
+		}
+		if err := checkVersion(env, event.ReconciliationVersions(), logName); err != nil {
+			return nil, err
+		}
+		var r event.ReconciliationPayload
+		if err := json.Unmarshal(env.Payload, &r); err != nil {
+			return nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+		}
+		if !own[env.ID] {
+			return nil, brokenGroup(logName, env.ID, "the reconciliation input has no result of its own")
+		}
+	}
 	var pending []PendingCashRead
 	for _, entry := range entries {
 		env := entry.Envelope
