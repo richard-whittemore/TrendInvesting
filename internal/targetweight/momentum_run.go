@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -1206,19 +1207,52 @@ func (r *momentumRun) check(b *emissions, reb *rebalance, orders []event.OrderPl
 	return released
 }
 
-// applyBrokerSnapshot reads a broker snapshot. One that lists an order
-// already retired as never sent is refused before the gate reads it, so it
-// changes nothing (event.OrderReports' CheckListings); once the gate accepts
-// one, each released order it lists exactly is shown sent and is never
-// retired (event.OrderReports' LearnListings). A refused snapshot shows
-// nothing sent (ADR 0026, point 2, note of 2026-12-24).
+// CheckMomentumListings checks a Momentum snapshot against this log's
+// preceding releases without changing the book (ADR 0026, points 2 and 5,
+// notes of 2026-12-24). Pass the account's decoded snapshot and its original
+// payload so a repeated field cannot hide an ID or change its instrument.
+func CheckMomentumListings(orders *event.OrderReports, p event.BrokerSnapshotPayload, raw json.RawMessage) error {
+	var original struct {
+		OpenOrders []json.RawMessage `json:"open_orders"`
+	}
+	if err := json.Unmarshal(raw, &original); err != nil {
+		return fmt.Errorf("cannot read open orders: %w", err)
+	}
+	for i, row := range original.OpenOrders {
+		if err := event.RefuseDuplicateKeys(row, fmt.Sprintf("open order %d", i+1)); err != nil {
+			return err
+		}
+	}
+	// Exact account, ID and instrument matches take precedence. A local
+	// ID on a different instrument does not show its order as sent, so it
+	// never bars that order's retirement as never sent.
+	if err := orders.CheckListings(p); err != nil {
+		return err
+	}
+	for _, row := range p.OpenOrders {
+		if id := row.ClientOrderID; strings.HasPrefix(id, "tw-") {
+			if _, released := orders.Order(id); !released {
+				return fmt.Errorf("this run has no release for %s", id)
+			}
+		}
+	}
+	return nil
+}
+
+// applyBrokerSnapshot checks listings before the gate observes the snapshot.
+// Only a snapshot the gate accepted shows a listed order as sent, which bars
+// its retirement as never sent (event.OrderReports' LearnListings); a
+// refused snapshot shows nothing sent (ADR 0026, points 2 and 5, notes of
+// 2026-12-24).
 func (r *momentumRun) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
 	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
 	if err != nil {
 		return nil, err
 	}
-	if err := r.orders.CheckListings(p); err != nil {
-		return nil, refusal(in, err)
+	if p.AccountID == r.h.cfg.AccountID {
+		if err := CheckMomentumListings(r.orders, p, in.Payload); err != nil {
+			return nil, refusal(in, err)
+		}
 	}
 	out, err := r.h.applyBrokerSnapshot(in)
 	if err != nil {

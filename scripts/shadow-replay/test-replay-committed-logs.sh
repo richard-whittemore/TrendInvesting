@@ -120,6 +120,20 @@ cp "$work/a.saved" "$flogs/a-1.0.0.log"
 echo 'unlisted' >"$flogs/b-1.0.0.log"
 sums_refused 'a log the list does not name'
 rm -f "$flogs/b-1.0.0.log"
+echo 'unlisted' >"$flogs/.hidden.log"
+sums_refused 'an unlisted hidden log'
+rm -f "$flogs/.hidden.log"
+hidden=$'.hidden\na-1.0.0.log'
+echo 'unlisted' >"$flogs/$hidden"
+sums_refused 'an unlisted hidden log with a listed name after a newline'
+rm -f "$flogs/$hidden"
+echo 'unlisted' >"$flogs/-ea-1.0.0.log"
+sums_refused 'an unlisted log starting with -e followed by a listed name'
+rm -f "$flogs/-ea-1.0.0.log"
+echo 'a synthetic log' >"$flogs/-dash.log"
+printf '%s  -dash.log\n' "$(sum_of "$flogs/-dash.log")" >>"$flogs/SHA256SUMS"
+"$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >"$work/out" 2>&1 || fail "a listed -dash.log failed: $(cat "$work/out")"
+rm -f "$flogs/-dash.log"
 printf '%s\n%s  b-1.0.0.log\n' "$good_sums" "$(sum_of "$work/a.saved")" >"$flogs/SHA256SUMS"
 sums_refused 'a listed log that is missing'
 printf '%s\n%s\n' "$good_sums" "$good_sums" >"$flogs/SHA256SUMS"

@@ -1,10 +1,13 @@
 package targetweight_test
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // retiredAt is the adapter's execution.order.retired for the released order
@@ -276,5 +279,102 @@ func TestMomentumSnapshotListingARetiredOrderIsRefused(t *testing.T) {
 	}
 	if o, _ := r.handler.MomentumOrder(first.ClientOrderID); o.Venue || !o.Terminal {
 		t.Errorf("order after the refused snapshot = %+v, want it as retired", o)
+	}
+}
+
+// ADR 0026 points 2 and 5 require the original order rows to be unambiguous
+// and every literal tw- ID to have a preceding release in this Momentum run.
+func TestMomentumChecksTheOriginalListingBeforeObservation(t *testing.T) {
+	for _, tc := range []struct{ name, account, fields, want string }{
+		{"no suffix", iraAccount, `"client_order_id":"tw-"`, "this run has no release for tw-"},
+		{"another instrument", iraAccount, `"client_order_id":"tw-old"`, "this run has no release for tw-old"},
+		{"wrong account", "joint", `"client_order_id":"tw-old"`, "broker snapshot for account"},
+		{"omitted", iraAccount, `"note":"hand"`, ""},
+		{"empty", iraAccount, `"client_order_id":""`, ""},
+		{"upper case", iraAccount, `"client_order_id":"TW-old"`, ""},
+		{"space", iraAccount, `"client_order_id":" tw-old"`, ""},
+		{"hidden", iraAccount, `"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, `open order 1: key "CLIENT_ORDER_ID"`},
+		{"reverse", iraAccount, `"client_order_id":"hand","client_order_\u0069d":"tw-old"`, `open order 1: key "client_order_id"`},
+		{"identical", iraAccount, `"instrument_id":"OTHER"`, `open order 1: key "instrument_id"`},
+		{"conflicting", iraAccount, `"Instrument_ID":"AAA"`, `open order 1: key "Instrument_ID"`},
+		{"boost", "joint", `"client_order_id":"tw-old","client_order_id":"tw-old"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := momentumHandler(t)
+			if tc.name == "boost" {
+				h, s = configured(t)
+			}
+			at := closeOf("2025-01-03")
+			raw := json.RawMessage(`{"account_id":"` + tc.account + `","market_open":true,"as_of":"2025-01-03T21:00:00Z",
+				"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"OPEN_ORDERS":[{"broker_order_id":"broker",
+				"instrument_id":"OTHER","status":"cancel-pending","side":"sell","remaining_quantity":1,` + tc.fields + `}]}`)
+			in := s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at, raw)
+			if tc.want == "" {
+				mustApply(t, h, in)
+				return
+			}
+			mustRefuse(t, h, in, tc.want)
+		})
+	}
+}
+
+// Refuse the whole snapshot in row order, giving an exact retirement
+// contradiction precedence over an absent ID (ADR 0026, points 2 and 5).
+func TestMomentumMixedListingsLearnNothing(t *testing.T) {
+	orders := januaryReleases(t)
+	for _, retiredFirst := range []bool{false, true} {
+		want := "this run has no release for tw-z"
+		if retiredFirst {
+			want = "retired as never sent"
+		}
+		r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: map[string]string{"broker:mixed": want},
+			beforeClose: func(s *stream, session string) []event.Envelope {
+				if session == "2025-02-25" && retiredFirst {
+					return []event.Envelope{retired(t, s, orders[0], closeOf(session), "")}
+				}
+				if session != "2025-02-26" {
+					return nil
+				}
+				p := event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: closeOf(session), NetLiquidation: 10000,
+					ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}}
+				ids := []string{orders[0].ClientOrderID, "hand", "tw-z", "tw-a"}
+				if retiredFirst {
+					ids[0], ids[2] = ids[2], ids[0]
+				}
+				for i, id := range ids {
+					p.OpenOrders = append(p.OpenOrders, event.BrokerOrder{BrokerOrderID: strconv.Itoa(i), ClientOrderID: id,
+						InstrumentID: orders[0].InstrumentID, Side: orders[0].Side, RemainingQuantity: 1, Status: event.BrokerOrderPending})
+				}
+				return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:mixed", p.AsOf, p)}
+			}})
+		if o, ok := r.handler.MomentumOrder(orders[0].ClientOrderID); !ok || o.Venue || o.Retired != retiredFirst {
+			t.Errorf("refused snapshot changed the local order: %+v", o)
+		}
+	}
+}
+
+// Carrying or clearing a rebalance supplies no release (ADR 0026, point 5).
+func TestCarriedMomentumOrderStillNeedsALocalRelease(t *testing.T) {
+	for _, cleared := range []bool{false, true} {
+		hold := december()
+		hold.ClientOrderIDs = []string{"tw-carried"}
+		simulateMomentum(t, momentumOptions{approval: iraApproval(hold), stopAfter: "2025-01-31",
+			refusals: map[string]string{"broker:2025-01-30": "this run has no release for tw-carried"},
+			beforeClose: func(s *stream, session string) []event.Envelope {
+				if cleared && session == "2025-01-29" {
+					return []event.Envelope{clearedAt(t, s, "clear", session, iraAccount, hold.DecisionID, hold.ClientOrderIDs)}
+				}
+				if session != "2025-01-30" {
+					return nil
+				}
+				return []event.Envelope{listingAt(t, s, session, iraAccount, event.OrderReleasedPayload{
+					ClientOrderID: hold.ClientOrderIDs[0], InstrumentID: "AAA", Side: event.OrderSideSell, Quantity: 1})}
+			}})
+	}
+}
+
+func TestMomentumListingCheckRefusesUnreadableRows(t *testing.T) {
+	if err := targetweight.CheckMomentumListings(event.NewOrderReports(), event.BrokerSnapshotPayload{}, json.RawMessage(`{"open_orders":{}}`)); err == nil {
+		t.Fatal("unreadable original order rows passed the listing check")
 	}
 }
