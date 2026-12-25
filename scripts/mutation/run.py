@@ -96,6 +96,7 @@ PY_NOT_COVERED = {
         "not mutated yet",
     "values.py": "on the send path: reads a number as an exact decimal; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
+    "verdict_record.py": "records each send verdict on paper; nothing calls it yet, so it decides no order",
     "wire.py": "on the send path: loads the trading calendar the sender, the relay and the limit check use, the relay's "
         "reader of the engine's log and the table of schema versions; small, and reached through the covered files' tests, but its own lines are not mutated",
 }

@@ -538,7 +538,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
   the engine nor the adapter will start on that log. Any refusal mark
   that cannot be fully validated against its own group also stops both
   starts for a person, even if the approval states a starting book.
-  [Keep both stopped for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  [Stop for a person](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation): keep both stopped and the log and the adapter's pending input unchanged; there is no built route on from that log yet.
   Other input types carry no refusal mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,
@@ -571,10 +571,12 @@ strategies do. The refusal still reaches the adapter, which still stops.
   an unknown order ID may name any order already released. A mark whose
   input ID can't be read may name any input, so it stops the command
   wherever it stands once the log plans a sale of the incident or a
-  settlement is supplied. For damage elsewhere, `operator approve` warns
-  `CHECK IBKR FIRST` and requires the book ([operator](operator.md),
-  "A refused report on a sale"). The engine still refuses to start if it
-  cannot validate a mark.
+  settlement is supplied. Any mark that cannot be fully validated stops
+  `operator approve` before these checks, wherever it stands and whatever it
+  names: stop for a person. The `CHECK IBKR FIRST` warning and its book
+  ([operator](operator.md), "A refused report on a sale") are for other
+  order evidence it cannot read, such as a valid processing failure on a
+  report. The engine also refuses to start if it cannot validate a mark.
 - The reporter refuses either log, as for any order record it cannot read.
   The adapter stops for a person for either strategy and refuses the
   buys of a Momentum rebalance

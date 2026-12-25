@@ -1589,6 +1589,38 @@ class ManifestRecoveryTest(unittest.TestCase):
 
 
 class EndedWaitLockTest(unittest.TestCase):
+    """A held lock writes nothing. The latest settled session's wait ends at 08:00 on the next
+    trading day, even for a manual request for an older session (docs/manual/market-data.md,
+    "A job for the IRAs")."""
+
+    def run_with_held_lock(self, now, *args):
+        import fcntl
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root)
+            folder = job.streams / INSTANCE
+            folder.mkdir(parents=True)
+            lock = folder / ".ti-data.lock"
+            with lock.open("a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                status, out, err = job.main(now, *args)
+            self.assertEqual(out, "")
+            self.assertIn("another run of the trad-ira data job holds its lock", err)
+            self.assertEqual(list(folder.iterdir()), [lock])
+            self.assertEqual(list(job.data.iterdir()), [])
+            return status, err
+
+    def test_weekday_holiday_at_0815_a_held_lock_still_waits(self):
+        thanksgiving = dt.datetime(2026, 11, 26, 8, 15, tzinfo=nyse_calendar.NEW_YORK)
+        status, err = self.run_with_held_lock(thanksgiving)
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("refused", err)
+
+    def test_manual_start_at_0800_before_the_0815_firing_fails_on_a_held_lock(self):
+        friday = dt.datetime(2026, 11, 27, 8, 0, tzinfo=nyse_calendar.NEW_YORK)
+        status, err = self.run_with_held_lock(friday, "--session", "2026-11-24")
+        self.assertEqual(status, 1, err)
+        self.assertIn("the latest settled session's wait ended at 08:00 New York on 2026-11-27, so this run fails", err)
+
     def test_after_the_sessions_wait_a_held_lock_fails_the_firing(self):
         import fcntl
         with tempfile.TemporaryDirectory() as root:
@@ -1598,7 +1630,7 @@ class EndedWaitLockTest(unittest.TestCase):
                 status, _, err = job.main(dt.datetime(2026, 12, 1, 8, 15, tzinfo=nyse_calendar.NEW_YORK))
             self.assertEqual(status, 1, err)
             self.assertIn("holds its lock", err)
-            self.assertIn("the wait for this session ended at 08:00 New York on 2026-12-01, so this firing fails", err)
+            self.assertIn("the latest settled session's wait ended at 08:00 New York on 2026-12-01, so this run fails", err)
             self.assertNotIn("last morning firing", err)
             self.assertNotIn("nothing asks again", err)
             self.assertNotIn("fails and pages", err)

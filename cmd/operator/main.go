@@ -475,7 +475,12 @@ func approve(args []string, out io.Writer) error {
 	if len(recovery.Entries) == 0 {
 		return fmt.Errorf("operator: %s holds no committed record: a fresh run that crashed before its first record, or a resume that crashed before its first copy, leaves such a log, an abandoned start with nothing to resume or approve, which the engine skips when finding the latest run; keep it as evidence and start the fresh run again with -approval naming the latest run in the folder; only if that latest run itself crashed, resume that log instead; if no earlier run holds a record, approve the account's first run with `operator approve -first-run` (with `-strategy momentum` for an IRA) (docs/runbooks/durable-log.md)", name)
 	}
+	// A lone refusal mark is no start cut short: the engine stops both
+	// starts on it for a person, so it is refused before any resume advice.
 	if restart.CutShort(recovery) {
+		if err := refusedObservation(name, recovery.Entries); err != nil {
+			return err
+		}
 		return fmt.Errorf("operator: %s holds nothing past its configuration: its start was cut short, so resume it with the engine's -resume, and the approval it was started with if it had one (docs/runbooks/durable-log.md)", name)
 	}
 	// Only this account's own run is approved: a log naming another
@@ -486,6 +491,9 @@ func approve(args []string, out io.Writer) error {
 	// of another account"; fail closed, AGENTS.md).
 	if _, err := restart.PreviousRun(recovery, *account, name); err != nil {
 		return fmt.Errorf("operator: %w", err)
+	}
+	if err := refusedObservation(name, recovery.Entries); err != nil {
+		return err
 	}
 	var settlements []event.NeverSentSettlement
 	if *neverSent != "" {
