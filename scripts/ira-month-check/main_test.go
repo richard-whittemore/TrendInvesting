@@ -340,20 +340,33 @@ func TestPredecessorDiagnostics(t *testing.T) {
 		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}},
 		Detail:     "synthetic",
 	})
+	// A settlement of no open pending: a broken reconciliation group fails
+	// the month check with the pending-cash line, a stated book or not (ADR
+	// 0019, note of 2026-12-25).
+	settlement := decision("reconciliation-result:trad-ira:private-trigger:pending-cash:private-input", event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
+		AccountID: "trad-ira", ReconciliationID: "private-reading", InputID: "private-input",
+		Classification: event.ReconciliationExplained, Action: event.ReconciliationActionContinue, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 50000, Observed: 50000, Explained: true, Explanations: []string{"cash-movement:x"}}},
+		Detail:     "synthetic",
+	})
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for _, tc := range []struct {
 		name      string
 		decisions []journal.Entry
 		inForce   *event.IncidentInForce
 		want      string
+		book      *event.StartingBook
 	}{
-		{"damaged", nil, nil, "predecessor log 1: invalid durable log header"},
-		{"incident", []journal.Entry{halted}, nil, "approval differs from predecessor state (incident in force, log 1)"},
-		{"sale", []journal.Entry{halted, sale}, &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)}, "approval differs from predecessor state (sale attempt, log 1)"},
-		{"cash", []journal.Entry{pending}, nil, "approval differs from predecessor state (pending cash, log 1)"},
+		{"damaged", nil, nil, "predecessor log 1: invalid durable log header", nil},
+		{"incident", []journal.Entry{halted}, nil, "approval differs from predecessor state (incident in force, log 1)", nil},
+		{"sale", []journal.Entry{halted, sale}, &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)}, "approval differs from predecessor state (sale attempt, log 1)", nil},
+		{"cash", []journal.Entry{pending}, nil, "approval differs from predecessor state (pending cash, log 1)", nil},
+		{"broken reconciliation group", []journal.Entry{settlement}, nil, "approval differs from predecessor state (pending cash, log 1)", nil},
+		{"broken reconciliation group, book stated", []journal.Entry{settlement}, nil, "approval differs from predecessor state (pending cash, log 1)", book},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			a := event.OperatorRunApprovedPayload{AccountID: "trad-ira", PreviousLog: "private.log", Momentum: &event.MomentumStateInForce{}, IncidentInForce: tc.inForce}
+			a := event.OperatorRunApprovedPayload{AccountID: "trad-ira", PreviousLog: "private.log", Momentum: &event.MomentumStateInForce{}, IncidentInForce: tc.inForce, StartingBook: tc.book}
 			prev := filepath.Join(dir, a.PreviousLog)
 			if tc.decisions == nil {
 				write(t, prev, []byte("private-data\n"))
