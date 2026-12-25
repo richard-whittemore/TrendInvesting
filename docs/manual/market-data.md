@@ -2188,6 +2188,28 @@ Choose between them only with help.
   anything, even a part already in the outbox. Check IBKR first for any
   orders named in the stop. Leave the adapter stopped and involve the
   developer to restore both files together from backup. Never edit either.
+- **Saved inputs refused at start**: at startup, before it
+  resumes a batch or asks for a pending input again, the adapter holds every
+  saved input's own field names and its envelope's, whatever its type, and
+  the nested fields of every saved bar, session close and other data-job
+  input, to the same field-name
+  rule as a stream line (above: no field stated twice, whether spelled
+  exactly alike, written with an escape such as `\u0063lose`, or matched
+  only by the engine's case-insensitive match; no broken escape; no
+  character too new for its Python). It reads every field each input
+  states, so an exact repeat is refused too, and it reads the input's type
+  as the engine does, whatever its case (`TYPE` is the type). It checks the
+  pending input, every outbox entry and every line of the staged file this
+  run could resume. The data job never writes such an input, so a refusal
+  means an earlier build or a hand edit saved it. The stop names each
+  location, the input and the field, each name shown as the margin stops
+  show an ID (quoted, account numbers masked, control characters escaped,
+  cut to 64 characters), and nothing is resumed, rewritten or sent. With a
+  pending file there, its last line, the one a failed-unit page shows, says
+  the pending input may already have released orders, before the list of
+  files not to edit. Check IBKR first for any orders a pending input may
+  have released. Leave the adapter stopped, keep every file it names
+  unchanged and ask the developer.
 - **The link to IB Gateway drops while the snapshot is read**: nothing is
   written down or sent. Once the link is back and matched, the adapter takes
   a fresh snapshot and hands the file over then.
