@@ -86,8 +86,10 @@ const durableLogSuffix = ".log"
 //
 // freshRunApproval applies these rules to one invocation and returns the
 // approval to record, or nil when none is needed: a resume of a log
-// whose start is complete, or a dry run's first run in the directory (a
-// paper or live first run needs the first run's approval). It runs
+// whose start is complete, or a dry run's first run in the directory given
+// none (a paper or live first run needs the first run's approval, and a dry
+// run the IBKR adapter feeds halts without its starting book,
+// docs/runbooks/first-dry-run-day.md, step 2). It runs
 // before this process creates its log, so a refused start leaves nothing
 // new behind.
 func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprovedPayload, error) {
@@ -512,7 +514,7 @@ func checkResumesLatest(opts options) error {
 			step = fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q, which was stopped cleanly and is not resumed", latest)
 		}
 		if latest == "" {
-			step = fmt.Sprintf("start the fresh run again; %s holds no earlier run, so it is a first run, which only a dry run starts without an approval", dir)
+			step = fmt.Sprintf("start the fresh run again as the account's first run; %s holds no earlier run. The engine starts a first dry run without -approval, but a dry run the IBKR adapter feeds halts on its first reading without the starting book: pass -approval with the file `operator approve -first-run` writes (docs/runbooks/first-dry-run-day.md, step 2)", dir)
 			// A paper or live first run decides nothing until the owner's
 			// approval states its starting book (ADR 0019 and ADR 0027,
 			// amended 2026-10-18), as firstRunApproval enforces.

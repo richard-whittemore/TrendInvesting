@@ -33,15 +33,18 @@ func flagHelp(t *testing.T, name string) string {
 // TestTheApprovalHelpStatesTheCutShortResume: -approval is refused with a
 // -resume of a log whose start is complete, but a log cut short before its
 // approval was recorded resumes with the approval its start was given, and
-// a first paper or live run needs the first run's approval (ADR 0027, the
-// restart model; docs/manual/restart.md, "Resuming after a crash"). The
-// help states both, and never that -approval is never given with -resume.
+// a first paper or live run needs the first run's approval, as does a dry
+// run the IBKR adapter feeds, which halts on its first reading without the
+// starting book (ADR 0027, the restart model; docs/manual/restart.md,
+// "Resuming after a crash"; docs/runbooks/first-dry-run-day.md, step 2).
+// The help states these, and never that -approval is never given with
+// -resume.
 func TestTheApprovalHelpStatesTheCutShortResume(t *testing.T) {
 	approval := flagHelp(t, "approval")
 	if strings.Contains(approval, "never with -resume") {
 		t.Errorf("-approval help = %q, which says it is never given with -resume", approval)
 	}
-	for _, want := range []string{"cut short before its approval was recorded", "operator approve -first-run", "paper or live"} {
+	for _, want := range []string{"cut short before its approval was recorded", "operator approve -first-run", "paper or live", "a dry run the IBKR adapter feeds"} {
 		if !strings.Contains(approval, want) {
 			t.Errorf("-approval help = %q, want it to say %q", approval, want)
 		}
@@ -69,8 +72,10 @@ func emptyLogAlone(t *testing.T) (string, options) {
 // first run again. A paper or live first run decides nothing until the
 // owner's first-run approval states its starting book (ADR 0019 and ADR
 // 0027, amended 2026-10-18; docs/runbooks/first-paper-order.md), so the step
-// never says it needs no approval; only a dry run's first run may start
-// without one.
+// never says it needs no approval. The engine starts a first dry run without
+// one, but a dry run the IBKR adapter feeds halts on its first reading
+// without the starting book (docs/runbooks/first-dry-run-day.md, step 2), so
+// the dry-run step says so and never that it needs none.
 func TestAResumeOfAnEmptyFirstLogGivesTheModesApprovalStep(t *testing.T) {
 	t.Run("paper", func(t *testing.T) {
 		dir, paper := emptyLogAlone(t)
@@ -95,11 +100,15 @@ func TestAResumeOfAnEmptyFirstLogGivesTheModesApprovalStep(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "holds no committed record") {
 			t.Fatalf("a dry-run resume of an empty first log: run() = %v, want its refusal", err)
 		}
-		if strings.Contains(err.Error(), "-first-run") || strings.Contains(err.Error(), "needs the owner's") {
-			t.Errorf("a dry-run resume of an empty first log: %v, which says the dry run needs an approval", err)
+		for _, wrong := range []string{"needs no approval", "only a dry run starts without an approval"} {
+			if strings.Contains(err.Error(), wrong) {
+				t.Errorf("a dry-run resume of an empty first log: %v, which says the dry run needs no approval", err)
+			}
 		}
-		if !strings.Contains(err.Error(), "a dry run") {
-			t.Errorf("a dry-run resume of an empty first log: %v, want the step to say only a dry run starts without an approval", err)
+		for _, want := range []string{"the IBKR adapter feeds", "operator approve -first-run", "docs/runbooks/first-dry-run-day.md"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("a dry-run resume of an empty first log: %v, want it to say %q", err, want)
+			}
 		}
 	})
 }
