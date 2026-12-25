@@ -118,15 +118,18 @@ It walks the current log and the runs linked by approval, newest first.
 An approval stating a book supplies both bases as of approval, unless a
 newer reading supersedes one. An approval stating no book leaves the
 chain intact. For each basis, fills count from its cutoff up to, but
-excluding, the new reading. Each basis needs readable `total_cash`. Zero
-counts, even when the snapshot itself carries only holdings. A reconciliation
-must state `unreadable` as a sorted list of distinct component names
-(`positions`, `total-cash`), empty when both were read. A starting book
-needs no such list. A missing or malformed list on a reconciliation, or
-ambiguous capitalization of either field, stops selection. If the selected amount
-is missing, null, listed as unreadable or not a stated JSON number (text,
-even numeric text, is refused, as is IBKR's unset marker), or a snapshot has no matching
-reconciliation, selection stops. The adapter cannot use an older approval,
+excluding, the new reading. Each basis needs readable `total_cash` in USD,
+the account's currency. Zero counts, even when the snapshot itself carries
+only holdings. A reconciliation whose `total_cash` was read must state
+`currency` as `USD`; one that lists it unreadable states none. Every
+reconciliation states `unreadable` as a sorted list of distinct component names (`positions`,
+`total-cash`), empty when both were read. A starting book needs no such
+list. A missing or malformed list on a reconciliation, or ambiguous
+capitalization of `total_cash`, `currency` or `unreadable`, stops selection.
+Selection also stops if a snapshot has no matching reconciliation or the
+selected amount is missing, null, listed as unreadable or not a stated
+JSON number. The adapter refuses text (even numeric text) and IBKR's
+unset marker. The adapter cannot use an older approval,
 the other basis or a live balance to fill the gap. A restart checks again
 at the next selection.
 
@@ -1281,7 +1284,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 
 | The adapter stops with | What it means | What settles it |
 | --- | --- | --- |
-| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) | The reason is `missing`, `null`, `listed unreadable`, `invalid unreadable list`, `ambiguous total_cash`, `not a number` (a bool, any text, numeric text included, `NaN`, `Infinity`, IBKR's unset marker or a figure that cannot be sent exactly) or `unpaired`. The adapter exits 1. The failed unit pages urgently and does not restart automatically. Read the private reason with `journalctl -u ti-adapter-boost` or `journalctl -u ti-adapter@trad-ira`. | While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply. Keep the evidence intact. Check IBKR and approve a fresh run with `-positions`, `-cash` and `-currency USD` ([starting a fresh run](restart.md#starting-a-fresh-run)). Follow the settlement steps there for any unanswered input or unsent order. |
+| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) | The adapter cannot establish the book's cash in USD. The reason `not a number` covers a bool, any text (including numeric text), `NaN`, `Infinity`, IBKR's unset marker or a figure that cannot be sent exactly. The adapter exits 1. The failed unit pages urgently and does not restart automatically. Read the private reason with `journalctl -u ti-adapter-boost` or `journalctl -u ti-adapter@trad-ira`. | While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply. If the reason is `invalid unreadable list`, `ambiguous total_cash`, `not a number`, `missing currency`, `empty currency`, `currency not text`, `currency '<code>'` or `ambiguous currency`, the earlier log's evidence is malformed or the cash is in another currency. Keep every file intact and ask the developer before approving anything. For `missing`, `null`, `listed unreadable` or `unpaired`, keep the evidence intact, check IBKR and approve a fresh run with `-positions`, `-cash` and `-currency USD` ([starting a fresh run](restart.md#starting-a-fresh-run)). Follow the settlement steps there for any unanswered input or unsent order. |
 | "was being handed to the broker when the adapter stopped" | It stopped mid-send, and IBKR shows the order neither open nor executed. It may have arrived and been cancelled, or never arrived | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Look at IBKR's order history for the reference. Seen at all: `resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "..."`; if IBKR shows it cancelled or expired, the engine is not told, so go on to the engine side (below). No trace, and released today: `--resend` instead, then start the adapter the same day, more than 5 minutes before the session's close (from then on the adapter retires the order instead: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). No trace, but released on an earlier day: `--resend` is refused, so check IBKR's history for every day since. Still no trace: if `PENDING_FILE.not-handed-over` names this order, use `--not-handed-over` (the next row); if not, `--sent`. Either way it is never sent again and the engine still waits for it, so go on to the engine side (below) |
 | "so nothing was handed to IB Gateway" | The connection closed just before the order went out, or the check of the server's clock against IBKR's no longer held at the hand-over: it was more than 2 minutes old, the server's clock had been changed, or the two clocks were more than 5 minutes apart (the message says which). This attempt gave IBKR nothing. "About to send" stays written, and the order is in `PENDING_FILE.not-handed-over`. If the message also says "could not be saved as used in", follow that row below | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the message names a clock that is wrong, mend the server's clock first: no order goes out until a check passes. Then look at IBKR's order history for the reference. No trace, released today and still wanted: `resolve ... --resend`, then start the adapter the same day, as in the row above. No trace, but a later day, or not wanted: `resolve ... --not-handed-over`, then the engine side (below). Seen at all: `--sent` ([paper trading](paper-trading.md), "IB Gateway closed the connection as an order went out") |
 | "was closed during placeOrder, so whether IBKR has the order is not known" | The connection closed as the order went out. It may have arrived | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** As the first row |

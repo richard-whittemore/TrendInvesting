@@ -33,9 +33,10 @@ Two bases are read in one walk, newest first:
   chain's cash as verified (loop.AdapterLoop._since_previous_close). A chain with
   neither takes the daily basis, so the figure is the day's drift.
 
-Each basis needs readable total cash. A missing pair or unreadable amount
-on the newest applicable input stops selection before an older book can
-take its place (docs/manual/ibkr-adapter.md, "The book basis").
+Each basis needs readable total cash in the account's currency. A missing
+pair, unreadable amount or reconciliation without an unambiguous USD
+currency on the newest applicable input stops selection before an older
+book can take its place (docs/manual/ibkr-adapter.md, "The book basis").
 
 A starting book is stated in the account's currency, the one the adapter
 reads IBKR's balances in (snapshot.BASE_CURRENCY); one stated in another is
@@ -202,6 +203,24 @@ def fills_since(fills, after, before=None):
     return kept
 
 
+def _currency_fault(reading, starting_book):
+    """Require unambiguous USD cash (docs/manual/ibkr-adapter.md, "The book basis"). _book checks a starting book's value."""
+    if any(k != "currency" and k.casefold() == "currency" for k in reading):
+        return "ambiguous currency"
+    if starting_book:
+        return ""
+    if "currency" not in reading:
+        return "missing currency"
+    currency = reading["currency"]
+    if not isinstance(currency, str):
+        return "currency not text"
+    if not currency:
+        return "empty currency"
+    if currency != BASE_CURRENCY:
+        return f"currency {currency!r}"
+    return ""
+
+
 def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
@@ -235,7 +254,9 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
             except CannotJudge:
                 reason = "not a number"
             else:
-                return Decimal(str(reading["total_cash"]))
+                reason = _currency_fault(reading, starting_book)
+                if not reason:
+                    return Decimal(str(reading["total_cash"]))
     raise ResolveRefused(
         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
