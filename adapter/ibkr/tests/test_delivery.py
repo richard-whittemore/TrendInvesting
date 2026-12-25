@@ -726,6 +726,19 @@ class DeliveryTests(unittest.TestCase):
         refused = self.assert_refused_and_nothing_recorded(second)
         self.assertIn(first[0]["id"], str(refused))
 
+    def test_a_catch_up_batch_whose_earlier_file_has_a_bar_with_an_unreadable_period_end_is_refused(self):
+        # Only the last file's bars give the marks, so the check that a bar's session can be read is made on every
+        # file's own read (ADR 0015, fail closed).
+        thursday = date(2027, 1, 13)
+        first = session_envelopes([thursday])
+        bar = dict(first[0]["payload"], period_end="9999-12-31T23:59:59-23:59")
+        first[0] = dict(first[0], payload=bar, payload_hash=hashlib.sha256(
+            json.dumps(bar, separators=(",", ":")).encode()).hexdigest())
+        earlier = write_stream(self.folder, thursday, first)
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        refused = self.assert_refused_and_nothing_recorded(earlier)
+        self.assertIn("its bar {} has a period_end that cannot be read".format(first[0]["id"]), str(refused))
+
     def test_a_file_whose_name_is_not_the_session_its_content_closes_is_refused(self):
         cases = {
             "it closes another session": session_envelopes([date(2027, 1, 13)]),

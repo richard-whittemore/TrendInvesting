@@ -100,8 +100,12 @@ The installed file is whole: keep it, and do not record or re-fetch it
 again (the second write is refused). A recording is also durable by then.
 A stream written into a newly created run folder is not yet guaranteed to
 survive a power cut: the job syncs only the stream's own folder, not the
-parent folders it created, and that is not done yet. Fix the fault (a full disk
-or wrong permissions, say), then delete the `.part` file it names by hand.
+parent folders it created. After a power cut, check that the stream is
+still in its run folder. If it is gone, restore it from the backup,
+unchanged, and never write it again (as for "... is missing: the job
+published it" in [A job for the IRAs](#a-job-for-the-iras)). Fix the fault
+(a full disk or wrong permissions, say), then delete the `.part` file it
+names by hand.
 The next run reuses the installed file. When both fail, `NotDurable` is the
 one reported.
 

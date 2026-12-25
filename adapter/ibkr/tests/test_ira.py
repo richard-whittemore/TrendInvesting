@@ -402,6 +402,8 @@ BROKEN = (
         "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "", "SPY"]}), None),
     ("closes a session whose instrument ids are not strictly ascending: 'IEF' follows 'SHY'", _edit(-1, payload={
         "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SHY", "IEF", "SPY"]}), None),
+    ("closes a session whose instrument id 3 is not valid UTF-8 text", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "SHY", "\ud800"]}), None),
     ("names no instrument", _edit(4, payload={"session": "2027-01-14"}), None),
     ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
     ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(

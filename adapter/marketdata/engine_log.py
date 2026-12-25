@@ -578,7 +578,8 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
     exactly: the engine matches field names without regard to case and
     keeps the last copy, so a case variant would be the period_end it reads.
     Its instrument_ids are a non-empty list of non-empty IDs, strictly
-    ascending, as the engine requires (internal/event/session.go).
+    ascending, as the engine requires (internal/event/session.go). A bar's
+    period_end must be one a session can be read from, in every file.
 
     keep is called with each envelope, in order, once its own line is
     checked; the file is accepted only when this returns. One line is held
@@ -624,6 +625,11 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
                         raise StreamFault("line {} closes session {}, which is not after the session {} an earlier "
                                           "line closes".format(n, closed, previous))
                     first = first or closed
+                elif (envelope["type"], envelope["schema_version"]) == kinds.BAR:
+                    # Every file's bars, not only the last file's that LastCloses marks from: a bar whose session
+                    # cannot be read is refused wherever it sits in a batch (ADR 0015, fail closed).
+                    if closed_session(envelope["payload"], calendar.NEW_YORK) is None:
+                        raise StreamFault("its bar {} has a period_end that cannot be read".format(envelope["id"]))
                 keep(envelope)
     except OSError as err:
         raise StreamFault("it cannot be read ({})".format(err.strerror or err)) from None
@@ -671,13 +677,20 @@ def _exact(text):
 def _check_close_instruments(n, ids):
     """StreamFault unless line n's close names a non-empty list of non-empty instrument IDs in strictly ascending
     order, the engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate;
-    ADR 0015, fail closed). Python orders strings by code point, as Go orders their UTF-8 bytes."""
+    ADR 0015, fail closed). Each ID must be valid UTF-8 text: Go's decoder reads a lone surrogate escape as U+FFFD,
+    so two IDs distinct here could be one ID, or out of order, to the engine. Python orders valid text by code
+    point, as Go orders its UTF-8 bytes."""
     if not isinstance(ids, list) or not ids:
         raise StreamFault("line {} closes a session whose instrument_ids is not a non-empty list".format(n))
     for k, instrument in enumerate(ids):
         if not isinstance(instrument, str) or not instrument:
             raise StreamFault("line {} closes a session whose instrument id {} is not a non-empty string".format(
                 n, k + 1))
+        try:
+            instrument.encode("utf-8")
+        except UnicodeEncodeError:
+            raise StreamFault("line {} closes a session whose instrument id {} is not valid UTF-8 text".format(
+                n, k + 1)) from None
         if k and instrument <= ids[k - 1]:
             raise StreamFault("line {} closes a session whose instrument ids are not strictly ascending: {!r} "
                               "follows {!r}".format(n, instrument, ids[k - 1]))
@@ -768,7 +781,7 @@ class LastCloses:
                               if isinstance(r, dict) and is_text(r.get("instrument_id"))}
         elif kind == kinds.BAR:
             # A bar whose period_end cannot be read is refused rather than skipped: its session is unknown, so
-            # skipping it could drop a last-session mark (ADR 0015, fail closed).
+            # skipping it could drop a last-session mark (ADR 0015, fail closed). read_stream refuses it first.
             session = closed_session(payload, self._new_york)
             if session is None:
                 raise StreamFault("its bar {} has a period_end that cannot be read".format(envelope["id"]))

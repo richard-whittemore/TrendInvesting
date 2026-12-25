@@ -364,15 +364,28 @@ class ReadStreamCloseInstantTests(ReadStreamOrderTests):
                           (["SPY", "SPY"], "line 1 closes a session whose instrument ids are not strictly "
                                            "ascending: 'SPY' follows 'SPY'"),
                           (["SPY", "QQQ"], "line 1 closes a session whose instrument ids are not strictly "
-                                           "ascending: 'QQQ' follows 'SPY'")):
+                                           "ascending: 'QQQ' follows 'SPY'"),
+                          # Go's decoder reads a lone surrogate escape as U+FFFD, so these two would be one ID to
+                          # the engine, and the second pair would descend.
+                          (["\ud800", "\ud801"], "line 1 closes a session whose instrument id 1 is not valid "
+                                                 "UTF-8 text"),
+                          (["SPY", "\ud800", "\ue000"], "line 1 closes a session whose instrument id 2 is not "
+                                                       "valid UTF-8 text")):
             with self.subTest(ids=ids):
                 payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ids}
                 said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
                                     "momentum-2027-01-14.jsonl")
                 self.assertEqual(said, want)
-        payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["AAPL", "QQQ", "SPY"]}
-        read = self.read([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)], "momentum-2027-01-14.jsonl")
-        self.assertEqual(str(read.session), "2027-01-14")
+        # A surrogate pair escaped in the file is one valid character, read alike by both.
+        for ids in (["AAPL", "QQQ", "SPY"], ["SPY", "\U0001F600"]):
+            payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ids}
+            path, name = self.stream([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
+                                     "momentum-2027-01-14.jsonl")
+            read = engine_log.read_stream(path, name, self.RUN, self.HASH, self.VERSION, kinds, nyse_calendar,
+                                          lambda envelope: None)
+            self.assertEqual(str(read.session), "2027-01-14")
+        with open(path, "rb") as f:
+            self.assertIn(b"\\ud83d\\ude00", f.read())
 
 
 class LastClosesTests(unittest.TestCase):
@@ -395,8 +408,10 @@ class LastClosesTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), "its bar bar-2 has a period_end that cannot be read")
 
     def test_a_bar_of_another_session_is_skipped(self):
+        # Its own instrument, so a later bar cannot hide a mark it should not have given.
         marked = engine_log.LastCloses(self.SESSION, kinds, nyse_calendar.NEW_YORK)
-        marked.add(self.bar(1, "2027-01-13T21:00:00Z", close=99.0))
+        marked.add(self.bar(1, "2027-01-13T21:00:00Z", instrument="QQQ", close=99.0))
+        self.assertEqual(marked.closes(), {})
         marked.add(self.bar(2, "2027-01-14T21:00:00Z"))
         self.assertEqual(marked.closes(), {"SPY": 101.5})
 
