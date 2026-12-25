@@ -32,6 +32,63 @@ PASSING = """
 """
 
 
+def signal_sites(source):
+    """Where source can signal a process: calls of the module-level kill name (kills), the name used any other way
+    or as a string (values), os.kill mentions (os_kill), any other signalling or reaping API (forbidden), and
+    terminate or kill on any object but the two Popen sites run.py's ending owns (ends)."""
+    allowed_ends = {("run_units", "terminate", "unit"), ("Unit.terminate", "terminate", "self.process"),
+                    ("Unit.stop", "kill", "self.process")}
+    names = ("kill", "terminate", "killpg", "pthread_kill", "send_signal")
+
+    class Calls(ast.NodeVisitor):
+        def __init__(self):
+            self.where, self.kills, self.values = [], [], []
+            self.os_kill, self.forbidden, self.ends = 0, [], []
+
+        def visit_FunctionDef(self, node):
+            self.where.append(node.name)
+            self.generic_visit(node)
+            self.where.pop()
+
+        visit_ClassDef = visit_FunctionDef
+
+        def visit_Call(self, node):
+            if isinstance(node.func, ast.Name) and node.func.id == "kill":
+                self.kills.append(".".join(self.where))
+                for child in node.args + node.keywords:
+                    self.visit(child)
+            else:
+                self.generic_visit(node)
+
+        def visit_Name(self, node):
+            if node.id == "kill" and isinstance(node.ctx, ast.Load):
+                self.values.append(".".join(self.where))
+
+        def visit_Constant(self, node):
+            if isinstance(node.value, str) and node.value in names + ("wait", "waitpid"):
+                self.forbidden.append(repr(node.value))
+
+        def visit_Attribute(self, node):
+            on_os = isinstance(node.value, ast.Name) and node.value.id == "os"
+            if on_os and node.attr == "kill":
+                self.os_kill += 1
+            elif node.attr in ("terminate", "kill") and (".".join(self.where), node.attr,
+                                                         ast.unparse(node.value)) not in allowed_ends:
+                self.ends.append(".".join(self.where + [node.attr]))
+            if node.attr in ("killpg", "pthread_kill", "send_signal", "wait3", "wait4", "waitid") or (
+                    on_os and node.attr in ("wait", "waitpid")):
+                self.forbidden.append(node.attr)
+            self.generic_visit(node)
+
+        def visit_ImportFrom(self, node):
+            if node.module in ("os", "signal", "posix"):
+                self.forbidden.append("from {} import".format(node.module))
+
+    calls = Calls()
+    calls.visit(ast.parse(source))
+    return calls
+
+
 class RunTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -407,6 +464,29 @@ class RunTest(unittest.TestCase):
         """)
         self.assertEqual(status, 128 + signal.SIGTERM, out)
         self.assertNotIn("parallel-tests: ok", out)
+
+    def test_an_interrupt_prints_no_result_for_a_child_that_ended_in_the_same_sweep(self):
+        # Two children are found ended in one sweep and the first one's result raises the interrupt: the run
+        # checks between units, so the second one's "ok" line is not printed (its output is shown as ended).
+        self.write("test_a.py", PASSING)
+        self.write("test_b.py", PASSING)
+        status, out = self.drive("""
+            ended = run.Unit.ended
+            def both_ended(self):
+                if not self.listing:
+                    for unit in run.RUNNING:
+                        unit.process.wait()
+                return ended(self)
+            run.Unit.ended = both_ended
+            finish = run.Unit.finish
+            def signalled_finish(self):
+                finish(self)
+                if not self.listing:
+                    signal.raise_signal(signal.SIGTERM)
+            run.Unit.finish = signalled_finish
+        """)
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertEqual(len(re.findall(r"(?m)^ok ", out)), 1, out)
 
     def test_an_interrupt_before_a_child_is_launched_launches_none(self):
         # A signal recorded after the start loop's check, here as the start line is printed, must stop the run
@@ -787,45 +867,33 @@ class RunTest(unittest.TestCase):
             real.assert_not_called()
 
     def test_run_py_has_one_kill_call_site_and_it_is_the_handler(self):
-        class Calls(ast.NodeVisitor):
-            def __init__(self):
-                self.where, self.kills, self.os_kill, self.forbidden, self.ends = [], [], 0, [], []
-
-            def visit_FunctionDef(self, node):
-                self.where.append(node.name)
-                self.generic_visit(node)
-                self.where.pop()
-
-            visit_ClassDef = visit_FunctionDef
-
-            def visit_Call(self, node):
-                func = node.func
-                if isinstance(func, ast.Name) and func.id == "kill":
-                    self.kills.append(".".join(self.where))
-                if isinstance(func, ast.Attribute) and func.attr in ("terminate", "kill") and not (
-                        isinstance(func.value, ast.Name) and func.value.id == "unit"):
-                    self.ends.append(".".join(self.where + [func.attr]))
-                self.generic_visit(node)
-
-            def visit_Attribute(self, node):
-                on_os = isinstance(node.value, ast.Name) and node.value.id == "os"
-                if on_os and node.attr == "kill":
-                    self.os_kill += 1
-                if node.attr in ("killpg", "pthread_kill", "send_signal", "wait3", "wait4", "waitid") or (
-                        on_os and node.attr in ("wait", "waitpid")):
-                    self.forbidden.append(node.attr)
-                self.generic_visit(node)
-
-            def visit_ImportFrom(self, node):
-                if node.module in ("os", "signal", "posix"):
-                    self.forbidden.append("from {} import".format(node.module))
-
-        calls = Calls()
-        calls.visit(ast.parse(RUN.read_text()))
+        calls = signal_sites(RUN.read_text())
         self.assertEqual(calls.kills, ["interrupted"])
+        self.assertEqual(calls.values, [])
         self.assertEqual(calls.os_kill, 1)
         self.assertEqual(calls.forbidden, [])
-        self.assertLessEqual(set(calls.ends), {"Unit.terminate.terminate", "Unit.stop.kill"}, calls.ends)
+        self.assertEqual(calls.ends, [])
+
+    def test_the_call_site_test_catches_each_other_way_to_signal(self):
+        planted = {
+            "attribute call": "import os\ndef f(p): os.kill(p, 15)\n",
+            "renamed module": "import os as o\ndef f(p): o.kill(p, 15)\n",
+            "value": "def f(p): g = kill\n",
+            "getattr": "import os\ndef f(p): getattr(os, 'kill')(p, 15)\n",
+            "terminate": "def f(p): p.terminate()\n",
+            "kill on an object": "def f(p): p.kill()\n",
+            "terminate as a value": "def f(p): g = p.terminate\n",
+        }
+        for name, source in planted.items():
+            with self.subTest(name):
+                calls = signal_sites(source)
+                self.assertTrue(calls.kills or calls.values or calls.os_kill or calls.forbidden or calls.ends, name)
+
+    def test_the_call_site_test_passes_the_one_legitimate_shape(self):
+        calls = signal_sites("import os\nkill = os.kill\ndef interrupted(s, f): kill(1234, 15)\n")
+        self.assertEqual((calls.kills, calls.values, calls.os_kill, calls.forbidden, calls.ends),
+                         (["interrupted"], [], 1, [], []))
+
 
 
 DRIVER = """

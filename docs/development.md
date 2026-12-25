@@ -603,7 +603,9 @@ library only. Each process discovers its module as `python3 -m unittest
 discover` does, has its own temporary folder under `TMPDIR`, removed when it
 ends. The run prints its name when it starts, so a log cut short still names a
 hung one, and its time and test and skip counts when it ends; a failing one, or
-one still running when the run is interrupted, prints its whole output.
+one still running when the run is interrupted, prints its whole output. The
+interrupt is checked between one finished process's result and the next, so
+once it is recorded no further `ok` line is printed.
 
 The run fails closed. It passes only when every process exited 0 and reported
 at least one test, and the ids of the tests that started are exactly those
@@ -760,8 +762,11 @@ session):
 - `scripts/parallel-tests/run.py` signals only the test processes it started
   and still holds, and only when it is itself interrupted. Its signal handler
   makes the one direct `os.kill` call outside a `Popen` handle in this
-  repository's Python, and a source test pins it as run.py's only kill call
-  site (no `killpg`, `send_signal`, `os.wait` or `os.waitpid` either). It
+  repository's non-test Python (a test driver may record or forward it), and a
+  source test pins it as run.py's only kill call site: no other use of the
+  `kill` name, `getattr` of a signalling name, `terminate` or `kill` on any
+  object but the two `Popen` handles of its ending, `killpg`, `send_signal`,
+  `os.wait` or `os.waitpid`. It
   records the first signal, then sends TERM, by its exact pid, to each child
   it started whose "may be reaped" flag is clear, and only when the pid is an
   exact `int` with 1 < pid <= 2^31 - 1, so never -1, 0, 1 or a pid kill(2)
