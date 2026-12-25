@@ -56,8 +56,10 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	// Part k reaches the server no earlier than k*perPart after the send
 	// begins, so one shared deadline lets at most timeout/perPart+1 parts
 	// start. A slower machine starts fewer. A deadline per part starts all
-	// eight, and a shared one longer than most*perPart starts more than most
-	// on an unloaded machine; a shorter overrun may go undetected here.
+	// eight, and a shared one longer than most*perPart can start more than
+	// most, though HTTP and scheduling overhead may still let a deadline just
+	// over that expire before the fifth request arrives; a shorter overrun may
+	// go undetected here (see TestEveryPartOfAMultipartNtfyMessageCarriesTheSameDeadline).
 	most := int32(timeout/perPart) + 1
 	if got := received.Load(); got < 1 || got > most {
 		t.Errorf("ntfy received %d of %d parts, want 1 to %d within one %s deadline", got, parts, most, timeout)
