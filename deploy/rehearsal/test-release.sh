@@ -485,8 +485,8 @@ grep -q 'keeping.*pending.*engine snapshot' "$work/out" || fail 'retry does not 
 # unfinished until --engine completes (docs/manual/server.md, "If a release fails part way").
 test -e "$saved_engine/pending" || fail 'engine recovery with no kept operator drops the pending marker'
 grep -Fq 'pending is kept, so the engine install counts as unfinished' "$work/out" || fail 'engine recovery with no kept operator does not say the pending marker is kept'
-expect "recovered engine snapshot status" 0 "$(run --status)"
-grep -qx 'engine before last --engine: hand-build' "$work/out" || fail 'completed recovery loses saved engine identity'
+expect "engine snapshot status after an unfinished recovery" 0 "$(run --status)"
+grep -qx 'engine before last --engine: hand-build' "$work/out" || fail 'unfinished engine recovery loses saved engine identity'
 
 fresh_server
 expect "engine install and recovery both fail" nonzero "$(nonzero "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-engine FAKE_MV_FAIL_N=2 run --engine v1.0.0)")"
@@ -2628,6 +2628,21 @@ expect "the whole tag after it" 0 "$(run v1.3.0)"
 expect "rollback after it" 0 "$(run --rollback)"
 on "rollback after it" v1.1.0 v1.0.0
 tags "rollback after it" v1.1.0 v1.0.0
+# A failed retry of a whole install killed at the starter puts back the
+# starter the killed run kept with the current build, not the one the retry
+# found installed (docs/manual/server.md, "If a release fails part way").
+what="a failed retry of an install killed at the starter"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what: killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-gateway-start run v1.3.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+test -e "$TI_PREFIX/releases/installing" || fail "$what: the killed run left no mark"
+expect "$what: the starter kept" "echo ti-gateway-start v1.0.0" "$(tail -1 "$TI_PREFIX/releases/v1.1.0/.starter-installed")"
+expect "$what" nonzero "$(nonzero "$(run v1.2.0)")"
+says "$what" "was put back"
+on "$what" v1.1.0 v1.0.0
+test ! -e "$TI_PREFIX/releases/installing" || fail "$what: the mark was kept"
 
 # A rollback undoes exactly what the last install moved, whatever was replaced
 # by hand before or after it (docs/manual/server.md, "Installing by class").
@@ -4184,6 +4199,33 @@ for p in $weekend; do
 done
 expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
 says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+# An engine-class copy, which an older ti-release could keep, is never put
+# back, so a put-back leaves it as it is (docs/manual/server.md, "If a release
+# fails part way").
+what="a failed install over an engine-class kept copy"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+k=$TI_PREFIX/releases/v1.1.0/.ti-engine-installed
+cp "$TI_PREFIX/bin/ti-engine" "$k"
+sha "$k" >"$k.sha256"
+expect "$what" 1 "$(FAKE_RM_FAIL=$k FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+if grep -Fq "$k" "$work/out"; then fail "$what: the put-back tried the engine-class copy: $(cat "$work/out")"; fi
+test -e "$k.sha256" || fail "$what: the engine-class copy's checksum was removed"
+says "$what" "was put back"
+# A put-back that leaves a kept copy with its checksum and keeps the
+# unfinished-run mark says the next install is not refused for that copy:
+# that install skips left_kept (docs/manual/server.md, "If a release fails
+# part way").
+what="a failed install that leaves a kept copy and its mark"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256))" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+says "$what" "ALERT: a copy kept with v1.1.0 could not be removed and $TI_PREFIX/releases/installing is kept, so the next install is NOT refused for that copy"
+unfinished "$what" previous "a copy kept with v1.1.0 could not be removed, $TI_PREFIX/releases/installing could not be removed"
 # kept_v110_left: the copies kept with v1.1.0 and their checksums still there.
 kept_v110_left() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do if test -e "$f"; then echo "$f"; fi; done); }
 # When neither a kept copy nor its checksum can be removed, or only its
