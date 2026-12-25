@@ -87,11 +87,17 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 // Only Momentum records an acceptance. Without a known strategy, neither
 // an approval nor an acceptance can establish the latch (ADR 0026, point 5),
 // incident or sale attempt (ADR 0019, amended 2026-10-15). Fail closed
-// even when the acceptance stands alone (AGENTS.md).
+// even when the acceptance stands alone (AGENTS.md). Every reading of a
+// Boost log's sale attempt, latch and incident starts here, so here a
+// refusal mark recorded as an input that could free the sale attempt
+// refuses them all (checkBoostMarkAsInput).
 func approvalIndex(entries []journal.Entry, logName string) (int, *event.OperatorRunApprovedPayload, error) {
 	strategy, strategyErr := logStrategy(entries, logName)
 	if strategyErr == nil && strategy == event.TargetWeightStrategyMomentum {
 		return acceptedApprovalIndex(entries, logName)
+	}
+	if err := checkBoostMarkAsInput(entries, logName); err != nil {
+		return -1, nil, err
 	}
 
 	// Boost leaves no mark on a refused approval. Only the engine's

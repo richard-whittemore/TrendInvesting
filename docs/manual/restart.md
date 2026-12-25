@@ -341,6 +341,8 @@ sales of the incident the log ended in, even when the approval clears it
 or states the attempt spent.
 Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave
 the log unchanged, check every open order at IBKR and open an issue.
+A mark recorded as an input instead of a decision has its own case: see
+[A refusal mark recorded as an input](#a-refusal-mark-recorded-as-an-input).
 
 **An order report or clearance the engine counted before it failed**
 (rules version 1.44.0 on) blocks approval in the same cases. The message
@@ -647,6 +649,36 @@ IBKR cannot tell you the latch.
 state or you cannot establish it. Resolve the discrepancy before restarting.
 An approval cannot carry a latch change recorded only in the set-aside log
 (ADR 0026, point 5).
+
+### A refusal mark recorded as an input
+
+The engine writes each refusal mark (`strategy.input.refused`) as a
+decision, straight after the input it refused. A mark written as an input
+instead marks nothing. Read naively, the input it names would count as
+applied, so a refused retirement of Boost's incident sale could seem to free
+the sale for a second attempt, or a refused IRA cancellation could make a
+working sell look finished.
+
+The engine and adapter already refuse to start on such a log (see "Any
+refusal mark that cannot be fully validated" above). `operator approve -log`
+refuses it too, even when you state the book (`-positions`, `-cash`,
+`-currency`), and writes no approval. The message says the log `cannot be
+read back`, names the mark's ID and the input ID it states (or `no readable
+input ID`), and points here:
+
+- **Boost:** it refuses when the mark names a retirement, fill or order
+  status the log records, or when its input ID can't be read and the log
+  records any of them. The engine's check of an approval refuses the same
+  log too.
+- **Traditional IRA:** it refuses over any mark recorded as an input,
+  wherever it is in the log, as it does for any damaged mark.
+
+**What to do:** keep the adapter and engine stopped and leave the log
+unchanged. Check at IBKR every order the log released: for Boost, whether
+the incident's sale was sent, filled or cancelled; for the IRA, whether each
+sell is still working. Then open an issue with the log name and the mark's
+ID. No flag gets you past this refusal: a person decides how the run
+continues.
 
 ### Resuming after a crash
 
