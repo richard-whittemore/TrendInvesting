@@ -644,7 +644,8 @@ func checkJournalPathFree(path string) error {
 // to one file; on a case-sensitive one this refuses a pair that would have
 // worked, the cautious side. Neither file need exist yet. A directory that
 // cannot be examined cannot hold the file either path names, so the paths
-// are then treated as distinct and creating the file reports the error.
+// are then treated as distinct and creating the file reports the error. A
+// check whose match accepts uses sameExactPath.
 func samePath(a, b string) bool {
 	dirA, nameA := journal.SplitAsSpelled(a)
 	dirB, nameB := journal.SplitAsSpelled(b)
@@ -654,6 +655,19 @@ func samePath(a, b string) bool {
 	infoA, errA := os.Stat(dirA)
 	infoB, errB := os.Stat(dirB)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// sameExactPath reports whether a and b name one file with names spelled
+// exactly alike, letter case included, in directories that are one on disk
+// (samePath). It is for a check whose match accepts: the latest run is the
+// name the case-sensitive listing of logs gives, so a spelling that matches
+// only with case folded names another log on a case-sensitive file system
+// (ADR 0027, the restart model). samePath, which folds case, stays for the
+// checks whose match refuses, the cautious side on either kind of disk.
+func sameExactPath(a, b string) bool {
+	_, nameA := journal.SplitAsSpelled(a)
+	_, nameB := journal.SplitAsSpelled(b)
+	return nameA == nameB && samePath(a, b)
 }
 
 func journalExistsError(path string) error {
