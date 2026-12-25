@@ -112,11 +112,11 @@ snapshot for it, since that rolls back both accounts.
 
 If the whole run folder is gone, a firing that runs anyway writes nothing
 and refuses. A timer firing cannot start a run's stream over, because only
-the warm-up (`--backfill-from`) does. If the engine's log holds no market
-data, the message says the run has no stream yet and tells you to run the
-warm-up. If the log already holds market data, the message says to restore
-an earlier run's log. Do neither: the message does not know the folder was
-lost, so leave it for the owner.
+the warm-up (`--backfill-from`) does. If the engine's log holds no committed
+delivered input (market data, account readings or fills), the message says
+the run has no stream yet and tells you to run the warm-up. If it holds
+any, the message says to restore an earlier run's log. Do neither: the
+message does not know the folder was lost, so leave it for the owner.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
@@ -1481,17 +1481,21 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the build that reads that version.
 - "the run's files are not one unbroken chain", "... is missing: the job
   published it", or "... changed since it was published": a file the job
-  wrote for the run is gone or changed. Write nothing and stop (the IRA
-  steps under "What happens to the file", below, say how), keep the file
-  as it is if it is there, and bring it to the owner; never restore a
-  server snapshot for it (the backup is the whole server, so a restore
-  rolls back both accounts' records), and never write it again.
+  wrote for the run is gone or changed. Write nothing and stop: stop every
+  data timer (`ti-data.timer` and each `ti-data@*.timer`), run neither
+  `provision.sh` nor a server restart while it waits (either one starts
+  the timers again), keep the file as it is if it is there, and bring it
+  to the owner. The message itself says to restore the file from the
+  backup: do not. The backup is the whole-server snapshot ("Backups" in
+  the server chapter), so a restore rolls back both accounts' records.
+  Never write the file again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
 - "holds stream files but no manifest" or "the run's manifest ... cannot
-  be read": restore `manifest.json` from the backup, unchanged. Without
-  one, rebuild it by hand: the warm-up command above with
+  be read": never restore `manifest.json` from the backup (the
+  whole-server snapshot, which rolls back both accounts), even though the
+  message offers it. Rebuild it by hand: the warm-up command above with
   `--rebuild-manifest` in place of `--backfill-from ...` takes in every
   file in chain order, each only if it encodes again byte for byte and the
   adapter would not refuse it, and
