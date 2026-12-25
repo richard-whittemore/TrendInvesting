@@ -599,6 +599,15 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			return nil
 		}
 	}
+	// Last, one look at the unit-failure record under its lock: an incident
+	// the hook recorded during the firing on a unit sampled healthy withholds
+	// the ping (alerts-and-dashboard.md, "The unit record at the ping").
+	if len(tradingUnits) > 0 {
+		if reason := unitsAtPing(unitStatePath, tradingUnits, failedNow); reason != "" {
+			_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", reason)
+			return nil
+		}
+	}
 	pingHeartbeat(heartbeatEnv, &bounded, out)
 	return nil
 }
@@ -1140,6 +1149,17 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	}
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
+	}
+	return stateFromRaw(path, raw)
+}
+
+// stateFromRaw decodes a state file's bytes as loadState does. A nil raw (no
+// file) is an empty state; an empty file's bytes are not nil, and are refused
+// as unreadable. The unit record's check at the ping shares it.
+func stateFromRaw(path string, raw []byte) (seen map[string]bool, sent map[string]time.Time, repeats map[string]int, baselines map[string]time.Time, err error) {
+	seen, sent, repeats, baselines = map[string]bool{}, map[string]time.Time{}, map[string]int{}, map[string]time.Time{}
+	if raw == nil {
+		return seen, sent, repeats, baselines, nil
 	}
 	d, err := decodeDeliveryState(raw, seen)
 	if err != nil {
