@@ -117,13 +117,19 @@ func startDeepRun(t *testing.T) deepRun {
 // bound unread, so admission is proven by a reply, never by a wait: each dial
 // sends one frame that is not JSON, which an admitted connection answers
 // invalid_frame, recording nothing and arming no stop (ADR 0014). A dropped
-// dial ends in EOF or a broken pipe and is retried, a bounded number of
-// times.
+// dial ends in EOF or a broken pipe and is retried until the test's own wait
+// bound (testWaitBound) runs out, so a slow release on a loaded machine is
+// waited for rather than failed.
 func dialAfterClose(t *testing.T, socketPath string) (net.Conn, *bufio.Reader) {
 	t.Helper()
-	const attempts = 200
+	const pause = 10 * time.Millisecond
+	bound := testWaitBound(t)
+	start := time.Now()
+	deadline := start.Add(bound)
+	attempts := 0
 	var last error
-	for range attempts {
+	for attempts == 0 || time.Now().Before(deadline) {
+		attempts++
 		conn, err := net.Dial("unix", socketPath)
 		if err != nil {
 			t.Fatal(err)
@@ -148,9 +154,9 @@ func dialAfterClose(t *testing.T, socketPath string) (net.Conn, *bufio.Reader) {
 		if !errors.Is(last, io.EOF) && !errors.Is(last, syscall.EPIPE) && !errors.Is(last, syscall.ECONNRESET) {
 			t.Fatalf("the admission probe failed: %v, want a reply or a dropped dial", last)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(pause)
 	}
-	t.Fatalf("the engine admitted none of %d dials after the feed closed (last: %v)", attempts, last)
+	t.Fatalf("the engine admitted none of %d dials in %v after the feed closed (wait bound %v; last: %v)", attempts, time.Since(start).Round(time.Millisecond), bound, last)
 	return nil, nil
 }
 
