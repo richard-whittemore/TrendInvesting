@@ -1496,14 +1496,16 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "holds stream files but no manifest" or "the run's manifest ... cannot
   be read": never restore `manifest.json` from the backup (the
   whole-server snapshot, which rolls back both accounts), even though the
-  message offers it. Stop the data timers first, as in the entry above.
-  Without a readable manifest nothing checks the files on disk against
-  what the engine's log has already read: if the newest file was lost with
-  the manifest, a rebuild writes a manifest that ends one file early, and
-  the next firing writes that session again. So rebuild only once you have
-  checked that the newest stream file ends at the last session the
-  engine's log holds; if it does not, or you cannot tell, write nothing
-  and bring it to the owner. The rebuild is the warm-up command above with
+  message offers it. Write nothing and stop the data timers as the
+  "... is missing: the job published it" entry above says, and bring it
+  to the owner. Without a readable manifest nothing checks the files on
+  disk against what the engine's log has already read: if the newest file
+  was lost with the manifest, a rebuild writes a manifest that ends one
+  file early, and the next firing writes that session again. So the owner
+  rebuilds only after checking that the newest stream file ends at or
+  after the last session the engine's log holds (the adapter may not have
+  delivered the newest files yet), and starts the timers again only once
+  the rebuild succeeds. The rebuild is the warm-up command above with
   `--rebuild-manifest` in place of `--backfill-from ...`. It takes in every
   file in chain order, each only if it encodes again byte for byte and the
   adapter would not refuse it, and
