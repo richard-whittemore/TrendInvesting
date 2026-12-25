@@ -58,9 +58,10 @@ func TestTheReasonMasksAccountNumbersBetweenPunctuation(t *testing.T) {
 
 // TestTheReasonMasksAccountNumbersInsideAWord: a number after a quoted escape
 // (bad\nDU0000002) or inside a longer word such as a delivery ID
-// (xDUX12345y) is masked with the whole word, as the phone copy masks them,
-// so the alerts repository and the reporter's own log get no account number
-// either (docs/manual/alerts-and-dashboard.md, "Account numbers on the
+// (xDUX12345y) is masked, so the alerts repository and the reporter's own log
+// get no account number either. The reason masks the whole word that holds
+// it, where the phone copy masks only the number's run and keeps the letters
+// around it (docs/manual/alerts-and-dashboard.md, "Account numbers on the
 // phone"); a word of capitals alone stays readable.
 func TestTheReasonMasksAccountNumbersInsideAWord(t *testing.T) {
 	for _, tc := range []struct{ line, id string }{
@@ -68,10 +69,17 @@ func TestTheReasonMasksAccountNumbersInsideAWord(t *testing.T) {
 		{"delivery xDUX12345y refused", "DUX12345"},
 		{"delivery idU1234567z refused", "U1234567"},
 		{`order "a\u2028U12345678" refused`, "U12345678"},
+		{"delivery xDFABCD7y refused", "DFABCD7"},
+		{"delivery xDUA0B1C2D3y refused", "DUA0B1C2D3"},
+		{"delivery xU1234y refused", "U1234"},
+		{`order "bad\nDU1234" refused`, "DU1234"},
 	} {
 		got := report.UnitFailedReason(tc.line, nil)
 		if strings.Contains(got, tc.id) {
 			t.Errorf("UnitFailedReason(%q) = %q still holds %s", tc.line, got, tc.id)
+		}
+		if want := strings.Fields(tc.line)[0] + " [account] refused"; !strings.HasPrefix(tc.line, "order") && got != want {
+			t.Errorf("UnitFailedReason(%q) = %q, want %q: the whole word masked", tc.line, got, want)
 		}
 		if !strings.Contains(got, "[account]") || !strings.Contains(got, "refused") {
 			t.Errorf("UnitFailedReason(%q) = %q: want the number marked [account] and the words kept", tc.line, got)
