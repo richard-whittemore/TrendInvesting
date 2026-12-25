@@ -76,14 +76,18 @@ def _content(item, where):
 def _copies_differ(item):
     """Whether an entry's own fields and its envelope differ as JSON (relay._is_outbox_entry names the fields).
 
-    Compared as JSON text: Python equality calls false 0 and 1.0 1. Content
-    that cannot be written as JSON counts as differing (fail closed, AGENTS.md).
+    Compared as the writers' JSON text (relay._canonical): Python equality
+    calls false 0 and 1.0 1. A field missing from either copy, and content
+    the writers could not write (a non-finite number), count as differing
+    (fail closed, AGENTS.md).
     """
     envelope = item["envelope"]
+    fields = (("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
+              ("event_time", "event_time"), ("payload", "payload"))
+    if any(own not in item or stated not in envelope for stated, own in fields):
+        return True
     try:
-        return any(json.dumps(item.get(own), sort_keys=True) != json.dumps(envelope.get(stated), sort_keys=True)
-                   for stated, own in (("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
-                                       ("event_time", "event_time"), ("payload", "payload")))
+        return any(relay._canonical(item[own]) != relay._canonical(envelope[stated]) for stated, own in fields)
     except (TypeError, ValueError, RecursionError):
         return True
 
@@ -489,7 +493,7 @@ def _handover(pending, path, current, unread=None):
     """Describe all orders for the waiting input, including any a failed record leaves in doubt."""
     try:
         waiting = pending.load()
-    except (ValueError, OSError) as err:
+    except (ValueError, OSError, RecursionError) as err:
         return f"pending input could not be read to check released orders: {err}; {_CHECK_ANY}"
 
     warning = ""
@@ -562,7 +566,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     failed_load = None
     try:
         refusals, locations = start_refusals(pending, outbox, delivery)
-    except (ValueError, OSError) as err:
+    except (ValueError, OSError, RecursionError) as err:
         # Every reader failure, the adapter's own refusals included, gets the
         # hand-over risk and the do-not-edit line (docs/manual/ibkr-adapter.md,
         # "Every stop, and the command that settles it").
@@ -593,7 +597,11 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     lines.append(_do_not_edit(pending, outbox, delivery))
     message = "\n".join(lines)
     if failed_load is not None:
-        # Preserve the loader's exception type and metadata, including the
-        # pending JSON decoder's position in a torn file.
-        raise _restated(failed_load, message)
+        # Keep the loader's exception type (an OS error's number, the pending
+        # JSON decoder's position in a torn file) and chain the original, with
+        # its filename and traceback; a new object states the message.
+        restated = _restated(failed_load, message)
+        if restated is failed_load:
+            raise restated
+        raise restated from failed_load
     raise relay.OutboxInvalid(message)
