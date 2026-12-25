@@ -36,22 +36,26 @@ ACCOUNT_FIGURES = {
 
 
 def _shown_value(value):
-    """A saved value as a refusal shows it: account numbers masked, then JSON, then cut to 64.
+    """A saved value as a refusal shows it: a number as its JSON, other values masked, then cut to 40.
 
-    The mask is relay._shown_name's (ADR 0028), applied before the cut, so a
-    damaged value can never carry an account number past the stop's masking.
-    Showing never raises: a value json cannot encode is named by its type
-    alone, so the stop keeps its check-IBKR and do-not-edit lines
+    A number, a bool and null are shown as their JSON unmasked, so a refusal
+    states the figure it refuses. Text, and every list or object, is masked
+    with relay._shown_name's mask (ADR 0028) before the cut, so a damaged
+    value can never carry an account number past the stop's masking. Showing
+    never raises: a value json cannot encode is named by its type alone, so
+    the stop keeps its check-IBKR and do-not-edit lines
     (docs/manual/ibkr-adapter.md, "The margin ratio").
     """
-    if isinstance(value, str):
-        return relay._shown_name(value)
     try:
-        encoded = json.dumps(value)
+        if isinstance(value, str):
+            shown = relay._shown_name(value)
+        elif value is None or isinstance(value, (bool, int, float)):
+            shown = json.dumps(value)
+        else:
+            shown = relay._NAME_TOKEN.sub(relay._mask_name_token, json.dumps(value))
     except (TypeError, ValueError, RecursionError):
         return f"a {type(value).__name__} that cannot be shown"
-    shown = relay._NAME_TOKEN.sub(relay._mask_name_token, encoded)
-    return shown if len(shown) <= 64 else shown[:63] + "\u2026"
+    return shown if len(shown) <= 40 else shown[:39] + "\u2026"
 
 
 def _pending_classified(item):

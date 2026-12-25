@@ -24,9 +24,11 @@ HIDDEN = "xDU1234567"
 
 
 def shown(value):
-    """A saved value as a stop shows it: masked, then JSON, then cut to 64 (ADR 0028)."""
-    text = relay._NAME_TOKEN.sub(relay._mask_name_token, json.dumps(value))
-    return text if len(text) <= 64 else text[:63] + "\u2026"
+    """A saved value as a stop shows it: a number as its JSON, anything else masked, then cut to 40 (ADR 0028)."""
+    text = json.dumps(value)
+    if not (value is None or isinstance(value, (bool, int, float))):
+        text = relay._NAME_TOKEN.sub(relay._mask_name_token, text)
+    return text if len(text) <= 40 else text[:39] + "\u2026"
 
 
 def reconciliation(ident="r"):
@@ -154,6 +156,13 @@ class StructureCases:
             entry = snapshot(version=version, close=close, excess=1e300, nl=1e-300)
             entry["payload"].update(unreadable=[EXCESS], net_liquidation=1e-300)
             self.check_snapshot(entry, "an unreadable excess liquidity carries no value (excess_liquidity is 1e+300)")
+
+    def test_a_figure_on_an_unreadable_balance_is_shown_as_itself(self):
+        """A number is not a name: the account-number mask never hides the figure refused (ADR 0028)."""
+        for version, close in SNAPSHOTS:
+            entry = snapshot(version=version, close=close)
+            entry["payload"].update(unreadable=[EXCESS], excess_liquidity=25000.5)
+            self.check_snapshot(entry, "an unreadable excess liquidity carries no value (excess_liquidity is 25000.5)")
 
     def test_duplicate_unreadable_component(self):
         self.check_versions([EXCESS, EXCESS], 'unreadable components must be strictly ascending; '
@@ -288,6 +297,21 @@ class RunningStructureTests(StructureCases, unittest.TestCase):
 
 
 class ShownValueTests(unittest.TestCase):
+    def test_numbers_are_shown_as_themselves_and_text_stays_masked(self):
+        for value, text in ((25000.5, "25000.5"), (123456, "123456"), (-0.0, "-0.0"), (True, "true"), (None, "null")):
+            self.assertEqual(outbox_guard._shown_value(value), text)
+        for value in (HIDDEN, [HIDDEN], {"a": HIDDEN}, {HIDDEN: 1}):
+            self.assertNotIn("1234567", outbox_guard._shown_value(value))
+            self.assertIn("<account>", outbox_guard._shown_value(value))
+
+    def test_a_shown_value_is_cut_at_40(self):
+        """The ratified refusal texts show a value's JSON cut at 40 characters."""
+        for value in ("x" * 100, ["x" * 100], {"x" * 100: 1}, int("9" * 400)):
+            shown_value = outbox_guard._shown_value(value)
+            self.assertEqual(len(shown_value), 40)
+            self.assertTrue(shown_value.endswith("\u2026"))
+        self.assertEqual(outbox_guard._shown_value("x" * 38), json.dumps("x" * 38))
+
     def test_a_value_that_cannot_be_encoded_is_shown_bounded(self):
         """Showing a refused value never raises, so the stop keeps its check-IBKR and do-not-edit lines."""
         deep = []
@@ -295,7 +319,7 @@ class ShownValueTests(unittest.TestCase):
             deep = [deep]
         circular = []
         circular.append(circular)
-        self.assertLessEqual(len(outbox_guard._shown_value(deep)), 64)
+        self.assertLessEqual(len(outbox_guard._shown_value(deep)), 40)
         self.assertIn("cannot be shown", outbox_guard._shown_value(circular))
         deeper = RecursionError("maximum recursion depth exceeded while encoding a JSON object")
         with unittest.mock.patch.object(outbox_guard.json, "dumps", side_effect=deeper):

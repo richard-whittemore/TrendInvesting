@@ -318,8 +318,12 @@ summary is no longer used.
   A snapshot can list either balance as unreadable. Its placeholder must
   carry no value: absent, `null` or zero, as the engine requires (ADR 0019,
   "An unavailable balance is not zero"); `true`, `false`, text, a list, an
-  object, a non-finite number or any other number is refused. The other
-  balance, if readable, must still be a stated, finite, nonzero number.
+  object, a non-finite number or any other number is refused. The refusal
+  shows the value it refuses: a number, `true`, `false` or `null` as
+  written, anything else with account numbers masked as `<account>`, and
+  each cut to 40 characters (a non-text event type is shown the same way).
+  The other balance, if readable, must still be a stated, finite, nonzero
+  number.
   The unreadable list itself may name only `excess-liquidity`,
   `net-liquidation`, `open-orders` and `positions`, in that (alphabetical)
   order, each at most once; any other name, a repeat or another order
