@@ -71,7 +71,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
 		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
-		"Find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, and start a fresh run you approve.", nil, nil},
+		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it; then, if the page says approval from this history is blocked, keep the adapter and engine stopped and raise it before acting, and otherwise start a fresh run you approve.", nil, nil},
 	{"%s: decision withheld (%s)",
 		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil, nil},
 	{"%s: no engine heartbeat",

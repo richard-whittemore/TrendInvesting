@@ -550,9 +550,11 @@ func TestAdviceAfterAmbiguousListing(t *testing.T) {
 				t.Fatal(err)
 			}
 			pages["envelopes"] = fromLog
-			if fromJournal, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); err == nil {
-				pages["journal"] = fromJournal
+			fromJournal, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+			if err != nil {
+				t.Fatalf("journal: %v", err)
 			}
+			pages["journal"] = fromJournal
 			for path, alerts := range pages {
 				body := pageOn(t, alerts, "replan-withheld:")
 				for _, unsafe := range []string{"-sale-attempted", "-never-sent", "carries it", "operator approve", "-clear-incident"} {
@@ -627,5 +629,20 @@ func TestAnAlarmsSalePageAfterAnAmbiguousListingWarns(t *testing.T) {
 		if !ambiguous && (blocked || !strings.Contains(body, "this is not an incident's sale")) {
 			t.Errorf("clean control: want the ordinary non-incident advice:\n%s", body)
 		}
+	}
+}
+
+// TestStoppedRejectionPhoneInstructionHonoursABlockedHistory: the
+// stopped-rejection page's what-to-do is one line for every history, so it
+// must not tell the owner to start a fresh run where the page says approval
+// from this history is blocked (fail closed, AGENTS.md; ADR 0019, amended
+// 2026-10-17, reading 4).
+func TestStoppedRejectionPhoneInstructionHonoursABlockedHistory(t *testing.T) {
+	got := report.WhatToDo("joint: order b-3 rejected: another rejection while Boost's buys are stopped (1st since the stop)")
+	if strings.Contains(got, "and start a fresh run you approve") {
+		t.Errorf("the instruction starts a fresh run unconditionally: %q", got)
+	}
+	if !strings.Contains(got, "approval from this history is blocked") {
+		t.Errorf("the instruction does not heed a blocked history: %q", got)
 	}
 }
