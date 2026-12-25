@@ -60,15 +60,18 @@ func TestTheReasonMasksAccountNumbersBetweenPunctuation(t *testing.T) {
 // (bad\nDU0000002) or inside a longer word such as a delivery ID
 // (xDUX12345y) is masked, so the alerts repository and the reporter's own log
 // get no account number either. The reason masks the whole word that holds
-// it, where the phone copy masks only the number's run and keeps the letters
-// around it (docs/manual/alerts-and-dashboard.md, "Account numbers on the
-// phone"); a word of capitals alone stays readable.
+// any of the shared rule's shapes, including ones the phone copy leaves inside
+// a word (a short live ID such as xU1234y); for a shape both mask, the phone
+// copy masks only the number's run and keeps the letters around it, xDUX12345y
+// as x[redacted]y (docs/manual/alerts-and-dashboard.md, "Account numbers on
+// the phone"). A word of capitals alone stays readable.
 func TestTheReasonMasksAccountNumbersInsideAWord(t *testing.T) {
 	for _, tc := range []struct{ line, id string }{
 		{`order "bad\nDU0000002" refused`, "DU0000002"},
 		{"delivery xDUX12345y refused", "DUX12345"},
 		{"delivery idU1234567z refused", "U1234567"},
 		{`order "a\u2028U12345678" refused`, "U12345678"},
+		{"delivery xAB12345y refused", "AB12345"},
 		{"delivery xDFABCD7y refused", "DFABCD7"},
 		{"delivery xDUA0B1C2D3y refused", "DUA0B1C2D3"},
 		{"delivery xU1234y refused", "U1234"},
