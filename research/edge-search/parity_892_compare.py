@@ -173,11 +173,12 @@ def _no_duplicates(pairs):
     # Last-value-wins decoding would drop the earlier evidence unseen, and
     # Go's encoding/json matches field names regardless of case, so keys
     # are compared case-folded, in every object at every level. Any
-    # non-ASCII key is refused outright: Go and Python fold some non-ASCII
-    # letters differently (Python's casefold turns U+00DF into "ss", Go
-    # does not), so such a key could be a duplicate Go reads and this
-    # check misses, or the reverse (fail closed, AGENTS.md rule 5). The key is
-    # shown escaped (!a) so an ASCII-only output stream can print it.
+    # non-ASCII key is refused outright: Go's and Python's case folding are
+    # defined differently (Python's full casefold maps U+00DF to "ss", Go's
+    # simple folding does not) and can diverge between Unicode versions, so
+    # such a key's duplicate status cannot be judged the same way on both
+    # sides (fail closed, AGENTS.md rule 5). The key is shown escaped (!a)
+    # so an ASCII-only output stream can print it.
     out, seen = {}, set()
     for k, v in pairs:
         if not k.isascii():
@@ -381,10 +382,10 @@ def settings_differ(records, want):
             got = record.get(k)
             if type(got) is bool or got is None or type(got) is not type(v) and not (
                     isinstance(v, float) and type(got) is int) or got != v:
-                return "month {} has {}={!a}, the variant {!r}".format(record.get("month"), k, got, v)
+                return "month {!a} has {}={!a}, the variant {!r}".format(record.get("month"), k, got, v)
         extra = sorted(k for k in _D7F_FIELDS if k in record and k not in want)
         if extra:
-            return "month {} has D7-F fields {} on a whole-share run".format(record.get("month"), ", ".join(extra))
+            return "month {!a} has D7-F fields {} on a whole-share run".format(record.get("month"), ", ".join(extra))
     return None
 
 
@@ -503,7 +504,9 @@ def _compare_run(run, listing, months, calendar, runner, out):
     could not compare (any exit but 0 or 1)."""
     status, report = runner(["-ira", run + "=" + listing, "-ira-months", run + "=" + months,
                              "-ira-calendar", calendar])
-    print(report, file=out)
+    # The report echoes values read from the download (order tags, months);
+    # escaped so an ASCII-only stream cannot turn exit 2 into a traceback.
+    print(report.encode("ascii", "backslashreplace").decode("ascii"), file=out)
     if status not in (0, 1):
         raise InputError("{} could not compare (exit {})".format(run, status))
     return 0 if passed(status, report) else 1

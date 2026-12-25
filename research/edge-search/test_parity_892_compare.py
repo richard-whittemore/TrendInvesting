@@ -718,9 +718,9 @@ class CompareTest(unittest.TestCase):
             self._orders_of("IRA_PARITY")
 
     def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
-        # Go and Python fold some non-ASCII letters differently, so a
-        # case-folded duplicate check cannot be trusted for them. Every
-        # non-ASCII key is refused, whichever letter it contains.
+        # Go's and Python's case folding are defined differently, so a
+        # non-ASCII key's duplicate status cannot be judged alike on both
+        # sides. Every non-ASCII key is refused, whichever letter it contains.
         def order_id(orders):
             orders["1"]["\u0131d"] = 6
 
@@ -782,17 +782,42 @@ class CompareTest(unittest.TestCase):
         def backtest_id():
             self._results("IRA_PARITY", extra={"backtestId": odd})
 
-        for name, setup in (("order id", order_id), ("statistic", statistic),
-                            ("runs line", runs_line), ("backtest id", backtest_id)):
+        def event_order_id():
+            orders = _orders("IRA_PARITY")
+            events = [dict(e) for o in orders.values() for e in o.pop("events")]
+            events[0]["orderId"] = odd
+            self._results("IRA_PARITY", orders=orders, extra={"orderEvents": events})
+
+        def setting_value():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(delay=odd)))
+
+        def setting_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, delay=9)))
+
+        def extra_fields_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, share_quantity="whole")))
+
+        def comparator_report():
+            pass
+
+        failing = _Runner({r: (2, "report " + odd) for r in c.PAIRS["is"]})
+        for name, setup, runner, expected in (
+                ("order id", order_id, _Runner({}), 2), ("statistic", statistic, _Runner({}), 2),
+                ("runs line", runs_line, _Runner({}), 2), ("backtest id", backtest_id, _Runner({}), 2),
+                ("event order id", event_order_id, _Runner({}), 2),
+                ("setting value", setting_value, _passing("is"), 1),
+                ("setting month", setting_month, _passing("is"), 1),
+                ("sizing fields month", extra_fields_month, _passing("is"), 1),
+                ("comparator report", comparator_report, failing, 2)):
             with self.subTest(name=name):
                 self._pair()
                 self._runs(_RUNS)
                 setup()
                 raw = io.BytesIO()
                 out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
-                code = c.compare(self.dir, "is", self.calendar, _Runner({}), out)
+                code = c.compare(self.dir, "is", self.calendar, runner, out)
                 out.flush()
-                self.assertEqual(code, 2)
+                self.assertEqual(code, expected)
                 self.assertIn("caf\\xe9", raw.getvalue().decode("ascii"))
 
     def test_a_non_ascii_key_in_ignored_results_metadata_is_an_input_error(self):

@@ -110,8 +110,8 @@ refusal when it does not:
 python3 -I -c 'import sys; sys.path.insert(0, "research/edge-search"); import parity_892_compare as c; c._load(sys.argv[1]); print("OK")' FILE
 ```
 
-If it prints anything but `OK` (a traceback ending in `InputError`, which names
-the field), **stop and tell the supervisor before spending any credits**.
+If it prints anything but `OK` (any traceback; its last line says what was
+refused), **stop and tell the supervisor before spending any credits**.
 
 ## Step 2: set up a project in QuantConnect (once per run)
 
