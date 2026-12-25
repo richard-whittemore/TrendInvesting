@@ -928,7 +928,9 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   lags the server's for a while, every mark the adapter reads just after it
   can be missed this way. You see it in the journal as `missed` lines in a
   row, each saying `IBKR's time HH:MM:SS is outside the tick it was read
-  for`. Nothing pages you for it today: check the Gateway's clock.
+  for`. Nothing pages you for it today: check that the adapter server's
+  clock is synchronised, and compare it with the time IBKR reports. The
+  Gateway's own clock is not what is compared here.
 - **Never late.** A reading that could not go to the engine at once is
   dropped at the adapter's next turn or start. Only one already handed to the
   engine is asked for again.

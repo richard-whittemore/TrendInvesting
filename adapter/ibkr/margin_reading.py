@@ -17,9 +17,10 @@ included. A restart there may try again an attempt that left no trace in
 the log (a failed read, a reading dropped unsent). The guarantee is per
 engine run: a fresh run holds only its own log, and reads nothing until its
 first full snapshot. Two upgrade limits stand (docs/manual/ibkr-adapter.md,
-"The margin reading during the day"): a reading a pre-fix adapter left
-awaiting its reply is asked for again as any input is, and a pre-fix reading
-stamped before its tick is not counted as that tick's.
+"The margin reading during the day"): a reading an adapter older than this
+rule left awaiting its reply is asked for again as any input is, and a
+reading such an adapter stamped before its tick is not counted as that
+tick's.
 
 A tick is used only when nothing waits: the link up and reconciled, no
 reconciliation owed, no delivery part sent, the outbox empty and no input
@@ -297,10 +298,13 @@ class MarginReadings:
         net, excess, as_of = read
         if as_of > self._now():
             return None, "IBKR's time {} is ahead of this server's".format(as_of.strftime("%H:%M:%S"))
-        if not market_open(as_of):
-            return None, "it was read outside the session"
+        # First, so a time in no year the calendar knows is a miss, never a
+        # stop (nyse_calendar.OutOfRange), and one just before the opening
+        # tick names the tick, not the session.
         if not tick <= as_of < tick + READING_EVERY:
             return None, "IBKR's time {} is outside the tick it was read for".format(as_of.strftime("%H:%M:%S"))
+        if not market_open(as_of):
+            return None, "it was read outside the session"
         if as_of <= last:
             return None, "it is not later than the last reading"
         why = spends(as_of)
