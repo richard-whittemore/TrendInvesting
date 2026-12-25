@@ -36,16 +36,20 @@ It proves, in order, and stops at the first that fails, exiting 1:
    (docs/manual/redelivery.md, "What it does"); every later check of what
    was sent expects that one order: the release's client order ID,
    quantity and limit, a buy, under the fake gateway's first order ID.
-   IBKR's acknowledgement of it is held back
-   (fake_tws.FakeTWS.accept_unacknowledged), and once the gateway has taken
-   it the engine is killed, by its own pid, with the order in flight;
-4. a crash resume with that order in flight: the engine resumed under a new
-   run name (engine -resume), the adapter started on the new log on the
-   same morning clock, when a release is sent, not retired (ADR 0026,
-   amended 2026-12-05); the fake gateway's placement list is unchanged, so
-   the order was not sent again, and IBKR's acceptance, read from its open
-   orders, reaches the resumed engine as a lifecycle input; every later
-   phase runs on this log;
+   The hand-over crashes: as the gateway takes it, IBKR's acknowledgement
+   held back (fake_tws.FakeTWS.accept_unacknowledged), the engine is killed
+   by its own pid and the adapter stopped inside its send, so the input
+   still awaits its reply and the order is still marked as being handed
+   over;
+4. a crash resume with that order mid-hand-over: the engine resumed under
+   a new run name (engine -resume), the adapter started on the new log on
+   the same morning clock, when a release is sent, not retired (ADR 0026,
+   amended 2026-12-05); the adapter asks again for the input's reply, gets
+   the same release, finds the order among IBKR's open orders by its tag,
+   and settles the input; the fake gateway's placement list is unchanged,
+   so the order was not sent again; IBKR's acceptance then arrives live and
+   reaches the resumed engine as one lifecycle input; phases 5 and 6 run on
+   this log;
 5. a dropped link is reconnected and reconciled again, and a restart of
    the adapter on the same files reconciles and sends nothing again; the
    engine matches both reconciliations;
@@ -61,6 +65,7 @@ It proves, in order, and stops at the first that fails, exiting 1:
    engine decides it; no further order reaches the fake gateway, then or at
    the adapter's next start on the resumed run (both on an evening clock,
    the one order filled: phase 4 is the resume with an order in flight);
+   phase 8 runs on this log;
 8. a holding that changed with no order to explain it (a trade by hand) is
    found at the next start's reconciliation, and the engine leaves Normal
    (ADR 0019: Degraded on the instrument) and journals why.
@@ -102,6 +107,7 @@ for p in (str(tests_dir), str(adapter_dir), str(adapter_dir.parent)):
 from book_basis import cash_change  # noqa: E402
 from cli import main as adapter_main  # noqa: E402
 from config import is_paper_account  # noqa: E402
+from connection import StopRequested  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
@@ -263,16 +269,30 @@ class Engine:
         raise RehearsalFailed("the engine did not listen within {} s".format(ENGINE_TIMEOUT))
 
     def stop(self, sig=signal.SIGTERM):
+        """Signal the engine's own process (never a group) and reap it; its wait status, or None if none ran."""
         if self.process is None:
-            return
+            return None
         if self.process.poll() is None:
             self.process.send_signal(sig)
         try:
-            self.process.wait(timeout=ENGINE_TIMEOUT)
+            status = self.process.wait(timeout=ENGINE_TIMEOUT)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            self.process.wait()
+            try:
+                status = self.process.wait(timeout=ENGINE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                raise RehearsalFailed("the engine (pid {}) could not be reaped within {} s of SIGKILL".format(
+                    self.process.pid, ENGINE_TIMEOUT)) from None
         self.process = None
+        return status
+
+    def crash(self):
+        """SIGKILL the running engine by its own pid; RehearsalFailed unless it was running and that signal ended it."""
+        if self.process is None or self.process.poll() is not None:
+            raise RehearsalFailed("the engine was not running just before the rehearsal's kill")
+        status = self.stop(signal.SIGKILL)
+        if status != -signal.SIGKILL:
+            raise RehearsalFailed("the engine ended with status {}, not by the rehearsal's SIGKILL".format(status))
 
 
 def log_groups(path):
@@ -404,12 +424,23 @@ def rehearse(work, account):
                        (account, "ExcessLiquidity", NET_LIQUIDATION, "USD")]
     gateway.positions = [(account, fake_contract(), Decimal(HELD), 395.0)]
     gateway.marks = {SPY_CON_ID: IBKR_LAST}
-    # While held, IBKR takes an order but its acknowledgement never reaches
-    # the adapter's session: only a later read of IBKR's open orders shows it.
-    held = {"acknowledgement": False}
+    # While crashing, IBKR takes an order but its acknowledgement never
+    # reaches the adapter's session (a later read of IBKR's open orders shows
+    # it, still pending submission), and both processes die inside the
+    # hand-over: the engine is killed by its own pid, then the adapter is
+    # stopped from inside its send, before it can mark the order sent or
+    # clear the input awaiting its reply (docs/manual/redelivery.md, "What
+    # it does").
+    crashing = {"on": False}
 
     def take(order_id, contract_, order_):
-        (gateway.accept_unacknowledged if held["acknowledgement"] else gateway.accept)(order_id, contract_, order_)
+        if not crashing["on"]:
+            gateway.accept(order_id, contract_, order_)
+            return
+        crashing["on"] = False
+        gateway.accept_unacknowledged(order_id, contract_, order_, status="PendingSubmit")
+        engine.crash()
+        raise StopRequested()
 
     guard = PlacementGuard(pending, take)
     gateway.on_place = guard.on_place
@@ -551,22 +582,19 @@ def rehearse(work, account):
 
         # The day's close is decided the next morning, before the open, so its
         # order goes out within that session's regular hours. Start on its
-        # natural handshake; clock expiry never reconnects. IBKR's
-        # acknowledgement of the order is held back, and the engine is
-        # killed (the one process this rehearsal started, by its own pid)
-        # once the gateway has taken the order: the release is committed,
-        # the order is at IBKR, and neither the adapter nor the engine has
-        # heard IBKR's acceptance.
+        # natural handshake; clock expiry never reconnects. The engine and
+        # the adapter both die as IB Gateway takes the order (take, above):
+        # the release is committed, the order is at IBKR, and the adapter's
+        # record still marks it as being handed over. Only the stop inside
+        # the send ends this run; the phase itself never stops it.
         morning(second)
-        held["acknowledgement"] = True
+        crashing["on"] = True
         run(Phase([
             (lambda: True, the_day, "the day's stream"),
-            (lambda: bool(gateway.placed), lambda: engine.stop(signal.SIGKILL), "the order to reach IB Gateway"),
-            (lambda: True, None, "the adapter to stop"),
+            (lambda: False, None, "the order to reach IB Gateway"),
         ]), run_log)
-        held["acknowledgement"] = False
-        # The start's and the reconnect's reconciliations go ahead of, or
-        # between, the day's own inputs, as the adapter records them.
+        # The start's reconciliation goes ahead of the day's own inputs, as
+        # the adapter records them.
         day = [i for i in inputs(run_log)[HEAD + len(warm_types):]
                if i["type"] not in (LIFECYCLE_TYPE, RECONCILIATION_TYPE)][:5]
         account_in, broker_in = (day + [{}, {}])[:2]
@@ -606,16 +634,28 @@ def rehearse(work, account):
               and (order.orderType, order.tif, order.transmit) == ("LMT", "DAY", True)
               and order.account == account,
               "it was a whole-share SPY DAY limit order for the account, tagged with its client order ID")
-        check(not of(run_log, LIFECYCLE_TYPE) and engine.process is None,
-              "the engine was killed with the order in flight: taken by IB Gateway, its acceptance not yet heard")
+        waiting = PendingInput(str(pending)).load()
+        check(not of(run_log, LIFECYCLE_TYPE) and engine.process is None and not crashing["on"]
+              and waiting is not None and waiting["id"] == day_close
+              and PendingInput(str(pending)).handovers() == {released["client_order_id"]: HANDING_OVER},
+              "the engine was killed and the adapter stopped mid-hand-over: the order taken by IB Gateway, its "
+              "acceptance not yet heard, the day's close still awaiting its reply and the order still marked as "
+              "being handed over")
 
         # -- 4. a crash resume with the order in flight -----------------------
         # Resumed on the same morning clock, when a release is sent, not
-        # retired (ADR 0026, amended 2026-12-05): an adapter that sent the
-        # in-flight order again would send it now.
+        # retired (ADR 0026, amended 2026-12-05). The adapter's start asks the
+        # resumed engine again for the day's close's reply, gets the same
+        # release back, and finds the order among IBKR's open orders by its
+        # tag: an adapter that took the hand-over mark alone for "not sent"
+        # would send it again now. IBKR's acceptance then arrives live, on
+        # the resumed adapter's session.
         crashed_log = run_log
         run_log = engine.start(RUN + "-in-flight", "-resume", str(crashed_log))
         matched = {}
+
+        def acknowledge():
+            gateway.accept(7, contract, order)
 
         def drop():
             matched["reconciliations"] = len(of(run_log, RECONCILIATION_TYPE))
@@ -623,19 +663,21 @@ def rehearse(work, account):
             gateway.drop()
 
         run(Phase([
+            (lambda: True, acknowledge, "the resumed adapter's start"),
             (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the resumed engine"),
             (lambda: len(gateway.called("connect")) == matched["connects"] + 1
              and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
              "the reconnect to be reconciled again"),
         ]), run_log)
-        check(placed() == sent_once and guard.judged == 1,
-              "after a crash resume on a morning clock with the order in flight, the placement list was unchanged: "
-              "the order was not sent again")
+        check(placed() == sent_once and guard.judged == 1 and PendingInput(str(pending)).load() is None
+              and PendingInput(str(pending)).handovers() == {},
+              "after a crash resume on a morning clock with the order mid-hand-over, the day's close was asked for "
+              "again and settled, the order found at IBKR: the placement list was unchanged, so it was not sent "
+              "again")
         lifecycle = of(run_log, LIFECYCLE_TYPE)
         check(len(lifecycle) == 1 and lifecycle[0]["payload"]["status"] == "submitted"
               and lifecycle[0]["payload"]["client_order_id"] == released["client_order_id"],
-              "IBKR's acceptance, read from its open orders after the resume, reached the resumed engine as a "
-              "lifecycle input (submitted)")
+              "IBKR's live acceptance reached the resumed engine as one lifecycle input (submitted)")
 
         # -- 5. a reconnect and a restart -------------------------------------
         before_restart = [i["id"] for i in inputs(run_log)]
@@ -724,7 +766,7 @@ def rehearse(work, account):
               "the engine withheld the session as stale-account-snapshot, ordering nothing")
 
         # -- 7. a crash resume under a new run name --------------------------
-        engine.stop(signal.SIGKILL)
+        engine.crash()
         resumed_log = engine.start(RUN + "-resumed", "-resume", str(run_log))
         third_close = "marketdata:session-closed:{}".format(third)
         evening(third)

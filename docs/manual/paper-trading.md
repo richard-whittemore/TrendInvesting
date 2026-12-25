@@ -318,18 +318,21 @@ through the fake gateway. It prints a `PASS` line for each of:
   bar, its mark from the bar's official close, then its close;
 - the engine's decision and its release of one buy, sent once, only after
   it, as a whole-share SPY DAY limit order for your account tagged with its
-  client order ID, and IBKR's acceptance reaching the engine. When the fake
-  gateway takes the order, the release is already committed in the engine's
-  log and the adapter's record already marks it as being handed over (as
-  the log reads; the flush to disk is not checked);
-- a crash of the engine with that order still in flight: IBKR's
-  acknowledgement is held back, and the engine is killed once the fake
-  gateway has taken the order, so the release is committed and the order is
-  at IBKR but its acceptance has not been heard. The engine is resumed
-  under a new run name on the same morning clock, when an order is sent,
-  not retired, and the adapter started on the resumed log; the order is not
-  sent again (the fake gateway's list of placed orders is unchanged), and
-  IBKR's acceptance, read from its open orders, reaches the resumed engine;
+  client order ID. When the fake gateway takes the order, the release is
+  already committed in the engine's log and the adapter's record already
+  marks it as being handed over (as the log reads; the flush to disk is not
+  checked);
+- a crash in the middle of that hand-over: as the fake gateway takes the
+  order, with IBKR's acknowledgement held back, the engine is killed and the
+  adapter stopped inside its send, so the order is at IBKR, the day's close
+  still awaits its reply and the order is still marked as being handed
+  over. The engine is resumed under a new run name on the same morning
+  clock, when an order is sent, not retired, and the adapter started on the
+  resumed log: it asks the resumed engine again for that reply, gets the
+  same release back, finds the order among IBKR's open orders by its tag
+  and does not send it again (the fake gateway's list of placed orders is
+  unchanged). IBKR's acceptance then arrives live and reaches the resumed
+  engine as one lifecycle record;
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
 - the next day's fills, after the close, so that day's reading is stamped

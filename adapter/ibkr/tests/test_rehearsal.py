@@ -51,10 +51,13 @@ class RehearsalTests(unittest.TestCase):
                      "PASS: the engine decided the day and its durable log shows one buy released to be sent",
                      "PASS: the order went out once, only after the day's close released it, as released, the release "
                      "committed in the engine's log and the hand-over marked when the gateway took it",
-                     "PASS: the engine was killed with the order in flight: taken by IB Gateway, its acceptance "
-                     "not yet heard",
-                     "PASS: after a crash resume on a morning clock with the order in flight, the placement list was "
-                     "unchanged: the order was not sent again",
+                     "PASS: the engine was killed and the adapter stopped mid-hand-over: the order taken by IB "
+                     "Gateway, its acceptance not yet heard, the day's close still awaiting its reply and the order "
+                     "still marked as being handed over",
+                     "PASS: after a crash resume on a morning clock with the order mid-hand-over, the day's close was "
+                     "asked for again and settled, the order found at IBKR: the placement list was unchanged, so it "
+                     "was not sent again",
+                     "PASS: IBKR's live acceptance reached the resumed engine as one lifecycle input (submitted)",
                      "PASS: the reconnect and a restart reconciled the account again, the engine matched every "
                      "reconciliation (each batch's too), and nothing was sent twice",
                      "PASS: with an execution since the close, the reading was stamped at its read time with the "
