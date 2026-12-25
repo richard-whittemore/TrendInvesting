@@ -2660,7 +2660,12 @@ York time, on a day the NYSE trades (16:00 even on an early close). Then Pushove
 Outside those hours, with the shipped setting, Pushover is held back, and a unit
 still failed when the next session is near pages then ([alerts and
 dashboard](alerts-and-dashboard.md#paging-invariant)). While a maintenance
-window is open the failure is recorded and nothing is sent.
+window is open, only an operational failure is recorded and held, and is paged
+at the first firing after the window closes if the unit is still failed. A
+failed engine, adapter or Gateway service while a session is near is never
+held: it pages at once, and so does a held failure that becomes capital-safety
+during the window, when a session becomes near ([alerts and
+dashboard](alerts-and-dashboard.md#maintenance-windows)).
 
 - One page per failure, not per failed run. Every start of a unit is a new
   run with its own invocation ID (`systemctl show -p InvocationID --value

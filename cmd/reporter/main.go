@@ -431,8 +431,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	stateAtStartUnits := sortedUnits(tradingUnits, failedNow)
 	// Operational unit incidents have their own durable escalation clock;
 	// the capital-safety standing must not bypass it (alerts-and-dashboard.md,
-	// "Paging invariant").
-	near := sessionNear(at)
+	// "Paging invariant"). The firing is classified once, from its unit
+	// sample, and is near when the sample or this later reading is: a firing
+	// that samples a failed engine before 16:00 ET and delivers after it
+	// neither holds the failure nor routes it to fewer channels, and the one
+	// value serves every hold and the unit route (alerts-and-dashboard.md,
+	// "Maintenance windows": fail closed).
+	near := sessionNear(sampledAt) || sessionNear(at)
 	if !near && (policy.session || policy.after > 0 || !policy.schedule.WindowEnd(at).IsZero()) {
 		stateAtStartUnits = nil
 	}

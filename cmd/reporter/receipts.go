@@ -50,17 +50,15 @@ func receiptChannel(channel, receipt string, at time.Time) string {
 
 // keepReceipt records, in seen, the receipt of the emergency the send of
 // alert just opened on s, with its send-time class (ADR 0019, "Alerting";
-// alerts-and-dashboard.md, "Paging invariant"). Calendar uncertainty preserves capital-safety.
-func keepReceipt(s sender, a report.Alert, seen map[string]bool, at time.Time) {
+// alerts-and-dashboard.md, "Paging invariant"). near is the route's
+// classification (pagingPolicy.nearAt), so calendar uncertainty and a
+// firing classified near both preserve capital-safety.
+func keepReceipt(s sender, a report.Alert, seen map[string]bool, at time.Time, near bool) {
 	r, ok := s.(receipter)
 	if !ok {
 		return
 	}
 	if receipt := r.takeReceipt(); receipt != "" {
-		near, err := report.SessionNear(at)
-		if err != nil {
-			near = true
-		}
 		ch := receiptChannel(s.name(), receipt, at) + ":" + string(a.Class(near))
 		seen[channelKey(ch, a.Key)] = true
 	}

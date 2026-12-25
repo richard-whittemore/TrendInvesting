@@ -1127,36 +1127,234 @@ func TestTheHookClassifiesOnceUnderTheLock(t *testing.T) {
 	}
 }
 
-// Ending a hold early keeps every held run's identity: two runs held before
-// 05:30, released when the session becomes near and then recovered, are both
-// handled, so a delayed hook for the older run pages nothing (ADR 0019,
-// "Alerting": each incident once; alerts-and-dashboard.md, "Maintenance
-// windows").
-func TestAnEarlyReleaseKeepsEveryHeldRun(t *testing.T) {
+// A released hold never silences the failed run now paged: A opened an
+// episode before the window, the window held it, the later run B joined the
+// episode after the close while the incidents channel was down, and the
+// firing that releases the hold still retries the episode's page there and
+// keeps reminding of it (ADR 0019, "Alerting": a fault that persists is not
+// left silent; alerts-and-dashboard.md, "Maintenance windows").
+func TestAReleasedHoldStillRetriesAndRemindsTheFailedRun(t *testing.T) {
+	withBaseline(t)
+	const unit = "ti-engine@boost.service"
+	f := &refusingHost{relay: &relay{sent: map[string][]string{}}, host: pdHost, down: true}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	firing := func(at time.Time) error {
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+			"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		return run(args, twoChannels(), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: f})
+	}
+	_ = notifyAt(t, f, dir, systemd, monitored(unit, firstRun), tuesday(17, 0), unit)
+	openWindow(t, dir, tuesday(17, 4), tuesday(17, 20))
+	systemd.fail(unit)
+	_ = firing(tuesday(17, 5))
+	if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Fatal("the window held nothing")
+	}
+	systemd.invoke(secondRun)
+	_ = notifyAt(t, f, dir, systemd, monitored(unit, secondRun), tuesday(17, 22), unit)
+	f.down = false
+	if err := firing(tuesday(17, 25)); err != nil {
+		t.Fatal(err)
+	}
+	if n := pagesFor(f.relay, pdHost, unit); n != 1 {
+		t.Errorf("the incidents channel took %d pages of the episode after the release, want 1", n)
+	}
+	if err := firing(tuesday(18, 30)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(f.to(ntfyHost), unit+" still failing"); n != 1 {
+		t.Errorf("ntfy took %d reminders an hour after the release, want 1", n)
+	}
+}
+
+// A held sample with no invocation is never recorded as a handled run: a
+// later failure systemd names no invocation for still pages (ADR 0019,
+// "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestAHeldUnnamedRunNeverSilencesALaterUnnamedFailure(t *testing.T) {
 	withBaseline(t)
 	const unit = "ti-engine@boost.service"
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
 	dir := t.TempDir()
-	openWindow(t, dir, tuesday(5, 14), tuesday(5, 40))
-	for i, run := range []string{firstRun, secondRun} {
-		systemd.invoke(run)
-		if err := notifyAt(t, r, dir, systemd, monitored(unit, run), tuesday(5, 15+5*i), unit); err != nil {
+	openWindow(t, dir, tuesday(16, 55), tuesday(17, 20))
+	systemd.invoke("")
+	systemd.fail(unit)
+	steps := []struct {
+		at         time.Time
+		invocation string
+		failed     bool
+	}{
+		{tuesday(17, 0), "", true},
+		{tuesday(17, 25), firstRun, true},
+		{tuesday(17, 30), firstRun, false},
+		{tuesday(17, 35), "", true},
+	}
+	for _, s := range steps {
+		systemd.invoke(s.invocation)
+		if s.failed {
+			systemd.fail(unit)
+		} else {
+			systemd.fail()
+		}
+		if _, err := unitsStateFiring(t, r, dir, systemd, s.at, unit); err != nil {
 			t.Fatal(err)
 		}
 	}
-	systemd.fail(unit)
-	if _, err := unitsStateFiring(t, r, dir, systemd, tuesday(5, 31), unit); err != nil {
+	if n := pagesFor(r, ntfyHost, unit); n != 2 {
+		t.Errorf("%s was paged %d times for two episodes, want 2", unit, n)
+	}
+}
+
+// A release takes every held record of the unit, one the hook wrote after
+// the firing's sample included, so a recovery never says a paged failure was
+// held and recovered (alerts-and-dashboard.md, "Maintenance windows").
+func TestAReleaseLeavesNoHeldLineForAPagedFailure(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	at := t0.Add(time.Hour)
+	openWindow(t, dir, at, at.Add(10*time.Minute))
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), at, unit); err != nil {
 		t.Fatal(err)
 	}
-	systemd.fail()
-	if _, err := unitsStateFiring(t, r, dir, systemd, tuesday(5, 36), unit); err != nil {
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), tuesday(5, 45), unit); err != nil {
+	failed := map[string]unitSample{unit: {failed: true, state: "failed", invocation: firstRun}}
+	// Sampled a minute before the hook held the run, judged after the window.
+	if _, err := unitStep(path, []string{unit}, nil, failed, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), false, time.Hour, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := pagesFor(r, ntfyHost, unit); n != 1 {
-		t.Errorf("%s was paged %d times for one recovered episode, want 1", unit, n)
+		t.Fatalf("the failure was paged %d times, want 1", n)
+	}
+	var lines []string
+	healthy := map[string]unitSample{unit: {state: "active"}}
+	if _, err := unitStep(path, []string{unit}, nil, healthy, at.Add(25*time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(25*time.Minute), false, time.Hour, nil, nil, func(l string) { lines = append(lines, l) }, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "held during maintenance and recovered") {
+			t.Errorf("a paged failure was said to be held and recovered: %s", l)
+		}
+	}
+}
+
+// sampleThenAfter is a clock that reads before until systemd has been asked
+// for the units, and after from then on: the firing samples before 16:00 ET
+// and reads its journal and delivers after it.
+func sampleThenAfter(systemd standInSystemd, before, after time.Time) func() time.Time {
+	return func() time.Time {
+		if _, err := os.Stat(filepath.Join(systemd.dir, "systemctl-calls")); err == nil {
+			return after
+		}
+		return before
+	}
+}
+
+// A firing is classified once, from its unit sample: a failed engine sampled
+// just before 16:00 ET is capital-safety for the whole firing, though the
+// journal read and the delivery come after 16:00, so the window does not hold
+// it and it pages (alerts-and-dashboard.md, "Maintenance windows").
+func TestAFiringIsClassifiedAtItsUnitSample(t *testing.T) {
+	withBaseline(t)
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	dir := t.TempDir()
+	openWindow(t, dir, tuesday(15, 55), tuesday(16, 20))
+	clock := sampleThenAfter(systemd, tuesday(15, 59).Add(59*time.Second), tuesday(16, 1))
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+		"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	if err := run(args, twoChannels(), clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pagesFor(r, ntfyHost, unit); n != 1 {
+		t.Errorf("%s was paged %d times, want 1", unit, n)
+	}
+	if strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Error("the firing held a failure its sample classified as capital-safety")
+	}
+}
+
+// The unit route uses the firing's classification, not a later clock: a
+// near-session firing that delivers after 16:00 ET still reaches Pushover,
+// and its receipt is kept as capital-safety, so no quiet window cancels it
+// (alerts-and-dashboard.md, "Paging invariant" and "Maintenance windows").
+func TestTheUnitRouteKeepsTheFiringsClassification(t *testing.T) {
+	withBaseline(t)
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	dir := t.TempDir()
+	clock := sampleThenAfter(systemd, tuesday(15, 59).Add(59*time.Second), tuesday(16, 1))
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pushover",
+		"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	getenv := func(k string) string {
+		if k == "TI_ESCALATE_AFTER" {
+			return "session"
+		}
+		return withPushover(k)
+	}
+	if err := run(args, getenv, clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(phoneTitles(t, r, poHost), unit+" failed"); n != 1 {
+		t.Errorf("Pushover took %d pages, want 1", n)
+	}
+	rec := recordText(t, dir, "unit-failures.json")
+	if !strings.Contains(rec, ":"+string(report.CapitalSafety)+"|"+report.UnitFailedKeyPrefix(unit)) {
+		t.Errorf("no capital-safety receipt for the page:\n%s", rec)
+	}
+}
+
+// A hook with no working channel still records its maintenance hold, so a
+// later firing knows the run; a failure that must be delivered still fails
+// the hook (ADR 0019, "Alerting": fail closed; alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestAHookWithNoWorkingChannelStillRecordsItsHold(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	for name, c := range map[string]struct {
+		at   time.Time
+		held bool
+	}{
+		"operational, held": {tuesday(17, 5), true},
+		"near, delivered":   {tuesday(12, 5), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			systemd := newStandInSystemd(t)
+			openWindow(t, dir, c.at, c.at.Add(10*time.Minute))
+			getenv := func(k string) string {
+				switch k {
+				case "MONITOR_UNIT":
+					return unit
+				case "MONITOR_INVOCATION_ID":
+					return firstRun
+				}
+				return ""
+			}
+			args := []string{"notify-unit-failed", "-state", filepath.Join(dir, "unit-failures.json"), "-channel", "ntfy", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), unit}
+			err := run(args, getenv, func() time.Time { return c.at }, &bytes.Buffer{}, &http.Client{Transport: &relay{sent: map[string][]string{}}})
+			if c.held {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+					t.Error("the hook recorded no hold")
+				}
+				return
+			}
+			if err == nil {
+				t.Error("a failure that must be delivered, with no channel, did not fail the hook")
+			}
+		})
 	}
 }

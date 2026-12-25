@@ -702,18 +702,23 @@ a failed engine, adapter or Gateway service. The unit's failure hook pages
 immediately, the periodic check delivers any missed page, and a new channel's
 state-at-start page names the failed unit. If a session becomes near during
 the window, the first check that still finds the unit failed releases the hold
-and pages; every run the window held for that unit is kept as part of that
-failure, so a late hook for an older held run does not page it again after the
-unit recovers.
+and pages. A release drops every hold the window recorded for that unit and
+marks none of their runs as handled, so the failure pages and is reminded like
+any other. A late hook for a run the window held may then page once more after
+the unit recovers: a repeated page, never one silently dropped.
 
 **The outside heartbeat.** With or without a window, a firing that finished
 without a fault pings unless it found a trading unit failed whose failure the
 window does not hold. A capital-safety unit failure is never held, so it stops
 the ping; an otherwise clean firing with only held operational failures still
-pings. One firing judges whether a session is near once, at its start, and uses
-that answer for the state-at-start page, the unit check and the ping, so a
-firing that runs across 05:30 or 16:00 New York time never pages a failure
-and also pings, or holds it and stops the ping. The failure hook likewise
+pings. One firing judges whether a session is near once: from the moment it
+asks systemd for the units at its start, and it also counts as near when the
+clock is near as it begins to deliver. It uses that one answer for the
+state-at-start page, every hold, the unit check's routes (Pushover included)
+and its Pushover receipts, and the ping, so a firing that runs across 05:30
+or 16:00 New York time never pages a failure and also pings, or holds it and
+stops the ping, and a failure it classified capital-safety still reaches
+Pushover if the delivery comes after 16:00. The failure hook likewise
 decides the hold and the route at one moment, under the unit-state lock. A
 broader rule, no ping while any capital-safety incident is open on any
 account, is not built yet: today another open capital-safety alert (a Halted
