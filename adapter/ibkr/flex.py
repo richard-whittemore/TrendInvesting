@@ -224,6 +224,7 @@ from datetime import datetime, time as clock, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from json_names import stated_once
 from masking import mask_account_numbers
 from relay import LOG_INPUT, RUN_APPROVED, ResolveRefused, run_chain
 from wire import kinds, marketdata_module
@@ -1045,23 +1046,13 @@ def _payload_as_written(payload):
             and payload.get("equity_before_basis", BASES[0]) in BASES)
 
 
-def _stated_once(pairs):
-    """The object of pairs, its (name, value) fields; ValueError when one name is stated twice. json.loads alone
-    keeps the last of two, and the engine's decoders of the three ledgers refuse the line (internal/event
-    decodeFlexObject). A name in another case is another name here, refused by the caller's check of the fields."""
-    stated = dict(pairs)
-    if len(stated) != len(pairs):
-        raise ValueError("a field is stated twice")
-    return stated
-
-
 def _ledger_record(line):
     """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
-    object in it states a field twice (_stated_once), or a string in it holds half a surrogate pair alone: none is a
+    object in it states a field twice (stated_once), or a string in it holds half a surrogate pair alone: none is a
     record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
     ID there (internal/event flexTextAsWritten)."""
     try:
-        record = json.loads(line, object_pairs_hook=_stated_once)
+        record = json.loads(line, object_pairs_hook=stated_once)
         # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
         json.dumps(record, ensure_ascii=False).encode("utf-8")
         return record

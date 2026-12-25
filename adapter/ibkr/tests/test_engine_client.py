@@ -248,6 +248,16 @@ class EngineClientTests(unittest.TestCase):
                 self.assertIn("abandoned", str(caught.exception))
                 self.assertEqual(self.received, [INPUT], "the abandoned connection is never asked again")
 
+    def test_a_repeated_name_at_any_depth_is_refused_even_outside_the_envelope(self):
+        for extra in (b'"note":1,"note":2', b'"note":{"x":1,"x":2}', b'"note":[{"x":1,"x":2}]'):
+            with self.subTest(extra=extra):
+                self.tearDown_socket()
+                self.serve(b'{' + extra + b',' + reply_line(INPUT)[1:])
+                client = EngineClient(self.path, timeout=2)
+                self.addCleanup(client.close)
+                with self.assertRaisesRegex(EngineUnavailable, "a field is stated twice"):
+                    client.decide(INPUT)
+
     def test_a_reply_holding_nan_an_infinity_or_a_number_too_large_for_a_float_is_refused(self):
         # Go's encoding/json never writes NaN or an infinity, Python reads
         # 1e999 as one, and a 310-digit integer has no float; such a reply is not one cmd/engine writes, and a
@@ -265,6 +275,15 @@ class EngineClientTests(unittest.TestCase):
                 with self.assertRaises(EngineUnavailable) as caught:
                     client.decide(INPUT)
                 self.assertIn("abandoned", str(caught.exception))
+
+    def test_a_308_digit_integer_in_a_reply_is_read_exactly(self):
+        digits = b"1" * 308
+        payload = b'{"decisions":[{"type":"x","payload":{"quantity":' + digits + b"}}]}"
+        self.serve(reply_line(INPUT, payload))
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
+        reply = client.decide(INPUT)
+        self.assertEqual(reply["payload"]["decisions"][0]["payload"]["quantity"], int(digits))
 
     def test_a_reply_with_members_after_its_payload_and_after_its_envelope_is_still_read(self):
         # The payload is found by place, so members after it, an escaped
