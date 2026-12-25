@@ -1,0 +1,14 @@
+[
+  {"name": "top level of the payload", "payload": "{\"quantity\":1,\"quantity\":2}", "key": "quantity", "path": "record.envelope.payload.quantity"},
+  {"name": "nested in a position", "payload": "{\"positions\":[{\"symbol\":\"AAA\",\"quantity\":1,\"quantity\":2}]}", "key": "quantity", "path": "record.envelope.payload.positions[0].quantity"},
+  {"name": "in an array row", "payload": "{\"open_orders\":[{\"status\":\"a\"},{\"status\":\"a\",\"status\":\"b\"}]}", "key": "status", "path": "record.envelope.payload.open_orders[1].status"},
+  {"name": "another ASCII case", "payload": "{\"o\":{\"side\":\"buy\",\"SIDE\":\"sell\"}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "Kelvin sign", "payload": "{\"o\":{\"sell_\\u212a\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "long s", "payload": "{\"o\":{\"rea\\u017fon\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "dotted capital I", "payload": "{\"o\":{\"\\u0130d\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "dotless i", "payload": "{\"o\":{\"\\u0131d\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "lone surrogate", "payload": "{\"o\":{\"\\ud800\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"},
+  {"name": "escaped spelling of the same key", "payload": "{\"o\":{\"a\":1,\"\\u0061\":2}}", "key": "a", "path": "record.envelope.payload.o.a"},
+  {"name": "map keyed by symbol", "payload": "{\"weights\":{\"AAA\":1,\"aaa\":2}}", "key": "aaa", "path": "record.envelope.payload.weights.aaa"},
+  {"name": "empty key", "payload": "{\"o\":{\"\":0,\"\":1}}", "key": "", "path": "record.envelope.payload.o.<a key>"}
+]

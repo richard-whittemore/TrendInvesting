@@ -44,6 +44,9 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 		if fault != nil {
 			return Journal{}, fmt.Errorf("%s: refused, the durable log cannot be read: %w", name, readCause(name, fault))
 		}
+		if refusal, ok := repeatedKeyRefusal(name, err); ok {
+			return Journal{}, refusal
+		}
 		message := name + ": refused, the durable log does not verify"
 		var damage *journal.LogDamageError
 		if errors.As(err, &damage) {

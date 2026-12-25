@@ -607,6 +607,8 @@ asked for.
   they stop before the marker. The latest-run rule reads logs whole where
   the marker matters.
 
+Note (2026-12-25): a complete line that repeats a key, at any depth and in any spelling encoding/json merges, is refused whole as its own refusal: stop for a person, keep the log unchanged, never quarantine. The writer is unchanged; bytes the reader does not decode (an incomplete or oversized header or line, a torn final fragment) keep their outcome above.
+
 ### Why it is not a record
 
 It is not an input (no adapter or owner sent it, and it would spend a

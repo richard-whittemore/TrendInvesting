@@ -198,12 +198,32 @@ func Load(name string, data []byte) (Journal, error) {
 			return j, nil
 		}
 	}
+	if refusal, ok := repeatedKeyRefusal(name, err); ok {
+		return Journal{}, refusal
+	}
 	var broken *journal.ChainBrokenError
 	if errors.As(err, &broken) {
 		location := chainBreakLocation(broken.Sequence, records, journalLines(data))
 		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at %s", name, location), err}
 	}
 	return Journal{}, withheldError{name + ": refused, the journal does not verify", err}
+}
+
+// repeatedKeyRefusal is the refusal of a file the shared reader refused for
+// a repeated key or a key outside ASCII: its line and a fixed explanation
+// of which, nothing it records
+// (ADR 0027, "How it is read"; docs/manual/journal-query.md, "Refused
+// reports").
+func repeatedKeyRefusal(name string, err error) (error, bool) {
+	var repeated *journal.RepeatedKeyError
+	if !errors.As(err, &repeated) {
+		return nil, false
+	}
+	what := "a key twice"
+	if repeated.NonASCII {
+		what = "a key outside ASCII"
+	}
+	return withheldError{fmt.Sprintf("%s: refused, line %d states %s (withheld)", name, repeated.Line, what), err}, true
 }
 
 // chainBreakLocation adds a physical line only when it can match the

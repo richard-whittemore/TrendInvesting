@@ -320,3 +320,33 @@ func TestFollowChainRefusesALogWhoseAccountAndModeAreUnknown(t *testing.T) {
 		})
 	}
 }
+
+// An earlier log that repeats a key is a stop for a person that leaves the
+// log exactly as it is: the break never advises restoring over it, though
+// an unreadable log's break does (ADR 0027, "How it is read";
+// docs/runbooks/durable-log.md, "A log that repeats a key").
+func TestFollowChainNeverAdvisesRestoringOverAnEarlierLogThatRepeatsAKey(t *testing.T) {
+	repeated := &journal.RepeatedKeyError{Line: 2, Offset: 120, Path: "envelope", Key: "id", Quoted: true}
+	logs := map[string]journal.Recovery{"b.log": run(t, "b.log", "a.log"), "c.log": run(t, "c.log", "b.log")}
+	read := func(name string) (journal.Recovery, error) {
+		if name == "a.log" {
+			return journal.Recovery{}, fmt.Errorf("journal: %w", repeated)
+		}
+		return reader(logs)(name)
+	}
+	_, err := restart.FollowChain("c.log", read)
+	var broken *restart.ChainError
+	if !errors.As(err, &broken) || broken.Run != "b.log" || broken.Previous != "a.log" || broken.Cause != restart.CauseUnreadable {
+		t.Fatalf("err = %v, want the b.log to a.log link refused as unreadable", err)
+	}
+	for _, want := range []string{"repeats a key", "left exactly as it is", "stop for a person", `docs/runbooks/durable-log.md, "A log that repeats a key"`} {
+		if !strings.Contains(broken.Reason, want) {
+			t.Errorf("reason does not say %q: %s", want, broken.Reason)
+		}
+	}
+	for _, never := range []string{"from a backup", "restore it", "cp -p", "rsync"} {
+		if strings.Contains(broken.Reason, never) {
+			t.Errorf("reason says %q: %s", never, broken.Reason)
+		}
+	}
+}
