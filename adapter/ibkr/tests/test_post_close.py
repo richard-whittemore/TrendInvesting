@@ -536,7 +536,7 @@ class PostCloseTests(unittest.TestCase):
     def paired_close(self, ident, version, cash, unreadable):
         at = "2027-01-13T21:00:00Z"
         commit(self.engine, ident + ":" + RECONCILIATION, kind=RECONCILIATION,
-               payload={"as_of": at, "total_cash": cash, "unreadable": unreadable})
+               payload={"as_of": at, "total_cash": cash, "currency": "USD", "unreadable": unreadable})
         scale = 10000 if version == 5 else 0
         commit(self.engine, ident + ":" + ACCOUNT_SNAPSHOT, kind=ACCOUNT_SNAPSHOT, version=version,
                payload={"as_of": at, "quantity_scale": scale, "positions": [

@@ -366,6 +366,9 @@ BROKEN = (
     ("it is not this run's", _edit(0, strategy_version="target-weight-momentum/0.0.1"), None),
     ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday"}), None),
     ("its last line is not a session's close", lambda e: e[:-1], None),
+    ("which is not after the session 2027-01-14 an earlier line closes", lambda e: [
+        dict(x, sequence=n) for n, x in enumerate(e[:-1] + [dict(e[-1], id="marketdata:closed-again"), e[-1]], 1)],
+     None),
     ("but its last line closes session", lambda e: e, "trad-ira-2027-01-15.jsonl"),
     ("carries no instrument and raw close", _edit(0, payload={
         "instrument_id": "IEF", "period_end": "2027-01-14T21:00:00Z", "raw": {"close": 0}}), None),
