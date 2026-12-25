@@ -32,25 +32,57 @@ PASSING = """
 """
 
 
+def unexpected(calls):
+    """Whether a sample signals anywhere run.py's single handler site does not."""
+    return (set(calls.kills) - {"interrupted"} or calls.values or calls.os_kill > 1 or calls.forbidden or calls.ends
+            or calls.rebound)
+
+
 def signal_sites(source):
     """Where source can signal a process: calls of the module-level kill name (kills), the name used any other way
     or as a string (values), os.kill mentions (os_kill), any other signalling or reaping API (forbidden), and
     terminate or kill on any object but the two Popen sites run.py's ending owns (ends)."""
     allowed_ends = {("run_units", "terminate", "unit"), ("Unit.terminate", "terminate", "self.process"),
                     ("Unit.stop", "kill", "self.process")}
-    names = ("kill", "terminate", "killpg", "pthread_kill", "send_signal")
+    names = ("kill", "terminate", "killpg", "pthread_kill", "send_signal", "pidfd_send_signal", "pidfd_open")
 
     class Calls(ast.NodeVisitor):
         def __init__(self):
             self.where, self.kills, self.values = [], [], []
-            self.os_kill, self.forbidden, self.ends = 0, [], []
+            self.os_kill, self.forbidden, self.ends, self.bound, self.rebound = 0, [], [], 0, []
 
         def visit_FunctionDef(self, node):
+            if node.name == "kill":
+                self.rebound.append("def kill")
             self.where.append(node.name)
             self.generic_visit(node)
             self.where.pop()
 
-        visit_ClassDef = visit_FunctionDef
+        visit_ClassDef = visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Assign(self, node):
+            value = node.value
+            if (not self.where and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == "kill" and isinstance(value, ast.Attribute) and value.attr == "kill"
+                    and isinstance(value.value, ast.Name) and value.value.id == "os"):
+                self.bound += 1
+                self.os_kill += 1
+            else:
+                self.generic_visit(node)
+
+        def visit_arg(self, node):
+            if node.arg == "kill":
+                self.rebound.append("argument kill")
+
+        def visit_alias(self, node):
+            if (node.asname or node.name) == "kill":
+                self.rebound.append("import as kill")
+
+        def visit_Global(self, node):
+            if "kill" in node.names:
+                self.rebound.append("global kill")
+
+        visit_Nonlocal = visit_Global
 
         def visit_Call(self, node):
             if isinstance(node.func, ast.Name) and node.func.id == "kill":
@@ -63,9 +95,12 @@ def signal_sites(source):
         def visit_Name(self, node):
             if node.id == "kill" and isinstance(node.ctx, ast.Load):
                 self.values.append(".".join(self.where))
+            elif node.id == "kill":
+                self.rebound.append("bound kill")
 
         def visit_Constant(self, node):
-            if isinstance(node.value, str) and node.value in names + ("wait", "waitpid"):
+            if isinstance(node.value, str) and (node.value in names + ("wait", "waitpid") or any(
+                    word in node.value for word in ("pkill", "killall"))):
                 self.forbidden.append(repr(node.value))
 
         def visit_Attribute(self, node):
@@ -75,7 +110,8 @@ def signal_sites(source):
             elif node.attr in ("terminate", "kill") and (".".join(self.where), node.attr,
                                                          ast.unparse(node.value)) not in allowed_ends:
                 self.ends.append(".".join(self.where + [node.attr]))
-            if node.attr in ("killpg", "pthread_kill", "send_signal", "wait3", "wait4", "waitid") or (
+            if node.attr in ("killpg", "pthread_kill", "send_signal", "wait3", "wait4", "waitid",
+                             "pidfd_send_signal", "pidfd_open") or (
                     on_os and node.attr in ("wait", "waitpid")):
                 self.forbidden.append(node.attr)
             self.generic_visit(node)
@@ -83,9 +119,13 @@ def signal_sites(source):
         def visit_ImportFrom(self, node):
             if node.module in ("os", "signal", "posix"):
                 self.forbidden.append("from {} import".format(node.module))
+            self.generic_visit(node)
 
     calls = Calls()
     calls.visit(ast.parse(source))
+    # The one os.kill mention must be the module-level assignment of the name kill; any other mention is an alias.
+    if calls.os_kill != calls.bound:
+        calls.rebound.append("os.kill used other than as `kill = os.kill`")
     return calls
 
 
@@ -466,8 +506,9 @@ class RunTest(unittest.TestCase):
         self.assertNotIn("parallel-tests: ok", out)
 
     def test_an_interrupt_prints_no_result_for_a_child_that_ended_in_the_same_sweep(self):
-        # Two children are found ended in one sweep and the first one's result raises the interrupt: the run
-        # checks between units, so the second one's "ok" line is not printed (its output is shown as ended).
+        # Two children are found ended in one sweep and the interrupt is recorded while the first one's result is
+        # read: the run checks after that read and before any print, so no "ok" line is printed, and both
+        # children are still ended and shown.
         self.write("test_a.py", PASSING)
         self.write("test_b.py", PASSING)
         status, out = self.drive("""
@@ -486,7 +527,10 @@ class RunTest(unittest.TestCase):
             run.Unit.finish = signalled_finish
         """)
         self.assertEqual(status, 128 + signal.SIGTERM, out)
-        self.assertEqual(len(re.findall(r"(?m)^ok ", out)), 1, out)
+        self.assertEqual(len(re.findall(r"(?m)^ok ", out)), 0, out)
+        for name in ("test_a", "test_b"):
+            self.assertIn("parallel-tests: interrupted: ending {}".format(name), out)
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_an_interrupt_before_a_child_is_launched_launches_none(self):
         # A signal recorded after the start loop's check, here as the start line is printed, must stop the run
@@ -870,7 +914,7 @@ class RunTest(unittest.TestCase):
         calls = signal_sites(RUN.read_text())
         self.assertEqual(calls.kills, ["interrupted"])
         self.assertEqual(calls.values, [])
-        self.assertEqual(calls.os_kill, 1)
+        self.assertEqual((calls.os_kill, calls.bound, calls.rebound), (1, 1, []))
         self.assertEqual(calls.forbidden, [])
         self.assertEqual(calls.ends, [])
 
@@ -883,16 +927,26 @@ class RunTest(unittest.TestCase):
             "terminate": "def f(p): p.terminate()\n",
             "kill on an object": "def f(p): p.kill()\n",
             "terminate as a value": "def f(p): g = p.terminate\n",
+            "alias of os.kill": "import os\nkill = sig = os.kill\ndef f(): sig(0, 15)\n",
+            "alias under another name": "import os\nk = os.kill\nkill = k\n",
+            "kill redefined": "import os\nkill = os.kill\ndef kill(p, n): pass\n",
+            "kill rebound in a function": "import os\nkill = os.kill\ndef f():\n    global kill\n    kill = print\n",
+            "kill imported": "import os\nkill = os.kill\nfrom x import y as kill\n",
+            "pidfd_send_signal": "import signal\ndef f(fd): signal.pidfd_send_signal(fd, 15)\n",
+            "pidfd_open": "import os\ndef f(p): return os.pidfd_open(p)\n",
+            "pkill shell-out": "import subprocess\ndef f(): subprocess.run(['pkill', 'x'])\n",
+            "killall in a shell string": "import os\ndef f(): os.system('killall x')\n",
         }
         for name, source in planted.items():
             with self.subTest(name):
                 calls = signal_sites(source)
-                self.assertTrue(calls.kills or calls.values or calls.os_kill or calls.forbidden or calls.ends, name)
+                self.assertTrue(unexpected(calls), name)
 
     def test_the_call_site_test_passes_the_one_legitimate_shape(self):
         calls = signal_sites("import os\nkill = os.kill\ndef interrupted(s, f): kill(1234, 15)\n")
-        self.assertEqual((calls.kills, calls.values, calls.os_kill, calls.forbidden, calls.ends),
-                         (["interrupted"], [], 1, [], []))
+        self.assertEqual((calls.kills, calls.values, calls.os_kill, calls.forbidden, calls.ends, calls.rebound),
+                         (["interrupted"], [], 1, [], [], []))
+        self.assertFalse(unexpected(calls))
 
 
 

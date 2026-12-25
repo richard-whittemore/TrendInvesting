@@ -604,8 +604,8 @@ discover` does, has its own temporary folder under `TMPDIR`, removed when it
 ends. The run prints its name when it starts, so a log cut short still names a
 hung one, and its time and test and skip counts when it ends; a failing one, or
 one still running when the run is interrupted, prints its whole output. The
-interrupt is checked between one finished process's result and the next, so
-once it is recorded no further `ok` line is printed.
+interrupt is checked after each finished process's output is read and before
+its result is printed, so once it is recorded no further `ok` line is printed.
 
 The run fails closed. It passes only when every process exited 0 and reported
 at least one test, and the ids of the tests that started are exactly those
