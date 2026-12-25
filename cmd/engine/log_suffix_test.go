@@ -84,3 +84,40 @@ func listFolder(t *testing.T, dir string) string {
 	}
 	return strings.Join(names, ", ")
 }
+
+// TestLogSuffixAJournalNamedAsADurableLogIsRefused: the end-of-run journal
+// (-out) is never named with the durable log's suffix, wherever it is, so it
+// can never sit where a later start lists durable logs and be read as one
+// (ADR 0027; fail closed, AGENTS.md). Nothing is created.
+func TestLogSuffixAJournalNamedAsADurableLogIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	opts := boostOptions(t, dir)
+	opts.logPath = filepath.Join(dir, "B.log")
+	opts.outPath = filepath.Join(dir, "B.journal.log")
+	before := listFolder(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, opts, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "-out") || !strings.Contains(err.Error(), "ends in "+durableLogSuffix) {
+		t.Fatalf("run = %v, want -out refused for ending in %s", err, durableLogSuffix)
+	}
+	if after := listFolder(t, dir); after != before {
+		t.Fatalf("the refused start changed the folder from [%s] to [%s]", before, after)
+	}
+}
+
+// TestLogSuffixAResumeRefusalNeverAdvisesRenamingARecordedLog: a recorded
+// log is kept unchanged (ADR 0018), so the -resume refusal names the latest
+// log the folder lists, never a rename.
+func TestLogSuffixAResumeRefusalNeverAdvisesRenamingARecordedLog(t *testing.T) {
+	dir := t.TempDir()
+	opts := boostOptions(t, dir)
+	opts.logPath = filepath.Join(dir, "C.log")
+	opts.resumePath = filepath.Join(dir, "B.data")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, opts, io.Discard)
+	if err == nil || strings.Contains(err.Error(), "name the log") || !strings.Contains(err.Error(), "never renaming") {
+		t.Fatalf("run = %v, want a -resume refusal that names the latest listed log and never advises a rename", err)
+	}
+}

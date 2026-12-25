@@ -362,7 +362,8 @@ func TestRunRefusesAResumeItCannotHonour(t *testing.T) {
 // be installed would take that path for the whole run, and the operator
 // would learn it only when the journal could not be written at shutdown. It
 // is refused at startup, however the same path is spelled, and nothing is
-// created.
+// created. A -log must end in .log and a -out must not (in any case), so the
+// suffix rule refuses every spelling first (ADR 0027).
 func TestRunRefusesALogAtTheJournalPath(t *testing.T) {
 	dir := t.TempDir()
 	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
@@ -386,8 +387,8 @@ func TestRunRefusesALogAtTheJournalPath(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := run(ctx, opts, io.Discard)
 		cancel()
-		if err == nil || !strings.Contains(err.Error(), "-log and -out") {
-			t.Fatalf("%s: run() = %v, want an error saying -log and -out name one file", name, err)
+		if err == nil || !strings.Contains(err.Error(), "-out "+out+" ends in "+durableLogSuffix) {
+			t.Fatalf("%s: run() = %v, want -out refused for the durable log's suffix, which -log must carry, so the two never name one file", name, err)
 		}
 		if _, err := os.Stat(out); !os.IsNotExist(err) {
 			t.Fatalf("%s: %s exists after the refusal (stat error %v), want nothing created", name, out, err)
