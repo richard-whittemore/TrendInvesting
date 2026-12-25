@@ -155,10 +155,11 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // pattern, so characters such as [ or * in its name cannot omit or swap a
 // log, and each log's path is the argument as given plus the entry's name,
 // never lexically cleaned, so it opens the folder that was listed even when
-// the argument passes a symbolic link before "..". An entry that is not a
-// regular file once links are followed, whether named in a folder or directly (a directory, a named pipe that would
-// block the reader, a dangling link) is reported as a log that cannot be
-// replayed. This is the fail-closed rule (AGENTS.md rule 5; the shadow-replay
+// the argument passes a symbolic link before "..". An entry in a folder that
+// is not a regular file once links are followed (a directory, a named pipe
+// that would block the reader, a dangling link), and an argument that is
+// neither a folder nor a regular file (a named pipe, a device), is reported
+// as a log that cannot be replayed. This is the fail-closed rule (AGENTS.md rule 5; the shadow-replay
 // manual, "Running it"): an argument that cannot be read, a folder that
 // cannot be listed or holds no log, and such an entry are reported, never
 // skipped.
