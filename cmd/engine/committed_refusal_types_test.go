@@ -22,8 +22,10 @@ import (
 // one version 1 strategy.input.refused mark, answers the next input at the
 // next contiguous sequence with a refusal because the run stopped, and the
 // reader that every start, a resume or a fresh run, reads the log with
-// first refuses the log whole (ADR 0027, "How it is read"; docs/manual/
-// engine.md, "An input that repeats a key"; fail closed, AGENTS.md).
+// first refuses the log whole, so each of those starts stops for a person
+// and keeps the log in place (ADR 0027, "How it is read"; docs/manual/
+// engine.md, "An input that repeats a key"; docs/manual/restart.md, "The
+// stop sentence"; fail closed, AGENTS.md).
 func TestAnAmbiguousReportOfAReleasedOrderIsCommittedAndStopsTheRun(t *testing.T) {
 	for name, tc := range map[string]struct {
 		eventType string
@@ -114,6 +116,10 @@ func TestAnAmbiguousReportOfAReleasedOrderIsCommittedAndStopsTheRun(t *testing.T
 			if !errors.As(err, &repeated) || repeated.Key != key {
 				t.Fatalf("the log reads back as %v, want the repeated key refused for every start", err)
 			}
+			assertBothStartsRefuse(t, opts, boostOptions, boostAsOf, event.OperatorRunApprovedPayload{
+				AccountID: cfg.AccountID, ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 18, 13, 0, 0, 0, time.UTC),
+				Boost: event.BoostStateInForce{Latched: new(false)},
+			})
 		})
 	}
 }
@@ -195,24 +201,40 @@ func TestAnAmbiguousMomentumReconciliationStopsTheRunAndBothStarts(t *testing.T)
 	if !errors.As(err, &repeated) || repeated.Key != "quantity" {
 		t.Fatalf("the log reads back as %v, want the repeated key refused", err)
 	}
-	refused, err := os.ReadFile(opts.logPath)
+	assertBothStartsRefuse(t, opts, momentumOptions, "2025-02-03T21:00:00Z", event.OperatorRunApprovedPayload{
+		AccountID: cfg.AccountID, ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC),
+		Momentum: &event.MomentumStateInForce{},
+	})
+}
+
+// assertBothStartsRefuse runs both real starts from the refused log at
+// prior.logPath, a resume and a fresh run under the owner's approval of that
+// log, each under prior's mode and configuration with base's other options
+// for the strategy, and checks that each refuses for a person, writes no new
+// log, and leaves the refused log byte-identical (ADR 0027, "How it is
+// read"; docs/manual/restart.md, "The stop sentence"). The approval is well
+// formed, so only the log can refuse it; its previous-log hash matches no
+// record, since the reader refuses the log before any hash is compared.
+func assertBothStartsRefuse(t *testing.T, prior options, base func(*testing.T, string) options, asOf string, approval event.OperatorRunApprovedPayload) {
+	t.Helper()
+	dir := filepath.Dir(prior.logPath)
+	refused, err := os.ReadFile(prior.logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, start := range map[string]options{"resume": momentumOptions(t, dir), "fresh run": momentumOptions(t, dir)} {
-		start.mode, start.configPath = modePaper, opts.configPath
+	approval.PreviousLog, approval.PreviousLogFinalHash = filepath.Base(prior.logPath), "sha256:"+strings.Repeat("0", 64)
+	for _, name := range []string{"resume", "fresh run"} {
+		start := base(t, dir)
+		start.mode, start.configPath = prior.mode, prior.configPath
 		start.outPath, start.logPath = filepath.Join(dir, "next.journal"), filepath.Join(dir, "next.log")
 		if name == "resume" {
-			start.resumePath = opts.logPath
+			start.resumePath = prior.logPath
 		} else {
-			start.asOf = "2025-02-03T21:00:00Z"
-			start.approvalPath = writeJSON(t, "fresh-approval.json", event.OperatorRunApprovedPayload{
-				AccountID: cfg.AccountID, PreviousLog: filepath.Base(opts.logPath), PreviousLogFinalHash: strings.Repeat("0", 64),
-				ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
-			})
+			start.asOf = asOf
+			start.approvalPath = writeJSON(t, "fresh-approval.json", approval)
 		}
 		refuse(t, name, start, "stop for a person, keep the log unchanged")
-		if now, err := os.ReadFile(opts.logPath); err != nil || !bytes.Equal(now, refused) {
+		if now, err := os.ReadFile(prior.logPath); err != nil || !bytes.Equal(now, refused) {
 			t.Errorf("%s: the refused start changed the refused log (%v), want it byte-identical", name, err)
 		}
 	}
