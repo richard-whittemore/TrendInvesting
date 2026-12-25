@@ -55,6 +55,10 @@ def parse(argv, now=steps._now):
     ap.add_argument("--engine", choices=encode.ENGINES, default="momentum",
                     help="encode: the engine whose inputs are written (boost: one instrument's bars and closes)")
     args = ap.parse_args(argv)
+    if args.sessions <= 0:
+        ap.error("--sessions must be positive")
+    if args.lookback_days < 0:
+        ap.error("--lookback-days must not be negative")
     if args.settle_minutes < 0:
         ap.error("--settle-minutes must not be negative")
     if args.asof is None:
@@ -110,7 +114,8 @@ def main(argv):
         key = massive.load_key(secrets_file=args.secrets_file)
         client = massive.Client(key)
         if args.what == "backfill":
-            print(history.backfill(client, args.out, args.asof, args.sessions, settle=settle))
+            print(history.backfill(client, args.out, args.asof, args.sessions, settle=settle,
+                                   retracted=encode.load_retractions(args.out)))
             return 0
         if args.what == "actions":
             first = args.asof - dt.timedelta(days=args.lookback_days)
