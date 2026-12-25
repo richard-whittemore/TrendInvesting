@@ -2628,16 +2628,17 @@ expect "the whole tag after it" 0 "$(run v1.3.0)"
 expect "rollback after it" 0 "$(run --rollback)"
 on "rollback after it" v1.1.0 v1.0.0
 tags "rollback after it" v1.1.0 v1.0.0
-# A failed retry of a whole install killed at the starter puts back the
-# starter the killed run kept with the current build, not the one the retry
-# found installed (docs/manual/server.md, "If a release fails part way").
-what="a failed retry of an install killed at the starter"
+# A failed retry of a whole install killed after it replaced the starter puts
+# back the starter the killed run kept with the current build, not the one the
+# retry found installed (docs/manual/server.md, "If a release fails part way").
+what="a failed retry of an install killed after the starter"
 fresh_server
 run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
-expect "$what: killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-gateway-start run v1.3.0 2>/dev/null)"
+expect "$what: killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-gateway-heal run v1.3.0 2>/dev/null)"
 rm -r "$TI_PREFIX/releases/.lock"
 test -e "$TI_PREFIX/releases/installing" || fail "$what: the killed run left no mark"
+expect "$what: the starter installed" "echo ti-gateway-start v1.3.0" "$(installed ti-gateway-start)"
 expect "$what: the starter kept" "echo ti-gateway-start v1.0.0" "$(tail -1 "$TI_PREFIX/releases/v1.1.0/.starter-installed")"
 expect "$what" nonzero "$(nonzero "$(run v1.2.0)")"
 says "$what" "was put back"
@@ -4224,8 +4225,29 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256))" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
 rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
-says "$what" "ALERT: a copy kept with v1.1.0 could not be removed and $TI_PREFIX/releases/installing is kept, so the next install is NOT refused for that copy"
+says "$what" "ALERT: the copy $TI_PREFIX/releases/v1.1.0/.starter-installed kept with v1.1.0 and its checksum could not be removed and $TI_PREFIX/releases/installing is kept, so the next install is NOT refused for that copy"
 unfinished "$what" previous "a copy kept with v1.1.0 could not be removed, $TI_PREFIX/releases/installing could not be removed"
+# With the mark kept, a copy left without its checksum is still refused by the
+# next install's check, and a checksum left alone has no copy to put back, so
+# neither is said to be one the next install could put back.
+for how in copy checksum; do
+  case $how in
+    copy) left="$TI_PREFIX/releases/v1.1.0/.*-installed" ;;
+    checksum) left="$TI_PREFIX/releases/v1.1.0/.*-installed.sha256" ;;
+  esac
+  what="a failed install that leaves a kept $how alone and its mark"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  expect "$what" 1 "$(FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$left)" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+  rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+  unfinished "$what" previous "a copy kept with v1.1.0 could not be removed, $TI_PREFIX/releases/installing could not be removed"
+  if grep -Fq "is NOT refused" "$work/out"; then fail "$what: says the next install is not refused: $(cat "$work/out")"; fi
+  if test "$how" = copy; then
+    expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
+    says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+  fi
+done
 # kept_v110_left: the copies kept with v1.1.0 and their checksums still there.
 kept_v110_left() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do if test -e "$f"; then echo "$f"; fi; done); }
 # When neither a kept copy nor its checksum can be removed, or only its
