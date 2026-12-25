@@ -568,9 +568,9 @@ func TestARetiredOrderIsARoutineNoticeNeverAPage(t *testing.T) {
 				if len(got) != 1 || got[0].Kind != report.KindRetired || got[0].Severity != report.Routine {
 					t.Fatalf("a retired order: %+v, want one routine retirement notice and no page", got)
 				}
-				if got[0].Title != "joint: order tw-1 retired (session over)" || !strings.Contains(got[0].Body, payload.Detail) ||
-					got[0].Key != "order-retired-reported:tw-1@joint" { // IBKR reported on it after
-					t.Errorf("notice %+v, want it to name the order, the reason and the adapter's detail", got[0])
+				if got[0].Title != "joint: order tw-1 retired (session over)" || !strings.Contains(got[0].Body, "reason: "+payload.Reason) ||
+					strings.Contains(got[0].Body, payload.Detail) || got[0].Key != "order-retired-reported:tw-1@joint" { // IBKR reported on it after
+					t.Errorf("notice %+v, want it to name the order and the reason code, not the adapter's detail", got[0])
 				}
 			}
 			if len(unread) != 1 || unread[0].InputID != "ack:tw-1" || !strings.Contains(unread[0].Reason, "terminal") {

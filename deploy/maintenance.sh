@@ -11,7 +11,12 @@
 #                                          open; --replace replaces it
 #   sudo ti-maintenance end [--id ID]      close it; with --id, only the window
 #                                          that has that id (ti-release closes
-#                                          only the window it opened)
+#                                          only the window it opened). With
+#                                          --id it refuses (status 1) unless
+#                                          it can confirm the marker: a
+#                                          regular file, or none at all.
+#                                          Plain end removes the marker file
+#                                          or link without checking it
 #   ti-maintenance status                  say whether one is open, and until when
 #   ti-maintenance left                    print the seconds a window has left, 0 if none
 #   ti-maintenance is-open                 exit 0 when one is open, 1 when not
@@ -178,9 +183,34 @@ case $cmd in
     if test "${2-}" = --id; then
       test $# -eq 3 && [[ $3 =~ ^[0-9a-f]{16}$ ]] || die "usage: ti-maintenance end [--id ID]"
       # Only the window with that id, checked and removed under the lock: one
-      # started since, by anyone else, stays.
-      read_marker
-      raw=$(cat "$file" 2>/dev/null || true)
+      # started since, by anyone else, stays. The marker is looked up with
+      # lstat before anything opens it, and only a regular file that is not a
+      # symlink is then read, by name. The lookup and the read are two steps:
+      # only root can write the marker folder, so only root could swap the
+      # entry between them. "Not found" (no marker, or no marker folder) is proof
+      # there is no window to close. Anything else at the path (a symlink,
+      # folder or FIFO) and any other lookup error (EIO, ELOOP, EACCES, or no
+      # python3) confirms neither, so the window is left as it is and the
+      # command fails: ti-release must not report a close it cannot prove
+      # (fail closed; docs/manual/server.md, "Installing a release").
+      raw=
+      s=0
+      why=$(python3 -I -c 'import errno, os, stat, sys
+try:
+    st = os.lstat(sys.argv[1])
+except OSError as e:
+    if e.errno == errno.ENOENT:
+        sys.exit(3)
+    print(e.strerror)
+    sys.exit(4)
+if not stat.S_ISREG(st.st_mode):
+    print("it is not a regular file")
+    sys.exit(4)' "$file" 2>&1) || s=$?
+      case $s in
+        0) raw=$(cat "$file") || die "could not read $file to close window $3; left as it is" ;;
+        3) ;;
+        *) die "could not look up $file to close window $3 (${why:-lookup failed}); left as it is" ;;
+      esac
       if [[ $raw =~ $layout ]] && test "${BASH_REMATCH[1]}" = "$3"; then
         if test "${TI_MAINTENANCE_NO_ROOT:-0}" = 1 && test -n "${TI_MAINTENANCE_AFTER_CHECK:-}"; then eval "$TI_MAINTENANCE_AFTER_CHECK"; fi
         rm -f "$file"

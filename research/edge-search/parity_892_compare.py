@@ -198,7 +198,7 @@ def _no_constant(name):
 
 def _load(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
     except FileNotFoundError:
         raise InputError("missing: {}".format(path))
@@ -397,7 +397,7 @@ def read_runs(directory, runs):
     backtest ID, one of runs is missing, or one did not complete."""
     path = os.path.join(directory, RUNS_FILE)
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             text = f.read()
     except FileNotFoundError:
         raise InputError("missing: {} (the runs' backtest IDs, status and date)".format(path))
