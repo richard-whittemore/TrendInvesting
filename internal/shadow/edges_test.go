@@ -232,12 +232,14 @@ func TestTheReportStatesRefusalsStopsAndUnusedDeclarations(t *testing.T) {
 	logs := []LogReport{{Name: "a.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper", Torn: &journal.TornTail{Offset: 100, Length: 7},
 		Run: Run{Records: 4, Inputs: 2, Decisions: 2, Sessions: []string{"2026-01-05"}, Refusals: 2}}}
 	var out bytes.Buffer
-	pass, err := WriteReport(&out, "b", logs, Declaration{Reference: "docs/manual/a.md#s", Reason: "never seen", Strategy: "momentum", RecordType: "t"})
+	pass, err := WriteReport(&out, "b", logs, Declaration{Reference: "docs/manual/a.md#s", Reason: "never seen", Strategy: "momentum", RecordType: "t"},
+		Declaration{Reference: "docs/manual/a.md#s", Reason: "never seen", Strategy: "momentum", RecordType: "t", Log: "b.log"})
 	if err != nil || !pass {
 		t.Fatalf("WriteReport = %v, %v:\n%s", pass, err, out.String())
 	}
 	for _, want := range []string{
-		"refused 2 input(s)", "left out a torn tail of 7 byte(s) at byte 100", "declared but not seen: momentum t (docs/manual/a.md#s): never seen",
+		"refused 2 input(s)", "left out a torn tail of 7 byte(s) at byte 100", "declared but not seen: momentum t (docs/manual/a.md#s): never seen\n",
+		"declared but not seen: momentum t in b.log (docs/manual/a.md#s): never seen\n",
 		"PASS: every decision of 1 session(s) in 1 log(s) matched production's exactly",
 	} {
 		if !strings.Contains(out.String(), want) {

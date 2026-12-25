@@ -223,11 +223,13 @@ func (d Declaration) Exact() bool {
 
 // Declare marks each difference of a run of strategy, recorded in the log
 // with base name log, with an available matching declaration and records
-// its index in used. Declarations naming the log are tried before those
-// naming none, and within each, exact declarations before broad ones, each
-// in file order: so an entry naming no log never takes a difference an
-// entry is bound to, and a broad entry never takes the one difference an
-// exact entry names, wherever either is listed. An exact declaration covers
+// its index in used. Every exact declaration is tried before any broad
+// one, and within each, those naming the log before those naming none,
+// each in file order: so a broad entry never takes the one difference an
+// exact entry names, wherever either is listed, and an entry naming no log
+// never takes a difference another entry of its kind is bound to. A bound
+// broad entry an unbound exact one leaves unused is listed as declared but
+// not seen, never left to cover nothing silently. An exact declaration covers
 // one difference across the replay (docs/manual/shadow-replay.md,
 // "Declaring an expected difference"). Share the same declarations and
 // used map across all runs.
@@ -238,7 +240,7 @@ func Declare(strategy, log string, run *Run, declarations []Declaration, used ma
 }
 
 func declareOne(strategy, log string, diff *Difference, declarations []Declaration, used map[int]bool) {
-	for _, group := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+	for _, group := range [][2]bool{{true, true}, {false, true}, {true, false}, {false, false}} {
 		bound, exact := group[0], group[1]
 		for j := range declarations {
 			if (declarations[j].Log != "") != bound || declarations[j].Exact() != exact {

@@ -629,12 +629,17 @@ A declaration naming one `session` and one exact `record_id` covers
 log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
 twice, once per log, best with each entry naming its log in `log`.
-A difference is offered first to the entries naming its log, then to those
-naming none, and within each, to the exact entries (one `session` and one
-exact `record_id`) before the broader ones, so an entry naming no log never
-takes a difference another entry is bound to, and a broader entry never
-takes the one difference an exact entry names, whatever order the entries
-are listed in. A `log` is matched by base name, so when an entry names a log
+A difference is offered first to the exact entries (one `session` and one
+exact `record_id`), then to the broader ones, and within each, to the
+entries naming its log before those naming none, each in file order. So a
+broader entry never takes the one difference an exact entry names, whether
+either names a log, and an entry naming no log never takes a difference
+another entry of its kind is bound to, whatever order the entries are
+listed in. When an exact entry naming no log takes the difference a broader
+entry naming the log would have covered, the broader entry is listed as
+"declared but not seen": the exact entry is spent where it matched first,
+so an identical difference in another log stays undeclared and fails the
+replay rather than passing unseen. A `log` is matched by base name, so when an entry names a log
 and two of the logs given have that file name (copies from two folders, or
 the same log named twice, as a file and in its folder), the replay is
 refused before any result: name each log once, and replay copies
@@ -661,7 +666,9 @@ candidate does not hold, a reference with a `.` or `..` segment, or a field
 it does not know. Records made in another order are named `reordered` even
 when the same records also changed, so a declared change never hides a
 change of order. A declaration
-that matched nothing is listed as "declared but not seen", which does not
+that matched nothing is listed as "declared but not seen", with `in` and
+its log when it names one (so two entries that differ only by log can be
+told apart), which does not
 fail the replay but tells you the change did not do what it said it would;
 for the committed logs' declarations `make check` fails on it (above).
 A `strategy identity` difference can never be declared.
