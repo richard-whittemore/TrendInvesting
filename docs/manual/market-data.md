@@ -2493,15 +2493,23 @@ re-fetch stays refused while the earlier run's stream folder is under
 
 If a run's file "needs ECB conversion input", check for missing recordings
 before considering a fresh run. A firing that finds no ECB recordings
-starts a new chain. Restoring the old files alongside it then gives
+and then downloads and writes a fresh ECB recording starts a new chain
+(a firing whose ECB fetch fails writes none, so restoring is still
+possible). Restoring the old files alongside it then gives
 "ECB recording chain is broken".
 
 1. **Stop every data timer.** List them with
    `systemctl list-timers --all 'ti-data*.timer'`. For `ti-data.timer` and
    each active `ti-data@*.timer`, note the name and run
-   `sudo systemctl stop NAME`. Let running jobs finish and allow no starts
-   by hand or warm-ups during the repair. While recovery is uncertain,
-   keep every data timer stopped.
+   `sudo systemctl stop NAME`. Let running jobs finish: for each matching
+   service, wait until `systemctl is-active` no longer says `active` or
+   `activating`, and check `systemctl list-units 'ti-data*'` shows no
+   transient job or warm-up still running. Allow no starts by hand or
+   warm-ups during the repair. `stop` leaves the timers enabled, so do not
+   reboot the server or run `provision.sh` (which enables and starts them)
+   until the repair is done. If either happens, check the timers, running
+   jobs and any newly written ECB recording again before continuing.
+   While recovery is uncertain, keep every data timer stopped.
 2. Preserve every recording, including any damaged file. Restore missing
    or damaged files only from a separate, unchanged copy of the recording
    files. Never roll the server back to a [snapshot](server.md#backups)
@@ -2509,10 +2517,14 @@ starts a new chain. Restoring the old files alongside it then gives
    written a new ECB recording since the loss, leave the files alone,
    keep the data timers stopped and stop for a person.
 3. **Verify the restored chain offline.** Compare the restored files byte
-   for byte with the separate copy and check that the list reaches the
-   last recording before the loss. A chain missing its tail can still
-   load. From `adapter/` in the matching checkout, run this on a copy of
-   all the restored `fx-ecb_*.json` files together, using their directory
+   for byte with the separate copy, and check that the complete set of
+   `fx-ecb_*.json` file names in `$data` is exactly the set in the copy
+   before the loss, each file byte-identical. A chain missing its tail, or
+   missing an intermediate recording that added no coverage, can still
+   load, so the loader alone proves neither. From `adapter/` in the
+   matching checkout, run this on a copy of every `fx-ecb_*.json` file
+   that will be in `$data` afterwards (the surviving files and the
+   restored ones together), using their directory
    in place of `DIR`. It checks the chain described in
    [Dividend currencies](#dividend-currencies) without fetching or writing.
 
