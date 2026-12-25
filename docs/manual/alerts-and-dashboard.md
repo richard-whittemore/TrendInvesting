@@ -776,7 +776,8 @@ the unit recovers: a repeated page, never one silently dropped.
 
 **The outside heartbeat.** With or without a window, a firing that finished
 without a fault pings unless it found a trading unit failed whose failure the
-window does not hold. A capital-safety unit failure is never held, so it stops
+window does not hold, or the unit-failure record shows a failure recorded
+during the firing ("The unit record at the ping", below). A capital-safety unit failure is never held, so it stops
 the ping; an otherwise clean firing with only held operational failures still
 pings. One firing judges whether a session is near once: from the moment it
 asks systemd for the units at its start, and it also counts as near when the
@@ -847,6 +848,58 @@ during the wait. No ping is sent either way, but the firing then ends as a
 failed reporter unit instead of a quiet withheld line, so you get the failed
 unit's page (`<host>: ti-reporter@<instance>.service failed`) and its journal
 shows the stop at the time limit, not `heartbeat withheld`.
+
+**The unit record at the ping.** Just before the ping, after the clock and
+the hold above, a firing that watches trading units (`-units`) looks once
+more at the unit-failure record (`unit-failures.json`), under its lock. It
+makes one try at the lock without waiting, and never retries, sleeps or
+waits; it never makes the lock file and never writes the record; it reads at
+most 64 KiB without blocking and lets the lock go before the ping is sent. A
+trading unit the firing sampled healthy that has an open failure in the
+record (the failure hook recorded it during the firing) withholds the ping;
+a unit the firing sampled failed is left to the hold above. Otherwise the
+ping goes. Each refusal logs the one fixed line
+`reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
+the firing still succeeds. The six reasons are: the unit-failure lock was
+busy; the unit-failure lock was replaced (removed and made again); the
+unit-failure lock could not be taken (it is missing, or cannot be opened or
+locked); the unit-failure record cannot be read (not a regular file,
+unreadable, or not the record's layout); the unit-failure record is larger
+than the ping's 64 KiB read limit; a trading unit sampled healthy has an open
+failure in the unit-failure record. None names a path, a unit or an error.
+The 64 KiB limit keeps the look's hold of the lock short; a record of exactly
+64 KiB is read, and one byte more is refused. The record is shared by the
+Boost and IRA reporters, so a record past the limit withholds the ping of
+each of them that watches trading units, at every firing until it shrinks,
+and Healthchecks pages after its grace (fail closed). If you see that line,
+check why `unit-failures.json` grew (an episode or receipt that is never
+dropped, or another writer) and fix the cause. A page is never withheld or skipped for this look: it comes
+after every delivery of the firing. The look's hold of the lock is one
+stat, open and read of at most 64 KiB; a failure hook that tries the lock
+during it meets it once and retries after its usual 50-millisecond step,
+within its 10-second lock wait, so the hook's page is delayed by at most that
+step. A stalled disk would stall the hook's own read of the same record
+anyway. The one exception is a hook whose last try, at or after the end of
+its 10-second wait (another holder kept the lock that long), lands on the
+look's hold: it gives up instead of retrying, so its page still goes on time
+but unrecorded, and may repeat later. A sibling reporter's unit check or
+all-clear that meets the hold on its last try the same way fails its firing,
+and that firing's own failure hook pages. A busy lock withholds only that firing's ping; the next
+firing, five minutes later, tries again. Healthchecks (period 5 minutes,
+grace 15 minutes) absorbs one or two withheld firings in a row, and a third
+in a row can page, since the fourth firing's ping lands at about the
+20-minute deadline. The Boost and IRA reporters fire at the same 5-minute
+marks on the same record, so a collision can repeat; a lock held at every
+firing pages, as any fault that persists does. A failure recorded with a
+time at or after each new sample (a clock stepped backward, or a hook whose
+clock ran ahead) withholds every firing until the clock passes it: that is
+fail closed by design, and the journal line names the reason. Known limits:
+a missing record is read as empty, as everywhere else, and the ping goes; a
+write after the lock is let go, a hold the hook wrote inside a valid window,
+a hook that paged unrecorded after its 10-second lock wait, and a hook with
+no working channel all leave nothing for this look to see, as before; and a
+hook failure dated before the sample that another reporter's clock step let
+the unit step resolve is not seen.
 
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends
