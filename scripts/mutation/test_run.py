@@ -489,20 +489,22 @@ class Targets(unittest.TestCase):
         self.assertEqual(set(run.PY_SOURCES) & set(run.PY_NOT_COVERED), set())
         for name, reason in run.PY_NOT_COVERED.items():
             self.assertTrue(reason.strip(), name)
+        self.assertEqual(list(run.PY_NOT_COVERED), sorted(run.PY_NOT_COVERED), "PY_NOT_COVERED is kept in name order")
 
     def test_a_module_left_out_because_nothing_calls_it_is_imported_by_none(self):
-        if "late_reading.py" not in run.PY_NOT_COVERED:
-            return
-        importers = []
-        for path in sorted(self.ADAPTER.glob("*.py")):
-            for node in ast.walk(ast.parse(path.read_text())):
-                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                         else [node.module] if isinstance(node, ast.ImportFrom) else [])
-                if "late_reading" in names:
-                    importers.append(path.name)
-        self.assertEqual(importers, [], "late_reading.py is in use, so its PY_NOT_COVERED reason (nothing calls it "
-                                        "yet) is no longer true: move it to PY_SOURCES, or give the reason it is "
-                                        "still left out and remove this test")
+        for module in ("late_reading", "verdict_record"):
+            if module + ".py" not in run.PY_NOT_COVERED:
+                continue
+            importers = []
+            for path in sorted(self.ADAPTER.glob("*.py")):
+                for node in ast.walk(ast.parse(path.read_text())):
+                    names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                             else [node.module] if isinstance(node, ast.ImportFrom) else [])
+                    if module in names:
+                        importers.append(path.name)
+            self.assertEqual(importers, [], module + ".py is in use, so its PY_NOT_COVERED reason (nothing calls "
+                                            "it yet) is no longer true: move it to PY_SOURCES, or give the reason "
+                                            "it is still left out and change this test")
 
     def test_every_pattern_names_code_that_exists_and_every_covered_module_has_one(self):
         names = {name[:-3]: ["{}.{}__mutmut_1".format(name[:-3], n)
