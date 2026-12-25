@@ -290,7 +290,7 @@ func readLateStatus(entries []journal.Entry, notRead map[string]bool, o report.O
 // refusal says which it found: a refusal, a processing failure (the engine
 // counted the reading, then failed), or a mark it cannot verify.
 func refusedObservation(name string, entries []journal.Entry) error {
-	const remedy = "Check the account in IBKR (holdings, cash, open orders and executions), then approve a first run from the book read there, `operator approve -first-run` (with -strategy momentum for an IRA), which starts a new chain of runs; first runs are the owner's to approve each time (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")"
+	const remedy = "Stop for a person: keep the log and the adapter's pending input unchanged, where they are. There is no built route on from this log yet (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")"
 	var input event.Envelope
 	for _, entry := range entries {
 		mark := entry.Envelope

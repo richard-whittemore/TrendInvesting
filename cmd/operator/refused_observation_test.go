@@ -27,9 +27,11 @@ func refusalMark(t *testing.T, in event.Envelope, version uint32) event.Envelope
 // say what the refused reading showed (docs/manual/restart.md, "When the
 // engine refuses a broker snapshot or reconciliation"). So `operator approve
 // -log` writes no fresh run's approval from that log, for Boost or an IRA,
-// with or without a stated book: the only way on is a first run's approval
-// from the book read in IBKR. It names the log and the refused observation,
-// and leaves nothing written (fail closed, AGENTS.md).
+// with or without a stated book, and no route on from that log is built yet:
+// the refusal says to stop for a person and keep the log and the adapter's
+// pending input unchanged, never to approve a first run. It names the log and
+// the refused observation, and leaves nothing written (fail closed,
+// AGENTS.md).
 func TestAFreshRunIsNotApprovedPastARefusedObservation(t *testing.T) {
 	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 		for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
@@ -55,7 +57,7 @@ func TestAFreshRunIsNotApprovedPastARefusedObservation(t *testing.T) {
 						if err == nil {
 							t.Fatalf("approved past a refused %s; printed %q", kind, said)
 						}
-						for _, want := range []string{"run-1.log", kind + " " + observed.ID, "operator approve -first-run", "Check the account in IBKR",
+						for _, want := range []string{"run-1.log", kind + " " + observed.ID, "Stop for a person", "keep the log and the adapter's pending input unchanged", "no built route on from this log yet",
 							`docs/manual/restart.md, "When the engine refuses a broker snapshot or reconciliation"`} {
 							if !strings.Contains(err.Error(), want) {
 								t.Errorf("refusal %q does not contain %q", err, want)
@@ -63,6 +65,11 @@ func TestAFreshRunIsNotApprovedPastARefusedObservation(t *testing.T) {
 						}
 						if strings.Contains(err.Error(), "quarantine") {
 							t.Errorf("refusal %q names the quarantine procedure", err)
+						}
+						for _, never := range []string{"first-run", "first run"} {
+							if strings.Contains(err.Error(), never) {
+								t.Errorf("refusal %q suggests a first run (%q)", err, never)
+							}
 						}
 						left, readErr := os.ReadDir(dir)
 						if readErr != nil {
@@ -138,10 +145,15 @@ func TestAnyUnverifiableMarkRefusesTheApproval(t *testing.T) {
 			if err == nil {
 				t.Fatal("refusedObservation() = nil, want the approval refused")
 			}
-			for _, want := range append(c.want, "no approval is written from run-1.log", "operator approve -first-run",
+			for _, want := range append(c.want, "no approval is written from run-1.log", "Stop for a person", "keep the log and the adapter's pending input unchanged", "no built route on from this log yet",
 				`docs/manual/restart.md, "When the engine refuses a broker snapshot or reconciliation"`) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not contain %q", err, want)
+				}
+			}
+			for _, never := range []string{"first-run", "first run", "quarantine"} {
+				if strings.Contains(err.Error(), never) {
+					t.Errorf("refusal %q names %q", err, never)
 				}
 			}
 			if strings.Contains(err.Error(), "counted") && strings.Contains(err.Error(), "its engine refused") {
