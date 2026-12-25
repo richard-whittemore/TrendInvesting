@@ -421,14 +421,18 @@ func TestTheEngineReadsTheStatusFileTheFlexReaderWrites(t *testing.T) {
 }
 
 // BenchmarkAnAdapterInputOverHeldFlexLedgers measures what each adapter
-// input costs once every record of both Flex ledgers is journalled: the
-// ledgers are read, decoded, rebuilt and checked against the held copies
-// in full at every input, under the wire guard's lock (ADR 0027, amendment
-// "re-delivery on request"), so the cost grows with the ledgers. Run it
-// with go test -run '^$' -bench AnAdapterInputOverHeldFlexLedgers
-// ./cmd/engine before deciding the held records' content needs caching.
+// input costs once every record of both Flex ledgers is journalled. Before
+// each adapter input every ledger record and the status are delivered
+// (ADR 0019, amended 2026-10-21 and 2026-12-04), and each is checked
+// against the copy the run holds, an identical copy skipped and a different
+// one refused (ADR 0027, amendment "re-delivery on request"), so the
+// ledgers are read, decoded, rebuilt and checked in full at every input,
+// under the wire guard's lock. Each timed input also makes its own durable
+// append, which records=0 measures alone: the difference to records=0 is
+// the ledgers' cost. Run it with go test -run '^$' -bench
+// AnAdapterInputOverHeldFlexLedgers ./cmd/engine.
 func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
-	for _, n := range []int{100, 1_000} {
+	for _, n := range []int{0, 100, 1_000} {
 		b.Run(fmt.Sprintf("records=%d", n), func(b *testing.B) {
 			logPath, ledgerPath := instanceDirs(b, "trad-ira")
 			var transfers, costs strings.Builder
@@ -439,7 +443,7 @@ func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
 			writeFile(b, ledgerPath, transfers.String())
 			writeFile(b, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costs.String())
 			writeFile(b, ledgerPath+".status.json", readStatus)
-			decide, _ := flexWiring(b, logPath, ledgerPath, nil, &bytes.Buffer{})
+			decide, recorder := flexWiring(b, logPath, ledgerPath, nil, &bytes.Buffer{})
 			// The first input journals every record and the status.
 			sequence := uint64(2)
 			reply, err := decide(adapterInput(b, "adapter:0", sequence, flexHash))
@@ -447,6 +451,19 @@ func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
 				b.Fatalf("first reply at %d, %v; want %d", reply.Sequence, err, sequence+uint64(2*n+1))
 			}
 			sequence = reply.Sequence + 1
+			// The recorder refuses an input past its record bound, which
+			// would end a long -benchtime in a refusal that is not the
+			// cost measured: an untimed input says how many records each
+			// takes, and the run is refused up front if b.N would pass it.
+			before := len(recorder.Entries())
+			if reply, err := decide(adapterInput(b, "adapter:warm", sequence, flexHash)); err != nil || reply.Sequence != sequence {
+				b.Fatalf("warm reply at %d, %v; want %d", reply.Sequence, err, sequence)
+			}
+			sequence++
+			perInput := len(recorder.Entries()) - before
+			if room := (journal.DefaultMaxRecords - len(recorder.Entries())) / perInput; b.N > room {
+				b.Fatalf("b.N %d inputs of %d records each would pass the recorder's bound of %d records (journal.DefaultMaxRecords); use a -benchtime of at most %dx", b.N, perInput, journal.DefaultMaxRecords, room)
+			}
 			b.ResetTimer()
 			for i := range b.N {
 				reply, err := decide(adapterInput(b, fmt.Sprintf("adapter:%d", i+1), sequence, flexHash))
