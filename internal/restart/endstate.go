@@ -841,12 +841,13 @@ func NewSaleRetirements(account string) SaleRetirements {
 // identifying it, may name every order released before it,
 // so none of their retirements is applied (ADR 0019, amended 2026-10-17,
 // reading 4); the approval's own reading refuses the log over it.
-func (s SaleRetirements) Observe(env event.Envelope) {
+func (s SaleRetirements) Observe(env event.Envelope) []string {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
 		kind = journal.KindDecision
 	}
 	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	return nil
 }
 
 // Retire reports whether the engine applies retirement p, journalled as input

@@ -1170,3 +1170,57 @@ func TestAmbiguousListingRetainsEarlierReleases(t *testing.T) {
 		t.Error("the retirement after a clear listing was not applied")
 	}
 }
+
+// TestObserveNamesPossiblyNamedOrdersInOrder: a listing that could name an
+// order released before it without identifying it, including one that does
+// not decode or is at a snapshot version this build does not read, returns
+// every client order ID released before it, in lexical order, so the advice
+// a caller builds from them reads the same on every run (ADR 0019, amended
+// 2026-10-17, reading 4; docs/manual/restart.md, "A listing that could name
+// the sale"). The IDs are unpadded, so "-10" sorts between "-1" and "-2".
+func TestObserveNamesPossiblyNamedOrdersInOrder(t *testing.T) {
+	listings := map[string]event.Envelope{}
+	for name, raw := range ambiguousListings {
+		listings[name] = listingInput(raw).Envelope
+	}
+	listings["no JSON"] = listingInput(`not json`).Envelope
+	unknown := clearListing().Envelope
+	unknown.SchemaVersion = 999
+	listings["an unknown snapshot version"] = unknown
+	want := []string{"joint-sale-1", "joint-sale-10", "joint-sale-2"}
+	for name, listing := range listings {
+		t.Run(name, func(t *testing.T) {
+			r := restart.NewSaleRetirements("joint")
+			for _, id := range []string{"joint-sale-2", "joint-sale-10", "joint-sale-1"} {
+				if got := r.Observe(saleReleased(t, id).Envelope); got != nil {
+					t.Errorf("the release of %s returns %v, want nil", id, got)
+				}
+			}
+			if got := r.Observe(listing); !slices.Equal(got, want) {
+				t.Errorf("Observe = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestObserveNamesNothingForAClearListing: a listing that identifies every
+// row, a release, a venue's report and execution, and a report that does not
+// decode return nil: none is a listing that could name an order without
+// identifying it (ADR 0019, amended 2026-10-17, reading 4).
+func TestObserveNamesNothingForAClearListing(t *testing.T) {
+	broken := saleReported(t, "joint-sale-1").Envelope
+	broken.Payload = json.RawMessage(`[]`)
+	r := restart.NewSaleRetirements("joint")
+	for name, env := range map[string]event.Envelope{
+		"a release":                     saleReleased(t, "joint-sale-1").Envelope,
+		"a clear listing":               clearListing().Envelope,
+		"an exact listing":              saleListed(t, "joint-sale-1").Envelope,
+		"a venue's report":              saleReported(t, "joint-sale-1").Envelope,
+		"an execution":                  fillOf(t, "joint-sale-1", "joint").Envelope,
+		"a report that does not decode": broken,
+	} {
+		if got := r.Observe(env); got != nil {
+			t.Errorf("%s: Observe = %v, want nil", name, got)
+		}
+	}
+}
