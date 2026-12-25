@@ -34,7 +34,8 @@ of these does not hold; 2 when an input is missing, unreadable or of the
 wrong shape (DIR/runs.txt missing, a line not in its form, a run missing,
 listed twice or not Completed, a backtest ID twice in any case, a results
 file without its backtestId or naming another backtest, an IRA record that is not one JSON object, an order without
-events, an event not of its order or twice, a duplicate key in any case, a
+events, an event not of its order or twice, a duplicate key in any case or
+a non-ASCII key at any level, a
 Fundamentals or IraParity reading not in the exact form the template
 writes, a NaN or Infinity constant), the checkout has any local change
 (untracked files, ignored Go sources, assume-unchanged or skip-worktree
@@ -171,9 +172,15 @@ def render_all(out_dir):
 def _no_duplicates(pairs):
     # Last-value-wins decoding would drop the earlier evidence unseen, and
     # Go's encoding/json matches field names regardless of case, so keys
-    # are compared case-folded, in every object at every level.
+    # are compared case-folded, in every object at every level. Any
+    # non-ASCII key is refused outright: Go folds some non-ASCII letters
+    # (the dotless i, the dotted capital I) to ASCII ones that Python's
+    # casefold keeps apart, so such a key could be a duplicate Go reads
+    # and this check misses (fail closed, AGENTS.md rule 5).
     out, seen = {}, set()
     for k, v in pairs:
+        if not k.isascii():
+            raise ValueError("non-ASCII key {!r} (only ASCII field names are read)".format(k))
         if k.casefold() in seen:
             raise ValueError("duplicate key {!r}".format(k))
         seen.add(k.casefold())

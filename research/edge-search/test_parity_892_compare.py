@@ -693,7 +693,8 @@ class CompareTest(unittest.TestCase):
 
     def test_a_field_name_that_only_unicode_folds_to_one_read_is_an_input_error(self):
         # Field names are matched in ASCII letter case only; a look-alike
-        # (a ligature, the Kelvin or long s sign) is refused, never read.
+        # (a ligature, the Kelvin or long s sign) is refused by name, never
+        # read nor ignored.
         for name in ("backte\ufb06Id", "bac\u212atestId", "backte\u017ftId"):
             with self.subTest(name=name):
                 self._pair()
@@ -704,11 +705,51 @@ class CompareTest(unittest.TestCase):
                 runner = _Runner({})
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(name)):
+                    c._load(self._path("IRA_PARITY"))
+        # Alongside valid nested events: refused, not ignored as a second
+        # event source.
         orders = _orders("IRA_PARITY")
-        events = [e for o in orders.values() for e in o.pop("events")]
+        events = [dict(e) for o in orders.values() for e in o["events"]]
         self._results("IRA_PARITY", orders=orders, extra={"orderEvent\u017f": events})
-        with self.assertRaises(c.InputError):
+        with self.assertRaisesRegex(c.InputError, "non-ASCII key 'orderEvent\u017f'"):
             self._orders_of("IRA_PARITY")
+
+    def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
+        # Python's casefold leaves the dotless i and dotted capital I apart
+        # from i, while Go's encoding/json folds them together: a key such
+        # as an order's second id would pass the duplicate check here and
+        # be decoded by cmd/parity unchecked. Every non-ASCII key is refused.
+        def order_id(orders):
+            orders["1"]["\u0131d"] = 6
+
+        def fill(orders):
+            orders["1"]["events"][1]["f\u0131llQuantity"] = 100
+
+        def capital(orders):
+            orders["2"]["events"][0]["orderEvent\u0130d"] = 9
+
+        for change, key in ((order_id, "\u0131d"), (fill, "f\u0131llQuantity"),
+                            (capital, "orderEvent\u0130d")):
+            with self.subTest(key=key):
+                self._pair()
+                orders = _orders("IRA_PARITY")
+                change(orders)
+                self._results("IRA_PARITY", orders=orders)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(key)):
+                    self._orders_of("IRA_PARITY")
+        for name in ("backtest\u0131d", "backtest\u0130d"):
+            with self.subTest(name=name):
+                self._pair()
+                self._results("IRA_PARITY", extra={name: _IDS["IRA_D7F_PARITY"]})
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(name)):
+                    c._load(self._path("IRA_PARITY"))
 
     def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
         self._pair()
