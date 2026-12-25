@@ -562,3 +562,56 @@ func newLockProbeServer(t *testing.T, path string, lockFree chan<- error) string
 	t.Cleanup(server.Close)
 	return server.URL
 }
+
+// The clock gate is judged before the maintenance hold, so a hold valid when
+// the firing began but void once the gate has waited (05:30 New York time
+// makes a session near, and a near trading failure is never held) stops the
+// ping (alerts-and-dashboard.md, "Maintenance windows").
+func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	for _, name := range []string{"the session becomes near", "the window expires"} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			dir := t.TempDir()
+			before := tuesday(5, 29).Add(59 * time.Second)
+			after := tuesday(5, 30).Add(time.Second)
+			windowEnd := tuesday(5, 50)
+			if name == "the window expires" {
+				before, after, windowEnd = tuesday(4, 59).Add(59*time.Second), tuesday(5, 0).Add(time.Second), tuesday(5, 0)
+			}
+			openWindow(t, dir, before.Add(-5*time.Minute), windowEnd)
+			path := filepath.Join(dir, "host-clock.json")
+			writeClock(t, path, cleanClock(before.Add(-10*time.Minute), true, 0))
+			release := holdClockLock(t, path)
+			now := before
+			onBusy(t, func() {
+				if now == before {
+					writeClock(t, path, cleanClock(after.Add(-time.Second), true, 0))
+					now = after
+					release()
+				}
+			})
+			const hb = "hc.private.test"
+			getenv := func(k string) string {
+				if k == "TI_HEARTBEAT_URL" {
+					return "https://" + hb + "/ping/uuid"
+				}
+				return twoChannels()(k)
+			}
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+				"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl(),
+				"-clock-state", path, "-clock-check", newStandInCheck(t).path()}
+			if err := run(args, getenv, func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+				t.Fatal(err)
+			}
+			if now != after {
+				t.Fatal("the gate never waited on the lock")
+			}
+			if n := len(r.to(hb)); n != 0 {
+				t.Fatalf("pings = %d, want 0: the hold must be judged with the clock after the gate", n)
+			}
+		})
+	}
+}
