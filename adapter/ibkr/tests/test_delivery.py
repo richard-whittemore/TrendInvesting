@@ -86,10 +86,12 @@ def _envelope(kind, version, ident, event_time, payload, sequence, run=RUN, conf
 
 
 def session_envelopes(sessions, **identity):
-    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close."""
+    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close,
+    stamped at the session's NYSE close (engine_log.read_stream refuses a close anywhere else)."""
+    import delivery
     out = []
     for day in sessions:
-        closed = "{}T21:00:00Z".format(day.isoformat())
+        closed = delivery.nyse_calendar.session_close(day).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out.append((BAR, 2, "marketdata:bar:SPY:{}".format(day), closed,
                     {"instrument_id": "SPY", "period_end": closed, "raw": {"close": 400.5}}))
         out.append((CLOSED, 1, "marketdata:session-closed:{}".format(day), closed,
@@ -723,6 +725,19 @@ class DeliveryTests(unittest.TestCase):
             first[:1] + session_envelopes([FRIDAY]), 1)])
         refused = self.assert_refused_and_nothing_recorded(second)
         self.assertIn(first[0]["id"], str(refused))
+
+    def test_a_catch_up_batch_whose_earlier_file_has_a_bar_with_an_unreadable_period_end_is_refused(self):
+        # Only the last file's bars give the marks, so the check that a bar's session can be read is made on every
+        # file's own read (ADR 0015, fail closed).
+        thursday = date(2027, 1, 13)
+        first = session_envelopes([thursday])
+        bar = dict(first[0]["payload"], period_end="9999-12-31T23:59:59-23:59")
+        first[0] = dict(first[0], payload=bar, payload_hash=hashlib.sha256(
+            json.dumps(bar, separators=(",", ":")).encode()).hexdigest())
+        earlier = write_stream(self.folder, thursday, first)
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        refused = self.assert_refused_and_nothing_recorded(earlier)
+        self.assertIn("its bar {} has a period_end that cannot be read".format(first[0]["id"]), str(refused))
 
     def test_a_file_whose_name_is_not_the_session_its_content_closes_is_refused(self):
         cases = {

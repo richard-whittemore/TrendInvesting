@@ -1224,6 +1224,32 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "an unknown mark never sends the order again")
         self.assertEqual(self.pending.load(), envelope(0))
 
+    @unittest.skipIf(os.geteuid() == 0, "file modes do not deny root")
+    def test_start_reads_and_replaces_readable_records_but_stops_if_either_is_unreadable(self):
+        """Another owner's files need not block startup (docs/manual/redelivery.md).
+
+        Without root we reproduce the other user's access with file modes,
+        which root ignores, so the test is skipped when run as root. The
+        startup read raises PermissionError if either record is unreadable.
+        Read-only records work because the adapter replaces them in its writable directory.
+        """
+        pending = self.pending
+        pending.mark("tw-1", "never-sent")
+        pending.record_decision({"client_order_id": "tw-1", "decision": "never-sent"})
+        for path in (Path(pending.handover_path), Path(pending.decisions_path)):
+            with self.subTest(path=path):
+                path.chmod(0o000)
+                with self.assertRaises(PermissionError) as denied:
+                    pending.settled_orders()
+                self.assertEqual(denied.exception.filename, str(path))
+                path.chmod(0o444)
+        self.assertEqual(pending.settled_orders().ended, {"tw-1"})
+        pending.mark("tw-1", "sent")
+        pending.record_decision({"client_order_id": "tw-1", "decision": "sent"})
+        self.assertEqual(pending.handovers(), {"tw-1": "sent"})
+        self.assertEqual([d["decision"] for d in pending.decisions()], ["never-sent", "sent"])
+        self.assertEqual(pending.settled_orders().ended, set())
+
     def test_resolving_a_handover_as_sent_lets_the_relay_go_on_without_sending_it(self):
         decisions = {"session:0": [released("tw-1")]}
         log = self.stopped_mid_send(envelope(0), decisions)
@@ -2654,6 +2680,182 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(main(["resolve", path, "tw-1", "--sent", "--reason", "IBKR shows it filled"],
                               today=date(2026, 10, 16)), 0)
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
+
+
+@unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+class OwnerCommandTests(unittest.TestCase):
+    """Only the adapter's file owner can settle or acknowledge (docs/manual/redelivery.md)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.pending = PendingInput(str(self.folder / "pending.json"))
+        self.today = date(2026, 10, 16)
+
+    def files(self):
+        return {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.folder.iterdir()}
+
+    def check_owner(self, args, owner_path):
+        owner = os.stat(owner_path).st_uid
+        before = self.files()
+        for user in (0, owner + 1, owner):
+            with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                status = main(args + ["--reason", "checked IBKR"], today=self.today)
+                if user == owner:
+                    self.assertEqual(status, 0, error.getvalue())
+                else:
+                    self.assertEqual(status, 1)
+                    self.assertIn("only the owner", error.getvalue())
+                    self.assertIn("sudo -u ti-trader", error.getvalue())
+                    self.assertEqual(self.files(), before, "not even a lock file is created")
+
+    def test_resolve_requires_the_owner_for_every_decision(self):
+        for decision, mark in (("sent", "sent"), ("resend", "resend:2026-10-16"),
+                               ("never-sent", "never-sent"), ("not-handed-over", "never-sent")):
+            with self.subTest(decision=decision):
+                pending = PendingInput(str(self.folder / decision))
+                pending.save(dict(envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z"))
+                if decision == "never-sent":
+                    pending.record_refusal("session:0", "tw-1", "no session")
+                else:
+                    pending.mark("tw-1", "handing-over")
+                if decision == "not-handed-over":
+                    pending.record_not_handed_over("session:0", "tw-1", "socket closed")
+                self.check_owner(["resolve", pending.path, "tw-1", "--" + decision], pending.path)
+                self.assertEqual(pending.handovers(), {"tw-1": mark})
+                self.assertEqual([d["decision"] for d in pending.decisions()], [decision])
+
+    def test_resolve_run_ended_requires_the_owner(self):
+        journal = self.folder / "fresh.log"
+        journal.write_text(chained([log_header()] + log_group(1, [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})])))
+        self.pending.record_run("session:0", "earlier", "earlier.log")
+        self.pending.save(dict(envelope(0), recorded_at="2026-10-16T20:00:00Z"))
+        self.check_owner(["resolve", "--run-ended", self.pending.path, "session:0", "--journal", str(journal)],
+                         self.pending.path)
+        self.assertIsNone(self.pending.load())
+        self.assertEqual([e["input"]["id"] for e in self.pending.run_ended()], ["session:0"])
+
+    def test_acknowledge_correction_requires_the_owner_without_a_waiting_input(self):
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,
+                          "e.1.02", "--corrects", "e.1.01"], self.folder)
+        self.assertEqual(self.pending.acknowledged_corrections(), {"e.1.02": "e.1.01"})
+
+    def test_acknowledge_late_fill_requires_the_owner(self):
+        journal = write_ended_journal(self.folder / "engine.log", [], [("tw-1", "canceled")])
+        self.pending.save(envelope(0))
+        self.check_owner(["acknowledge-late-fill", self.pending.path, "--journal", journal,
+                          "e.5.01", "--after", "tw-1"], self.pending.path)
+        self.assertEqual(self.pending.acknowledged_late_fills(), {"e.5.01": "tw-1"})
+
+    def test_the_lock_identifies_the_owner_after_the_pending_input_is_cleared(self):
+        Path(self.pending.lock_path).touch()
+        owner = os.stat(self.pending.lock_path).st_uid
+        stat = os.stat
+
+        def different_directory_owner(path, *args, **kwargs):
+            if path == str(self.folder):
+                return mock.Mock(st_uid=owner + 1)
+            return stat(path, *args, **kwargs)
+
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        with mock.patch.object(os, "stat", side_effect=different_directory_owner):
+            self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,
+                              "e.1.02", "--corrects", "e.1.01"], self.pending.lock_path)
+
+    def test_the_pending_file_owner_comes_before_the_lock_and_the_directory(self):
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        uid = os.stat(self.pending.path).st_uid
+        owners = {self.pending.path: uid, str(self.folder): uid + 2}
+
+        def owned(real):
+            def look(path, *args, **kwargs):
+                result = real(path, *args, **kwargs)
+                if str(path) in owners:
+                    return mock.Mock(st_uid=owners[str(path)], st_mode=result.st_mode)
+                return result
+            return look
+
+        with mock.patch.object(os, "lstat", side_effect=owned(os.lstat)), \
+                mock.patch.object(os, "stat", side_effect=owned(os.stat)):
+            for user in (uid + 1, uid + 2):
+                with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                    before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+                    status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                                   "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                    self.assertEqual(status, 1)
+                    self.assertIn("only the owner", error.getvalue())
+                    self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
+            with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                               "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                self.assertEqual(status, 0, error.getvalue())
+
+    def test_a_lock_another_user_holds_is_refused_and_closed(self):
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        uid = os.stat(self.pending.path).st_uid
+        real_fstat, real_close = os.fstat, os.close
+        opened, closed = [], []
+
+        def other_owner(fd):
+            opened.append(fd)
+            result = real_fstat(fd)
+            return mock.Mock(st_uid=uid + 1, st_mode=result.st_mode)
+
+        def close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        before = self.files()
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "fstat", side_effect=other_owner), mock.patch.object(os, "close", side_effect=close):
+            with self.assertRaisesRegex(ResolveRefused, "not a regular file the owner"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
+        self.assertEqual(closed, opened, "the lock is closed on refusal")
+        self.assertEqual(self.files(), before)
+
+    def test_a_lock_that_cannot_be_opened_is_refused(self):
+        self.pending.save(envelope(0))
+        uid = os.stat(self.pending.path).st_uid
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "open", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(ResolveRefused, "cannot open the lock"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
+
+    def test_a_symbolic_link_or_other_file_type_is_refused_before_creating_the_lock(self):
+        target = self.folder / "elsewhere"
+        cases = {
+            "dangling lock link": lambda p: os.symlink(str(target), p.lock_path),
+            "pending file link": lambda p: (target.write_text("{}"), os.symlink(str(target), p.path)),
+            "pending file is a folder": lambda p: os.mkdir(p.path),
+        }
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                folder = self.folder / name.replace(" ", "-")
+                folder.mkdir()
+                pending = PendingInput(str(folder / "pending.json"))
+                make(pending)
+                before = sorted(q.name for q in folder.iterdir())
+                with self.assertRaisesRegex(ResolveRefused, "not a regular file"):
+                    resolve(pending, "tw-1", "sent", "IBKR shows tw-1")
+                self.assertEqual(sorted(q.name for q in folder.iterdir()), before, "nothing is created")
+                self.assertFalse(target.exists() and target.read_text() != "{}")
+                if target.exists():
+                    target.unlink()
+
+    def test_an_unknown_owner_is_refused_before_creating_the_lock(self):
+        pending = PendingInput(str(self.folder / "missing" / "pending.json"))
+        with self.assertRaisesRegex(ResolveRefused, "owner"):
+            resolve(pending, "tw-1", "sent", "IBKR shows tw-1")
+        self.assertEqual(self.files(), {})
 
 
 # When the relay retires an order itself, and when the owner does.

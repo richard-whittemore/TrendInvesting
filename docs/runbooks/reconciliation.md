@@ -111,7 +111,7 @@ signature:
 
 | What differs | Likely cause | Where to look at IBKR |
 | --- | --- | --- |
-| A holding, by the size of one of our orders | a fill IBKR made that the engine never recorded (a lost report, or a trade you acknowledged with `relay.py acknowledge-late-fill`, which is never recorded as a fill) | trade history for that instrument |
+| A holding, by the size of one of our orders | a fill IBKR made that the engine never recorded (a lost report, or a trade you acknowledged with `sudo -u ti-trader python3 adapter/ibkr/relay.py acknowledge-late-fill ...`, which is never recorded as a fill) | trade history for that instrument |
 | A holding the book does not have, or a different count with no order of ours | a trade placed by hand, outside the program | order history: who placed it |
 | A holding gone, or much smaller | IBKR sold it (a margin liquidation, on the joint account), or a corporate action | IBKR's messages; the corporate-actions notice |
 | The share count changed with no trade | a split, merger, symbol change or delisting the book did not apply | the corporate-actions notice |

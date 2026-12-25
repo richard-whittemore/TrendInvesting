@@ -70,7 +70,8 @@ history too short, or an earlier stream that no longer re-encodes is refused
 with exit status 1 and a message before installing a new stream. Recordings
 already made are kept and the next run reuses them. After a hard link
 installs a recording or stream, a directory sync failure also exits 1
-but leaves the complete file in place (NotDurable, ADR 0018).
+but leaves the complete file in place (NotDurable, ADR 0018), and so does a
+failure to remove its temporary file once the sync succeeds (NotCleanedUp).
 The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
@@ -1111,7 +1112,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             return
         except record.AlreadyRecorded:
             continue
-        except record.NotDurable:
+        except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
@@ -1504,7 +1505,7 @@ def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
                 named[envelope["id"]] = {"id": envelope["id"], "type": kind[0], "schema_version": kind[1],
                                          "payload": envelope["payload"] if kind == kinds.RETRACTED else None}
         read = engine_log.read_stream(file, os.path.basename(path), identity.run_id, identity.configuration_hash,
-                                      identity.strategy_version, kinds, nyse_calendar.NEW_YORK, keep)
+                                      identity.strategy_version, kinds, nyse_calendar, keep)
         closes.closes()
         engine_log.check_follows(read.first, spans[-1][1] if spans else None)
         for _, _, earlier in spans:
@@ -2040,7 +2041,7 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
     except (NotAvailableYet, Busy) as e:
         _diagnostic("ti-data: " + str(e), key)
         return 0
-    except Exception as e:   # every refusal, including MissingData, Gap, NotSettled and NotDurable
+    except Exception as e:   # every refusal, including MissingData, Gap, NotSettled, NotDurable and NotCleanedUp
         _diagnostic("ti-data refused: {}: {}".format(type(e).__name__, e), key)
         return 1
     print(path)

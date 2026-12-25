@@ -731,7 +731,7 @@ class StartTests(unittest.TestCase):
     def test_pending_input_not_committed_in_this_run_requires_broker_check(self):
         self.fresh()
         self.waiting(reading(excess=0))
-        self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+        self.refused("pending input \"tick\" was not found committed; check IBKR for any order this input released.\n")
 
     def test_pending_input_not_committed_in_an_earlier_run_requires_broker_check(self):
         for name in ("engine.log", "", None):
@@ -744,7 +744,7 @@ class StartTests(unittest.TestCase):
                 log, self.engine = self.site.fresh_run()
                 self.loop = self.site.loop(engine=self.engine, engine_log=log)
                 source = (name or run) if name is not None else "unknown"
-                self.refused(f"pending input tick from earlier run {source} was not found committed; "
+                self.refused(f"pending input \"tick\" from earlier run {source} was not found committed; "
                              "check IBKR for any order this input released.\n")
 
     def test_pending_input_committed_during_earlier_run_lookup_requires_broker_check(self):
@@ -759,7 +759,7 @@ class StartTests(unittest.TestCase):
             return real(path)
 
         with mock.patch.object(relay, "read_engine_log", side_effect=commit_before_second_read) as read:
-            message = self.refused("pending input tick: commitment changed during the check; "
+            message = self.refused("pending input \"tick\": commitment changed during the check; "
                                    "check IBKR for any order this input released.\n")
         self.assertIn("tick", writer.committed)
         self.assertNotIn("was not found committed", message)
@@ -779,7 +779,7 @@ class StartTests(unittest.TestCase):
 
         with mock.patch.object(relay, "earlier_run", side_effect=commit_after_lookup):
             message = self.refused("zero rule", "absent from the engine log on the first read",
-                                   "pending input tick: commitment changed during the check; "
+                                   "pending input \"tick\": commitment changed during the check; "
                                    "check IBKR for any order this input released.\n")
         self.assertNotIn("was not found committed", message)
 
@@ -795,7 +795,7 @@ class StartTests(unittest.TestCase):
 
         with mock.patch.object(relay, "earlier_run", side_effect=break_chain_after_lookup):
             message = self.refused("Saved margin readings refused at start", "zero rule",
-                                   "pending input tick: commitment could not be rechecked",
+                                   "pending input \"tick\": commitment could not be rechecked",
                                    "breaks its record hash chain", "check IBKR for any order this input released.\n")
         self.assertNotIn("was not found committed", message)
 
@@ -815,7 +815,7 @@ class StartTests(unittest.TestCase):
         with mock.patch.object(relay, "earlier_run", return_value=earlier), \
                 mock.patch.object(relay, "read_engine_log", side_effect=commit_after_recheck_read) as read:
             message = self.refused("Saved margin readings refused at start", "zero rule",
-                                   "pending input tick: commitment could not be rechecked",
+                                   "pending input \"tick\": commitment could not be rechecked",
                                    "changed while it was read", "check IBKR for any order this input released.\n")
         self.assertIn("tick", writer.committed)
         self.assertNotIn("was not found committed", message)
@@ -827,7 +827,7 @@ class StartTests(unittest.TestCase):
                 self.waiting(reading(excess=0))
                 first = relay.read_engine_log(self.site.engine_log)
                 with mock.patch.object(relay, "read_engine_log", side_effect=[first, error("unavailable")]):
-                    message = self.refused("zero rule", "pending input tick: commitment could not be rechecked: "
+                    message = self.refused("zero rule", "pending input \"tick\": commitment could not be rechecked: "
                                            "unavailable; check IBKR for any order this input released.\n")
                 self.assertNotIn("was not found committed", message)
 
@@ -839,7 +839,7 @@ class StartTests(unittest.TestCase):
         earlier = relay.earlier_run(self.loop.pending, log)
         self.assertTrue(earlier.committed)
         with mock.patch.object(relay, "earlier_run", return_value=earlier._replace(input_id="other")):
-            self.refused("pending input tick from earlier run engine.log: its log no longer confirms the "
+            self.refused("pending input \"tick\" from earlier run engine.log: its log no longer confirms the "
                          "committed input; check IBKR for any order this input released.\n")
 
     def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
@@ -895,7 +895,7 @@ class StartTests(unittest.TestCase):
                     return earlier
 
                 with mock.patch.object(relay, "earlier_run", side_effect=replace_after_discovery):
-                    message = self.refused("pending input tick from earlier run engine.log",
+                    message = self.refused("pending input \"tick\" from earlier run engine.log",
                                            "check IBKR for any order this input released.\n")
                 self.assertNotIn("was not found committed", message)
                 self.assertNotIn("released no orders", message)
@@ -1344,7 +1344,7 @@ class RunningTests(unittest.TestCase):
             self.assertEqual((tracking["inputs"], tracking["answered"]), (10, 4))
             before = json.dumps(tracking, default=sorted, sort_keys=True)
             loop.outbox.append(reading(excess=1e300, nl=1e-300))
-            self.stopped(f"outbox {loop.outbox.path} element 1: tick: ratio rule", restart=False)
+            self.stopped(f"outbox {loop.outbox.path} element 1: \"tick\": ratio rule", restart=False)
             self.assertIs(loop.delivery._tracking, tracking)
             self.assertEqual(json.dumps(tracking, default=sorted, sort_keys=True), before)
 
@@ -1357,7 +1357,7 @@ class RunningTests(unittest.TestCase):
                 loop.outbox.append(good if refused_copy == "pending" else bad)
                 where = f"pending {loop.pending.path}" if refused_copy == "pending" else \
                     f"outbox {loop.outbox.path} element 1"
-                self.stopped(f"{where}: tick: ratio rule")
+                self.stopped(f"{where}: \"tick\": ratio rule")
 
     def test_running_refusal_ignores_commitment_and_settlement(self):
         for how in ("committed", "run-ended"):
@@ -1530,7 +1530,7 @@ class CheckWhileRunningTests(unittest.TestCase):
         self.outbox.append(reading("bad", excess=1e300, nl=1e-300))
         with self.assertRaises(relay.OutboxInvalid) as caught:
             check_while_running(self.pending, self.outbox)
-        for word in (f"outbox {self.outbox.path} element 2: bad: ratio rule", STOP):
+        for word in (f"outbox {self.outbox.path} element 2: \"bad\": ratio rule", STOP):
             self.assertIn(word, str(caught.exception))
 
     def test_a_loader_error_keeps_its_type_and_names_the_file_and_the_stop(self):

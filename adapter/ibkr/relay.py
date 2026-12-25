@@ -156,6 +156,7 @@ import fcntl
 import json
 import math
 import os
+import stat
 import re
 import sys
 import threading
@@ -1787,7 +1788,9 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     passes over the order while IBKR shows nothing under its tag. A
     never-sent order IBKR shows after all may be marked sent.
 
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an order the record does not hold or does not mark
     HANDING_OVER or a resend permission (a SENT mark cannot be undone),
     an unknown decision, an empty reason, a resend of
@@ -1811,9 +1814,7 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
         raise ResolveRefused("decision {!r} is not one of {}".format(decision, ", ".join(map(repr, DECISIONS))))
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the decision")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "resolves an order")
     try:
         _resolve(pending, client_order_id, decision, reason, today or _session_today(), engine_log_path)
     finally:
@@ -2247,6 +2248,55 @@ def _refuse_unless_owner(user, owner, what):
                                  what, owner, user))
 
 
+def _lock_for_owner(pending, what):
+    """Check ownership before _lock can create a file (docs/manual/redelivery.md, "Who runs the commands").
+
+    After the pending input is cleared, the lock remains. Before either
+    exists, the adapter's directory identifies the owner. The pending file
+    and the lock are read as they are, never through a symbolic link: an
+    entry there that is not a regular file (a link, dangling or not, or a
+    folder) is refused, and so is a lock that, opened without following a
+    link, is not a regular file held by the owner found first: a lock owned
+    by another user than the pending file is refused, never overruled, and
+    a lock that cannot be opened is refused (fail closed, AGENTS.md rule 5).
+    """
+    owner = None
+    for path, regular in ((pending.path, True), (pending.lock_path, True),
+                          (os.path.dirname(pending.path) or ".", False)):
+        try:
+            found = os.lstat(path) if regular else os.stat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            raise ResolveRefused("cannot determine the owner of {}: {}".format(path, err)) from err
+        if regular and not stat.S_ISREG(found.st_mode):
+            raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are never "
+                                 "links; check the adapter's folder".format(path))
+        if owner is None:
+            owner = found.st_uid
+    if owner is None:
+        raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
+    _refuse_unless_owner(_effective_user(), owner, what)
+    try:
+        held = os.open(pending.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as err:
+        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
+                             "folder".format(pending.lock_path, err)) from err
+    try:
+        opened = os.fstat(held)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
+            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
+                                 "check the adapter's folder".format(pending.lock_path))
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(held)
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
+    except BaseException:
+        os.close(held)
+        raise
+    return held
+
+
 def retire(pending, client_order_id, by, reason, now=None, today=None):
     """The owner's retirement of the order the adapter stopped at because IBKR can never accept it as it stands.
 
@@ -2454,7 +2504,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     stopped, and an input that may be the running run's is never discarded
     (fail closed, AGENTS.md rule 5). The pending file is then cleared, so
     the adapter goes on with the fresh run's own inputs. Refuses (ResolveRefused,
-    nothing changed) while an adapter holds the pending file, an empty
+    nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the pending file, an empty
     reason, no input awaiting its reply, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
@@ -2488,9 +2540,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the settlement")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "settles an earlier run's input")
     try:
         waiting = pending.load()
         if waiting is None:
@@ -3694,7 +3744,9 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
     """Record the owner's acknowledgement that IBKR's execution exec_id corrects execution corrects.
 
     fills holds the fill IDs the engine's durable log holds (journalled_fills).
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an empty reason, a pair that is not a correction (the same
     execId base, another last segment: reports.check_acknowledged), a
     correction of an execution the journal does not hold as a fill (the
@@ -3716,9 +3768,7 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
             "execution {} was never recorded as a fill in the engine's durable log, so there is no original fill for "
             "the engine to keep: the correction is not acknowledged. Reconcile the order's shares by hand "
             "(docs/runbooks/reconciliation.md) before the adapter starts again".format(corrects))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a correction")
     try:
         known = pending.acknowledged_corrections().get(exec_id)
         if known is not None and known != corrects:
@@ -3739,7 +3789,9 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     in no book and what does end it, with the engine's reason, its account
     numbers masked (ADR 0028); in a log whose rules do not record
     refusals, only that the log cannot say (docs/manual/redelivery.md).
-    Refuses (ResolveRefused, nothing changed) while an
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an
     adapter holds the pending file, an empty reason, an execId without the
     base and last segment IBKR's have or an empty order
     (reports.check_late_fills), a trade the log holds as a fill, an order
@@ -3778,9 +3830,7 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     if exec_id in fills:
         raise ResolveRefused("execution {} is recorded as a fill in the engine's durable log: it is not a trade "
                              "after its order ended, so there is nothing to acknowledge".format(exec_id))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a late fill")
     try:
         if after not in ended and not _ends(pending.load(), after):
             raise ResolveRefused(
