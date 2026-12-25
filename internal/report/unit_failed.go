@@ -175,8 +175,13 @@ var (
 	// capitals not starting DU or DF and six or more digits; one or two
 	// capitals other than U, DU or DF and ten or more digits), so no number
 	// either rule finds reaches a channel
-	// (docs/live-trading/lessons-2026-10.md L12).
-	reasonAccount = regexp.MustCompile(`\b[A-Z]{1,3}\d{6,}\b`)
+	// (docs/live-trading/lessons-2026-10.md L12). It is matched against a
+	// whole reasonToken, as internal/accountid matches its rule, so a number
+	// between underscores is masked too.
+	reasonAccount = regexp.MustCompile(`^[A-Z]{1,3}\d{6,}$`)
+	// reasonToken is a run of ASCII letters and digits, the word
+	// reasonAccount is matched against.
+	reasonToken = regexp.MustCompile(`[A-Za-z0-9]+`)
 )
 
 // maskReasonAccount is the reason's replacement for an account number.
@@ -201,7 +206,12 @@ func UnitFailedReason(line string, secrets []string) string {
 	}
 	line = reasonURL.ReplaceAllString(line, "[address]")
 	line = accountid.Replace(line, maskReasonAccount)
-	line = reasonAccount.ReplaceAllString(line, "[account]")
+	line = reasonToken.ReplaceAllStringFunc(line, func(t string) string {
+		if reasonAccount.MatchString(t) {
+			return maskReasonAccount(t)
+		}
+		return t
+	})
 	if r := []rune(line); len(r) > maxUnitReason {
 		line = string(r[:maxUnitReason]) + "..."
 	}

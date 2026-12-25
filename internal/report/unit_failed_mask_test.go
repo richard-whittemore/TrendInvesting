@@ -30,9 +30,9 @@ func TestTheReasonMasksEveryNumberOfTheSharedAccountTable(t *testing.T) {
 // TestTheReasonMasksAccountNumbersBetweenPunctuation: a number between
 // underscores, a paper number with capitals after DU or DF and a short paper
 // number are masked as the shared rule finds them, and the shapes the reason
-// masked before (three capitals and six digits, one or two capitals and a long run of
-// digits) still
-// are (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// masked before (three capitals and six digits, one or two capitals and a
+// long run of digits) still are, between underscores too
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestTheReasonMasksAccountNumbersBetweenPunctuation(t *testing.T) {
 	for _, tc := range []struct{ line, id string }{
 		{"refused x_U1234567_y", "U1234567"},
@@ -43,6 +43,8 @@ func TestTheReasonMasksAccountNumbersBetweenPunctuation(t *testing.T) {
 		{"old ABC123456 refused", "ABC123456"},
 		{"long U12345678901 refused", "U12345678901"},
 		{"long AB1234567890 refused", "AB1234567890"},
+		{"old x_ABC123456_y refused", "ABC123456"},
+		{"long AB1234567890_tmp refused", "AB1234567890"},
 	} {
 		got := report.UnitFailedReason(tc.line, nil)
 		if strings.Contains(got, tc.id) {
