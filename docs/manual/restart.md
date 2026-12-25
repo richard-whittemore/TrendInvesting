@@ -75,7 +75,7 @@ decision with a valid version 1 refusal or version 2 processing failure.
 Each top-level payload field must appear exactly once. The mark's `input_id` and
 `input_type` must match the group's input, and its envelope's
 `causation_id` must be that input's ID. A mark recorded as an input fails
-this check too. The adapter stops as soon as the group commits, regardless
+this check too (see [A refusal mark recorded as an input](#a-refusal-mark-recorded-as-an-input)). The adapter stops as soon as the group commits, regardless
 of which other inputs appear before or after it.
 
 **A log with a complete line that repeats a key stops both starts for a person**,
@@ -340,6 +340,8 @@ If a mark on an order report or clearance is damaged or names the wrong
 input, [stop for a person](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
 `operator approve` writes no approval from that log, for either strategy and
 wherever the mark stands, and the engine would refuse to start on it anyway.
+A mark recorded as an input has its own rule: see
+[A refusal mark recorded as an input](#a-refusal-mark-recorded-as-an-input).
 For a valid mark it can read, the command still checks the rest: for the
 Traditional IRA it reports `cannot be read back` when it cannot tell whether
 the engine counted a report, and for Boost it checks the sales of the
@@ -686,6 +688,35 @@ runbook"); the section is named where there is one.
 | `-out ... ends in .log, the durable log's suffix` | Refuses before anything is created. The journal is never named like a durable log, in any case: in the `-log` folder a later start would read it as one, and on a disk that folds case it could share a name with `-log` (ADR 0027). | Name the journal `<run>.journal`, as the deployed unit does. |
 | `recorded the owner's approval of a fresh run after ... at sequence 2; the adapter's first input carries sequence 3` | Accepted: the approval is the run's second input, following the configuration. When the latest log holds nothing past its configuration (a start cut short), the approval still names that log and its fingerprint, but the latch and incident are checked against the latest earlier log that holds more. | Nothing. Start the adapter. |
 | `... arrived before the owner's approval; a fresh run after an earlier one reads nothing but its configuration until the approval is recorded` | Refuses the input (a bar, a snapshot, a mark, a state, a kill switch, a fill or order report): nothing, not even a sale back to 98%, happens before the approval. A refused input can appear in the log before the approval the IRA accepted. For Boost, which records nothing when it refuses, a refused input recorded before the approval moves the approval off its place as the second input, so every later reading of that log refuses it. A log holding an approval whose configuration names neither Boost nor Momentum, or cannot be read, also refuses every reading. | Nothing in normal running: the engine records the approval before it opens its socket. If you see it, open an issue. |
+
+### A refusal mark recorded as an input
+
+A refusal mark (`strategy.input.refused`, either version) belongs among the
+decisions of the input it refuses. One recorded as an input marks nothing,
+so the report it was meant to refuse would read as applied: a retirement
+could free the incident's one sale back to 98%, or a cancellation could make
+an IRA sell that is still working read as ended. The engine and adapter
+already refuse to start on such a log (see "Any refusal mark that cannot be
+fully validated" above). The restart readers refuse it too:
+
+- **Boost:** whatever input ID the mark states, and wherever it stands in the
+  log, once the log records a retirement, fill or order status, every reading
+  of the log's sale attempt, latch, incident and pending cash refuses. The
+  same holds for a log whose strategy is missing or unknown. A Boost log
+  with such a mark and none of those records reads as it would without the
+  mark, because none of its records can free the sale; the engine still
+  refuses to start on it.
+- **Traditional IRA (Momentum):** any such mark refuses every reading of the
+  log, wherever it stands.
+
+The message says the log `cannot be read back` and names the mark's type
+and ID. `operator approve -log` on such a log writes no approval: for Boost
+as above, for the IRA over any such mark, whether or not you state a
+starting book.
+
+**What to do:** keep the adapter and engine stopped and leave the log
+unchanged. Check at IBKR every order the log released, then open an issue.
+Don't edit the log to move or remove the mark.
 
 ### Investigating a Boost approval
 
