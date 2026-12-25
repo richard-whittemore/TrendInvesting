@@ -89,3 +89,14 @@ func TestTheRefusalTextForAnOddKeyAndADeepPath(t *testing.T) {
 		t.Errorf("match %+v, %v; want the path cut to its innermost %d segments", match, err, maxPathSegments)
 	}
 }
+
+// A header the walk cannot read is never accepted, even when the strict
+// decoder would accept it (ADR 0027, fail closed): it is line damage.
+func TestAHeaderTheWalkRefusesIsRefusedWhenItDecodes(t *testing.T) {
+	line := canonicalLogHeaderBytes(NewLogHeader("configuration", "strategy"))
+	_, err := decodeLogHeader(line, nil, errors.New("the walk failed"))
+	var damage *LogDamageError
+	if !errors.As(err, &damage) || damage.Line != 1 {
+		t.Errorf("error = %v, want line 1 damage", err)
+	}
+}

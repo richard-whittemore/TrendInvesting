@@ -75,11 +75,11 @@ func TestALogThatRepeatsAKeyIsNeverQuarantined(t *testing.T) {
 			}
 			_, _, err := readLogs(options{logPath: filepath.Join(dir, "run-3.log")})
 			wantStopForAPerson(t, err, filepath.Join(dir, quarantineFolder))
-			if _, err := recoverLogFile(filepath.Join(dir, "run-1.log")); err != nil {
-				var unrecoverable *unrecoverableLogError
-				if errors.As(err, &unrecoverable) {
-					t.Errorf("recoverLogFile = %v, an unrecoverable log", err)
-				}
+			_, err = recoverLogFile(filepath.Join(dir, "run-1.log"))
+			var repeated *journal.RepeatedKeyError
+			var unrecoverable *unrecoverableLogError
+			if !errors.As(err, &repeated) || repeated.Key != "id" || errors.As(err, &unrecoverable) {
+				t.Errorf("recoverLogFile = %v, want the repeated-key refusal naming id, not an unrecoverable log", err)
 			}
 		})
 	}
@@ -116,5 +116,33 @@ func startRefused(t *testing.T, opts options, quarantine string) {
 	wantStopForAPerson(t, err, quarantine)
 	if _, statErr := os.Stat(opts.logPath); !os.IsNotExist(statErr) {
 		t.Error("the refused run left a durable log behind")
+	}
+}
+
+// A log holding one key outside ASCII is refused by the same stop for a
+// person, worded as that key rather than as a repeat (ADR 0027, "How it is
+// read"; docs/runbooks/durable-log.md, "A log that repeats a key").
+func TestALogWithAKeyOutsideASCIIIsWordedSo(t *testing.T) {
+	source := t.TempDir()
+	full, _ := firstBoostRun(t, source)
+	raw, err := os.ReadFile(full.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := strings.Replace(string(raw), `"envelope":{"id":`, "\"envelope\":{\"\u212A\":1,\"id\":", 1)
+	if planted == string(raw) {
+		t.Fatal("no envelope to plant a key in")
+	}
+	path := filepath.Join(t.TempDir(), "run-1.log")
+	if err := os.WriteFile(path, []byte(planted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = recoverLogFile(path)
+	var repeated *journal.RepeatedKeyError
+	if !errors.As(err, &repeated) || !repeated.NonASCII {
+		t.Fatalf("recoverLogFile = %v, want a key outside ASCII refused", err)
+	}
+	if want := "engine: " + path + " states a key outside ASCII: "; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("recoverLogFile = %q, want it to begin %q", err, want)
 	}
 }

@@ -285,7 +285,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		return m
 	}
 	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
-	var checkStopsFor func(t *testing.T, valid bool, path, want string)
+	var checkStopsFor func(t *testing.T, valid, repeat bool, path, want string)
 	writeLog := func(t *testing.T, entries ...journal.Entry) string {
 		t.Helper()
 		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
@@ -294,18 +294,32 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		}
 		return rewriteLog(t, "first.log", log, log.Header, nil, nil)
 	}
-	checkStarts := func(t *testing.T, valid bool, path string) {
+	checkStarts := func(t *testing.T, valid, repeat bool, path string) {
 		t.Helper()
-		checkStopsFor(t, valid, path, "inspect invalid mark")
+		checkStopsFor(t, valid, repeat, path, "inspect invalid mark")
 	}
-	checkStopsFor = func(t *testing.T, valid bool, path, want string) {
+	// repeat is whether the log states a key twice: the shared reader then
+	// refuses it before either start reads it, and every start stops for a
+	// person naming the key and its line, never quarantining the log
+	// (ADR 0027, "How it is read"; docs/runbooks/durable-log.md, "A log that
+	// repeats a key").
+	checkStopsFor = func(t *testing.T, valid, repeat bool, path, want string) {
 		t.Helper()
-		// A line that repeats a key is refused by the shared reader before
-		// either start reads it (ADR 0027, "How it is read").
 		var repeated *journal.RepeatedKeyError
-		if _, err := recoverLogFile(path); errors.As(err, &repeated) {
-			if valid {
-				t.Errorf("a valid log refused: %v", err)
+		_, err := recoverLogFile(path)
+		switch found := errors.As(err, &repeated); {
+		case found && !repeat:
+			t.Errorf("an unexpected repeat refused: %v", err)
+			return
+		case !found && repeat:
+			t.Errorf("recoverLogFile = %v, want a repeated-key refusal", err)
+			return
+		case found:
+			_, _, err := readLogs(options{logPath: filepath.Join(filepath.Dir(path), "next.log")})
+			var stop *journal.RepeatedKeyError
+			if !errors.As(err, &stop) || stop.Key != repeated.Key || stop.Line != repeated.Line ||
+				!strings.Contains(err.Error(), "stop for a person") || strings.Contains(err.Error(), filepath.Join(filepath.Dir(path), quarantineFolder)) {
+				t.Errorf("readLogs = %v, want the stop for a person naming %q at line %d, not quarantined", err, repeated.Key, repeated.Line)
 			}
 			return
 		}
@@ -329,11 +343,11 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			}
 		}
 	}
-	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+	check := func(t *testing.T, valid, repeat bool, entries ...journal.Entry) {
 		t.Helper()
-		checkStarts(t, valid, writeLog(t, entries...))
+		checkStarts(t, valid, repeat, writeLog(t, entries...))
 	}
-	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, fill, mark(good, "fill", 1)) })
+	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, false, fill, mark(good, "fill", 1)) })
 	for _, test := range []struct{ name, cause, field, extra string }{
 		{"matching causation last", "fill", `"causation_id":"fill"`, `"causation_id":"obs"`},
 		{"matching causation first", "obs", `"causation_id":"obs"`, `"causation_id":"fill"`},
@@ -353,7 +367,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, path, "inspect ambiguous record mark")
+			checkStopsFor(t, false, true, path, "inspect ambiguous record mark")
 		})
 	}
 	// Every line is one JSON object stating each key once, at every level
@@ -402,7 +416,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, path, "inspect ambiguous record")
+			checkStopsFor(t, false, true, path, "inspect ambiguous record")
 		})
 	}
 	t.Run("a second value after the line's object", func(t *testing.T) {
@@ -442,7 +456,8 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		"wrong outcome":     mark(`{"outcome":"wrong",`+good[1:], "fill", 2),
 		"duplicate outcome": mark(`{"outcome":"wrong","outcome":"processing_failed",`+good[1:], "fill", 2),
 	} {
-		t.Run(name, func(t *testing.T) { check(t, false, fill, m) })
+		// Each case named "duplicate" states a key twice in the mark.
+		t.Run(name, func(t *testing.T) { check(t, false, strings.HasPrefix(name, "duplicate"), fill, m) })
 	}
 	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
 		obs := input("obs", kind)
@@ -465,7 +480,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			"duplicate type first":       {obs, fill, mark(`{"input_type":"`+kind+`",`+good[1:], "fill", 1)},
 			"duplicate type last":        {obs, fill, mark(good[:len(good)-1]+`,"input_type":"`+kind+`"}`, "fill", 1)},
 		} {
-			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, entries...) })
+			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, strings.HasPrefix(name, "duplicate"), entries...) })
 		}
 	}
 }

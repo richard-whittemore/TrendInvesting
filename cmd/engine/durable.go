@@ -75,9 +75,14 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	case reader.fault != nil || errors.As(err, &readErr):
 		return journal.Recovery{}, fmt.Errorf("engine: resume from %s: %w", path, err)
 	case errors.As(err, &repeated):
-		// A log that repeats a key is evidence a person decides on, never
-		// an unrecoverable log to set aside (ADR 0027, "How it is read").
-		return journal.Recovery{}, fmt.Errorf("engine: %s repeats a key: %w", path, err)
+		// A log that repeats a key, or states one outside ASCII, is
+		// evidence a person decides on, never an unrecoverable log to set
+		// aside (ADR 0027, "How it is read").
+		what := "repeats a key"
+		if repeated.NonASCII {
+			what = "states a key outside ASCII"
+		}
+		return journal.Recovery{}, fmt.Errorf("engine: %s %s: %w", path, what, err)
 	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}
 }

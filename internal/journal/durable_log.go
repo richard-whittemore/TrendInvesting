@@ -402,6 +402,27 @@ func RecoverLogStart(r io.Reader, groups int) (Recovery, error) {
 	return recoverLog(r, groups)
 }
 
+// decodeLogHeader decodes line, the durable log's header line, given its
+// repeated-key walk: a repeat is refused whole; a line the walk cannot read
+// is refused as an undecodable header when the strict decoder refuses it
+// too, so a caller tells a bad header from line damage as before, and as
+// line 1 damage when the decoder would accept it, so a line the walk
+// refused is never read (ADR 0027, "How it is read", fail closed).
+func decodeLogHeader(line []byte, repeated *RepeatedKeyError, walkErr error) (LogHeader, error) {
+	if repeated != nil {
+		repeated.Line, repeated.Offset = 1, 0
+		return LogHeader{}, repeated
+	}
+	var header LogHeader
+	if err := event.DecodeStrict(line, &header); err != nil {
+		return LogHeader{}, fmt.Errorf("journal: decode the durable log header: %w", err)
+	}
+	if walkErr != nil {
+		return LogHeader{}, &LogDamageError{Line: 1, Offset: 0, Reason: fmt.Sprintf("the line is not a durable log line: %v", walkErr)}
+	}
+	return header, nil
+}
+
 // recoverLog is RecoverLog stopping after groups committed groups, or at the
 // end of the log when groups is negative.
 func recoverLog(r io.Reader, groups int) (Recovery, error) {
@@ -422,12 +443,10 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		// whatever follows (ADR 0027, fail closed).
 		return Recovery{}, &LogDamageError{Line: 1, Offset: 0, Reason: fmt.Sprintf("the header line is longer than the %d bytes a line may take", maxLineBytes)}
 	}
-	if err := refuseRepeatedKeys(headerLine.bytes, 1, 0); err != nil {
+	repeated, walkErr := scanRepeatedKeys(headerLine.bytes)
+	header, err := decodeLogHeader(headerLine.bytes, repeated, walkErr)
+	if err != nil {
 		return Recovery{}, err
-	}
-	var header LogHeader
-	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
-		return Recovery{}, fmt.Errorf("journal: decode the durable log header: %w", err)
 	}
 	if err := checkLogVersion(header.LogVersion); err != nil {
 		return Recovery{}, err

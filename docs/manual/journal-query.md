@@ -583,7 +583,9 @@ that states a key twice at any depth, in a payload, an envelope, the line
 itself or a durable log's header, is now refused first by the journal
 package's own reader, so the whole file is refused at load with only its
 line and a fixed explanation, marked or not: `refused, line N states a key
-twice (withheld)`. The header check above still comes first and keeps its
+twice (withheld)`, or `refused, line N states a key outside ASCII
+(withheld)` when the line holds one key outside ASCII, which the decoder can
+match to another key. The header check above still comes first and keeps its
 own message. In a file with a refusal mark the other errors give only the
 line and a fixed explanation, as every payload error there does, and the
 error's own summary (`line N: unsupported quantity scale

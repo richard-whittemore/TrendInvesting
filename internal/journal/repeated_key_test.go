@@ -289,3 +289,35 @@ func BenchmarkRecoverLog(b *testing.B) {
 		}
 	}
 }
+
+// A header line the walk cannot read and the strict decoder refuses too is
+// refused as an undecodable header, as before the walk: a caller that tells
+// a bad header from line damage keeps telling them apart.
+func TestANonJSONHeaderKeepsTheHeaderError(t *testing.T) {
+	for _, line := range []string{"private-data\n", `{"log_version":` + "\n"} {
+		_, err := journal.RecoverLog(strings.NewReader(line))
+		var damage *journal.LogDamageError
+		if err == nil || errors.As(err, &damage) || !strings.Contains(err.Error(), "journal: decode the durable log header") {
+			t.Errorf("%q: error = %v, want the header decode error", line, err)
+		}
+	}
+}
+
+// A refusal's offset is where its line starts in the file as read, counting
+// the carriage return a CRLF line ends with, which the scanner strips.
+func TestReadCountsCRLFInARefusalsOffset(t *testing.T) {
+	var buf bytes.Buffer
+	if err := journal.Write(&buf, testHeader(), []journal.Entry{
+		{Kind: journal.KindInput, Envelope: testEnvelope(1)},
+		{Kind: journal.KindInput, Envelope: withPayload(3, `{"q":1,"q":2}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	crlf := bytes.ReplaceAll(buf.Bytes(), []byte("\n"), []byte("\r\n"))
+	lines := bytes.SplitAfter(crlf, []byte("\n"))
+	_, _, err := journal.Read(bytes.NewReader(crlf))
+	repeated := wantRepeated(t, err)
+	if want := int64(len(lines[0]) + len(lines[1])); repeated.Line != 3 || repeated.Offset != want {
+		t.Errorf("refusal = line %d at byte %d, want line 3 at byte %d", repeated.Line, repeated.Offset, want)
+	}
+}

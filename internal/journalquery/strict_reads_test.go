@@ -2,6 +2,7 @@ package journalquery_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -552,4 +553,28 @@ func TestLoadRefusesANestedRepeatInAJournal(t *testing.T) {
 	nested := rec{journal.KindInput, "test.unknown", 1, wireAt, json.RawMessage(`{"account_id":"I","rows":[{"a":{"q":1}},{"a":{"q":1,"q":2}}]}`)}
 	loadRefused(t, "journal", build(t, wireInput(), nested), 3)
 	loadRefused(t, "log", buildLogVersion(t, "s", false, wireInput(), nested), 0)
+}
+
+// TestAKeyOutsideASCIIIsWordedSo: the shared reader refuses a single key
+// outside ASCII, which encoding/json can match to another key, and the
+// refusal says so rather than that a key is stated twice (ADR 0027, "How it
+// is read"; docs/manual/journal-query.md, "Refused reports").
+func TestAKeyOutsideASCIIIsWordedSo(t *testing.T) {
+	for format, raw := range map[string][]byte{
+		"journal": build(t, wireInput(), limitFill("one", "buy", 3, 0, wireAt)),
+		"log":     buildLogVersion(t, "s", false, wireInput(), limitFill("one", "buy", 3, 0, wireAt)),
+	} {
+		mutated := strings.Replace(string(raw), `"fill_id":"one"`, "\"fill_id\":\"one\",\"\u212A\":1", 1)
+		if mutated == string(raw) {
+			t.Fatalf("%s: no fill to change", format)
+		}
+		_, err := journalquery.Load(format, []byte(mutated))
+		var repeated *journal.RepeatedKeyError
+		if !errors.As(err, &repeated) || !repeated.NonASCII {
+			t.Fatalf("%s: %v, want a key outside ASCII refused", format, err)
+		}
+		if want := fmt.Sprintf("%s: refused, line %d states a key outside ASCII (withheld)", format, repeated.Line); err.Error() != want {
+			t.Errorf("%s: %q, want %q", format, err, want)
+		}
+	}
 }

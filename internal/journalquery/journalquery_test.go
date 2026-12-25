@@ -1590,7 +1590,11 @@ func loadRefused(t *testing.T, name string, data []byte, line int) {
 			t.Errorf("%s %s: %v, want the repeated key refused", how, name, err)
 			continue
 		}
-		want := fmt.Sprintf("%s: refused, line %d states a key twice (withheld)", name, repeated.Line)
+		what := "a key twice"
+		if repeated.NonASCII {
+			what = "a key outside ASCII"
+		}
+		want := fmt.Sprintf("%s: refused, line %d states %s (withheld)", name, repeated.Line, what)
 		if err.Error() != want || (line != 0 && repeated.Line != line) {
 			t.Errorf("%s %s: %q, want %q at line %d", how, name, err, want, line)
 		}

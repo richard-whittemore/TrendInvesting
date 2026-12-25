@@ -469,7 +469,7 @@ whether it is the crashed run. The message says which case it is.
 
 ## A log that repeats a key
 
-A complete line of a durable log, or of an end-of-run journal, that states one key twice in one object, at any depth and in any spelling `encoding/json` would match (another letter case, an escaped spelling, or any key outside ASCII), is refused whole by the shared reader. The engine's starts, resume and fresh run alike, read every log first, so one such log stops every start. The message names the log, the line, the byte where the line starts and where the key is, never a value, and says: stop for a person; keep the log unchanged where it is; do not quarantine, edit, delete or restore over it.
+A complete line of a durable log, or of an end-of-run journal, that states one key twice in one object, at any depth and in any spelling `encoding/json` would match (another letter case, an escaped spelling, or any key outside ASCII), is refused whole by the shared reader. The engine's starts, resume and fresh run alike, read every log first, so one such log stops every start. The message names the log, the line, the byte where the line starts and where the key is, never a value, and says: stop for a person; keep the log unchanged where it is; do not quarantine, edit, delete or restore over it. The engine's message says the log "repeats a key", or "states a key outside ASCII" when one key outside ASCII is the cause.
 
 What to do:
 
@@ -477,10 +477,12 @@ What to do:
 2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
 3. Leave the engine stopped until the owner decides.
 
+There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the key. Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
+
 Known exceptions, not covered yet:
 
 - **The live path.** The engine refuses a repeated key on a live input only at the top level. An input whose payload repeats a nested key is still decided on its last copy and committed. The next start then refuses the log as above.
-- **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail".
+- **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
 

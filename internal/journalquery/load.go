@@ -210,7 +210,8 @@ func Load(name string, data []byte) (Journal, error) {
 }
 
 // repeatedKeyRefusal is the refusal of a file the shared reader refused for
-// a repeated key: its line and a fixed explanation, nothing it records
+// a repeated key or a key outside ASCII: its line and a fixed explanation
+// of which, nothing it records
 // (ADR 0027, "How it is read"; docs/manual/journal-query.md, "Refused
 // reports").
 func repeatedKeyRefusal(name string, err error) (error, bool) {
@@ -218,7 +219,11 @@ func repeatedKeyRefusal(name string, err error) (error, bool) {
 	if !errors.As(err, &repeated) {
 		return nil, false
 	}
-	return withheldError{fmt.Sprintf("%s: refused, line %d states a key twice (withheld)", name, repeated.Line), err}, true
+	what := "a key twice"
+	if repeated.NonASCII {
+		what = "a key outside ASCII"
+	}
+	return withheldError{fmt.Sprintf("%s: refused, line %d states %s (withheld)", name, repeated.Line, what), err}, true
 }
 
 // chainBreakLocation adds a physical line only when it can match the
