@@ -940,6 +940,7 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     # already delivered stops the job here.
     _verify(existing, data, cfg, identity, engine_log)
     envelopes = _encode(data, first, session, cfg, identity)
+    _require_streams_parent(streams)
     os.makedirs(directory, exist_ok=True)
     return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes,
                                streams=streams)
@@ -1193,6 +1194,18 @@ class Busy(Exception):
     """Another run of the instance's job holds its lock; this one writes nothing."""
 
 
+def _require_streams_parent(streams):
+    """Refuses a streams folder whose parent does not exist. The job creates
+    at most the streams folder itself above the instance folder, so the
+    parent of STREAMS, the last folder encode.sync_stream syncs, already
+    holds every name the job creates (ADR 0018: an installed file's name
+    survives a power cut). Fails closed before any folder is made."""
+    parent = os.path.dirname(os.path.abspath(streams))
+    if not os.path.isdir(parent):
+        raise Refused("{} does not exist: the job creates at most the streams folder {} inside it, so that every "
+                      "folder it creates is synced (ADR 0018); create it first".format(parent, streams))
+
+
 @contextlib.contextmanager
 def _instance_lock(streams, instance):
     """The instance's lock (STREAMS/<instance>/.ti-data.lock), held from the reading of the run's folder to the
@@ -1201,6 +1214,7 @@ def _instance_lock(streams, instance):
     it held writes nothing, quietly before the session's wait ends (quiet_until) and as a failure from then on
     (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
+    _require_streams_parent(streams)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, LOCK), "a") as f:
         try:

@@ -97,6 +97,10 @@ then the instance folder (`boost` or the Momentum instance), then the
 streams root and finally the root's parent (ADR 0018). This includes
 folders left by a refused or interrupted firing, even if Momentum wrote
 only the lock file and an empty manifest.
+The folder holding the streams root must already exist. The job
+creates at most the streams root itself, so the last folder it syncs
+already holds every name it creates. Otherwise it refuses and exits 1
+before making any folder: create that folder, then run it again.
 
 If any of these directory syncs fails, the command reports `NotDurable`
 and exits 1. The file is already installed but its name may not survive

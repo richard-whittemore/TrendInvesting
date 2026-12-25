@@ -244,6 +244,37 @@ class MomentumOutputContractTest(unittest.TestCase):
                 self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
                                  [directory, directory.parent, self.job.streams, self.job.root, directory])
 
+    def test_a_failed_parent_sync_on_reuse_exits_1_before_the_manifest_is_written(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        self.warm_up()
+        before = stream.read_bytes()
+        manifest = directory / tidata.MANIFEST
+        listed = manifest.read_bytes()
+
+        def sync(path):
+            if Path(path) == directory.parent:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync), \
+                mock.patch.object(tidata, "_write_manifest") as write:
+            status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        write.assert_not_called()
+        self.assertEqual(stream.read_bytes(), before)
+        self.assertEqual(manifest.read_bytes(), listed)
+
+    def test_a_streams_folder_whose_parent_is_missing_is_refused_before_the_lock_is_made(self):
+        # Only the streams folder itself may be created: its parent is the last folder synced (ADR 0018).
+        missing = Path(self.tmp.name) / "missing"
+        self.job.streams = missing / "streams"
+        status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn("{} does not exist".format(missing), err)
+        self.assertFalse(missing.exists())
+
     def test_first_warm_up_syncs_parents_created_for_the_run_and_its_lock_after_the_link(self):
         directory = self.job.stream_dir()
         stream = self.job.path(self.previous)
