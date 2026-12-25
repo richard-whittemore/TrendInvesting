@@ -5,12 +5,14 @@ import (
 	"testing"
 )
 
-// The relay retires an expired release itself. A refusal, a stopped
+// The relay retires an expired release itself, and its notice is acted on
+// only after the IBKR check by orderRef, never by a fresh run on the notice
+// alone (docs/manual/order-lifecycle.md). A refusal, a stopped
 // hand-over and a Boost clearance each require different evidence
 // (ADR 0026, "The adapter" and "Boost", adapter/ibkr/relay.py).
 func TestFirstPaperOrderRecovery(t *testing.T) {
 	text := strings.Join(strings.Fields(readRepoFile(t, "docs/runbooks/first-paper-order.md")), " ")
-	for _, stale := range []string{"refused as stale", "Boost reads no operator clearance"} {
+	for _, stale := range []string{"refused as stale", "Boost reads no operator clearance", "**No command or fresh run is needed.**"} {
 		if strings.Contains(text, stale) {
 			t.Errorf("first-paper-order.md still says %q", stale)
 		}
@@ -21,7 +23,8 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 	}{
 		{"### D1.", "#### A persistent refusal", []string{
 			"the relay retires it automatically", "retired (session over)", "execution.order.retired",
-			"No command or fresh run is needed", "Do not use `resolve`, `retire` or a clearance",
+			"check IBKR open orders and executions by `orderRef`", "**Never approve a fresh run on this notice alone**",
+			"If IBKR shows nothing under that `orderRef`, no command or fresh run is needed", "Do not use `resolve`, `retire` or a clearance",
 			"If the order may have reached IBKR, go straight to [D2]",
 		}},
 		{"#### A persistent refusal", "#### Boost clearance", []string{

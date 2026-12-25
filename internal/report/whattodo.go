@@ -115,7 +115,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: venue report %s not read",
 		"Look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty.", nil, nil},
 	{"%s: order %s retired (%s)",
-		"Before acting, check IBKR open orders and executions by orderRef (the client order ID), since the order may have reached IBKR unless the notice says no venue received it; heed any page saying approval from this history is blocked, then find out why the order could not go out on its day (usually the link to IBKR was down; see paper trading).", nil, nil},
+		"Before acting, check IBKR open orders and executions by orderRef (the client order ID), since the order may have reached IBKR, and never approve a fresh run from this notice alone; heed any page saying approval from this history is blocked, and if it was retired because its session was over, find out why it could not go out on its day (usually the link to IBKR was down; see paper trading).", nil, nil},
 	{"%s: order %s acknowledged",
 		"Nothing.", nil, nil},
 	{"%s: order %s not acknowledged",

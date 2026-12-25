@@ -701,9 +701,15 @@ retirement in `PENDING_FILE.handover.decisions`, marks the order never
 sent and goes on. You get the routine notice
 `<account>: order <id> retired (session over)`. Nothing was cancelled at
 IBKR. Boost treats the order as unfilled and can plan again at its next
-decision (ADR 0026, point 2). **No command or fresh run is needed.** Do
-not use `resolve`, `retire` or a clearance for this notice. If the link
-failed, still investigate the outage (D6).
+decision (ADR 0026, point 2). Before acting, check IBKR open orders and
+executions by `orderRef` (the client order ID): the order may have reached
+IBKR. **Never approve a fresh run on this notice alone**, and heed any page
+saying approval from this history is blocked. If IBKR shows nothing under
+that `orderRef`, no command or fresh run is needed; if it shows one, the
+retirement was wrong: follow [re-delivery](../manual/redelivery.md) and
+reconcile. Do not use `resolve`,
+`retire` or a clearance for this notice. If the link failed, still
+investigate the outage (D6).
 
 #### A persistent refusal
 

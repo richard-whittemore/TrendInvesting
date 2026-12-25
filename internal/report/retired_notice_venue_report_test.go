@@ -414,3 +414,33 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderNotOnlyTheOneNamed(t *test
 		})
 	}
 }
+
+// TestAMomentumRetiredNoticeKeepsTheRecordedDetail: Momentum's plain notice
+// says no venue received the order and gives the retirement's recorded
+// detail verbatim, as the journal holds it, whether the adapter or the owner
+// retired it (ADR 0026, amendment of 2026-10-22;
+// docs/manual/order-lifecycle.md).
+func TestAMomentumRetiredNoticeKeepsTheRecordedDetail(t *testing.T) {
+	for name, c := range map[string]struct{ reason, by, detail string }{
+		"late session": {event.OrderRetiredSessionOver, event.OrderRetiredByAdapter, sessionOverDetail},
+		"owner detail": {event.OrderRetiredByOwnerReason, "owner", ownerDetail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := retiredOrdersLog(t, event.TargetWeightStrategyMomentum, []string{"tw-1"}, c.reason, c.by, c.detail)
+			detail := fmt.Sprintf(c.detail, "tw-1")
+			orders, _, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyMomentum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.UnacknowledgedAlertsFor(event.TargetWeightStrategyMomentum, orders, day(2), 10*time.Minute, func(string) bool { return false })
+			if len(got) != 1 || got[0].Key != "order-retired:tw-1@joint" || got[0].Severity != report.Routine {
+				t.Fatalf("alerts %+v, want one routine notice under the ordinary key", got)
+			}
+			for _, want := range []string{": " + detail + ".", "No venue received it", "retired by " + c.by} {
+				if !strings.Contains(got[0].Body, want) {
+					t.Errorf("body %q, want %q", got[0].Body, want)
+				}
+			}
+		})
+	}
+}

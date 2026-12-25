@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +112,46 @@ func TestTheReportersJournalAlertsKeepTheirOrderKeysAndText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheReporterGivesABoostRetiredOrderTheCautiousNotice: the reporter
+// passes the run's own strategy to the orders' notices, so a Boost run's
+// retired order gets the notice that asks for the IBKR check of open orders
+// and executions by orderRef, never Momentum's "never sent" wording: a
+// broker listing the notice does not read may have named the order (fail
+// closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestTheReporterGivesABoostRetiredOrderTheCautiousNotice(t *testing.T) {
+	entries := boostEntries(t, event.TradingModePaper, false)
+	at := t0.Add(24 * time.Hour)
+	retired := event.OrderRetiredPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101,
+		Reason: event.OrderRetiredSessionOver, Detail: "order tw-a was released for an earlier session; its session is over, so it is never sent",
+		RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, uint64(len(entries)+1), event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired", at, retired)})
+	path := filepath.Join(t.TempDir(), "run.log")
+	writeEntriesLog(t, path, entries)
+	_, _, _, alerts, err := readJournal(path, "boost", at.Add(time.Hour), 10*time.Minute, map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []report.Alert
+	for _, a := range alerts {
+		if a.Kind == report.KindRetired {
+			notices = append(notices, a)
+		}
+	}
+	if len(notices) != 1 || notices[0].Key != "order-retired:tw-a@DU1234567" {
+		t.Fatalf("retirement notices %+v, want one under the ordinary key", notices)
+	}
+	body := notices[0].Body
+	for _, unsafe := range []string{"never sent", "No venue received it", "none will acknowledge it"} {
+		if strings.Contains(body, unsafe) {
+			t.Errorf("body %q, want no assurance of non-delivery (%q)", body, unsafe)
+		}
+	}
+	for _, want := range []string{"may have reached IBKR", "check IBKR open orders and executions by orderRef tw-a", "reason: " + event.OrderRetiredSessionOver} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body %q, want %q", body, want)
+		}
 	}
 }
