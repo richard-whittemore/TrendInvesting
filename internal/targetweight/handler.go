@@ -426,7 +426,15 @@ import (
 //     order already retired as never sent, so the run stops for a person
 //     (ADR 0026, point 2, note of 2026-12-24; docs/manual/momentum.md).
 //     Boost, a dry-run and every other record are decided as 1.46.0 did.
-const RulesVersion = "1.47.0"
+//   - 1.49.0 withholds an incident's or kill-switch engagement's sale back
+//     to 98% as unknown-working-sell, spending its one attempt, whenever the
+//     broker snapshot it is decided from lists any working, pending or
+//     cancel-pending sell of the instrument, including one this program
+//     released, where 1.47.0 netted a released one; the listing is read
+//     before every sizing check, and the withhold's detail is reworded
+//     (ADR 0019, note of 2026-12-25). Momentum is unchanged; 1.48.0 is
+//     skipped because it is Momentum's.
+const RulesVersion = "1.49.0"
 
 // MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
 // From 1.48.0 a broker snapshot with an ambiguous open order or a tw- ID

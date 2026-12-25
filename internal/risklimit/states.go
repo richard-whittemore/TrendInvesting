@@ -596,7 +596,7 @@ func (g *Gate) Sale(trigger, instrumentID string, at time.Time, target, band flo
 	_, working, _ := g.brokerHolding(instrumentID)
 	sale, err := orderplan.PlanSale(orderplan.SaleInput{
 		AccountID: g.accountID, Tag: tag, InstrumentID: instrumentID, Kind: kind, Trigger: trigger,
-		Target: target, PriceBand: band, SnapshotID: g.brokerID, Snapshot: g.broker, Recognised: g.released,
+		Target: target, PriceBand: band, SnapshotID: g.brokerID, Snapshot: g.broker,
 		WorkingSells: working, At: at, MaxSnapshotAge: g.maxSnapshotAge, Retired: retired,
 	})
 	if err != nil {
