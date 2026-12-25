@@ -180,9 +180,14 @@ func TestWaitingWithAFailedTradingUnitSendsNoPing(t *testing.T) {
 	dir := t.TempDir()
 	args := []string{"-journal", filepath.Join(dir, ".log"), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-account", "boost", "-run-env", filepath.Join(dir, "run.env"),
 		"-units", "ti-engine@boost.service,ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args = withPassingClock(t, args)
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
-	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
+	var out bytes.Buffer
+	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &out, server.Client()); err != nil {
 		t.Fatal(err)
+	}
+	if lines := withheldLines(out.String()); len(lines) != 0 {
+		t.Fatalf("the clock gate, not the failed engine, stopped the ping: %q", lines)
 	}
 	if e.count("ping") != 0 {
 		t.Errorf("a waiting firing that found the engine failed pinged: %v", e.events)

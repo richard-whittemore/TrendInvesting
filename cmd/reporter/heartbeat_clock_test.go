@@ -173,34 +173,39 @@ func TestHeartbeatWithheldWhenClockLockBusyPastWait(t *testing.T) {
 	}
 }
 
+// A lock freed just as the budget runs out is not tried again: every attempt
+// is recorded as it begins, the holder releases at the first busy attempt and
+// the wait then runs past the budget, so the lock is free when the gate looks
+// again and it still refuses without another attempt.
 func TestClockLockReleasedAfterDeadlineIsRefused(t *testing.T) {
 	shortLockWait(t, 120*time.Millisecond)
 	path := filepath.Join(t.TempDir(), "host-clock.json")
 	writeClock(t, path, cleanClock(gateAt.Add(-10*time.Second), true, 0))
 	release := holdClockLock(t, path)
-	// The hook runs after each busy attempt: the attempt times are recorded,
-	// and once the remaining budget is under one poll step the holder
-	// releases, so the lock is free for the whole final sleep.
 	var attempts []time.Time
-	start := time.Now()
-	deadline := start.Add(clockLockWait)
+	old := clockLockAttempt
+	clockLockAttempt = func() { attempts = append(attempts, time.Now()) }
+	t.Cleanup(func() { clockLockAttempt = old })
+	released := false
 	onBusy(t, func() {
-		attempts = append(attempts, time.Now())
-		if time.Until(deadline) < 50*time.Millisecond {
-			release()
+		if released {
+			return
 		}
+		released = true
+		release()
+		// The gate's deadline was set before its first attempt, so this is
+		// past it whatever the scheduler did.
+		time.Sleep(time.Until(attempts[0].Add(clockLockWait + 20*time.Millisecond)))
 	})
 	got := clockAtPing("/bin/true", path, func() time.Time { return gateAt })
 	if got != "the host clock lock stayed busy past 120ms" {
 		t.Fatalf("reason = %q, want the busy reason", got)
 	}
-	for _, a := range attempts {
-		if !a.Before(deadline.Add(5 * time.Millisecond)) {
-			t.Fatalf("an attempt was made at %v, at or after the deadline", a.Sub(start))
-		}
+	if !released {
+		t.Fatal("the holder never released the lock")
 	}
-	if len(attempts) == 0 {
-		t.Fatal("no busy attempt observed")
+	if len(attempts) != 1 {
+		t.Fatalf("attempts = %d, want only the busy one: none may begin after the budget", len(attempts))
 	}
 }
 
@@ -591,10 +596,12 @@ func newLockProbeServer(t *testing.T, path string, lockFree chan<- error) string
 // The clock gate is judged before the maintenance hold, so a hold valid when
 // the firing began but void once the gate has waited (05:30 New York time
 // makes a session near, and a near trading failure is never held) stops the
-// ping (alerts-and-dashboard.md, "Maintenance windows").
+// ping (alerts-and-dashboard.md, "Maintenance windows"). The control waits the
+// same way with the clock left where it was, and pings: the hold, not the
+// clock record, decides.
 func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
 	const unit = "ti-engine@boost.service"
-	for _, name := range []string{"the session becomes near", "the window expires"} {
+	for _, name := range []string{"the session becomes near", "the window expires", "control: the clock stays put"} {
 		t.Run(name, func(t *testing.T) {
 			r := &relay{sent: map[string][]string{}}
 			systemd := newStandInSystemd(t)
@@ -606,13 +613,19 @@ func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
 			if name == "the window expires" {
 				before, after, windowEnd = tuesday(4, 59).Add(59*time.Second), tuesday(5, 0).Add(time.Second), tuesday(5, 0)
 			}
+			wantPings := 0
+			if name == "control: the clock stays put" {
+				after, wantPings = before, 1
+			}
 			openWindow(t, dir, before.Add(-5*time.Minute), windowEnd)
 			path := filepath.Join(dir, "host-clock.json")
 			writeClock(t, path, cleanClock(before.Add(-10*time.Minute), true, 0))
 			release := holdClockLock(t, path)
 			now := before
+			waited := false
 			onBusy(t, func() {
-				if now.Equal(before) {
+				if !waited {
+					waited = true
 					writeClock(t, path, cleanClock(after.Add(-time.Second), true, 0))
 					now = after
 					release()
@@ -628,15 +641,74 @@ func TestClockGateRunsBeforeMaintenanceHoldDecision(t *testing.T) {
 			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 				"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl(),
 				"-clock-state", path, "-clock-check", newStandInCheck(t).path()}
-			if err := run(args, getenv, func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			var out bytes.Buffer
+			if err := run(args, getenv, func() time.Time { return now }, &out, &http.Client{Transport: r}); err != nil {
 				t.Fatal(err)
 			}
-			if !now.Equal(after) {
+			if !waited {
 				t.Fatal("the gate never waited on the lock")
 			}
-			if n := len(r.to(hb)); n != 0 {
-				t.Fatalf("pings = %d, want 0: the hold must be judged with the clock after the gate", n)
+			if lines := withheldLines(out.String()); len(lines) != 0 {
+				t.Fatalf("the clock gate refused the sibling's passing record: %q", lines)
+			}
+			if n := len(r.to(hb)); n != wantPings {
+				t.Fatalf("pings = %d, want %d: the hold must be judged with the clock after the gate", n, wantPings)
 			}
 		})
+	}
+}
+
+// A lock file replaced while the gate waits is not the lock: the gate's
+// descriptor then names the old file, which no other reporter takes, so the
+// gate refuses rather than read the record beside a lock another reporter
+// holds (alerts-and-dashboard.md, "The clock at the ping").
+func TestClockLockReplacedDuringWaitIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	writeClock(t, path, cleanClock(gateAt.Add(-time.Second), true, 0))
+	release := holdClockLock(t, path)
+	replaced := false
+	onBusy(t, func() {
+		if replaced {
+			return
+		}
+		replaced = true
+		if err := os.Remove(path + ".lock"); err != nil {
+			t.Fatal(err)
+		}
+		holdClockLock(t, path)
+		release()
+	})
+	if got := clockAtPing("/bin/true", path, func() time.Time { return gateAt }); got != "the host clock lock could not be taken" {
+		t.Fatalf("reason = %q, want the lock fault for a replaced lock file", got)
+	}
+	if !replaced {
+		t.Fatal("the lock was never replaced during the wait")
+	}
+}
+
+// The gate reads the record again under the lock and never trusts the check
+// this firing's own clock step made: a sibling's failed check recorded
+// between the two withholds the ping.
+func TestOwnPassReplacedByASiblingsFailureWithholds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	check := newStandInCheck(t)
+	replaced := 0
+	old := clockLockAttempt
+	clockLockAttempt = func() {
+		if replaced == 0 {
+			raw, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(raw), `"Passed":true`) {
+				t.Fatalf("the clock step recorded no pass before the gate: %q %v", raw, err)
+			}
+			writeClock(t, path, cleanClock(gateAt, false, 1))
+		}
+		replaced++
+	}
+	t.Cleanup(func() { clockLockAttempt = old })
+	var out bytes.Buffer
+	e, err := gatedRun(t, check.path(), path, gateAt, &out)
+	wantWithheld(t, e, err, out.String(), "the last clock check failed")
+	if check.runs() != 1 || replaced != 1 {
+		t.Fatalf("check runs = %d, replacements = %d; want 1 and 1", check.runs(), replaced)
 	}
 }

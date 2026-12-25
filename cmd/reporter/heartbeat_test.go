@@ -173,8 +173,13 @@ func TestAPingThatFailsNeverFailsTheRunAndIsLoggedOnceWithoutTheURL(t *testing.T
 
 func TestAHungEndpointIsStoppedAtTheSendTimeoutAndNeverFailsTheRun(t *testing.T) {
 	release := make(chan struct{})
+	pinged := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/ping/") {
+			select {
+			case pinged <- struct{}{}:
+			default:
+			}
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -184,13 +189,23 @@ func TestAHungEndpointIsStoppedAtTheSendTimeoutAndNeverFailsTheRun(t *testing.T)
 	t.Cleanup(func() { close(release); server.Close() })
 	dir := t.TempDir()
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", "200ms"}
+	args = withPassingClock(t, args)
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
+	var out bytes.Buffer
 	start := time.Now()
-	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
+	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &out, server.Client()); err != nil {
 		t.Fatalf("a hung ping failed the run: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("the ping held the run for %s", time.Since(start))
+	}
+	select {
+	case <-pinged:
+	default:
+		t.Fatalf("the ping never reached the hung endpoint:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "reporter: the heartbeat ping was not sent: the service did not answer in time") {
+		t.Errorf("want the timeout line, got:\n%s", out.String())
 	}
 }
 

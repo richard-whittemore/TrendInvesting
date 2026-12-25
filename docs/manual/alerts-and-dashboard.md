@@ -748,7 +748,13 @@ and its Pushover receipts, and the ping, which also counts as near when the
 clock is near at the ping, so a firing that runs across 05:30
 or 16:00 New York time never pages a failure and also pings, or holds it and
 stops the ping, and a failure it classified capital-safety still reaches
-Pushover if the delivery comes after 16:00. The unit check also counts as
+Pushover if the delivery comes after 16:00. The ping's own check is the one
+place a hold can end inside a firing: it is taken after the clock wait
+("The clock at the ping", below), with the clock read then, so a failure the
+firing held before 05:30, or inside a window that expires during the wait,
+stops the ping once the wait crosses 05:30 or the window's end. That firing
+does not then send the held page; the next firing judges the failure afresh,
+as at the window's close ("What happens when it closes", below). The unit check also counts as
 near when the clock, read under the unit-state lock at each unit's decision,
 is near, and that decision routes the unit's page as well as its hold: a
 failure decided after 05:30 reaches Pushover in the same firing, even when
@@ -767,9 +773,16 @@ reporter holds it (one check of at most 45 seconds and its write), and then
 reads `host-clock.json` without blocking, at most 64 KiB, in the exact layout
 the reporter writes. It pings only when the last check passed, no failure is
 counted, and the check is less than 150 seconds old and not dated after the
-time read once the record is in hand. Otherwise the firing logs one fixed line,
+time read once the record is in hand. A lock file removed and made again
+while the firing waits is not the lock, so it counts as a lock that could not
+be taken. Otherwise the firing logs one fixed line,
 `reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
-succeeds without a ping. The reasons are: no clock check is configured; the
+succeeds without a ping, provided the firing got that far: a record or lock
+that already fails the firing's own clock step earlier (a record it cannot
+parse, a lock it cannot open, a record it cannot write, a failed resolve of
+the clock alert) fails the firing with that step's error, as before, and the
+ping is never reached. The withheld line covers what the ping finds that the
+clock step did not fail on. The reasons are: no clock check is configured; the
 host clock lock could not be taken; the host clock lock stayed busy past 50s;
 no clock check is recorded; the clock record cannot be read; the clock record
 is not one the reporter writes; the last clock check failed; the clock record
@@ -782,7 +795,9 @@ held past 50 seconds at every firing takes the check down. The judgement holds
 when it is made, not at the moment of the request: the hold check and the
 address check run after it. Known limits: the delivery bookkeeping in the
 record (`keys`, `sent`, `repeats`, `baselines`) is accepted by name and not
-checked; a passing check whose resolve failed still pings; and a fresh record
+checked; a passing check whose clock-alert resolve failed in another
+reporter's firing (which fails that firing, not this one) still lets this
+firing ping; and a fresh record
 in a layout the reporter does not write, but which the clock check's lenient
 reader accepts and rewrites cleanly without running a check (when it drops an
 expired receipt or resolves the clock alert), would ping although no passing

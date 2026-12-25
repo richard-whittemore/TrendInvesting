@@ -352,9 +352,11 @@ func forgetAlert(key string, keep, seen map[string]bool, sent map[string]time.Ti
 	}
 }
 
-// The clock gate at the heartbeat ping. A ping says the firing finished well,
-// and a firing on a wrong or unchecked clock has not (ADR 0019, "Alerting":
-// the clock drifting behind IBKR's withholds every sell;
+// The clock gate at the heartbeat ping. A ping says the firing finished well
+// (ADR 0019, "Alerting": the outside heartbeat), and a firing on a wrong or
+// unchecked clock has not: the clock drifting behind IBKR's withholds every
+// sell (ADR 0019, the 2026-10-17 amendment, readings 1 and 10; ADR 0026,
+// point 6; docs/manual/server.md, "The clock";
 // docs/manual/alerts-and-dashboard.md, "The clock at the ping"). So the ping
 // waits on the host clock record, read under the same lock clockStep takes,
 // and goes only when the record is one the reporter writes and holds a fresh
@@ -446,6 +448,16 @@ func clockAtPing(command, path string, clock func() time.Time) string {
 		}
 		clockLockBusy()
 		time.Sleep(min(clockLockPoll, time.Until(deadline)))
+	}
+	// The lock taken must still be the file at the lock's path: one removed
+	// and made again during the wait is a lock no other reporter takes, so
+	// holding it orders nothing.
+	held, err := lock.Stat()
+	if err != nil {
+		return lockFault
+	}
+	if current, err := os.Stat(path + ".lock"); err != nil || !os.SameFile(held, current) {
+		return lockFault
 	}
 	// The record is opened without blocking and its descriptor checked, as
 	// runEnvIsEmpty does, so a FIFO or device in its place cannot hold the

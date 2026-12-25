@@ -497,14 +497,26 @@ comments_posted() {
 commented=$(comments_posted)
 # The heartbeat pings (POST /hb) are not alerts: counted apart.
 alerts_sent() { { grep -v '^/hb$' "$rep/posts" || true; } | wc -l; }
+pings_sent() { grep -c '^/hb$' "$rep/posts" || true; }
 sent=$(alerts_sent)
 # shellcheck disable=SC2086
 sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $line >/dev/null || fail "the reporter's second run failed"
 test "$(issues_opened)" = "$opened" || fail "the reporter's second run opened another issue"
 test "$(comments_posted)" = "$commented" || fail "the reporter's second run commented on an issue again"
 test "$(alerts_sent)" = "$sent" || fail "the reporter's second run sent its alerts again"
-test "$(grep -c '^/hb$' "$rep/posts")" = 2 || fail "the reporter did not ping the outside heartbeat once per clean firing (stand-in endpoint saw $(grep -c '^/hb$' "$rep/posts"))"
-pass "the reporter runs as its unit runs it, as ti-trader, delivers to ntfy, Pushover and the alerts repository's issues once, keeps its state, and pings the outside heartbeat once per firing"
+# A ping needs fresh passing clock evidence (docs/manual/alerts-and-dashboard.md,
+# "The clock at the ping"). These two firings ran the installed check, which
+# needs the network the rehearsal does not promise, and the second reused the
+# first's result, so the count follows what that check recorded: both firings
+# or neither. The stand-in checks below pin each side deterministically.
+clock_passed=$(python3 - "$rep/reports/host-clock.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+print(2 if s["last"]["Passed"] is True and s["consecutive_failures"] == 0 else 0)
+PY
+) || fail "the reporter's host clock state cannot be read: $(cat "$rep/reports/host-clock.json")"
+test "$(pings_sent)" = "$clock_passed" || fail "the reporter did not ping the outside heartbeat once per clean firing with passing clock evidence (want $clock_passed, stand-in endpoint saw $(pings_sent))"
+pass "the reporter runs as its unit runs it, as ti-trader, delivers to ntfy, Pushover and the alerts repository's issues once, keeps its state, and pings the outside heartbeat once per firing with passing clock evidence"
 
 # The failed-unit page: the hook unit's own command line, for the engine's
 # failure, as ti-trader against the same stand-in channels, with the failed
@@ -558,7 +570,7 @@ chmod 0400 "$rep/creds-empty/secrets"
 github_writes=$(wc -l <"$rep/posts.github")
 ntfy_posts=$(grep -c '^/rehearsal$' "$rep/posts" || true)
 pushover_posts=$(grep -c '^/1/messages.json$' "$rep/posts" || true)
-pings=$(grep -c '^/hb$' "$rep/posts")
+pings=$(pings_sent)
 # shellcheck disable=SC2086
 if empty_out=$(sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $empty_line 2>&1); then
   fail "the reporter with an empty GitHub token exited zero"
@@ -567,7 +579,7 @@ case $empty_out in *"github-issues channel needs TI_GITHUB_ISSUES_TOKEN"*) ;; *)
 test "$(grep -c '^/rehearsal$' "$rep/posts" || true)" -gt "$ntfy_posts" || fail "the reporter with an empty GitHub token delivered nothing to ntfy"
 test "$(grep -c '^/1/messages.json$' "$rep/posts" || true)" -gt "$pushover_posts" || fail "the reporter with an empty GitHub token delivered nothing to Pushover"
 test "$(wc -l <"$rep/posts.github")" = "$github_writes" || fail "the reporter with an empty GitHub token wrote to the alerts repository"
-test "$(grep -c '^/hb$' "$rep/posts")" = "$pings" || fail "the reporter with an empty GitHub token pinged the heartbeat"
+test "$(pings_sent)" = "$pings" || fail "the reporter with an empty GitHub token pinged the heartbeat"
 pass "with the GitHub token empty the reporter sets only that channel aside by name, still delivers to ntfy and Pushover, exits non-zero and pings no heartbeat"
 
 # The clock check. The reporter ran the installed check as ti-trader above:
@@ -600,6 +612,7 @@ clock_pages() { grep -c 'priority=2.*clock-drift%3A\|clock-drift%3A.*priority=2'
 # The real check's own count (it may fail here with no network) is cleared.
 rm -f "$clock_state"
 touch "$stand/fail"
+pings=$(pings_sent)
 for n in 1 2; do
   test ! -e "$clock_state" || age_check
   # shellcheck disable=SC2086
@@ -607,6 +620,7 @@ for n in 1 2; do
   if test "$n" = 1 && test "$(clock_pages)" != 0; then fail "one failing clock check paged"; fi
 done
 test "$(clock_pages)" = 1 || fail "two failing clock checks in a row did not page once on Pushover"
+test "$(pings_sent)" = "$pings" || fail "the reporter pinged the heartbeat on a failing clock check"
 grep -q -- '-42s' "$rep/posts.bodies" || fail "the clock page lacks the measured skew"
 rm "$stand/fail"
 age_check
@@ -614,9 +628,10 @@ age_check
 sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $stand_line >/dev/null || fail "the reporter with a passing stand-in clock check failed"
 test "$(clock_pages)" = 1 || fail "a passing clock check paged again ($(clock_pages) pages)"
 grep -qx '/1/receipts/rehearsalreceipt/cancel.json' "$rep/posts" || fail "a passing clock check did not cancel the Pushover emergency"
+test "$(pings_sent)" = "$((pings + 1))" || fail "the reporter did not ping the heartbeat once on a passing clock check (stand-in endpoint saw $(($(pings_sent) - pings)) new pings)"
 rm -rf "$stand"
 kill "$fake"
-pass "the reporter runs the installed clock check as ti-trader, pages a failing stand-in once, on the second failure, and cancels the page on a pass"
+pass "the reporter runs the installed clock check as ti-trader, pages a failing stand-in once, on the second failure, withholds the heartbeat while it fails, and cancels the page and pings once on a pass"
 
 # Unit files. The engine's binary is installed by hand on the server; the
 # rehearsal installs the stamped engine deploy/rehearse.sh built (the
