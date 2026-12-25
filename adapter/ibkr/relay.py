@@ -3180,13 +3180,7 @@ def run_chain(path):
     fail closed).
     """
     def read(log):
-        found = _committed_groups(log)
-        if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
-            raise ResolveRefused(
-                "the engine's durable log {} breaks its record hash chain at sequence {}: a record there is not "
-                "the one the engine wrote, so its history is not read as approved (docs/runbooks/durable-log.md)"
-                .format(log, found.chain_break))
-        return found
+        return _chain_held(log, _committed_groups(log))
 
     seen = {os.path.realpath(path)}
     current, groups = path, read(path).groups
@@ -3394,7 +3388,7 @@ def _released_contracts(groups):
     return contracts
 
 
-def read_engine_log(path):
+def read_engine_log(path, verify_chain=False):
     """The run's identity and every committed input in the engine's durable log at path, read as journalled_reports reads it.
 
     An EngineLog: the header's configuration hash and strategy version,
@@ -3410,8 +3404,13 @@ def read_engine_log(path):
     carries the engine's mark that it refused it (docs/manual/engine.md, "A
     venue report the engine refuses"); a log of rules before 1.43.0 marks
     none, whatever its engine refused, so no mark never means counted.
+    verify_chain also refuses a log whose committed records break their
+    record hash chain, as run_logs does (ADR 0027); off by default.
     """
-    header, groups = _committed_groups(path)[:2]
+    found = _committed_groups(path)
+    if verify_chain:
+        _chain_held(path, found)
+    header, groups = found[:2]
     inputs, released = [], []
     for group in groups:
         envelope = group[0][2]
@@ -3508,6 +3507,16 @@ def _committed_groups(path):
         return engine_log.read(path)
     except engine_log.LogUnreadable as err:
         raise _refused(err) from None
+
+
+def _chain_held(path, found):
+    """found, _committed_groups(path)'s, unless a committed record breaks its record hash chain (ADR 0027)."""
+    if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
+        raise ResolveRefused(
+            "the engine's durable log {} breaks its record hash chain at sequence {}: a record there is not "
+            "the one the engine wrote, so its history is not read as approved (docs/runbooks/durable-log.md)"
+            .format(path, found.chain_break))
+    return found
 
 
 def _refused(err):
