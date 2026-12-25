@@ -41,8 +41,22 @@ class RepeatedKey(ValueError):
     """A JSON object states one key twice by the durable log's key rule (unique)."""
 
 
+class NonAsciiKey(ValueError):
+    """A JSON object states a key holding a code point at or above U+0080, which unique refuses."""
+
+
+class NotStandardJson(ValueError):
+    """A JSON text holds a non-finite number constant, which the standard has no number for."""
+
+
+def reject_constant(_):
+    """The parse_constant hook: json.loads would otherwise read NaN, Infinity and -Infinity as floats."""
+    raise NotStandardJson()
+
+
 def unique(pairs):
-    """One JSON object's pairs as a dict, RepeatedKey when two keys repeat by the durable log's key rule.
+    """One JSON object's pairs as a dict; RepeatedKey when two keys repeat by the durable log's key rule, and
+    NonAsciiKey when a key holds a code point at or above U+0080.
 
     json.loads keeps a repeated key's last copy, so a configuration stating mode paper then dry-run would read
     as dry-run and pass the dry-run check (AGENTS.md rule 5). Two keys equal after ASCII case folding repeat,
@@ -51,16 +65,28 @@ def unique(pairs):
     """
     seen = set()
     for key, _ in pairs:
-        if any(ord(c) >= 0x80 for c in key) or key.lower() in seen:
-            raise RepeatedKey(key)
+        if any(ord(c) >= 0x80 for c in key):
+            raise NonAsciiKey()
+        if key.lower() in seen:
+            raise RepeatedKey()
         seen.add(key.lower())
     return dict(pairs)
 
 
 def strict(text, path):
-    """text decoded with every object at every depth checked by unique; SystemExit naming path otherwise."""
+    """text decoded with every object at every depth checked by unique; SystemExit naming path otherwise.
+
+    The message names path and the fault, never the text, so a refused input is not echoed into a log."""
     try:
-        return json.loads(text, object_pairs_hook=unique)
+        return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
+    except json.JSONDecodeError:
+        raise SystemExit("feed-month: {} holds a line that is not complete JSON, so it is refused".format(path)) from None
+    except NotStandardJson:
+        raise SystemExit("feed-month: {} holds a line with a number constant JSON does not allow, so it is "
+                         "refused".format(path)) from None
+    except NonAsciiKey:
+        raise SystemExit("feed-month: {} holds a line that states a key outside ASCII, so what it states is "
+                         "ambiguous and it is refused".format(path)) from None
     except RecursionError:
         raise SystemExit("feed-month: {} holds a line nested too deep to read, so it is refused".format(path)) from None
     except RepeatedKey:

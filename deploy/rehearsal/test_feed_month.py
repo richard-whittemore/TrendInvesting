@@ -310,16 +310,64 @@ class RepeatedKeyTest(unittest.TestCase):
                 '"type":', '"type":"strategy.target-weight.configuration","Type":', 1)],
             "array element of an earlier line": [self.HEADER, '{"record":{"sequence":0,"kind":"decision","envelope":'
                                                  '{"type":"x","payload":{"rows":[{"a":1},{"a":1,"A":2}]}}}}', config],
-            "non-ASCII key": [self.HEADER, self.CONFIGURATION % (
-                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\uff4dode":"paper"}')],
-            "non-ASCII key folding to ASCII": [self.HEADER, self.CONFIGURATION % (
-                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\u212a":"paper"}')],
         }
         for name, lines in cases.items():
             with self.subTest(name):
                 message = self.refuse(lines)
                 self.assertIn(self.log, message)
                 self.assertIn("repeats a key", message)
+
+    def test_a_log_line_with_a_key_outside_ascii_is_refused_as_such(self):
+        # A single such key repeats nothing, so the message says what is wrong without claiming a repeat.
+        cases = {
+            "non-ASCII key": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\uff4dode":"paper"}')],
+            "non-ASCII key folding to ASCII": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\u212a":"paper"}')],
+            "only key": [self.HEADER, self.CONFIGURATION % '{"m\u00f6de":"dry-run"}'],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines)
+                self.assertIn(self.log, message)
+                self.assertIn("outside ASCII", message)
+                self.assertNotIn("repeats a key", message)
+                self.assertNotIn("\uff4d", message)
+                self.assertNotIn("\u00f6", message)
+
+    def test_a_log_line_with_a_nonstandard_number_constant_is_refused(self):
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
+            header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % constant
+            cases = {"header": [header, self.CONFIGURATION % self.PAYLOAD],
+                     "record": [self.HEADER, self.CONFIGURATION % payload]}
+            for name, lines in cases.items():
+                with self.subTest(constant=constant, where=name):
+                    message = self.refuse(lines)
+                    self.assertIn(self.log, message)
+                    self.assertNotIn(constant, message)
+
+    def test_a_configuration_with_a_nonstandard_number_constant_is_refused(self):
+        lines = [self.HEADER, self.CONFIGURATION % self.PAYLOAD]
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                config = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
+                message = self.refuse(lines, config)
+                self.assertIn(self.config, message)
+                self.assertNotIn(constant, message)
+
+    def test_truncated_json_is_refused_naming_the_path_only(self):
+        full = self.CONFIGURATION % self.PAYLOAD
+        cases = {"header": ([self.HEADER[:-20], full], self.CONFIG, self.log),
+                 "record": ([self.HEADER, full[:-30]], self.CONFIG, self.log),
+                 "record ending after a colon": ([self.HEADER, '{"record":'], self.CONFIG, self.log),
+                 "configuration": ([self.HEADER, full], '{"strategy_id":"momentum","mode":', self.config)}
+        for name, (lines, config, path) in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines, config)
+                self.assertIn(path, message)
+                self.assertNotIn("momentum", message)
+                self.assertNotIn("sha256", message)
 
     def test_a_log_line_nested_too_deep_is_refused(self):
         message = self.refuse([self.HEADER, '{"record":' + "[" * 200000 + "]" * 200000 + "}",
@@ -334,7 +382,11 @@ class RepeatedKeyTest(unittest.TestCase):
             with self.subTest(config=config):
                 message = self.refuse(lines, config)
                 self.assertIn(self.config, message)
-                self.assertIn("repeats a key", message)
+                if "\u00f6" in config:
+                    self.assertIn("outside ASCII", message)
+                    self.assertNotIn("repeats a key", message)
+                else:
+                    self.assertIn("repeats a key", message)
 
     def test_the_same_key_in_different_objects_still_feeds(self):
         # Only a key twice within one object is a repeat: a key at two levels, or in two array elements, is not.
