@@ -2653,10 +2653,11 @@ class AdapterLoop:
         then goes alone, its snapshots withheld (delivery._entries), never
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
-        A fill queued in the outbox at a version this build does not read,
-        not a fill as the adapter records one, or one of another account
-        than the one configured, stops the reading as it
-        stops the start (_book_bases: ReportRecordInvalid, ResolveRefused).
+        A fill committed in this run's log or queued in the outbox at a
+        version this build does not read, not a fill as the adapter records
+        one, or one of another account than the one configured, stops the
+        reading as it stops the start (_book_bases: ReportRecordInvalid,
+        ResolveRefused).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor
@@ -2668,8 +2669,8 @@ class AdapterLoop:
         reconciliation or an approved opening baseline).
         """
         inputs = read_engine_log(self._engine_log_path).inputs
-        # The outbox's fills are checked as the start checks them
-        # (_book_bases; ADR 0015; AGENTS.md: fail closed). Each order's
+        # This run's committed fills and the outbox's are checked as the
+        # start checks them (_book_bases; ADR 0015; AGENTS.md: fail closed). Each order's
         # commission is rounded once, on its fills' exact sum, so the fills
         # are booked on their orders' fills before them, the journal's then
         # the outbox's (ADR 0019, amended 2026-12-02; book_basis.cash_change).

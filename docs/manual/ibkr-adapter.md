@@ -137,10 +137,12 @@ order's release; an older log is not read. It stops for a person on any
 fault above, and also on a log it needs that is missing, unreadable or
 changed, a broken record chain, a refusal or failure mark on a
 reconciliation or broker snapshot, an invalid mark, or a report marked
-more than once in any log it reads, an outbox fill, or a fill committed
-in any log the walk reads, at a version this build never wrote or that is
-not a fill as the adapter records one, or that names another account
-than the one the adapter is configured for, or a basis that cannot be
+more than once in any log it reads, an outbox fill, a fill committed in
+this run's log, or a fill the walk reaches in an earlier run's log
+(including the history it reads to complete an order), at a version this
+build never wrote or that is not a fill as the adapter records one, or
+that names another account than the one the adapter is configured for,
+or a basis that cannot be
 compared with (such as a starting book in another currency). A single valid
 refusal or failure mark on a fill or another report does not stop it. The
 adapter exits 1 and the unit's failure page fires. It runs this check even
