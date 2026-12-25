@@ -930,7 +930,12 @@ number of resumes:
   recorded (it is in the copied log) is struck off and never sent again,
   the input it was waiting on is asked for again and answered from the
   copied log, and the rest of the batch goes to the resumed run, behind the
-  snapshot already taken, once.
+  snapshot already taken, once. One exception: if the copied log holds the
+  batch's account snapshot but its paired reconciliation is still queued
+  (the crash fell between the two), the adapter does not carry on. Its
+  start stops with `... has no readable total_cash (unpaired)` before it
+  sends anything; follow [the IBKR adapter](ibkr-adapter.md), "The book
+  basis", for that stop.
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it
@@ -2051,10 +2056,10 @@ Choose between them only with help.
   nothing, since a wrong folder could feed the engine another run's days.
   Check the engine's log is whole and readable, then move the unmatched
   folder aside as the message says and start the adapter again.
-- **The kept bases file does not read** (`pending.json.basis`, a warning in
-  the adapter's log naming it): nothing stops. The adapter walks the earlier
-  runs again to rebuild the previous close and replaces the file; it is only
-  a saving of work. An earlier run's log that cannot be read, or whose record
+- **The kept bases file does not read** (`pending.json.basis`): nothing
+  stops and nothing is logged. The adapter never reads the file: every start
+  and reading walks the earlier runs again, and a walk for both historical
+  bases overwrites it. An earlier run's log that cannot be read, or whose record
   hash chain is broken, does stop it, naming the log: restore it from the
   backup as the engine wrote it.
 - **The `.delivered` file cannot be read**: something other than the adapter

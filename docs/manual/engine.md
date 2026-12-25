@@ -766,10 +766,15 @@ report as uncounted.
 - **The Traditional IRA's sell pages read the report as counted**, never as
   shares still outstanding, and say the engine may have stopped, so no buys are
   taken as planned.
-- **The adapter reads the mark as damaged**, as it does a processing failure's
-  (`more than one strategy.input.refused mark`), so each of its readers that
-  judges an order by that report refuses the log rather than reading the report
-  as refused or counted.
+- **The adapter stops on any log it reads.** Every walk of the chain of
+  runs' logs refuses a report marked more than once in any log it reads, not
+  only the readers that judge an order by that report: the adapter's start
+  (the book basis), the walk of the runs IBKR's lists still show (the
+  reconciliation, the report journal, the order-due check and a run-ended
+  settlement), the Flex reader's walk for the statement, and the check for
+  fills since a close, which then names the log as its reason. The error names
+  the log, the line of the second mark and `more than one
+  strategy.input.refused mark`; none reads the report as refused or counted.
 
 What to do: leave the log unchanged, start no run from it, and check the order
 the report names, and every open order and trade, at IBKR: the log cannot say
