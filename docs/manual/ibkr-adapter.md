@@ -149,11 +149,15 @@ fills the same way, and stops on the same faults.
 
 **A fill of another account.** A fill counts towards this account's book
 only when it names this account. A fill of another account, committed in
-a log the walk reads or queued in the outbox, never explains this
-account's shares or cash: the start or the reading stops with `... the fill
-INPUT_ID names another account than the one this adapter is configured
-for`, naming the log and line or the outbox file, and the input ID. The
-message never names either account. Leave the adapter stopped and keep the
+a log the walk reads, committed anywhere in this run's log (its commission
+would otherwise be matched to it), or queued in the outbox (a copy under an
+input ID the engine has already committed included), never explains this
+account's shares, cash or commission: the start or the reading stops with a
+message ending `... names another account than the one this adapter is
+configured for, ...`. It begins `the engine's durable log LOG cannot be
+read at line N: the fill INPUT_ID` for a fill the walk reaches, or `the
+fill INPUT_ID in FILE` for one in this run's log or the outbox, naming the
+file and the input ID. The message never names either account. Leave the adapter stopped and keep the
 logs and queue as they are. Check which account the fill belongs to and
 which adapter wrote it (each account has its own unit, log and queue),
 then check this account's holdings and cash in IBKR and follow the manual

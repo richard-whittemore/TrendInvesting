@@ -2559,14 +2559,32 @@ class AdapterLoop:
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
 
         inputs, the engine log's committed inputs, are read here when not
-        given. Each uncommitted fill is checked before it is used, so the
-        start and every reading take the outbox's fills by this one path.
+        given. Each fill in the outbox is checked before any is used, a copy
+        of a committed input as well, so the start and every reading take
+        the outbox's fills by this one path; and each fill the inputs commit,
+        every one a commission posting may be matched to (_transfers), names
+        the account the adapter is configured for.
         """
         if inputs is None:
             inputs = read_engine_log(self._engine_log_path).inputs
+        for item in inputs:
+            if item.event_type != FILL_TYPE:
+                continue
+            # Another account's fill never explains this account's holdings,
+            # cash or commission postings, wherever the walk stops
+            # (book_basis._fill_of). The account is not named: the message
+            # reaches logs and pages.
+            if not isinstance(item.payload, dict) or item.payload.get("account_id") != self.config.account_id:
+                raise ResolveRefused(
+                    "the fill {} in {} names another account than the one this adapter is configured for, so its "
+                    "shares, cash and commission are never counted towards this account's book; check it against "
+                    "IBKR before starting (docs/manual/redelivery.md)".format(item.id, self._engine_log_path))
         committed = {i.id for i in inputs}
-        queued = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE and e["id"] not in committed]
-        for entry in queued:
+        fills = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE]
+        # Every queued fill is checked before the committed IDs are set
+        # aside: a copy under a committed ID is never left unchecked
+        # (ADR 0015; AGENTS.md: fail closed).
+        for entry in fills:
             # The version first, with its own guidance, then the fill itself,
             # before its order is asked for (ADR 0015; AGENTS.md: fail closed).
             unread = report_versions.problem(entry["id"], FILL_TYPE, entry["schema_version"], entry["payload"])
@@ -2585,7 +2603,7 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares and cash are never counted towards this account's book; check it against IBKR before "
                     "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
-        pending = [e["payload"] for e in queued]
+        pending = [e["payload"] for e in fills if e["id"] not in committed]
         # The kept file is only refreshed, never evidence: every required log
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
