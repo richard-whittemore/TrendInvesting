@@ -31,16 +31,23 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // configuration does not read, is not one the engine began, so its
 // second-record approval clears nothing (fail closed, AGENTS.md).
 //
+// The engine refuses a second-record approval for another account or one
+// carrying the other strategy's state (strategies share no state, AGENTS.md
+// rule 4), so such an approval is an error, and the caller reports the
+// journal unreadable (docs/manual/alerts-and-dashboard.md).
+//
 // A momentum run (an IRA) also commits an approval it refused, with no mark
 // of the refusal, so its strategy.run.approval-accepted decision naming the
-// approval and the configuration's account is the only evidence it accepted
-// one (ADR 0027, note of 2026-10-28): without that decision, the approval
-// is not applied. A decision that does not read leaves unknown whether an
-// approval that may carry Halted was applied, so it is an error and the
-// caller reports the journal unreadable, as for an approval that does not
-// read (ADR 0027, note of 2026-10-28, "cannot be read back").
+// approval, its sequence and the configuration's account is the only
+// evidence it accepted one (ADR 0027, note of 2026-10-28). Without a
+// decision that fits it exactly, whether an approval that may carry Halted
+// is in force is unknown, so it is an error too, never "not applied": the
+// account is never shown Normal on it. So is a decision that does not read,
+// or one naming the approval with another sequence or account, which the
+// engine cannot read back either (ADR 0027, note of 2026-10-28, "cannot be
+// read back"; fail closed, AGENTS.md).
 func appliedApproval(log []event.Envelope, i int) (bool, error) {
-	if i != 1 || log[0].Type != event.TargetWeightConfigurationEventType {
+	if i != 1 || log[i].Type != event.OperatorRunApprovedEventType || log[0].Type != event.TargetWeightConfigurationEventType {
 		return false, nil
 	}
 	var cfg event.TargetWeightConfigurationPayload
@@ -48,10 +55,20 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 	if configured := read(log[0], configurationVersions, &cfg) == nil; !configured {
 		return false, nil
 	}
-	if !isMomentum(cfg.StrategyID) {
+	approval := log[i]
+	a, err := readApproval(approval)
+	if err != nil {
+		return false, err
+	}
+	momentum := isMomentum(cfg.StrategyID)
+	if a.AccountID != cfg.AccountID || (a.Momentum != nil) != momentum {
+		return false, fmt.Errorf("report: %s %q is for account %q, momentum state %t, in %q's %s log",
+			approval.Type, approval.ID, a.AccountID, a.Momentum != nil, cfg.AccountID, cfg.StrategyID)
+	}
+	if !momentum {
 		return true, nil
 	}
-	approval := log[i]
+	accepted := false
 	for _, e := range log[i+1:] {
 		if e.Type != event.RunApprovalAcceptedEventType {
 			continue
@@ -60,20 +77,18 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("report: %s %q: %w", e.Type, e.ID, err)
 		}
-		if p.ApprovalID == approval.ID && p.ApprovalSequence == approval.Sequence && p.AccountID == cfg.AccountID {
-			// The engine refuses, as a log it cannot read back, an
-			// acceptance of an approval for another account or one with no
-			// momentum state (ADR 0027, note of 2026-10-28).
-			a, err := readApproval(approval)
-			if err != nil {
-				return false, err
-			}
-			if a.AccountID != cfg.AccountID || a.Momentum == nil {
-				return false, fmt.Errorf("report: %s %q accepts approval %q for account %q, momentum state %t, in %q's log",
-					e.Type, e.ID, approval.ID, a.AccountID, a.Momentum != nil, cfg.AccountID)
-			}
-			return true, nil
+		if p.ApprovalID != approval.ID {
+			continue
 		}
+		if p.ApprovalSequence != approval.Sequence || p.AccountID != cfg.AccountID {
+			return false, fmt.Errorf("report: %s %q accepts approval %q at sequence %d for account %q; the approval is at sequence %d in %q's log",
+				e.Type, e.ID, approval.ID, p.ApprovalSequence, p.AccountID, approval.Sequence, cfg.AccountID)
+		}
+		accepted = true
 	}
-	return false, nil
+	if !accepted {
+		return false, fmt.Errorf("report: %s %q has no %s that fits it in %q's log, so whether its state is in force is unknown",
+			approval.Type, approval.ID, event.RunApprovalAcceptedEventType, cfg.AccountID)
+	}
+	return true, nil
 }

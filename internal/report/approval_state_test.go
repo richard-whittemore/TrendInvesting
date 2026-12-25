@@ -75,39 +75,54 @@ func (s *stream) acceptApproval(at time.Time) {
 	})
 }
 
-// TestAMomentumApprovalTheRunDidNotAcceptClearsNothing: a momentum run
-// records strategy.run.approval-accepted naming the approval it accepted,
-// and an approval it refuses records nothing, so that decision is the only
-// evidence of acceptance (ADR 0027, note of 2026-10-28). An IRA approval
-// straight after the configuration with no such decision, or one naming
-// another approval or another account, is not one the run applied: the
-// summary, the standing and a page's advice take neither its incident nor
-// its clearance (fail closed, AGENTS.md).
-func TestAMomentumApprovalTheRunDidNotAcceptClearsNothing(t *testing.T) {
+// TestAMomentumApprovalWithNoAcceptanceThatFitsItRefusesTheJournal: a
+// momentum run records strategy.run.approval-accepted naming the approval it
+// accepted, its sequence and the account, and an approval it refuses records
+// nothing, so that decision is the only evidence of acceptance (ADR 0027,
+// note of 2026-10-28). An IRA approval straight after the configuration with
+// no decision that fits it exactly leaves unknown whether its state is in
+// force, and a decision naming the approval with another sequence or account
+// is one the engine cannot read back, so every reader refuses the journal
+// rather than show the account Normal (fail closed, AGENTS.md).
+func TestAMomentumApprovalWithNoAcceptanceThatFitsItRefusesTheJournal(t *testing.T) {
+	accepting := func(s *stream, account string, id string, sequence uint64) {
+		s.out = s.out[:2]
+		s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:other", day(0), map[string]any{
+			"account_id": account, "approval_id": id, "approval_sequence": sequence, "rebalance_in_progress": nil,
+		})
+	}
 	refused := map[string]func(*stream){
 		"no acceptance": func(s *stream) { s.out = s.out[:2] },
 		"another approval accepted": func(s *stream) {
-			s.out = s.out[:2]
-			s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:other", day(0), map[string]any{
-				"account_id": s.accountID(), "approval_id": "operator-run-approved:other", "approval_sequence": 9, "rebalance_in_progress": nil,
-			})
+			accepting(s, s.accountID(), "operator-run-approved:other", 9)
 		},
 		"another account's acceptance": func(s *stream) {
-			a := s.out[1]
-			s.out = s.out[:2]
-			s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:other", day(0), map[string]any{
-				"account_id": "joint", "approval_id": a.ID, "approval_sequence": a.Sequence, "rebalance_in_progress": nil,
-			})
+			accepting(s, "joint", s.out[1].ID, s.out[1].Sequence)
+		},
+		"the approval accepted at another sequence": func(s *stream) {
+			accepting(s, s.accountID(), s.out[1].ID, s.out[1].Sequence+7)
 		},
 	}
 	for name, refuse := range refused {
-		s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
-		refuse(s)
-		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
-			t.Errorf("%s, an approval carrying Halted: summary %q, %v; want its state not taken", name, got.EngineState, err)
-		}
-		if a, ok, err := report.StateAtStartAlert(s.out, nil); err != nil || ok {
-			t.Errorf("%s, an approval carrying Halted: standing %q, %v, %v; want nothing in force", name, a.Title, ok, err)
+		for _, carried := range []string{event.EngineStateHalted, ""} {
+			s := approvedStream(t, event.TargetWeightStrategyMomentum, carried)
+			refuse(s)
+			label := name + ", carrying " + carried
+			if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil {
+				t.Errorf("%s: summary %q, nil; want the journal refused", label, got.EngineState)
+			}
+			if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
+				t.Errorf("%s: standing %q, %v, nil; want the journal refused", label, a.Title, ok)
+			}
+			if _, err := report.Alerts(s.out, "ira"); err == nil {
+				t.Errorf("%s: alerts read; want the journal refused", label)
+			}
+			if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "ira"); err == nil {
+				t.Errorf("%s: dashboard alerts read; want the journal refused", label)
+			}
+			if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyMomentum); err == nil {
+				t.Errorf("%s: orders read; want the journal refused", label)
+			}
 		}
 	}
 	// The control: the same approval, accepted, is taken.
@@ -117,6 +132,71 @@ func TestAMomentumApprovalTheRunDidNotAcceptClearsNothing(t *testing.T) {
 	}
 	if a, ok, err := report.StateAtStartAlert(s.out, nil); err != nil || !ok || !strings.Contains(a.Title, "state at reporter start: Halted") {
 		t.Errorf("an accepted approval carrying Halted: standing %q, %v, %v; want Halted", a.Title, ok, err)
+	}
+	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyMomentum); err != nil {
+		t.Errorf("an accepted approval: orders %v; want read", err)
+	}
+}
+
+// TestABoostApprovalThatDoesNotFitItsConfigurationRefusesTheJournal: the
+// Boost engine refuses an approval for another account or one carrying
+// momentum state (strategies share no state, AGENTS.md rule 4), so a
+// second-record approval like that is not one it began from, and every
+// reader refuses the journal rather than take its state.
+func TestABoostApprovalThatDoesNotFitItsConfigurationRefusesTheJournal(t *testing.T) {
+	misfits := map[string]func(*event.OperatorRunApprovedPayload){
+		"another account's approval": func(p *event.OperatorRunApprovedPayload) { p.AccountID = "ira" },
+		"a momentum-shaped approval": func(p *event.OperatorRunApprovedPayload) {
+			p.Boost, p.Momentum = event.BoostStateInForce{}, &event.MomentumStateInForce{}
+			p.IncidentInForce.SaleAttempted = new(false)
+		},
+	}
+	for name, misfit := range misfits {
+		s := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+		p := approvalCarrying(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+		misfit(&p)
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.out[1].Payload = raw
+		if _, err := event.DecodeRecordedOperatorRunApproved(s.out[1].Payload, s.out[1].SchemaVersion); err != nil {
+			t.Fatalf("%s: the approval must read, so the fit is what refuses it: %v", name, err)
+		}
+		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil {
+			t.Errorf("%s: summary %q, nil; want the journal refused", name, got.EngineState)
+		}
+		if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
+			t.Errorf("%s: standing %q, %v, nil; want the journal refused", name, a.Title, ok)
+		}
+		if _, err := report.Alerts(s.out, "boost"); err == nil {
+			t.Errorf("%s: alerts read; want the journal refused", name)
+		}
+		if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyBoost); err == nil {
+			t.Errorf("%s: orders read; want the journal refused", name)
+		}
+	}
+}
+
+// TestAnApprovalAfterAConfigurationThatDoesNotReadIsNotTaken: a log whose
+// configuration does not read is not one the engine began, so its
+// second-record approval is not the one it applied (ADR 0027, amended
+// 2026-10-17): the summary and the standing refuse the journal for the
+// configuration, and the order reader, which judges no configuration, reads
+// the orders without taking the approval as a fresh start.
+func TestAnApprovalAfterAConfigurationThatDoesNotReadIsNotTaken(t *testing.T) {
+	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+		s := approvedStream(t, strategy, event.EngineStateHalted)
+		s.out[0].SchemaVersion = 99
+		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil {
+			t.Errorf("%s: summary %q, nil; want the journal refused", strategy, got.EngineState)
+		}
+		if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
+			t.Errorf("%s: standing %q, %v, nil; want the journal refused", strategy, a.Title, ok)
+		}
+		if _, _, err := report.OrderLifecycles(entriesOf(s), strategy); err != nil {
+			t.Errorf("%s: orders %v; want read", strategy, err)
+		}
 	}
 }
 
@@ -150,6 +230,9 @@ func TestAMomentumAcceptanceThatDoesNotReadRefusesTheJournal(t *testing.T) {
 	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyBoost); !refused(err) {
 		t.Errorf("orders read as Boost's: %v; want the journal refused for the acceptance", err)
 	}
+	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyMomentum); !refused(err) {
+		t.Errorf("orders: %v; want the journal refused for the acceptance", err)
+	}
 }
 
 // TestAMomentumAcceptanceOfAnApprovalItDoesNotFitRefusesTheJournal: the
@@ -178,6 +261,9 @@ func TestAMomentumAcceptanceOfAnApprovalItDoesNotFitRefusesTheJournal(t *testing
 		}
 		if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
 			t.Errorf("%s: standing %q, %v, nil; want the journal refused", name, a.Title, ok)
+		}
+		if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyMomentum); err == nil {
+			t.Errorf("%s: orders read; want the journal refused", name)
 		}
 	}
 	// An accepted approval that does not read is refused by the alerts'

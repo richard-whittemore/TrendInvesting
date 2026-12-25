@@ -221,6 +221,18 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		}
 		switch {
 		case boost == nil:
+			// The second-record approval must fit its configuration and,
+			// for an IRA, its run's acceptance, as Boost's count below
+			// checks (appliedApproval); only that count keeps the log.
+			if i == 1 && e.Type == event.OperatorRunApprovedEventType {
+				log := make([]event.Envelope, 0, len(entries))
+				for _, entry := range entries {
+					log = append(log, entry.Envelope)
+				}
+				if _, err := appliedApproval(log, i); err != nil {
+					return nil, nil, err
+				}
+			}
 		case marked != nil && (e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType):
 			boost.refusedReport(e)
 		default:

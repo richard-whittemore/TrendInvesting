@@ -18,7 +18,7 @@ import (
 // (Boost lessons L9). Every payload is checked by its event validator.
 func iraDay(t *testing.T) (*stream, []event.AccountPosition) {
 	t.Helper()
-	s := &stream{t: t}
+	s := &stream{t: t, account: "trad-ira"}
 	raw, err := os.ReadFile("../../cmd/engine/testdata/momentum-dry-run.json")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +44,7 @@ func iraDay(t *testing.T) (*stream, []event.AccountPosition) {
 		AccountID: "trad-ira", ApprovedBy: "fixture", ApprovedAt: day(0).Add(-time.Minute), Momentum: &event.MomentumStateInForce{},
 		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 100000, Currency: "USD"},
 	})
+	s.acceptApproval(day(0).Add(-time.Minute))
 	var holdings []event.AccountPosition
 	var targets []event.TargetWeight
 	for i := range 25 {
@@ -117,7 +118,7 @@ func TestIRASummaryKeepsItsBookWhenANewerCashSnapshotIsInvalid(t *testing.T) {
 		`{"account_id":"other","as_of":"2024-01-02T22:00:00Z","currency":"USD","net_liquidation":200000,"positions":[],"settled_cash":0,"total_cash":0}`,
 		`{"account_id":"trad-ira","as_of":"2024-01-02T20:00:00Z","currency":"USD","net_liquidation":200000,"positions":[],"settled_cash":0,"total_cash":0}`,
 	} {
-		e := s.out[2]
+		e := s.out[3]
 		e.ID, e.Payload, e.PayloadHash = fmt.Sprintf("invalid:%d", i), []byte(raw), event.HashPayload([]byte(raw))
 		s.out = append(s.out, e)
 	}
@@ -134,7 +135,7 @@ func TestIRASummaryRefusesOtherSnapshotShapes(t *testing.T) {
 	for _, v := range []uint32{3, 4, 5} {
 		t.Run(fmt.Sprint(v), func(t *testing.T) {
 			s, holdings := iraDay(t)
-			e := s.out[2]
+			e := s.out[3]
 			e.ID, e.SchemaVersion = "wrong-shape", v
 			var p event.AccountCashSnapshotPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
