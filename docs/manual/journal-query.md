@@ -433,7 +433,7 @@ A `planned` row's `note` is the order's tag. For a sale back to 98% the table
 does not show how the quantity was calculated, and `journal-query` prints none
 of it. The evidence is the order's `strategy.order.planned` record in the
 log: its holding, reference price, net liquidation and target weight, and in
-its `sale` field the snapshot it was sized from, the working sells and the
+its `sale` field the ID of the broker snapshot it was sized from, the working sells and the
 share limits. Only a log `journal-query` verifies is evidence, and only its
 committed groups count.
 
