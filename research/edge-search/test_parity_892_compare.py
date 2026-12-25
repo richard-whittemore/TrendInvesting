@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -953,6 +954,25 @@ class CompareTest(unittest.TestCase):
         code, out = self._go(c.GoRunner(build=_script("sleep 5"), run_timeout=0.2))
         self.assertEqual(code, 2, out)
         self.assertIn("cmd/parity timed out after 0.2 s", out)
+
+    def test_a_run_printing_non_ascii_is_read_under_an_ascii_locale(self):
+        # A child interpreter with an ASCII locale and no UTF-8 mode, where
+        # the default text decoding of the run's output would raise.
+        code = (
+            "import parity_892_compare as c\n"
+            "import test_parity_892_compare as t\n"
+            "r = c.GoRunner(build=t._script(\"printf 'caf\\\\303\\\\251 \\\\377 done'\"))\n"
+            "try:\n"
+            "    status, out = r(['-ira', 'X=y'])\n"
+            "finally:\n"
+            "    r.close()\n"
+            "print(status, ascii(out))\n")
+        env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+        p = subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("0 ", p.stdout)
+        self.assertIn("done", p.stdout)
 
     def test_the_build_folder_is_removed_on_close(self):
         runner = c.GoRunner(build=_script("exit 0"))

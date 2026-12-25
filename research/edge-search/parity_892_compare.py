@@ -438,7 +438,8 @@ def go_build_command(binary):
 
 def _go_build(binary):
     cmd, env = go_build_command(binary)
-    p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="backslashreplace", timeout=BUILD_TIMEOUT)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -478,7 +479,7 @@ class GoRunner:
             self.binary = binary
         try:
             p = subprocess.run([self.binary] + list(args), cwd=ROOT, capture_output=True, text=True,
-                               timeout=self.run_timeout)
+                               encoding="utf-8", errors="backslashreplace", timeout=self.run_timeout)
         except subprocess.TimeoutExpired:
             return 2, "cmd/parity timed out after {} s".format(self.run_timeout)
         except (OSError, subprocess.SubprocessError) as e:
@@ -548,7 +549,8 @@ def _read_all(directory, pairs):
 
 
 def _git(args):
-    p = subprocess.run(["git"] + list(args), cwd=ROOT, capture_output=True, text=True, timeout=60)
+    p = subprocess.run(["git"] + list(args), cwd=ROOT, capture_output=True, text=True,
+                       encoding="utf-8", errors="backslashreplace", timeout=60)
     return p.returncode, p.stdout + p.stderr
 
 
