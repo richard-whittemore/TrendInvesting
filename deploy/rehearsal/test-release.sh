@@ -222,6 +222,9 @@ exec "$real_sleep" "\$@"
 STUB
 chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
 export PATH="$work/path:$PATH"
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 
 # fresh_server: a prefix with an earlier hand-installed build, like a server
 # provisioned before the first release.
@@ -906,6 +909,116 @@ for takeover in .replaced/TAG current cleanup; do
     diff -qr "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced" || fail "release cleanup lost the new owner's saved build"
   fi
 done
+
+# A takeover while a release is paused: the runbook removes the pid folder, a
+# second installer is refused by the kernel lock the paused run still holds,
+# and another holder's pid is recorded. The paused command then returns, and
+# the run changes nothing more in bin or the release state, leaving every
+# marker as it is (server.md, Installing a build). TAKEOVER_AT names the pause:
+# the staging of a program or BUILD (just before its rename), the wait for a
+# maintenance window (before any release record is written), or the
+# dashboard's first settle check (after the last rename, before the release
+# state is written); PAUSE_FAIL=1 then fails that check, as a dashboard that
+# did not stay up does. The tree is listed, inode and checksum, at the takeover
+# and again at the end.
+mkdir "$work/paused"
+cat >"$work/paused/takeover" <<STUB
+#!/bin/bash
+/bin/rm -r "\$TI_PREFIX/releases/.lock"
+if TAKEOVER_AT= "$script" --auto-only v1.0.0 >"$work/paused-second" 2>&1; then echo ran >"$work/paused-ran"; fi
+/bin/mkdir "\$TI_PREFIX/releases/.lock"
+echo 999999 >"\$TI_PREFIX/releases/.lock/pid"
+"$work/paused/tree" >"$work/paused-tree"
+STUB
+cat >"$work/paused/tree" <<'STUB'
+#!/bin/bash
+find "$TI_PREFIX/bin" "$TI_PREFIX/releases" -print0 | xargs -0 ls -di | sort
+find "$TI_PREFIX/bin" "$TI_PREFIX/releases" -type f -print0 | xargs -0 cksum | sort
+STUB
+cat >"$work/paused/install" <<STUB
+#!/bin/bash
+"$(command -v install)" "\$@" || exit
+if test -n "\${TAKEOVER_AT:-}" && test "\${*: -1}" = "\$TI_PREFIX/bin/\$TAKEOVER_AT"; then "$work/paused/takeover"; fi
+STUB
+cat >"$work/paused/sleep" <<STUB
+#!/bin/bash
+if test "\${TAKEOVER_AT:-}" = window; then
+  test -e "$work/paused-tree" || "$work/paused/takeover"
+  exit 0
+fi
+if test "\${TAKEOVER_AT:-}" = settle && test ! -e "$work/paused-tree"; then
+  "$work/paused/takeover"
+  if test "\${PAUSE_FAIL:-0}" = 1; then exit 1; fi
+fi
+exec "$real_sleep" "\$@"
+STUB
+# TAKEOVER_AT=last-program pauses just after the last program's rename (an
+# --engine release installs them all, in ti-release's order), before BUILD's.
+last_program=${programs% }
+last_program=${last_program##* }
+cat >"$work/paused/mv" <<STUB
+#!/bin/bash
+"$work/path/mv" "\$@" || exit
+if test "\${TAKEOVER_AT:-}" = last-program && test "\${*: -1}" = "\$TI_PREFIX/bin/$last_program"; then "$work/paused/takeover"; fi
+STUB
+chmod +x "$work/paused/takeover" "$work/paused/tree" "$work/paused/install" "$work/paused/sleep" "$work/paused/mv"
+# paused_release DESCRIPTION NAME ARGS...: a takeover at the pause named by
+# TAKEOVER_AT changed nothing after it, and the run said NAME is unchanged.
+paused_release() {
+  local what=$1 name=$2
+  shift 2
+  rm -f "$work/paused-ran" "$work/paused-tree"
+  expect "$what" nonzero "$(nonzero "$(PATH=$work/paused:$PATH run "$@")")"
+  test -e "$work/paused-tree" || fail "$what: the pause was never reached: $(cat "$work/out")"
+  test ! -e "$work/paused-ran" || fail "$what: a second release ran while the paused one held the kernel lock: $(cat "$work/paused-second")"
+  grep -Fq "$TI_PREFIX/releases/.install.flock" "$work/paused-second" || fail "$what: the second release did not name the kernel lock: $(cat "$work/paused-second")"
+  if test -n "$name"; then says "$what" "lost the install lock before publishing $name; $name unchanged"; else says "$what" "lost the install lock before publishing"; fi
+  says "$what" "nothing further was changed"
+  if test "${PAUSE_FAIL:-0}" != 1 && grep -Fq 'putting' "$work/out"; then fail "$what: the run went on to put a build back: $(cat "$work/out")"; fi
+  "$work/paused/tree" >"$work/paused-after"
+  diff "$work/paused-tree" "$work/paused-after" >"$work/paused-diff" || fail "$what: the run changed the tree after the takeover: $(cat "$work/paused-diff")"
+  grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "$what: the paused release disturbed the new holder's lock"
+}
+fresh_server
+TAKEOVER_AT=.ti-reporter.new paused_release "a release that lost the lock before a program" ti-reporter --auto-only v1.0.0
+all_are "a release that lost the lock before a program" hand
+fresh_server
+TAKEOVER_AT=last-program paused_release "an engine release that lost the lock before BUILD" BUILD --engine v1.0.0
+expect "an engine release that lost the lock before BUILD: BUILD" hand-build "$(cat "$TI_PREFIX/bin/BUILD")"
+fresh_server
+FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 TI_RELEASE_SLEEP=$work/paused/sleep TAKEOVER_AT=window paused_release "a release that lost the lock waiting for a window" releases/installing --auto-only v1.0.0
+all_are "a release that lost the lock waiting for a window" hand
+fresh_server
+FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 TI_RELEASE_SLEEP=$work/paused/sleep TAKEOVER_AT=window paused_release "an engine release that lost the lock waiting for a window" releases/.engine-before --engine v1.0.0
+all_are "an engine release that lost the lock waiting for a window" hand
+fresh_server
+TAKEOVER_AT=settle paused_release "a release that lost the lock before its records" "" --auto-only v1.0.0
+fresh_server
+rm "$TI_PREFIX/bin/BUILD"
+TAKEOVER_AT=settle PAUSE_FAIL=1 paused_release "a failed engine release with no BUILD that lost the lock" "" --engine v1.0.0
+test -e "$TI_PREFIX/bin/BUILD" || fail 'a failed engine release that lost the lock removed BUILD'
+
+# A lock file that is not a regular file is refused before it is opened, so a
+# FIFO cannot block the run; the reader held here keeps a wrong open from
+# blocking this test. A flock failure other than contention is reported as
+# such (server.md, Installing a build).
+fresh_server
+mkdir -p "$TI_PREFIX/releases"
+mkfifo "$TI_PREFIX/releases/.install.flock"
+python3 -c 'import os, subprocess, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+code = subprocess.run(sys.argv[3:], stdout=open(sys.argv[2], "w"), stderr=subprocess.STDOUT).returncode
+os.close(fd)
+sys.exit(code)' "$TI_PREFIX/releases/.install.flock" "$work/out" "$script" --auto-only v1.0.0 && fail 'a release ran with a FIFO for its lock file'
+says "a FIFO lock file" "$TI_PREFIX/releases/.install.flock exists but is not a regular file"
+fresh_server
+mkdir -p "$work/flock-error"
+printf '#!/bin/sh\nexit 71\n' >"$work/flock-error/flock"
+chmod +x "$work/flock-error/flock"
+expect "a release whose flock failed" nonzero "$(nonzero "$(PATH=$work/flock-error:$PATH run --auto-only v1.0.0)")"
+says "a release whose flock failed" "cannot take the kernel lock on $TI_PREFIX/releases/.install.flock (flock exit 71); nothing installed"
+if grep -Fq 'another installer holds' "$work/out"; then fail "a flock error was reported as another installer: $(cat "$work/out")"; fi
+all_are "a release whose flock failed" hand
 
 # TERM while completing the same tag must leave the only saved build intact
 # (server.md, If a release fails part way).

@@ -31,6 +31,9 @@
 # shellcheck disable=SC2034,SC2329
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 # The tree's own path with every link resolved, as the guard below resolves
 # each path it is given (macOS's temporary folder is reached through a link).
 work=$(cd "$(mktemp -d)" && pwd -P)
@@ -43,7 +46,7 @@ fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 # The provisioner's path variables each case sets under $work, so that a
 # redirection to one of them stays inside the test's tree.
-redirected_vars='etc unit_dir dl_cache twsapi_root adapter_venv adapter_root gateway_home'
+redirected_vars='etc unit_dir dl_cache twsapi_root adapter_venv adapter_root gateway_home releases'
 # redirect_leaks FILE: prints, as "LINE: TEXT;", each line with a redirection of output
 # in FILE (outside a comment line) to a literal absolute path other than
 # /dev/null or /dev/stderr (bare, double- or single-quoted), to a path

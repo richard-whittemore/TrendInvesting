@@ -15,6 +15,9 @@
 # shellcheck disable=SC2034,SC2329
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # The caller's environment must not decide any case.
