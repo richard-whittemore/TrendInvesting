@@ -67,6 +67,13 @@ if PATH="$work/silent:$PATH" bounded_fetch file:///missing "$work/out" 600 10485
   fail "a stale file at the output path was taken as a download"
 fi
 test ! -e "$work/out" || fail "the stale file at the output path was kept"
+# A successful download over an existing regular file replaces it (a guard
+# against refusing every re-download).
+printf 'old\n' >"$work/out"
+PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null ||
+  fail "a download over an existing regular file failed"
+test "$(cat "$work/out")" = body || fail "the existing file was not replaced by the download"
+rm -f "$work/out"
 # A symlink at the output path is refused, and its target is not touched.
 printf 'elsewhere\n' >"$work/target"
 ln -sf "$work/target" "$work/out"
@@ -104,14 +111,15 @@ fi
 rm -f "$work/out"
 # A stale regular file that cannot be removed is a failure, and curl never
 # runs: it must not pass for the download.
-mkdir -p "$work/norm" "$work/calls"
+mkdir -p "$work/norm" "$work/norm2" "$work/calls"
 printf '#!/bin/bash\nexit 1\n' >"$work/norm/rm"
 cat >"$work/norm/curl" <<STUB
 #!/bin/bash
 echo called >>"$work/calls/curl"
 exit 0
 STUB
-chmod +x "$work/norm/rm" "$work/norm/curl"
+cp "$work/norm/curl" "$work/norm2/curl"
+chmod +x "$work/norm/rm" "$work/norm/curl" "$work/norm2/curl"
 printf 'stale\n' >"$work/out"
 if PATH="$work/norm:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
   fail "a stale file that could not be removed was taken as a download"
@@ -125,6 +133,15 @@ if PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 6
 fi
 test -d "$work/out" || fail "the directory at the output path was removed"
 rmdir "$work/out"
+# A FIFO at the output path is refused, kept, and curl never runs.
+rm -f "$work/calls/curl"
+mkfifo "$work/out"
+if PATH="$work/norm2:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a FIFO at the output path was taken as a download"
+fi
+test -p "$work/out" || fail "the FIFO at the output path was removed"
+test ! -e "$work/calls/curl" || fail "curl ran although the output path was a FIFO"
+rm -f "$work/out"
 # curl's own nonzero status stays a failure, even with a file written.
 mkdir -p "$work/broken"
 cat >"$work/broken/curl" <<'STUB'
