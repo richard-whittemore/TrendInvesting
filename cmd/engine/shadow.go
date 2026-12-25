@@ -202,9 +202,11 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 			prefix += string(filepath.Separator)
 		}
 		var names []string
+		linked := map[string]bool{}
 		for _, entry := range entries {
 			if strings.HasSuffix(entry.Name(), ".log") {
 				names = append(names, entry.Name())
+				linked[entry.Name()] = entry.Type()&os.ModeSymlink != 0
 			}
 		}
 		sort.Strings(names)
@@ -213,6 +215,10 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 		}
 		for _, name := range names {
 			path := prefix + name
+			if linked[name] {
+				failures = append(failures, shadow.LogReport{Name: path, Failure: errShadowLogLinked.Error()})
+				continue
+			}
 			entryInfo, err := os.Stat(path)
 			switch {
 			case err != nil:
@@ -220,7 +226,7 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 			case !entryInfo.Mode().IsRegular():
 				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
 			default:
-				visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder, folderPath: arg})
+				visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder})
 			}
 		}
 		_ = folder.Close()
@@ -303,10 +309,12 @@ func shadowLogInFolder(file, folder *os.File, name string) error {
 		return fmt.Errorf("the folder cannot be read: %w", err)
 	}
 	var statErr error
-	if err := conn.Control(func(fd uintptr) { statErr = unix.Fstatat(int(fd), name, &inFolder, 0) }); err != nil {
+	if err := conn.Control(func(fd uintptr) { statErr = unix.Fstatat(int(fd), name, &inFolder, unix.AT_SYMLINK_NOFOLLOW) }); err != nil {
 		return fmt.Errorf("the folder cannot be read: %w", err)
 	}
 	switch {
+	case statErr == nil && inFolder.Mode&unix.S_IFMT == unix.S_IFLNK:
+		return errShadowLogLinked
 	case statErr != nil:
 		return fmt.Errorf("the log is no longer in the folder listed: %w; copy the logs again into a folder nothing else changes, name that folder itself, and re-run", statErr)
 	case inFolder.Dev != openedStat.Dev || inFolder.Ino != openedStat.Ino:
@@ -315,38 +323,25 @@ func shadowLogInFolder(file, folder *os.File, name string) error {
 	return nil
 }
 
-// shadowFolderStillAtPath reports whether path, as given, still names the
-// open folder (os.SameFile), so a link pointed at another folder since the
-// listing is refused.
-func shadowFolderStillAtPath(folder *os.File, path string) error {
-	held, err := folder.Stat()
-	if err != nil {
-		return fmt.Errorf("the folder cannot be read: %w", err)
-	}
-	atPath, err := os.Stat(path)
-	switch {
-	case err != nil:
-		return fmt.Errorf("the folder cannot be read: %w", err)
-	case !os.SameFile(held, atPath):
-		return errors.New("the folder was replaced since it was listed; copy the logs again into a folder nothing else changes, name that folder itself, and re-run")
-	}
-	return nil
-}
+// errShadowLogLinked refuses a folder entry that is a symbolic link, at
+// the listing and again through the held folder once the log is open: a
+// link resolves through paths the replay does not hold, which can be pointed
+// at another folder's file for the checks and back, so a linked entry is
+// never read (fail closed, AGENTS.md rule 5; the shadow-replay manual,
+// "Running it").
+var errShadowLogLinked = errors.New("the log is a symbolic link in the folder; copy the log itself into the folder and re-run")
 
 // shadowListedLog is a durable log as visitShadowLogs found it: its path
 // and the stat of the regular file found there, which the file opened to
 // read it must be (openShadowLog), and the size and modification time it
 // must still have when it has been read (readShadowLog). A log listed from a
 // folder also carries its entry name and the folder held open since it was
-// listed, whose entry of that name the open log must be (shadowLogInFolder),
-// and the folder's path as given, which must still name that folder
-// (shadowFolderStillAtPath).
+// listed, whose entry of that name the open log must be (shadowLogInFolder).
 type shadowListedLog struct {
-	path       string
-	info       os.FileInfo
-	name       string
-	folder     *os.File
-	folderPath string
+	path   string
+	info   os.FileInfo
+	name   string
+	folder *os.File
 }
 
 // openShadowLog opens the log at path for reading and returns the open file
@@ -426,6 +421,11 @@ var shadowLogPathChecked func(path string)
 // opened again to read its entries. Only tests set it, to replace the folder
 // at its path at that point.
 var shadowFolderOpened func(path string)
+
+// shadowLogRecovered, when set, is called with a log's path once recovery
+// has read it, before its end is checked. Only tests set it, to change the
+// log on disk at that point.
+var shadowLogRecovered func(path string)
 
 // shadowLog re-decides one durable log.
 func shadowLog(ctx context.Context, log shadowListedLog, build string) shadow.LogReport {
@@ -664,18 +664,32 @@ func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 		id, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 
+// countingReader counts the bytes its reader returns, which readShadowLog
+// checks against the size a log was listed with.
+type countingReader struct {
+	r    io.Reader
+	read int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += int64(n)
+	return n, err
+}
+
 // readShadowLog reads a copied durable log under ADR 0027's recovery rule,
 // never opening it for writing, through the one file openShadowLog checked,
 // and closes it before returning, so a replay holds one log open at a time.
 // A damaged log is refused whole (ADR 0027 §5); a torn tail is reported to
 // the caller. A log listed from a folder is refused unread unless, once it
 // is open, it is the entry of its name in the folder held open since the
-// listing (shadowLogInFolder), and the folder's path still names that
-// folder (shadowFolderStillAtPath), so a link pointed at another folder after
-// the listing, whether left there or pointed back, cannot substitute that folder's logs. A
-// log whose size or modification time, read from the open file once recovery
-// ends, differs from those it was listed with is refused
-// whatever recovery made of it: a log cut in place to an earlier commit reads
+// listing (shadowLogInFolder), never a link, so a link pointed at another
+// folder after the listing, whether left there or pointed back, cannot
+// substitute that folder's logs. A log whose size or modification time,
+// read from the open file once recovery ends, differs from those it was
+// listed with, or of which recovery read fewer or more bytes than that
+// size, is refused whatever recovery made of it: a log cut in place to an
+// earlier commit reads
 // as a whole shorter run, and would otherwise pass with committed sessions
 // lost (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
 // it").
@@ -692,25 +706,28 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 		if err := shadowLogInFolder(file, log.folder, log.name); err != nil {
 			return journal.Recovery{}, err
 		}
-		// The held folder's entry may itself be a link through the folder's
-		// path, which a link pointed at another folder for good makes lead
-		// to that folder's file, so the path must also still name the held
-		// folder.
-		if err := shadowFolderStillAtPath(log.folder, log.folderPath); err != nil {
-			return journal.Recovery{}, err
-		}
 	}
 	if shadowLogOpened != nil {
 		shadowLogOpened(log.path)
 	}
-	reader := &faultRecordingReader{r: file}
+	counted := &countingReader{r: file}
+	reader := &faultRecordingReader{r: counted}
 	recovery, err := journal.RecoverLog(reader)
+	if shadowLogRecovered != nil {
+		shadowLogRecovered(log.path)
+	}
 	ended, statErr := file.Stat()
 	switch {
 	case statErr != nil:
 		return journal.Recovery{}, fmt.Errorf("the log cannot be read: %w", statErr)
 	case ended.Size() != log.info.Size() || !ended.ModTime().Equal(log.info.ModTime()):
 		return journal.Recovery{}, fmt.Errorf("the log changed while it was read (listed at %d byte(s), %d byte(s) when read); copy the logs again and re-run with nothing changing them", log.info.Size(), ended.Size())
+	case err == nil && counted.read != log.info.Size():
+		// A log cut while it is read and restored, size and modification
+		// time included, before its end is checked reads as a whole shorter
+		// run; recovery reads a sound log to its end, so the bytes read
+		// must be the size listed.
+		return journal.Recovery{}, fmt.Errorf("the log changed while it was read (listed at %d byte(s), %d byte(s) read); copy the logs again and re-run with nothing changing them", log.info.Size(), counted.read)
 	}
 	var damage *journal.LogDamageError
 	switch {

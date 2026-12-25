@@ -165,9 +165,10 @@ func TestAFolderReachedThroughALinkAndDotDotListsThePathItRead(t *testing.T) {
 }
 
 // TestAFolderEntryNamedLogThatIsNotARegularFileFails: a directory, a named
-// pipe or a dangling link named *.log is reported as a failure naming it,
-// never dropped and never handed to a reader that would block on it, while a
-// link to a regular file is replayed.
+// pipe, a dangling link or a link to a regular file named *.log is reported
+// as a failure naming it, never dropped and never handed to a reader: a link
+// resolves through paths the replay does not hold, so it is refused (fail
+// closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
 func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
 	good := writeListed(t, dir, "good.log")
@@ -187,7 +188,7 @@ func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 
 	listed, failures := listShadowLogs([]string{dir})
 	paths := listedPaths(listed)
-	if want := []string{good, filepath.Join(dir, "linked.log")}; !reflect.DeepEqual(paths, want) {
+	if want := []string{good}; !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %v, want %v", paths, want)
 	}
 	got := map[string]string{}
@@ -196,8 +197,11 @@ func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 		got[f.Name] = f.Failure
 		missing[f.Name] = f.Missing
 	}
-	if len(failures) != 3 {
-		t.Fatalf("failures = %+v, want one each for the directory, the pipe and the dangling link", failures)
+	if len(failures) != 4 {
+		t.Fatalf("failures = %+v, want one each for the directory, the pipe, the dangling link and the link", failures)
+	}
+	if f := got[filepath.Join(dir, "linked.log")]; !strings.Contains(f, "is a symbolic link") {
+		t.Errorf("linked.log: failure = %q, want it refused as a symbolic link", f)
 	}
 	for _, name := range []string{"sub.log", "pipe.log"} {
 		if f := got[filepath.Join(dir, name)]; !strings.Contains(f, "is not a regular file") {
@@ -205,8 +209,8 @@ func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 		}
 	}
 	dangling := filepath.Join(dir, "dangling.log")
-	if !strings.Contains(got[dangling], "cannot be read") || !missing[dangling] {
-		t.Errorf("dangling.log: failure = %q, missing = %v, want a missing log that cannot be read", got[dangling], missing[dangling])
+	if !strings.Contains(got[dangling], "is a symbolic link") {
+		t.Errorf("dangling.log: failure = %q, want it refused as a symbolic link", got[dangling])
 	}
 }
 
@@ -776,8 +780,8 @@ func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
 	t.Cleanup(func() { shadowLogOpened = nil })
 	var out strings.Builder
 	err = runShadowReplay(t.Context(), []string{link}, &out, candidateBuild)
-	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "was replaced since it was listed") {
-		t.Fatalf("replay = %v, want b.log refused as read from a folder replaced since it was listed, never PASS:\n%s", err, out.String())
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "is a symbolic link") {
+		t.Fatalf("replay = %v, want b.log refused as a symbolic link, never PASS:\n%s", err, out.String())
 	}
 }
 
@@ -819,5 +823,79 @@ func TestAFolderReplacedWhileItIsListedLeavesNothingOpen(t *testing.T) {
 	}
 	if leaked := after - before; leaked > 0 {
 		t.Fatalf("%d descriptor(s) left open by a refused listing", leaked)
+	}
+}
+
+// TestAFolderEntryReplacedByALinkToTheOpenLogIsRefused: an entry replaced,
+// once its log is open, by a link leading to that same file is refused, so
+// the check through the held folder never follows a link (fail closed,
+// AGENTS.md rule 5; the shadow-replay manual, "Running it").
+func TestAFolderEntryReplacedByALinkToTheOpenLogIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeListed(t, filepath.Join(t.TempDir(), "logs"), "run.log")
+	if err := os.WriteFile(path, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(filepath.Dir(path), "kept")
+	shadowLogPathChecked = func(p string) {
+		if err := os.Link(p, kept); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Remove(p); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Symlink("kept", p); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowLogPathChecked = nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{filepath.Dir(path)}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "is a symbolic link") {
+		t.Fatalf("replay = %v, want run.log refused as a symbolic link, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestALogCutAndRestoredWhileItIsReadIsRefused: a log cut while it is read
+// and restored, size and modification time included, before its end is
+// checked is refused, since fewer bytes were read than it was listed with
+// (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
+func TestALogCutAndRestoredWhileItIsReadIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeListed(t, filepath.Join(t.TempDir(), "logs"), "run.log")
+	if err := os.WriteFile(path, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shadowLogOpened = func(p string) {
+		if err := os.Truncate(p, int64(len(recorded)/2)); err != nil {
+			t.Error(err)
+		}
+	}
+	shadowLogRecovered = func(p string) {
+		if err := os.WriteFile(p, recorded, 0o600); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened, shadowLogRecovered = nil, nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{filepath.Dir(path)}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
+		t.Fatalf("replay = %v, want the log refused as changed while it was read, never PASS:\n%s", err, out.String())
 	}
 }
