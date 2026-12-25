@@ -1362,7 +1362,8 @@ with os.fdopen(fd, "wb") as f:
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
-  # The first release record after the waits for a window and an answer.
+  # The first guarded release record after the waits for a window and an answer.
+  # The earlier rename of moved.next onto moved, after the answer, is not checked.
   require_publish releases/installing
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
