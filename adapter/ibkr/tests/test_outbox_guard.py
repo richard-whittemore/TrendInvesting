@@ -1087,6 +1087,43 @@ class StartTests(unittest.TestCase):
                 Path(loop.pending.path).write_text(text)
                 self.refused(loop.pending.path, "not an input object")
 
+    def test_a_pending_file_that_holds_text_masks_an_account_number_in_the_refusal(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.fresh()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.refused(loop.pending.path, "not an input object")
+        self.assertNotIn("1234567", message)
+
+    def test_a_saved_entry_whose_envelope_states_no_exact_type_is_refused(self):
+        # The engine reads the type field case-insensitively, so an envelope
+        # spelling it "TYPE", or stating none, cannot be passed as unrelated
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
+        for spelling in ("TYPE", None):
+            for where in ("outbox", "staged"):
+                with self.subTest(spelling=spelling, where=where):
+                    loop = self.fresh()
+                    item = snapshot("stream", excess=1e300, nl=1e-300)
+                    item.pop("run")
+                    envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, item["payload"], 1)
+                    kind = envelope.pop("type")
+                    if spelling:
+                        envelope[spelling] = kind
+                    entry = dict(item, event_type=None, envelope=envelope)
+                    if where == "outbox":
+                        loop.outbox.append(entry)
+                        self.refused("stream", loop.outbox.path, "cannot be judged", "event type")
+                    else:
+                        stage(loop, [snapshot(), entry], 1)
+                        self.refused("stream", loop.delivery.staged.path, "line 2", "cannot be judged", "event type")
+
+    def test_a_saved_entry_whose_event_type_is_not_text_is_refused(self):
+        for kind in (None, 7, ""):
+            with self.subTest(kind=kind):
+                loop = self.fresh()
+                loop.outbox.append(dict(reading("odd"), event_type=kind))
+                self.refused("odd", "cannot be judged", "event type")
+
     def test_a_staged_entry_whose_envelope_is_not_an_object_is_refused(self):
         for envelope in (None, [], "x"):
             with self.subTest(envelope=envelope):
@@ -1323,6 +1360,14 @@ class RunningTests(unittest.TestCase):
                 loop.close()
                 self.loop = self.site.loop()
                 self.refused("not an input object")
+
+    def test_running_text_pending_masks_an_account_number_in_the_stop(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.started()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.stopped("not an input object", restart=False)
+        self.assertNotIn("1234567", message)
 
     def test_running_unreadable_files_stop_with_the_loaders_error(self):
         # Pending not UTF-8 is a refusal, as at start (docs/manual/ibkr-adapter.md).

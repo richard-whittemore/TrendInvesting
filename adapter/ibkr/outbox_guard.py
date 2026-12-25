@@ -58,18 +58,30 @@ def _shown_value(value):
     return shown if len(shown) <= 40 else shown[:39] + "\u2026"
 
 
-def _pending_classified(item):
-    """Require a text type and an object payload of every pending input, unrelated ones included.
+def _classified(item, where):
+    """Require a text type and an object payload of every saved input, unrelated ones included.
 
     Fail closed (AGENTS.md): cleanup keeps only the saved copy that matches
-    the pending input, so one that states no kind cannot be passed as
-    unrelated (docs/manual/ibkr-adapter.md, "The margin ratio").
+    the pending input, and the engine reads an envelope's type field
+    case-insensitively, so an input or entry that states no kind under its
+    exact field name cannot be passed as unrelated
+    (docs/manual/ibkr-adapter.md, "The margin ratio"). The type checked is
+    the one sent: a stream entry's envelope's, else an outbox or staged
+    entry's own.
     """
-    if "type" not in item:
-        raise CannotJudge("the pending input states no event type")
-    if not relay._is_text(item["type"]):
-        raise CannotJudge(f"the pending input's event type must be non-empty text, not {_shown_value(item['type'])}")
-    if not isinstance(item.get("payload"), dict):
+    if where == "pending":
+        head, field, named = item, "type", "the pending input"
+    elif "envelope" in item:
+        head, field, named = item["envelope"], "type", "the entry's envelope"
+        if not isinstance(head, dict):
+            return  # margin_pair refuses an envelope that is not an object
+    else:
+        head, field, named = item, "event_type", "the entry"
+    if field not in head:
+        raise CannotJudge(f"{named} states no event type")
+    if not relay._is_text(head[field]):
+        raise CannotJudge(f"{named}'s event type must be non-empty text, not {_shown_value(head[field])}")
+    if not isinstance(head.get("payload"), dict):
         raise CannotJudge("payload must be a JSON object")
 
 
@@ -201,8 +213,7 @@ def margin_pair(item, where, zero_rule=True):
 
 def _problem(item, where, zero_rule=True):
     try:
-        if where == "pending":
-            _pending_classified(item)
+        _classified(item, where)
         pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
@@ -263,7 +274,7 @@ def start_refusals(pending, outbox, delivery):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing
         # file, and one lookup that cannot tell counts the file as there.
         where = f"pending {pending.path}"
-        refusals.append(Refusal(None, where, f"cannot be judged: holds {json.dumps(waiting)[:40]}, not an input object",
+        refusals.append(Refusal(None, where, f"cannot be judged: holds {_shown_value(waiting)}, not an input object",
                                 None))
     elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
@@ -371,7 +382,7 @@ def check_while_running(pending, outbox, delivery=None):
     if not isinstance(waiting, dict) and (waiting is not None or there):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
-                        f"holds {json.dumps(waiting)[:40]}, not an input object")
+                        f"holds {_shown_value(waiting)}, not an input object")
     elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
     try:
