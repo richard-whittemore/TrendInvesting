@@ -3192,10 +3192,12 @@ def run_chain(path):
     current, groups = path, read(path).groups
     while True:
         # Check before run_logs can drop an older run (docs/manual/restart.md).
-        # Conflicting marks stop here too: the book basis counts every fill
-        # the walk passes, and whether the engine counted this one is
-        # unknown (docs/manual/engine.md, "A report marked more than once";
-        # AGENTS.md: fail closed). A single processing failure stays counted.
+        # Conflicting marks stop here too, for every reader of the chain
+        # (run_logs, flex.read_chain, the book basis, the fills-since-close
+        # walk): whether the engine counted the report is unknown, and the
+        # book basis counts every fill the walk passes (docs/manual/engine.md,
+        # "A report marked more than once"; AGENTS.md: fail closed). A single
+        # processing failure stays counted.
         for group in groups:
             _mark(current, group, conflict_stops=True)
         approvals = [envelope for group in groups for _, kind, envelope in group

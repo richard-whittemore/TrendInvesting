@@ -505,10 +505,16 @@ def _keep(cache_path, key, bases):
             os.fsync(f.fileno())
         os.replace(tmp, cache_path)
     except OSError as err:
-        # Named, so a person knows which file failed; the one before it is
-        # left in place, never trusted, since every walk reads the logs
-        # itself (AGENTS.md: fail closed).
-        raise OSError(err.errno, "the kept bases file {} could not be written ({})".format(cache_path, err)) from err
+        # Named, so a person knows which file failed, and the partial
+        # temporary file removed; the one before it is left in place. The
+        # adapter never reads it (previous_close, fresh), so a failed
+        # refresh loses no evidence (AGENTS.md: fail closed).
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        message = "the kept bases file {} could not be written ({})".format(cache_path, err)
+        raise (OSError(message) if err.errno is None else OSError(err.errno, message)) from err
 
 
 def _after(basis, later):
@@ -526,7 +532,10 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
     fresh walks every required log itself, never taking the kept file as
     evidence, and only refreshes it: the adapter's start and every reading
     walk so, so a log lost or changed since is found (ADR 0027; ADR 0019,
-    fail closed).
+    fail closed). Without fresh (the default) a kept pair that reads and
+    matches the run's approval is taken in place of the earlier runs'
+    logs, so a log lost or changed since it was kept is not found; a
+    caller that must find one passes fresh.
     """
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)

@@ -935,7 +935,7 @@ class StartupWalkTests(unittest.TestCase):
         (self.root / "z.log").unlink()
         return fresh
 
-    def test_P6_a_committed_fill_of_an_order_this_run_released_reads_no_older_log(self):
+    def test_a_committed_fill_of_an_order_this_run_released_reads_no_older_log(self):
         fresh = self.inherited(released_in_b=True)
         fill = order_fill("tw-1", "exec-1", 0.004, 1)
         commit(fresh, "fill-1", kind="execution.fill", version=5, payload=fill)
@@ -946,7 +946,7 @@ class StartupWalkTests(unittest.TestCase):
         self.assertEqual(json.loads(cache.read_text())["complete"], [],
                          "the kept file holds the runs before this one, never this run's own orders")
 
-    def test_P7_a_queued_fill_of_an_order_this_run_released_reads_no_older_log(self):
+    def test_a_queued_fill_of_an_order_this_run_released_reads_no_older_log(self):
         self.inherited(released_in_b=True)
         cache = self.root / "pending.json.basis"
         daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), orders={"tw-1"}, fresh=True)
@@ -962,7 +962,7 @@ class StartupWalkTests(unittest.TestCase):
                 previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"), orders=orders,
                                fresh=True)
 
-    def test_K4_L2a_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
+    def test_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
         self.chain()
         cache = str(self.root / "pending.json.basis")
         previous_close(str(self.root / "b.log"), cache)
@@ -970,7 +970,7 @@ class StartupWalkTests(unittest.TestCase):
         with self.assertRaisesRegex(ResolveRefused, "names a[.]log, the run before it, but that log cannot be read"):
             previous_close(str(self.root / "b.log"), cache, fresh=True)
 
-    def test_K2_a_fresh_walk_ignores_an_edited_kept_file_and_replaces_it(self):
+    def test_a_fresh_walk_ignores_an_edited_kept_file_and_replaces_it(self):
         self.chain()
         cache = self.root / "pending.json.basis"
         walked = previous_close(str(self.root / "b.log"), str(cache))
@@ -981,7 +981,7 @@ class StartupWalkTests(unittest.TestCase):
         self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), fresh=True), walked)
         self.assertEqual(json.loads(cache.read_text()), json.loads(good))
 
-    def test_K1_a_failed_refresh_names_the_kept_file_and_keeps_the_previous_one(self):
+    def test_a_failed_refresh_names_the_kept_file_and_keeps_the_previous_one(self):
         from unittest import mock
         self.chain()
         cache = self.root / "pending.json.basis"
@@ -1023,8 +1023,23 @@ class StartupWalkTests(unittest.TestCase):
             self.assertIn(str(cache), str(caught.exception))
             self.assertIn("No space left on device", str(caught.exception))
             self.assertEqual(cache.read_bytes(), before)
+        tmp = Path(str(cache) + ".tmp")
+        for target in ("json.dump", "os.fsync", "os.replace"):
+            with self.subTest(target + " without an errno"), mock.patch(target, side_effect=OSError("disk gone")):
+                with self.assertRaises(OSError) as caught:
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                said = str(caught.exception)
+                self.assertIn(str(cache), said)
+                self.assertNotIn("Errno None", said)
+                self.assertFalse(tmp.exists(), "no temporary file is left behind")
+                self.assertEqual(cache.read_bytes(), before)
+        with self.subTest("an errno is kept"), mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            self.assertEqual(caught.exception.errno, 5)
+            self.assertFalse(tmp.exists(), "no temporary file is left behind")
 
-    def test_D1_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
+    def test_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=7)
         commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
@@ -1033,7 +1048,7 @@ class StartupWalkTests(unittest.TestCase):
                                                     "readable total_cash [(]not an object[)]"):
             previous_close(str(self.root / "a.log"), fresh=True)
 
-    def test_L5a_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
+    def test_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
         LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="bad\x00.log", previous_log_final_hash=final_hash(self.root / "a.log")))

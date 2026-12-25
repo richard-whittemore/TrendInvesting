@@ -132,13 +132,19 @@ at the next selection.
 **At every start** the adapter makes the same walk under its lock, after
 the engine connection, the limits and the saved-reading checks, and before
 it retries a pending input, resumes a queued batch or sends anything. It
-stops for a person on any fault above, and also on a linked log that is
-missing, unreadable or changed, a broken record chain, a refusal mark
-(or a report marked more than once, however old its log), an
-outbox fill, or a fill committed in any log the walk reads, at a version
-this build never wrote or that is not a fill as the adapter records one, or a basis that cannot be compared with (such as
-a starting book in another currency). The adapter exits 1 and the unit's
-failure page fires. It runs this check even with no streams folder.
+reads the linked logs the walk needs, back to both bases and to each named
+order's release; an older log is not read. It stops for a person on any
+fault above, and also on a log it needs that is missing, unreadable or
+changed, a broken record chain, a refusal or failure mark on a
+reconciliation or broker snapshot, an invalid mark, or a report marked
+more than once (however old its log), an outbox fill, or a fill committed
+in any log the walk reads, at a version this build never wrote or that is
+not a fill as the adapter records one, or a basis that cannot be compared
+with (such as a starting book in another currency). A single valid
+refusal or failure mark on a fill or another report does not stop it. The
+adapter exits 1 and the unit's failure page fires. It runs this check even
+with no streams folder. Every new or retried reading checks the outbox's
+fills the same way, and stops on the same faults.
 
 **A first snapshot committed without its reconciliation.** If the engine
 committed the reading's account snapshot but its paired reconciliation is
@@ -157,10 +163,13 @@ when nothing awaits a reply. Then restart the adapter
 The adapter keeps the earlier runs' bases beside the pending file in
 `.basis` (version 6), but never as evidence: the start and every new or
 retried reading walk every required log again. A successful walk for both
-historical bases then refreshes the file. A malformed file logs
-`the kept bases file ... does not read` and is replaced. A refresh that
-cannot be written, synced or renamed stops the adapter naming the file; the
-file before it stays in place, unused.
+historical bases then refreshes the file. The adapter never reads the
+file, so a malformed one logs no warning: the next walk for both
+historical bases overwrites it, and it is left as it is when either basis
+is the running log's own. A refresh that cannot be written, synced or
+renamed stops the adapter with `the kept bases file ... could not be
+written`; the file before it stays in place, unused, and no `.basis.tmp`
+is left beside it.
 
 ### How the balances are read
 

@@ -373,7 +373,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.types(), HEAD, "A and B committed")
         self.assertEqual(PendingInput(self.pending).load()["type"], RECONCILIATION, "R pending")
         loop.close()
-        # 3F: the committed snapshot's reconciliation is still queued, so
+        # The committed snapshot's reconciliation is still queued, so
         # the restart stops for a person before sending even the saved R.
         self.assert_unpaired_stop(self.loop())
 
@@ -389,7 +389,7 @@ class DeliveryTests(unittest.TestCase):
         restarted = self.loop()
         restarted.start()
         self.settle(restarted)
-        # 3T: the saved R is replayed once, byte for byte; the restart's
+        # The saved R is replayed once, byte for byte; the restart's
         # reconciliation, against the book the engine now holds, goes ahead
         # of the stream's next line.
         self.assertEqual(self.engine.received.count(waiting), 2)
@@ -486,7 +486,7 @@ class DeliveryTests(unittest.TestCase):
         waiting = PendingInput(self.pending).load()
         self.assertEqual(waiting["type"], ACCOUNT_SNAPSHOT)
         loop.close()
-        # 1T: A committed, its reconciliation still queued: stop before replay.
+        # A committed, its reconciliation still queued: stop before replay.
         self.assert_unpaired_stop(self.loop())
 
     def test_a_lost_reply_to_a_committed_reconciliation_asks_again_under_the_same_id(self):
@@ -501,7 +501,7 @@ class DeliveryTests(unittest.TestCase):
         restarted = self.loop()
         restarted.start()
         self.settle(restarted)
-        # 3T: the re-delivery is the committed-reply request: the same
+        # The re-delivery is the committed-reply request: the same
         # envelope, byte for byte, answered from the log and applied once.
         self.assertIn(waiting, self.engine.received[1:])
         self.assertEqual(self.types(), FIRST + [RECONCILIATION] + DAY)
@@ -877,7 +877,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(PendingInput(self.pending).load()["type"], RECONCILIATION, "R pending and queued")
         log, engine = self.crash_resume()
         reads = len(self.fake.called("req_mkt_data"))
-        # 3F on a copied log: the copy commits A and B without R, so the
+        # On a copied log: the copy commits A and B without R, so the
         # resumed run's start stops for a person.
         self.assert_unpaired_stop(self.loop(engine=engine, engine_log=log), engine)
         self.assertEqual(len(self.fake.called("req_mkt_data")), reads, "no new reading")
@@ -1823,7 +1823,7 @@ class DeliveryTests(unittest.TestCase):
                         loop.close()
                         self.assertLessEqual(len(loop.outbox.load()), 4)
                         if (at, commits) in self.UNPAIRED_STOPS:
-                            # A committed with R still queued (1T, 2F, 2T, 3F).
+                            # A committed with R still queued.
                             self.assert_unpaired_stop(self.loop())
                             continue
                         restarted = self.loop()
@@ -2082,7 +2082,7 @@ class DeliveryTests(unittest.TestCase):
             self.settle(loop)
         loop.close()
         self.make_legacy()
-        # 2F: A committed, its reconciliation still queued.
+        # A committed, its reconciliation still queued.
         self.assert_unpaired_stop(self.loop())
 
     def test_a_small_batch_an_earlier_build_left_after_its_reconciliation_goes_on_as_it_is(self):

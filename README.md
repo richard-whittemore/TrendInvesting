@@ -125,7 +125,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   A stated zero counts. A reconciliation must explicitly list which
   components were unreadable (`[]` if all were read).
   An older approval cannot replace a defective book. Every start makes
-  the same check first, walking every linked log afresh, and stops for a
+  the same check first, walking afresh every linked log it needs (back
+  to both bases and each named order's release), and stops for a
   person before any retry or resume; that includes a first snapshot
   committed while its reconciliation is still queued
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
