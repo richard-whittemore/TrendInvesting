@@ -322,6 +322,14 @@ through the fake gateway. It prints a `PASS` line for each of:
   gateway takes the order, the release is already committed in the engine's
   log and the adapter's record already marks it as being handed over (as
   the log reads; the flush to disk is not checked);
+- a crash of the engine with that order still in flight: IBKR's
+  acknowledgement is held back, and the engine is killed once the fake
+  gateway has taken the order, so the release is committed and the order is
+  at IBKR but its acceptance has not been heard. The engine is resumed
+  under a new run name on the same morning clock, when an order is sent,
+  not retired, and the adapter started on the resumed log; the order is not
+  sent again (the fake gateway's list of placed orders is unchanged), and
+  IBKR's acceptance, read from its open orders, reaches the resumed engine;
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
 - the next day's fills, after the close, so that day's reading is stamped
@@ -330,9 +338,7 @@ through the fake gateway. It prints a `PASS` line for each of:
 - a crash resume of the engine under a new run name, which takes the next
   day's file from the run's own folder, once, and decides it;
 - no further order reaching the fake gateway at the next start of the
-  resumed run (nor during the resume). Both are evening runs, when nothing
-  is sent, and the one order has long filled, so this does not show what a
-  resume does with an order still in flight;
+  resumed run (nor during the resume);
 - a holding no order explains, found at the next start's reconciliation,
   taking the engine out of Normal (Degraded on SPY).
 

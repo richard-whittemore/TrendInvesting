@@ -4,8 +4,10 @@ The rehearsal runs synthetic paper days with the real engine (cmd/engine,
 Boost, paper mode): the data job's warm-up and day's stream written by
 ti-data from synthetic Massive answers, delivered by the adapter behind one
 account reading as of each close (the owner's decision of 2026-10-18), the
-engine's decision and the release of one order, the order sent once,
-accepted, reconciled across a reconnect and a restart; the next day's fills
+engine's decision and the release of one order, the order sent once; a
+crash of the engine with that order in flight, its acknowledgement held
+back, resumed on a morning clock without sending it again, then accepted,
+reconciled across a reconnect and a restart; the next day's fills
 after the close, which make the reading stand at its read time and the
 engine withhold; a crash resume of the engine under a new run name that
 takes the next day's stream from the run's own folder; and a holding no
@@ -38,7 +40,7 @@ class RehearsalTests(unittest.TestCase):
     def test_the_rehearsal_passes_against_the_fake_gateway(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 0, out)
-        self.assertEqual(out.count("PASS:"), 14)
+        self.assertEqual(out.count("PASS:"), 16)
         self.assertNotIn("FAIL", out)
         for line in ("PASS: the account's first run began with the owner's approval stating its starting book",
                      "PASS: the warm-up reached the engine behind one reading as of that evening's close, in file "
@@ -49,6 +51,10 @@ class RehearsalTests(unittest.TestCase):
                      "PASS: the engine decided the day and its durable log shows one buy released to be sent",
                      "PASS: the order went out once, only after the day's close released it, as released, the release "
                      "committed in the engine's log and the hand-over marked when the gateway took it",
+                     "PASS: the engine was killed with the order in flight: taken by IB Gateway, its acceptance "
+                     "not yet heard",
+                     "PASS: after a crash resume on a morning clock with the order in flight, the placement list was "
+                     "unchanged: the order was not sent again",
                      "PASS: the reconnect and a restart reconciled the account again, the engine matched every "
                      "reconciliation (each batch's too), and nothing was sent twice",
                      "PASS: with an execution since the close, the reading was stamped at its read time with the "
@@ -75,7 +81,7 @@ class RehearsalTests(unittest.TestCase):
         with mock.patch.object(rehearse_paper, "TODAY", today):
             status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 0, out)
-        self.assertEqual(out.count("PASS:"), 14)
+        self.assertEqual(out.count("PASS:"), 16)
 
     def test_an_account_not_beginning_du_fails_before_anything_runs(self):
         status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="U1234567")

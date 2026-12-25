@@ -29,31 +29,39 @@ It proves, in order, and stops at the first that fails, exiting 1:
    release of one order;
 3. that order goes out once, only after the release, as released: a
    whole-share SPY DAY limit order for the account, tagged with its client
-   order ID; IBKR's acceptance reaches the engine as a lifecycle input. As
-   the fake gateway takes any order, the engine's log already holds its
-   release, committed in the log as another process reads it (ADR 0027
-   section 4; the flush itself is not checked here), and the adapter's
-   record already marks it as being handed over (docs/manual/redelivery.md,
-   "What it does"); every later check of what was sent expects that one
-   order: the release's client order ID, quantity and limit, a buy, under
-   the fake gateway's first order ID;
-4. a dropped link is reconnected and reconciled again, and a restart of
+   order ID. As the fake gateway takes any order, the engine's log already
+   holds its release, committed in the log as another process reads it
+   (ADR 0027 section 4; the flush itself is not checked here), and the
+   adapter's record already marks it as being handed over
+   (docs/manual/redelivery.md, "What it does"); every later check of what
+   was sent expects that one order: the release's client order ID,
+   quantity and limit, a buy, under the fake gateway's first order ID.
+   IBKR's acknowledgement of it is held back
+   (fake_tws.FakeTWS.accept_unacknowledged), and once the gateway has taken
+   it the engine is killed, by its own pid, with the order in flight;
+4. a crash resume with that order in flight: the engine resumed under a new
+   run name (engine -resume), the adapter started on the new log on the
+   same morning clock, when a release is sent, not retired (ADR 0026,
+   amended 2026-12-05); the fake gateway's placement list is unchanged, so
+   the order was not sent again, and IBKR's acceptance, read from its open
+   orders, reaches the resumed engine as a lifecycle input; every later
+   phase runs on this log;
+5. a dropped link is reconnected and reconciled again, and a restart of
    the adapter on the same files reconciles and sends nothing again; the
    engine matches both reconciliations;
-5. the next day the order fills after the close: the adapter journals both
+6. the next day the order fills after the close: the adapter journals both
    fills, then finds an execution since the close, so it stamps that day's
    reading at its true read time and says why; the engine withholds the
    session as stale-account-snapshot, ordering nothing;
-6. a crash of the engine, resumed under a new run name (a new TI_RUN,
-   engine -resume: the new log holds the crashed run's records, so the
-   run's identity carries over, ADR 0027): the data job writes the next
+7. a second crash of the engine, resumed under a new run name (a new
+   TI_RUN, engine -resume: the new log holds the crashed run's records, so
+   the run's identity carries over, ADR 0027): the data job writes the next
    day's stream into the run's own folder, the adapter, started on the new
    log, reconciles and delivers it, once, as of its close, and the resumed
    engine decides it; no further order reaches the fake gateway, then or at
-   the adapter's next start on the resumed run (both are on an evening
-   clock, when a release is retired, not sent, and the one order has filled,
-   so this does not show what a resume does with an order still in flight);
-7. a holding that changed with no order to explain it (a trade by hand) is
+   the adapter's next start on the resumed run (both on an evening clock,
+   the one order filled: phase 4 is the resume with an order in flight);
+8. a holding that changed with no order to explain it (a trade by hand) is
    found at the next start's reconciliation, and the engine leaves Normal
    (ADR 0019: Degraded on the instrument) and journals why.
 
@@ -396,7 +404,14 @@ def rehearse(work, account):
                        (account, "ExcessLiquidity", NET_LIQUIDATION, "USD")]
     gateway.positions = [(account, fake_contract(), Decimal(HELD), 395.0)]
     gateway.marks = {SPY_CON_ID: IBKR_LAST}
-    guard = PlacementGuard(pending, gateway.accept)
+    # While held, IBKR takes an order but its acknowledgement never reaches
+    # the adapter's session: only a later read of IBKR's open orders shows it.
+    held = {"acknowledgement": False}
+
+    def take(order_id, contract_, order_):
+        (gateway.accept_unacknowledged if held["acknowledgement"] else gateway.accept)(order_id, contract_, order_)
+
+    guard = PlacementGuard(pending, take)
     gateway.on_place = guard.on_place
     calendar = {"day": eve}
 
@@ -534,24 +549,22 @@ def rehearse(work, account):
                 written["day"].write_text("\n".join(lines) + "\n")
             written["placed_before"] = placed()
 
-        matched = {}
-
-        def drop():
-            matched["reconciliations"] = len(of(run_log, RECONCILIATION_TYPE))
-            matched["connects"] = len(gateway.called("connect"))
-            gateway.drop()
-
         # The day's close is decided the next morning, before the open, so its
         # order goes out within that session's regular hours. Start on its
-        # natural handshake; clock expiry never reconnects.
+        # natural handshake; clock expiry never reconnects. IBKR's
+        # acknowledgement of the order is held back, and the engine is
+        # killed (the one process this rehearsal started, by its own pid)
+        # once the gateway has taken the order: the release is committed,
+        # the order is at IBKR, and neither the adapter nor the engine has
+        # heard IBKR's acceptance.
         morning(second)
+        held["acknowledgement"] = True
         run(Phase([
             (lambda: True, the_day, "the day's stream"),
-            (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the engine"),
-            (lambda: len(gateway.called("connect")) == matched["connects"] + 1
-             and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
-             "the reconnect to be reconciled again"),
+            (lambda: bool(gateway.placed), lambda: engine.stop(signal.SIGKILL), "the order to reach IB Gateway"),
+            (lambda: True, None, "the adapter to stop"),
         ]), run_log)
+        held["acknowledgement"] = False
         # The start's and the reconnect's reconciliations go ahead of, or
         # between, the day's own inputs, as the adapter records them.
         day = [i for i in inputs(run_log)[HEAD + len(warm_types):]
@@ -593,12 +606,38 @@ def rehearse(work, account):
               and (order.orderType, order.tif, order.transmit) == ("LMT", "DAY", True)
               and order.account == account,
               "it was a whole-share SPY DAY limit order for the account, tagged with its client order ID")
+        check(not of(run_log, LIFECYCLE_TYPE) and engine.process is None,
+              "the engine was killed with the order in flight: taken by IB Gateway, its acceptance not yet heard")
+
+        # -- 4. a crash resume with the order in flight -----------------------
+        # Resumed on the same morning clock, when a release is sent, not
+        # retired (ADR 0026, amended 2026-12-05): an adapter that sent the
+        # in-flight order again would send it now.
+        crashed_log = run_log
+        run_log = engine.start(RUN + "-in-flight", "-resume", str(crashed_log))
+        matched = {}
+
+        def drop():
+            matched["reconciliations"] = len(of(run_log, RECONCILIATION_TYPE))
+            matched["connects"] = len(gateway.called("connect"))
+            gateway.drop()
+
+        run(Phase([
+            (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the resumed engine"),
+            (lambda: len(gateway.called("connect")) == matched["connects"] + 1
+             and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
+             "the reconnect to be reconciled again"),
+        ]), run_log)
+        check(placed() == sent_once and guard.judged == 1,
+              "after a crash resume on a morning clock with the order in flight, the placement list was unchanged: "
+              "the order was not sent again")
         lifecycle = of(run_log, LIFECYCLE_TYPE)
         check(len(lifecycle) == 1 and lifecycle[0]["payload"]["status"] == "submitted"
               and lifecycle[0]["payload"]["client_order_id"] == released["client_order_id"],
-              "IBKR's acceptance reached the engine as a lifecycle input (submitted)")
+              "IBKR's acceptance, read from its open orders after the resume, reached the resumed engine as a "
+              "lifecycle input (submitted)")
 
-        # -- 4. a reconnect and a restart -------------------------------------
+        # -- 5. a reconnect and a restart -------------------------------------
         before_restart = [i["id"] for i in inputs(run_log)]
         connects = len(gateway.called("connect"))
         restart = Phase([])
@@ -606,18 +645,18 @@ def rehearse(work, account):
         run(restart, run_log)
         after = inputs(run_log)
         added = [i["type"] for i in after if i["id"] not in before_restart]
-        # Five so far: the warm-up's start-of-run reconciliation, the day
+        # Six so far: the warm-up's start-of-run reconciliation, the day
         # adapter's start, the day's own batch (every later batch reconciles
         # the reading against the book before its snapshot replaces it), the
-        # reconnect and the restart.
+        # resumed run's start, the reconnect and the restart.
         results = [d["payload"]["action"] for i in of(run_log, RECONCILIATION_TYPE)
                    for d in decisions(run_log, i["id"]) if d["type"] == RESULT]
         check(len(gateway.called("connect")) == connects + 1 and placed() == sent_once and added == [RECONCILIATION_TYPE]
-              and results == ["continue"] * 5 and len({i["id"] for i in after}) == len(after),
+              and results == ["continue"] * 6 and len({i["id"] for i in after}) == len(after),
               "the reconnect and a restart reconciled the account again, the engine matched every reconciliation "
               "(each batch's too), and nothing was sent twice")
 
-        # -- 5. the next day: a fill after the close ------------------------
+        # -- 6. the next day: a fill after the close ------------------------
         quantity = released["quantity"]
         fill_price = official_close(session)
         stamp_day = second.strftime("%Y%m%d")
@@ -684,7 +723,7 @@ def rehearse(work, account):
               "with an execution since the close, the reading was stamped at its read time with the reason, and "
               "the engine withheld the session as stale-account-snapshot, ordering nothing")
 
-        # -- 6. a crash resume under a new run name --------------------------
+        # -- 7. a crash resume under a new run name --------------------------
         engine.stop(signal.SIGKILL)
         resumed_log = engine.start(RUN + "-resumed", "-resume", str(run_log))
         third_close = "marketdata:session-closed:{}".format(third)
@@ -717,7 +756,7 @@ def rehearse(work, account):
               "to the resumed run, once, as of its close, with the order's fills since the approval counted as "
               "cash unexplained, and the resumed engine decided it; nothing earlier was sent again")
 
-        # -- 7. a holding no order explains --------------------------------
+        # -- 8. a holding no order explains --------------------------------
         gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL + 5), 395.0)]
         reconciled = len(of(resumed_log, RECONCILIATION_TYPE))
         # Twenty steps past the reconciliation, so that an order sent after
