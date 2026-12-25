@@ -73,7 +73,7 @@ def _digest(text):
 
 
 def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/test", inputs=1, config=None,
-              approval=None, first_fields=None):
+              approval=None, first_fields=None, later_type="x"):
     """A durable log in the engine's shape (testdata/boost-fixture.log is one
     the engine wrote): a header, then one committed group per input, the
     first the configuration input carrying ``config`` (default the shipped
@@ -92,7 +92,7 @@ def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/
         elif n == 2 and approval:
             ident, kind, payload = approval, "operator.run.approved", {"approved_by": "owner"}
         else:
-            ident, kind, payload = "input-{}".format(n), "x", {"n": n}
+            ident, kind, payload = "input-{}".format(n), later_type, {"n": n}
         raw = json.dumps(payload, separators=(",", ":"))
         envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": 1,
                     "event_time": "2026-03-13T21:00:00Z", "recorded_at": "2026-03-13T21:00:00Z", "sequence": n,
@@ -926,6 +926,48 @@ class DailyTest(unittest.TestCase):
             self.assertIn(str(job.stream_dir()), err)
             self.assertIn(str(job.streams / "boost" / "run-twin"), err)
             self.assertEqual(job.made, made, "nothing is fetched")
+
+    def assert_stops_for_the_owner(self, err):
+        """A log of the engine that cannot be trusted stops the job for the owner, never a backup restore: the only
+        backup is a whole-server snapshot, which rolls back both accounts (manual, Server, "Backups")."""
+        self.assertIn("write nothing", err)
+        self.assertIn("stop every data timer", err)
+        self.assertIn("bring it to the owner", err)
+        self.assertIn("never restore a server snapshot for it", err)
+        self.assertNotIn("backup", err.replace("whole-server", ""))
+
+    def test_a_log_holding_history_with_no_first_run_log_stops_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            job.write_log(inputs=3, later_type="market.session.closed")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("already holds", err)
+            self.assert_stops_for_the_owner(err)
+
+    def test_logs_that_cannot_be_matched_to_a_run_stop_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            Path(root, "run-x.log").write_text("not json\n")
+            (job.streams / "boost" / "run-x").mkdir()
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("cannot be matched to any run", err)
+            self.assert_stops_for_the_owner(err)
+
+    def test_a_named_log_that_cannot_be_read_stops_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            lines = job.log.read_text().splitlines(keepends=True)
+            lines[-2] = lines[-2].replace('"source":"engine"', '"source":"edited"')
+            Path(root, "run-y.log").write_text("".join(lines))
+            (job.streams / "boost" / "run-y").mkdir()
+            Path(root, "run-c.log").write_bytes(job.log.read_bytes())
+            job.log = Path(root, "run-c.log")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("names this run in its first records but cannot be read", err)
+            self.assert_stops_for_the_owner(err)
 
     def test_an_unsettled_session_is_refused_and_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as root:

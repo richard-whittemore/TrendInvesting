@@ -362,9 +362,9 @@ def _require_intact_chain(path, log):
     (docs/manual/market-data.md, "A crash resume")."""
     if log.chain_break is not None:
         raise Refused("the engine's durable log {} does not follow its record hash chain at record {}. The stored "
-                      "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Nothing is "
-                      "written. Restore the log from the backup as the engine wrote it. Never edit it "
-                      "(docs/manual/market-data.md, \"A crash resume\")".format(path, log.chain_break))
+                      "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Never edit "
+                      "the log: {}".format(path, log.chain_break,
+                                           _owner_stop("keep the log as the engine wrote it")))
 
 
 def read_engine_log(path, engine=ENGINE):
@@ -507,9 +507,10 @@ class _Holdings:
                           "be read: {}".format(self.path, err)) from None
         if log.chain_break is not None or log.final_hash != final_hash:
             raise Refused("cannot read holdings: the previous log {} is not the one the Run approval in {} names "
-                          "(its final record hash {}, the approval's {}{}); restore it from the backup as the engine "
-                          "wrote it".format(previous, self.path, log.final_hash, final_hash,
-                                            "; its record hash chain breaks" if log.chain_break is not None else ""))
+                          "(its final record hash {}, the approval's {}{}): {}".format(
+                              previous, self.path, log.final_hash, final_hash,
+                              "; its record hash chain breaks" if log.chain_break is not None else "",
+                              _owner_stop("keep the log as the engine wrote it")))
         return tuple(sorted(set(before.held()) | self.current))
 
 
@@ -606,9 +607,9 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
             chains[name] = read_engine_log(path, engine)
         except Refused as e:
             raise Refused("the log {} of the stream folder {} names this run in its first records but cannot be "
-                          "read: {}. Nothing is written: restore that log as the engine wrote it "
-                          "(docs/manual/market-data.md, \"A crash resume\")".format(
-                              path, os.path.join(engine_streams, name), e)) from None
+                          "read: {}. Never edit it: {}".format(
+                              path, os.path.join(engine_streams, name), e,
+                              _owner_stop("keep that log as the engine wrote it"))) from None
         if chains[name].identity == log.identity:
             found.append(name)
     if len(found) > 1:
@@ -619,9 +620,11 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, restore its first "
-            "run's log from the backup as the engine wrote it; if a log is an old run's, once its run has ended, {}".format(
+            "and no warm-up is to be run for this run's name. To resolve it, {}. If this run is a crash resume, "
+            "its first run's log, as the engine wrote it, is the one to find; if a log is an old run's, once its "
+            "run has ended, {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
+                _owner_stop("keep the logs and folders as they are"),
                 _move_aside(engine_streams, logs)))
     if found == [log.run_id]:
         return log.run_id
@@ -668,9 +671,11 @@ def _own_or_resume(engine_streams, logs, engine_log, log):
             ", ".join(os.path.join(engine_streams, n) for n in unmatched))
     raise Refused(
         "the log {} already holds {} committed delivered inputs beyond its configuration; if it is a crash resume of an "
-        "earlier run, restore that run's log beside it and start again; do not run a warm-up under this name (a "
-        "second stream folder splits one run's stream).{} (docs/manual/market-data.md, \"A crash "
-        "resume\")".format(engine_log, history, hint))
+        "earlier run, do not run a warm-up under this name (a second stream folder splits one run's stream): "
+        "{}.{}".format(
+            engine_log, history,
+            _owner_stop("keep this log as it is", ", who puts that run's own log back beside it as the engine "
+                                                  "wrote it"), hint))
 
 
 def _move_aside(engine_streams, logs):

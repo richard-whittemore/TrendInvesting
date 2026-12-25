@@ -881,6 +881,7 @@ class LogHoldingsRefusalTest(unittest.TestCase):
         why = self.refused([snapshot("AAA"), snapshot("CCC")], broken=3)
         self.assertIn(str(self.log), why)
         self.assertIn("hash chain", why)
+        assert_stops_for_the_owner(self, why)
 
     def test_broken_chain_is_refused_before_reading_the_configuration_file(self):
         job = MomentumJob(self.tmp.name)

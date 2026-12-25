@@ -128,7 +128,8 @@ and refuses. A timer firing cannot start a run's stream over, because only
 the warm-up (`--backfill-from`) does. If the engine's log holds no committed
 delivered input (market data, or the adapter's snapshots and marks), the
 message says the run has no stream yet and tells you to run the warm-up.
-If it holds any, the message says to restore an earlier run's log. Do
+If it holds any, the message says to bring it to the owner, who puts an
+earlier run's log back. Do
 neither: the message does not know the folder was lost, so leave it for
 the owner.
 
@@ -984,11 +985,11 @@ approval and the configuration never count) holds copied history, which a
 fresh run's log cannot, so the message says "the log <path> already holds
 N committed delivered inputs beyond its configuration", N counting delivered
 inputs only (market data and the adapter's snapshots and marks), that if it is a crash resume
-of an earlier run you restore that run's log beside it and start again, and
-that you do not run a warm-up under this name; if a stream folder with no
-log beside it exists, the message names it as the likely first run's.
-Restore the log from the backup rather than running a warm-up for the new
-name. A fresh run's log holds nothing but its configuration and approval,
+of an earlier run you do not run a warm-up under this name, and that
+the job writes nothing, stops for the owner, who puts that run's own log back
+beside it as the engine wrote it; if a stream folder with no log beside it
+exists, the message names it as the likely first run's. Never restore a
+server snapshot for it, and never run a warm-up for the new name. A fresh run's log holds nothing but its configuration and approval,
 and only that gets the "No warm-up yet" instruction (below). While the
 first log is there, a warm-up run for the resumed `TI_RUN` makes no second
 folder: it writes the next day into the first run's folder like any day. If
@@ -1012,15 +1013,18 @@ warning) naming its folder, and both stop, naming the skipped folders
 run's own name exists: the skipped log may be this resumed run's own first
 log with a damaged head, and a warm-up for the new name would deliver the
 whole warm-up again to a run whose log already holds it. If this run is a
-crash resume, restore its first run's log from the backup as the engine
-wrote it; if the log is an old run's, once that run has ended move its
+crash resume, the first run's log, as the engine wrote it, is the one to
+find: the job writes nothing and stops for the owner (stop every data timer,
+keep the logs and folders as they are; never restore a server snapshot for
+it); if the log is an old run's, once that run has ended move its
 folder out of `streams/boost/` and its log out of the engine's log folder
 (`/var/lib/trend-investing/engines/<instance>/`, beside the running log),
 and keep both as evidence in a folder outside both: a durable log is never
 edited or deleted. A log whose first records name this run is read
 whole: if it cannot be read, both stop, naming it ("names this run in its
-first records but cannot be read"); restore it from the backup as the
-engine wrote it.
+first records but cannot be read"); keep that log as the engine wrote it and
+bring it to the owner, with every data timer stopped and nothing written;
+never restore a server snapshot for it.
 
 A run is taken for a resume of the run whose folder it finds only when its
 log begins with that run's records, copied exactly: `-resume` writes the
@@ -1031,8 +1035,9 @@ The data job and the adapter recompute the hashes of the copied records
 in both logs, chaining them as the engine does. A mismatch between a
 stored hash and the recomputed hash stops both. The data job also checks
 every record the resumed run committed after the copy. If it reports
-"does not follow its record hash chain", restore the named log from the
-backup as the engine wrote it. Never edit it.
+"does not follow its record hash chain", keep the named log as the engine
+wrote it, stop every data timer, write nothing and bring it to the owner;
+never restore a server snapshot for it. Never edit it.
 
 The first run must also have committed more
 than its configuration: the hash chain cannot tell a resume of a run that
@@ -1106,14 +1111,15 @@ in place. Follow [Recording](#recording) before retrying.
   command's date. It is given only to a fresh run, whose log holds nothing
   but its configuration, approval and any operator inputs; a log that
   already holds committed delivered inputs is a crash resume whose first log is missing, and the
-  message says to restore that log instead (next but one, below).
+  message says to bring it to the owner instead (next but one, below).
 - **A log that already holds committed delivered inputs, with no stream folder of its
   run** (a crash resume whose first run's log is missing from the engine's
   folder: "A crash resume", above): the data job and the adapter refuse,
   naming the log and its count of committed delivered inputs, and the stream folder with no
-  log beside it as the likely first run's. Restore the first run's log
-  from the backup, unchanged, and start again; do not run a warm-up under
-  the new name.
+  log beside it as the likely first run's. Write nothing,
+  stop every data timer and bring it to the owner, who puts the first run's
+  log back, unchanged, and starts again; never restore a server snapshot
+  for it, and do not run a warm-up under the new name.
 - **The engine's durable log cannot be read** or its first input is not a Boost configuration.
 - **The configuration file and the engine's log disagree**: the file was
   edited after the engine started. Put the file back as the engine started
@@ -1491,8 +1497,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "cannot read holdings: account.snapshot version ..." (or a fill's or an
   approval's), or "does not follow its record hash chain": the engine's log
   holds an input this build does not read, or was changed after the engine
-  wrote it. Nothing is written; restore the log from the backup, or install
-  the build that reads that version.
+  wrote it. Nothing is written. For a version this build does not read,
+  install the build that reads it; for a log changed after the engine wrote it,
+  keep it as it is, stop every data timer and bring it to the owner (never
+  restore a server snapshot for it).
 - "the run's files are not one unbroken chain", "... is missing: the job
   published it", or "... changed since it was published": a file the job
   wrote for the run is gone or changed. Write nothing and stop: stop every
@@ -2706,7 +2714,7 @@ for the recording and encoding steps.
 | `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker> at reference rows N and M (expected one type per ticker)`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
-| `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |
+| `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and keep a log that cannot be read as the engine wrote it, stop every data timer and bring it to the owner (never restore a server snapshot for it); never edit it |
 | `ti-data refused:` "it is not a Boost configuration", "warm_up_start ... is not an NYSE session", "--backfill-from ... is not the configuration's warm_up_start", "session ... precedes the warm-up start", or "the Boost configuration ... is not the one the engine's durable log ... holds" | No file is written | Correct the date or put the configuration back as the engine started with it; an edited configuration is a new run |
 | `ti-data refused:` "the history ... holds N sessions; the indicators need M", or Massive returns nothing for a trading day | No new stream is published. Recordings already made stay. | For a history that is too short, choose an earlier `warm_up_start` (more sessions) inside Massive's two-year window; once the engine has started, a changed `warm_up_start` changes the recorded configuration, so it needs a new run. For an empty answer, follow the Massive grouped response row above. |
 | `ti-data refused:` "... differs from the stream its recordings and the engine log ... give now", or "cannot be encoded again from their recordings" (Boost) or "from its recordings" (the IRA) | No stream file is written at this firing, and the old file is not rewritten: the engine may already have read it. Boost checks every file at every firing, so its refusal repeats. The IRA checks a published file again only at some firings: the refusal repeats after a changed split or dividend recording or during manifest recovery, but if the file was checked only because it was requested, a later firing may go on publishing, so stop the IRA's job yourself until this is settled | For a failed grouped bar check, see [Re-fetching one grouped file](#re-fetching-one-grouped-file). For `Malformed: universe <date> has fetch time ...` or `Malformed: universe <date> has conflicting reference types ...`, follow the matching row above. For a moved or replaced retraction, [stop for a person](#a-recorded-retraction-with-a-bad-fetch-time). If the bracketed reason is `Conflict: dividends <id> differs between recordings` (or `splits`), copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Quarantine the wrong recordings ("Two recordings give different figures for one dividend"). Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Otherwise "A file already written differs" under "The daily data job": usually a new run with its own warm-up |
