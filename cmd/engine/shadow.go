@@ -150,8 +150,10 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 }
 
 // shadowLogPaths expands each argument into the durable logs it names: a
-// file is one log, a folder every *.log file in it, in name order. An
-// argument that cannot be read, or a folder holding no log, is reported as
+// file is one log, a folder every entry named *.log in it, hidden ones
+// included, in name order. The folder is listed as a literal path, never a
+// pattern, so characters such as [ or * in its name cannot omit or swap a
+// log. An argument that cannot be read, or a folder holding no log, is reported as
 // a log that cannot be replayed, never skipped.
 func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 	var paths []string
@@ -166,10 +168,16 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 			paths = append(paths, arg)
 			continue
 		}
-		matches, err := filepath.Glob(filepath.Join(arg, "*.log"))
+		entries, err := os.ReadDir(arg)
 		if err != nil {
 			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the folder cannot be read: %v", err)})
 			continue
+		}
+		var matches []string
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".log") {
+				matches = append(matches, filepath.Join(arg, entry.Name()))
+			}
 		}
 		sort.Strings(matches)
 		if len(matches) == 0 {
