@@ -955,6 +955,9 @@ class DailyTest(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn("cannot be matched to any run", err)
             self.assert_stops_for_the_owner(err)
+            # The owner stop holds whatever the logs turn out to be, not only for a crash resume (manual, Market
+            # data, "A crash resume").
+            self.assertIn("no warm-up is to be run for this run's name; write nothing, stop every data timer", err)
 
     def test_a_named_log_that_cannot_be_read_stops_for_the_owner(self):
         with tempfile.TemporaryDirectory() as root:

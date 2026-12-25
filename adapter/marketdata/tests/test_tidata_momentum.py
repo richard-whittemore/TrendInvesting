@@ -46,7 +46,7 @@ def momentum_config(**momentum):
 def write_momentum_log(path, config, inputs=(), configuration_hash=IDENTITY.configuration_hash,
                        strategy_version=IDENTITY.strategy_version, broken=None):
     """A durable log in the engine's shape: the header, the configuration input, then each of ``inputs``
-    ((type, schema version, payload)) as one committed group, each record's hash chained as
+    ((type, schema version, payload), or with its ID as a fourth item) as one committed group, each record's hash chained as
     LOG_CHAIN_ALGORITHM states; with ``broken`` (a record's sequence), that record's stated hash is not its
     chain's, as in a log changed after the engine wrote it."""
     header = {"chain_algorithm": CHAIN, "configuration_hash": configuration_hash, "log_version": 1,
@@ -54,7 +54,7 @@ def write_momentum_log(path, config, inputs=(), configuration_hash=IDENTITY.conf
     lines = [json.dumps(header, sort_keys=True, separators=(",", ":"))]
     chain = tidata.engine_log.chain_seed(header)
     groups = [("configuration:" + configuration_hash, tidata.CONFIGURATION_TYPE, 1, config)]
-    groups += [("input-{}".format(n), kind, version, payload) for n, (kind, version, payload) in enumerate(inputs, 2)]
+    groups += [(i[3] if len(i) > 3 else "input-{}".format(n), i[0], i[1], i[2]) for n, i in enumerate(inputs, 2)]
     for n, (ident, kind, version, payload) in enumerate(groups, 1):
         raw = json.dumps(payload, separators=(",", ":"))
         envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": version,
@@ -1428,6 +1428,24 @@ class InheritedBookTest(unittest.TestCase):
         with self.assertRaises(tidata.Refused):
             tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")
 
+    def test_a_previous_log_missing_or_unreadable_stops_for_the_owner(self):
+        # The fresh run's book is the previous run's, so a previous log that cannot be read is never guessed
+        # at (ADR 0027; manual, Market data, "cannot read holdings: ... previous log ...").
+        write_momentum_log(self.dir / "run-1.log", momentum_config(), [self.approval("run-9.log", "sha256:" + "0" * 64)])
+        for previous in (None, "not json\n"):
+            with self.subTest(previous=previous):
+                if previous is not None:
+                    (self.dir / "run-9.log").write_text(previous)
+                with self.assertRaises(tidata.Refused) as caught:
+                    tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")
+                text = str(caught.exception)
+                self.assertIn("cannot read holdings: the run of {} takes the book of the previous run, whose log "
+                              "cannot be read: ".format(self.dir / "run-1.log"), text)
+                self.assertIn("run-9.log", text)
+                assert_stops_for_the_owner(self, text)
+                self.assertIn("keep the logs as the engine wrote them", text)
+                self.assertTrue(caught.exception.owner_stop)
+
 
 class SharedRecordingCheckTest(unittest.TestCase):
     def test_a_grouped_recording_another_job_wrote_first_is_checked_for_bars(self):
@@ -1714,6 +1732,40 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn("trad-ira-2026-11-27.jsonl differs", err)
             self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+
+    def delivered_through(self, job, day):
+        """The engine's log as it stands once the adapter has delivered the run's files through ``day``: its
+        session close for each session, under the ID the data job gives it."""
+        closes = [e for d in (D(2026, 11, 25), D(2026, 11, 27), D(2026, 11, 30)) if d <= day
+                  for e in job.envelopes(d) if e["type"] == "market.session.closed"]
+        job.write_log([(e["type"], e["schema_version"], e["payload"], e["id"]) for e in closes])
+
+    def test_a_rebuild_refuses_when_the_newest_file_ends_before_the_last_session_the_engine_read(self):
+        # The newest file was lost with the manifest: the files left form an unbroken chain, but the engine's
+        # log has read a session after them, so a rebuilt manifest would end one file early (ADR 0027).
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            self.delivered_through(job, D(2026, 11, 30))
+            os.remove(job.stream_dir() / "manifest.json")
+            os.remove(job.path(D(2026, 11, 30)))
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 1, err)
+            self.assertIn("--rebuild-manifest refused: the run's newest stream file {} ends at 2026-11-27, before "
+                          "2026-11-30, the last session the engine's log {} has read".format(
+                              job.path(D(2026, 11, 27)), job.log), err)
+            assert_stops_for_the_owner(self, err)
+            self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_takes_in_files_the_engine_has_not_read_yet(self):
+        # The adapter may not have delivered the newest files yet (manual, Market data, "A job for the IRAs").
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            self.delivered_through(job, D(2026, 11, 27))
+            os.remove(job.stream_dir() / "manifest.json")
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 0, err)
+            self.assertEqual(len(json.loads((job.stream_dir() / "manifest.json").read_text())["files"]), 3)
 
 
 class EndedWaitLockTest(unittest.TestCase):

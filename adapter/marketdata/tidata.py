@@ -510,7 +510,8 @@ class _Holdings:
             log = engine_log.read(previous, keep=before.keep)
         except engine_log.LogUnreadable as err:
             raise Refused("cannot read holdings: the run of {} takes the book of the previous run, whose log cannot "
-                          "be read: {}".format(self.path, err)) from None
+                          "be read: {}; {}".format(self.path, err, _owner_stop("keep the logs as the engine wrote them")),
+                          owner_stop=True) from None
         if log.chain_break is not None or log.final_hash != final_hash:
             raise Refused("cannot read holdings: the previous log {} is not the one the Run approval in {} names "
                           "(its final record hash {}, the approval's {}{}): {}".format(
@@ -627,7 +628,7 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, {}, and the owner "
+            "and no warm-up is to be run for this run's name; {}. If this run is a crash resume, the owner "
             "finds its first run's log as the engine wrote it; only if a log is an old run's, once its run has "
             "ended, {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
@@ -1278,8 +1279,8 @@ def _owner_stop(keep, then="", section="A job for the IRAs"):
 
 MANIFEST_REMEDY = _owner_stop("keep manifest.json, if there is one, and the run's files as they are",
                               ", who rebuilds it by hand with --rebuild-manifest (it takes in every file only if it "
-                              "encodes again byte for byte) only once the newest stream file ends at or after the "
-                              "last session the engine's log holds")
+                              "encodes again byte for byte, and refuses unless the newest stream file ends at or "
+                              "after the last session the engine's log has read)")
 # A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
 # manifest that contradicts itself or its files is kept as it is and stops for a person.
 MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
@@ -1515,8 +1516,46 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "the files were not all checked against them; nothing is written: run --rebuild-manifest "
                           "again")
         manifest["actions"] = checked_actions
+        _require_read_through(engine_log, spans)
         _write_manifest(directory, manifest)
     return manifest, spans
+
+
+def _last_read_session(engine_log):
+    """The last session the engine's durable log has read: the newest of its committed session closes, each
+    under the ID the data job gives it ("marketdata:session-closed:<session>", encode.py); None when it has
+    read none. The log is read strictly again (read_engine_log), so one that cannot be read is Refused."""
+    prefix = "marketdata:session-closed:"
+    days = []
+    for ident in read_engine_log(engine_log, MOMENTUM).inputs:
+        if isinstance(ident, str) and ident.startswith(prefix):
+            try:
+                days.append(dt.date.fromisoformat(ident[len(prefix):]))
+            except ValueError:
+                raise Refused("the engine's durable log {} holds the session close {}, whose session cannot be "
+                              "read".format(engine_log, ident)) from None
+    return max(days, default=None)
+
+
+def _require_read_through(engine_log, spans):
+    """Refuses a rebuilt manifest unless the run's newest stream file ends at or after the last session the
+    engine's log has read. Without a readable manifest only the log shows what was published: a newest file
+    lost with the manifest leaves an unbroken chain one file short, and a manifest rebuilt from it would let
+    the next firing write a session the engine has already read (ADR 0027: an input the engine may have read
+    is never rewritten). The adapter may not have delivered the newest files yet, so a file the log has not
+    read is taken in."""
+    remedy = _owner_stop("keep the run's files as they are")
+    try:
+        read = _last_read_session(engine_log)
+    except Refused as e:
+        raise Refused("--rebuild-manifest refused: the engine's log cannot be read to check the run's files against "
+                      "it ({}); {}".format(e, remedy), owner_stop=True) from None
+    newest = spans[-1] if spans else None
+    if read is not None and (newest is None or newest[1] < read):
+        raise Refused("--rebuild-manifest refused: the run's newest stream file {} ends at {}, before {}, the last "
+                      "session the engine's log {} has read, so a file the job published is gone; {}".format(
+                          newest[2] if newest else "(none)", newest[1] if newest else "(none)", read, engine_log,
+                          remedy), owner_stop=True)
 
 
 # The start of a line as encode.write_stream writes it, whose ID needs no escape.
