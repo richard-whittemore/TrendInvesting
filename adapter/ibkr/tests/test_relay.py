@@ -2766,6 +2766,57 @@ class OwnerCommandTests(unittest.TestCase):
             self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,
                               "e.1.02", "--corrects", "e.1.01"], self.pending.lock_path)
 
+    def test_the_pending_file_owner_comes_before_the_lock_and_the_directory(self):
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        real = os.lstat
+        uid = os.stat(self.pending.path).st_uid
+        owners = {self.pending.path: uid, self.pending.lock_path: uid + 1, str(self.folder): uid + 2}
+
+        def owned(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if str(path) in owners:
+                return mock.Mock(st_uid=owners[str(path)], st_mode=result.st_mode)
+            return result
+
+        with mock.patch.object(os, "lstat", side_effect=owned):
+            for user in (uid + 1, uid + 2):
+                with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                    before = self.files()
+                    status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                                   "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                    self.assertEqual(status, 1)
+                    self.assertIn("only the owner", error.getvalue())
+                    self.assertEqual(self.files(), before)
+            with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                               "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                self.assertEqual(status, 0, error.getvalue())
+
+    def test_a_symbolic_link_or_other_file_type_is_refused_before_creating_the_lock(self):
+        target = self.folder / "elsewhere"
+        cases = {
+            "dangling lock link": lambda p: os.symlink(str(target), p.lock_path),
+            "pending file link": lambda p: (target.write_text("{}"), os.symlink(str(target), p.path)),
+            "pending file is a folder": lambda p: os.mkdir(p.path),
+        }
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                folder = self.folder / name.replace(" ", "-")
+                folder.mkdir()
+                pending = PendingInput(str(folder / "pending.json"))
+                make(pending)
+                before = sorted(q.name for q in folder.iterdir())
+                with self.assertRaisesRegex(ResolveRefused, "not a regular file"):
+                    resolve(pending, "tw-1", "sent", "IBKR shows tw-1")
+                self.assertEqual(sorted(q.name for q in folder.iterdir()), before, "nothing is created")
+                self.assertFalse(target.exists() and target.read_text() != "{}")
+                if target.exists():
+                    target.unlink()
+
     def test_an_unknown_owner_is_refused_before_creating_the_lock(self):
         pending = PendingInput(str(self.folder / "missing" / "pending.json"))
         with self.assertRaisesRegex(ResolveRefused, "owner"):

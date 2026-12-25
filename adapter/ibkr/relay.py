@@ -156,6 +156,7 @@ import fcntl
 import json
 import math
 import os
+import stat
 import re
 import sys
 import threading
@@ -2251,22 +2252,37 @@ def _lock_for_owner(pending, what):
     """Check ownership before _lock can create a file (docs/manual/redelivery.md, "Who runs the commands").
 
     After the pending input is cleared, the lock remains. Before either
-    exists, the adapter's directory identifies the owner.
+    exists, the adapter's directory identifies the owner. The pending file
+    and the lock are read as they are, never through a symbolic link: an
+    entry there that is not a regular file (a link, dangling or not, or a
+    folder) is refused, and so is a lock that, once open, is not the regular
+    file that owner holds (fail closed, AGENTS.md rule 5).
     """
-    for path in (pending.path, pending.lock_path, os.path.dirname(pending.path) or "."):
+    owner = None
+    for path, regular in ((pending.path, True), (pending.lock_path, True),
+                          (os.path.dirname(pending.path) or ".", False)):
         try:
-            owner = os.stat(path).st_uid
-            break
+            found = os.lstat(path) if regular else os.stat(path)
         except FileNotFoundError:
             continue
         except OSError as err:
             raise ResolveRefused("cannot determine the owner of {}: {}".format(path, err)) from err
-    else:
+        if regular and not stat.S_ISREG(found.st_mode):
+            raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are never "
+                                 "links; check the adapter's folder".format(path))
+        if owner is None:
+            owner = found.st_uid
+    if owner is None:
         raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
     _refuse_unless_owner(_effective_user(), owner, what)
     held = _lock(pending.lock_path)
     if held is None:
         raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    opened = os.fstat(held)
+    if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
+        os.close(held)
+        raise ResolveRefused("the lock {} is not a regular file the owner holds: check the adapter's "
+                             "folder".format(pending.lock_path))
     return held
 
 

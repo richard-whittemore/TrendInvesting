@@ -212,6 +212,9 @@ commands (`acknowledge-correction` and `acknowledge-late-fill`) check the
 pending file's owner before taking the lock. If no input is waiting,
 they check the lock file's owner, or the directory's owner if neither
 file exists.
+If the pending file or the lock is a link (even one pointing nowhere) or
+a folder, the command refuses without changing anything: the adapter's
+files are never links. Check the adapter's folder.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
