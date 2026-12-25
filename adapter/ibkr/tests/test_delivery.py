@@ -1847,6 +1847,84 @@ class DeliveryTests(unittest.TestCase):
                     self.assert_each_once_in_order(written)
                     self.assertEqual(len(self.brokers()), 1, "one snapshot: the batch goes on")
 
+    # -- a saved bar whose field names the engine folds together stops the restart --
+    # The stream reader refuses such a line (docs/manual/market-data.md, "What
+    # happens to the file"); one an earlier build already put in the pending
+    # input, the outbox or the staged file is refused at the restart before
+    # anything is resumed or sent (ADR 0015, fail closed).
+    def fold_close(self, item):
+        """item, a saved bar (an outbox or staged entry, or a pending envelope), stating raw.CLOSE beside raw.close,
+        with its payload hash made again, as a broken earlier build would have written it."""
+        envelope = item.get("envelope", item)
+        envelope["payload"]["raw"]["CLOSE"] = 1.25
+        if "envelope" in item:
+            item["payload"] = envelope["payload"]
+        raw = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False)
+        envelope["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
+        return item
+
+    def folded_bar_left_at(self, where):
+        """A crashed run's batch, sent in parts of four, with one of its saved bars folded (fold_close) where given:
+        in the pending input, in the outbox, or in the staged file (its record's digest made again to match)."""
+        import delivery
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            # Pending: the first bar is awaiting its reply. Otherwise the
+            # reconciliation committed and the first bar waits in the outbox.
+            loop = self.loop(engine=self.stopping(4, commits=False) if where == "pending" else self.stopping(3, True))
+            loop.start()
+            with self.assertRaises(EngineUnavailable):
+                self.settle(loop)
+            loop.close()
+        if where == "pending":
+            path = Path(self.pending)
+            waiting = json.loads(path.read_text())
+            self.assertEqual(waiting["type"], BAR)
+            path.write_text(json.dumps(self.fold_close(waiting), separators=(",", ":")))
+        elif where == "outbox":
+            path = Path(self.pending + ".outbox")
+            entries = json.loads(path.read_text())
+            bar = next(e for e in entries if e["event_type"] == BAR)
+            self.fold_close(bar)
+            path.write_text(json.dumps(entries, separators=(",", ":")))
+        else:
+            path = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            record_path = Path(self.pending + DELIVERED_SUFFIX)
+            record = json.loads(record_path.read_text())
+            staged = record["batches"][-1]["staged"]
+            self.assertLess(staged["queued"], staged["entries"], "a part is still to be put in the outbox")
+            n = next(n for n, e in enumerate(lines) if n >= staged["queued"] and e["event_type"] == BAR)
+            self.fold_close(lines[n])
+            text = "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in lines)
+            path.write_text(text)
+            staged["sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            record_path.write_text(json.dumps(record, separators=(",", ":")))
+
+    def test_a_saved_bar_whose_field_names_fold_together_stops_the_restart_before_anything_is_resumed(self):
+        import delivery
+        for where in ("pending", "outbox", "staged"):
+            with self.subTest(where=where):
+                self.setUp()
+                self.folded_bar_left_at(where)
+                files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
+                         Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
+                before = [f.read_bytes() if f.exists() else None for f in files]
+                received, sequence = len(self.engine.received), read_engine_log(self.engine_log).next_sequence
+                calls = len(self.fake.calls)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    restarted = self.loop()
+                    with self.assertRaisesRegex(OutboxInvalid, "{} [^\n]*states 'CLOSE' more than once under the "
+                                                               "engine's case-insensitive match".format(where)):
+                        restarted.start()
+                    restarted.close()
+                self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [],
+                                 "the Gateway is not used")
+                self.assertEqual(len(self.engine.received), received, "nothing replayed or sent")
+                self.assertEqual(read_engine_log(self.engine_log).next_sequence, sequence)
+                self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before,
+                                 "no evidence rewritten, nothing enqueued again")
+
     def test_a_stop_between_a_parts_outbox_write_and_its_record_sends_nothing_twice(self):
         import delivery
         for method in ("mark_queued", "advance"):

@@ -117,8 +117,8 @@ import re
 from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
-from relay import (LOG_INPUT, ResolveRefused, _committed_groups, _is_count, _is_text, head_identity, read_engine_log,
-                   run_identity)
+from relay import (LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_text, _shown_id,
+                   head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
 
@@ -467,6 +467,71 @@ class StagedBatch:
 def _text(entry):
     """An outbox entry's JSON text, as the outbox writes it."""
     return json.dumps(entry, separators=(",", ":"), allow_nan=False)
+
+
+# The event types the data job writes (kinds.py): a saved input of one is held to its stream line's field-name rule.
+_STREAM_TYPES = frozenset(kind for kind, _ in kinds.KINDS)
+
+
+def _saved_key_fault(item):
+    """Why the engine could read a saved data-job input's field names differently from the adapter, else None.
+
+    item is a pending envelope or an outbox or staged entry. The rule is the
+    stream reader's (engine_log._key_fault, docs/manual/market-data.md, "What
+    happens to the file"), applied to every object item holds: the engine
+    keeps the last of two fields it matches case-insensitively, so it could
+    read a different close from the one the adapter marks. Any other input
+    is not judged here.
+    """
+    envelope = item.get("envelope")
+    named = (item.get("type"), item.get("event_type"), envelope.get("type") if isinstance(envelope, dict) else None)
+    if not any(isinstance(kind, str) and kind in _STREAM_TYPES for kind in named):
+        return None
+    objects = [item]
+    while objects:
+        value = objects.pop()
+        if isinstance(value, dict):
+            fault = engine_log._key_fault(list(value.items()))
+            if fault is not None:
+                return fault
+            objects.extend(value.values())
+        elif isinstance(value, list):
+            objects.extend(value)
+    return None
+
+
+def check_saved_keys(pending, outbox, delivery):
+    """At start, before anything is resumed or sent: OutboxInvalid when a saved data-job input breaks the field-name
+    rule the stream reader holds its lines to (_saved_key_fault).
+
+    Reads the pending input, every outbox entry and, through the start scan
+    (Deliverer.scan_staged_at_start), every staged line the run could
+    resume, after check_at_start has read each strictly. A line the data
+    job wrote always passes; one an earlier build or a hand edit saved may
+    not. Nothing is written: a refusal stops for a person, the files kept as
+    evidence (ADR 0015, fail closed; AGENTS.md rule 6).
+    """
+    refusals = []
+
+    def judge(item, where):
+        if isinstance(item, dict):
+            fault = _saved_key_fault(item)
+            if fault is not None:
+                refusals.append("{}: {} {}".format(where, _shown_id(item.get("id")), fault))
+
+    judge(pending.load(), "pending {}".format(pending.path))
+    for n, entry in enumerate(outbox.load(), 1):
+        judge(entry, "outbox {} element {}".format(outbox.path, n))
+    files = [pending.path, outbox.path]
+    if delivery is not None:
+        delivery.scan_staged_at_start(lambda entry, path, line: judge(entry, "staged {} line {}".format(path, line)))
+        files.extend((delivery.record.path, delivery.staged.path))
+    if refusals:
+        raise OutboxInvalid("\n".join(
+            ["Saved market-data inputs refused at start: the engine could read a field other than the adapter "
+             "marks (docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
+             "Nothing is resumed or sent. Developer intervention required; do not edit the files: "
+             + ", ".join(files)]))
 
 
 def run_name(engine_log_path):
