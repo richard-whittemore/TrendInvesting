@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 )
 
 // KindUnitFailed is a unit (the engine, the adapter, the reporter or the data
@@ -167,13 +169,22 @@ func UnitStillFailedAlert(host, unit, invocation string, since time.Time, runs i
 const maxUnitReason = 300
 
 var (
-	reasonURL     = regexp.MustCompile(`https?://\S+`)
+	reasonURL = regexp.MustCompile(`https?://\S+`)
+	// reasonAccount is a second account shape the reason masks after the
+	// shared rule of internal/accountid, for the shapes only it covers (three
+	// capitals and six digits, ten or more digits), so no number either rule
+	// finds reaches a channel (docs/live-trading/lessons-2026-10.md L12).
 	reasonAccount = regexp.MustCompile(`\b[A-Z]{1,3}\d{6,}\b`)
 )
 
+// maskReasonAccount is the reason's replacement for an account number.
+func maskReasonAccount(string) string { return "[account]" }
+
 // UnitFailedReason cleans a unit's last journal line for a page: one line, at
 // most maxUnitReason characters, with every address, every IBKR-style account
-// number and every value in secrets (those of four characters or more) taken
+// number (every one the shared rule of internal/accountid finds, between
+// underscores or punctuation too, and reasonAccount's) and every
+// value in secrets (those of four characters or more) taken
 // out, since the channels are given no secret or account (the secrets file's
 // own values are the ones a unit might echo). An empty line says so.
 func UnitFailedReason(line string, secrets []string) string {
@@ -187,6 +198,7 @@ func UnitFailedReason(line string, secrets []string) string {
 		}
 	}
 	line = reasonURL.ReplaceAllString(line, "[address]")
+	line = accountid.Replace(line, maskReasonAccount)
 	line = reasonAccount.ReplaceAllString(line, "[account]")
 	if r := []rune(line); len(r) > maxUnitReason {
 		line = string(r[:maxUnitReason]) + "..."
