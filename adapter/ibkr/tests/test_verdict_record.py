@@ -194,7 +194,9 @@ class AppendTest(Base):
         before = self.raw()
         with self.assertRaises(VerdictUnrecorded) as cm:
             self.log().append(entry(client_order_id="co-2"))
-        self.assertIsInstance(cm.exception.__cause__, VerdictRecordInvalid)
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        self.assertIn("strict reader", str(cm.exception))
         self.assertEqual(self.raw(), before)
 
     def test_refuses_a_bad_entry_and_writes_nothing(self):
@@ -213,7 +215,11 @@ class AppendTest(Base):
             entry(at="TTTTTTTTTTTTTTTTTTTZ"),
             entry(at="2026-13-45T99:99:99Z"),
             entry(at="2026-01-05T14:30:00"),
-            entry(at="2026-01-05T14:30:00.5Z"),
+            entry(at="2026-01-05T14:30:00.50Z"),
+            entry(at="2026-01-05T14:30:00.Z"),
+            entry(at="2026-01-05T14:30:00.1234567891Z"),
+            entry(at="2026-01-05T14:30:00,5Z"),
+            entry(read_time="2026-01-05T14:00:00.000Z"),
             entry(at="2026-1-5T14:30:00Z"),
             entry(at="2026-02-30T14:30:00Z"),
             entry(read_time="2026-01-05 14:00:00Z"),
@@ -225,7 +231,23 @@ class AppendTest(Base):
             entry(quantity="010"),
             entry(quantity="1.50"),
             entry(input_sequence=-1),
-            entry(input_sequence=2 ** 63),
+            entry(input_sequence=0),
+            entry(input_sequence=2 ** 64),
+            entry(quantity="0.00001"),
+            entry(quantity="922337203685477.5808"),
+            entry(quantity="9223372036854775808"),
+            entry(input_id=" "),
+            entry(client_order_id="   "),
+            entry(input_id="in-1 "),
+            entry(instrument_id=" SYN"),
+            entry(run="\t"),
+            entry(run="a\x9bb"),
+            entry(input_id="in\u202e1"),
+            entry(client_order_id="co\u2066"),
+            entry(reservations={"mirror": [" "], "mirror_applied": True}),
+            entry(read_time=None, read_time_fresh=False, read_time_source="none"),
+            entry(read_time_fresh=False),
+            entry(risk_reducing=True),
             entry(read_time=None, read_time_fresh=True),
             entry(read_time=None, read_time_fresh=None),
             entry(read_time=None, read_time_source="engine-journal-snapshot", read_time_fresh=False),
@@ -251,10 +273,17 @@ class AppendTest(Base):
 
     def test_accepts_the_edges_of_each_field(self):
         log = self.log()
-        log.append(entry(quantity="0.5", input_sequence=0, side="sell"))
-        log.append(entry(client_order_id="co-2", quantity="12.25", input_sequence=2 ** 63 - 1, input_event_time=None,
-                         read_time=None, read_time_fresh=False, read_time_source="none"))
-        self.assertEqual(read_verdicts(self.path).attempt_count(), 2)
+        log.append(entry(quantity="0.5", input_sequence=1, side="sell", at="2026-01-05T14:30:00.5Z"))
+        log.append(entry(client_order_id="co-2", quantity="12.25", input_sequence=2 ** 64 - 1, input_event_time=None,
+                         read_time=None, read_time_fresh=False, read_time_source="none", side="sell",
+                         risk_reducing=True))
+        log.append(entry(client_order_id="co-3", quantity="0.0001", at="2026-01-05T14:30:00.123456789Z",
+                         input_event_time="2026-01-05T14:29:59.000000001Z", read_time="2026-01-05T14:00:00.25Z"))
+        log.append(entry(client_order_id="co-4", quantity="922337203685477.5807"))
+        log.append(entry(client_order_id="co-5", side="sell", risk_reducing=True, read_time_fresh=False))
+        log.append(entry(client_order_id="co-6", read_time_fresh=False,
+                         mirror={"outcome": "refused", "limit": "net-liquidation-unavailable", "detail": "stale"}))
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 6)
 
     def test_refuses_an_account_number_in_any_field_and_writes_nothing(self):
         for account, number in ((ACCOUNT, ACCOUNT), (ACCOUNT, "U7654321"), (ODD_ACCOUNT, ODD_ACCOUNT)):
@@ -311,7 +340,9 @@ class AppendTest(Base):
     def test_refuses_a_retry_whose_order_differs(self):
         self.log().append(entry())
         before = self.raw()
-        for over in ({"instrument_id": "SYN2"}, {"side": "sell"}, {"quantity": "11"}, {"risk_reducing": True}):
+        for over in ({"instrument_id": "SYN2"}, {"side": "sell"}, {"quantity": "11"}, {"risk_reducing": True},
+                     {"mode": "dry-run"}, {"input_sequence": 8}, {"input_sequence": None},
+                     {"input_event_time": "2026-01-05T14:29:58Z"}, {"input_event_time": None}):
             with self.subTest(over=over), self.assertRaises(VerdictUnrecorded):
                 self.log().append(entry(attempt_kind="resend", **over))
         self.assertEqual(self.raw(), before)
@@ -344,7 +375,7 @@ class AppendTest(Base):
         with self.assertRaises(VerdictUnrecorded) as cm:
             self.log().append(entry())
         self.assertIs(find_unrecorded(cm.exception), cm.exception)
-        self.assertIsInstance(cm.exception.__cause__, VerdictRecordInvalid)
+        self.assertIsNone(cm.exception.__cause__)
 
     def test_a_line_on_disk_from_a_crash_refuses_a_retry_as_first(self):
         # A crash between write and fsync can leave the line in the file: the retry as first is refused and the file
@@ -540,6 +571,79 @@ class ReaderTest(Base):
         self.assertNotIn("U1234567", str(err))
 
 
+class StrictRereadTest(Base):
+    """The append rereads and the reader given the account refuse a stored line holding the configured account."""
+
+    def stored(self, run):
+        create_verdict_file(self.path)
+        VerdictLog(self.path, "DU9999999").append(entry(run=run))
+        return self.raw()
+
+    def test_append_refuses_a_stored_line_with_the_configured_account(self):
+        for account, run in ((ODD_ACCOUNT, "run-" + ODD_ACCOUNT), (ACCOUNT, "pre" + ACCOUNT + "post")):
+            with self.subTest(account=account):
+                if os.path.exists(self.path):
+                    os.unlink(self.path)
+                before = self.stored(run)
+                with self.assertRaises(VerdictUnrecorded) as cm:
+                    VerdictLog(self.path, account).append(entry(client_order_id="co-2"))
+                self.assertNotIn(account, str(cm.exception))
+                self.assertEqual(self.raw(), before)
+                with self.assertRaises(VerdictRecordInvalid) as rd:
+                    read_verdicts(self.path, account_id=account)
+                self.assertNotIn(account, str(rd.exception))
+
+    def test_a_stored_passed_verdict_the_mirror_must_refuse_is_invalid(self):
+        create_verdict_file(self.path)
+        self.log().append(entry())
+        good = json.loads(self.raw())
+        for over in ({"read_time": None, "read_time_fresh": False, "read_time_source": "none"},
+                     {"read_time_fresh": False}, {"risk_reducing": True}):
+            with self.subTest(over=over):
+                self.put((json.dumps(dict(good, **over), sort_keys=True, separators=(",", ":")) + "\n").encode())
+                with self.assertRaises(VerdictRecordInvalid):
+                    read_verdicts(self.path)
+
+    def test_a_stored_retry_with_other_provenance_is_invalid(self):
+        create_verdict_file(self.path)
+        self.log().append(entry())
+        first = json.loads(self.raw())
+        for over in ({"mode": "dry-run"}, {"input_sequence": 9}, {"input_event_time": None}):
+            with self.subTest(over=over):
+                second = dict(first, line=2, attempt=2, attempt_kind="resend", **over)
+                self.put(b"".join((json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                                  for x in (first, second)))
+                with self.assertRaises(VerdictRecordInvalid):
+                    read_verdicts(self.path)
+
+
+class ErrorPathTest(Base):
+    def test_a_reader_close_failure_is_invalid_not_oserror(self):
+        create_verdict_file(self.path)
+        with mock.patch.object(verdict_record.os, "close", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictRecordInvalid) as cm:
+                read_verdicts(self.path)
+        self.assertIn("close", str(cm.exception))
+
+    def test_a_reader_close_failure_keeps_the_parse_failure(self):
+        self.put(b"torn")
+        with mock.patch.object(verdict_record.os, "close", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictRecordInvalid) as cm:
+                read_verdicts(self.path)
+        self.assertIn("torn", str(cm.exception))
+
+    def test_create_and_open_failures_do_not_chain_the_raw_path(self):
+        missing = os.path.join(self.dir.name, ACCOUNT, "pending.json.verdicts")
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            create_verdict_file(missing)
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            VerdictLog(missing, ACCOUNT).append(entry())
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+
+
 class AttributionTest(Base):
     def setUp(self):
         super().setUp()
@@ -596,6 +700,14 @@ class MarkerTest(unittest.TestCase):
         self.assertIs(find_unrecorded(ExceptionGroup("g", [ValueError("v"), failure])), failure)
         marked = mark_unrecorded(ValueError("v"), failure)
         self.assertIs(find_unrecorded(ExceptionGroup("g", [marked])), failure)
+
+    def test_an_unrelated_exceptions_attribute_is_not_walked(self):
+        odd = Exception("odd")
+        odd.exceptions = ("foo", 3)
+        failure = VerdictUnrecorded("x", account_id=ACCOUNT)
+        odd.__cause__ = failure
+        self.assertIs(find_unrecorded(odd), failure)
+        self.assertIsNone(find_unrecorded(Exception("plain")))
 
     def test_mark_refuses_a_non_marker(self):
         with self.assertRaises(TypeError):

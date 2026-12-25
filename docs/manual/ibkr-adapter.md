@@ -982,7 +982,9 @@ refusals).
   "not compared" for any disagreement. No account number is written: the
   mirrored check's limit and detail are masked, and any other field that
   holds the configured account, or anything shaped like an account number,
-  is refused and nothing is written. Every text is kept to one line.
+  is refused and nothing is written. Every text is kept to one line, with
+  no control or text-direction character. Identifiers (the run, input,
+  order and instrument) must not be blank or carry surrounding spaces.
 - **Created once, never replaced.** No step creates the file yet. The
   upgrade step, when it is built, will create an empty file and refuse if
   anything is already there, a link included. A refused creation is not an
@@ -992,9 +994,15 @@ refusals).
   (AGENTS.md rule 6). Removing it is not a step of any procedure.
 - **Read strictly.** A torn last line, a field stated twice, an unknown
   version, a gap in the line numbers, a field it does not know, a time not
-  written exactly as `2026-01-05T14:30:00Z`, a side other than buy or sell,
-  an order whose instrument, side, quantity or risk class changes between
-  attempts, or an account number in any text makes the whole file
+  written as the engine writes it (`2026-01-05T14:30:00Z`, or with a
+  fraction such as `2026-01-05T14:30:00.25Z`), an input sequence of 0, a
+  quantity with more than four decimal places, a side other than buy or
+  sell, a pass the mirrored check could not have given (a risk-reducing
+  buy, or a pass without a fresh reading that is not a risk-reducing
+  sell), an order whose mode, input sequence or input time, instrument,
+  side, quantity or risk class changes between attempts, or an account
+  number in any text (the configured account included, whenever the
+  account is known) makes the whole file
   unreadable, and nothing more is added to it until a person has looked.
   Anything at the path that is not a plain file (a pipe, a folder) is
   refused at once, without waiting. Removing whole lines from the end
