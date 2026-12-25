@@ -26,6 +26,7 @@ engine refuses, naming it.
 import argparse
 import hashlib
 import json
+import math
 import socket
 import sys
 
@@ -46,12 +47,20 @@ class NonAsciiKey(ValueError):
 
 
 class NotStandardJson(ValueError):
-    """A JSON text holds a non-finite number constant, which the standard has no number for."""
+    """A JSON text holds a number the standard has none for: a constant such as NaN, or one too large to hold."""
 
 
 def reject_constant(_):
     """The parse_constant hook: json.loads would otherwise read NaN, Infinity and -Infinity as floats."""
     raise NotStandardJson()
+
+
+def finite_float(text):
+    """The parse_float hook: a decimal literal as a float, refused when it overflows to infinity (1e400)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise NotStandardJson()
+    return value
 
 
 def unique(pairs):
@@ -78,11 +87,12 @@ def strict(text, path):
 
     The message names path and the fault, never the text, so a refused input is not echoed into a log."""
     try:
-        return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
+        return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant,
+                          parse_float=finite_float)
     except json.JSONDecodeError:
         raise SystemExit("feed-month: {} holds a line that is not complete JSON, so it is refused".format(path)) from None
     except NotStandardJson:
-        raise SystemExit("feed-month: {} holds a line with a number constant JSON does not allow, so it is "
+        raise SystemExit("feed-month: {} holds a line with a number JSON does not allow or cannot hold, so it is "
                          "refused".format(path)) from None
     except NonAsciiKey:
         raise SystemExit("feed-month: {} holds a line that states a key outside ASCII, so what it states is "
@@ -92,6 +102,8 @@ def strict(text, path):
     except RepeatedKey:
         raise SystemExit("feed-month: {} holds a line that repeats a key, so what it states is ambiguous and it is "
                          "refused".format(path)) from None
+    except ValueError:
+        raise SystemExit("feed-month: {} holds a line that cannot be read as JSON, so it is refused".format(path)) from None
 
 
 def read_log(log_path):

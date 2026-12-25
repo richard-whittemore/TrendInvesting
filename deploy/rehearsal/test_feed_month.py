@@ -356,6 +356,37 @@ class RepeatedKeyTest(unittest.TestCase):
                 self.assertIn(self.config, message)
                 self.assertNotIn(constant, message)
 
+    def test_a_number_too_large_to_hold_is_refused_in_the_configuration_and_the_log(self):
+        for literal in ("1e400", "-1e400", "1E+999", "-1.5e400"):
+            payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % literal
+            header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % literal
+            with self.subTest(literal=literal, where="configuration"):
+                message = self.refuse([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload)
+                self.assertIn(self.config, message)
+                self.assertNotIn(literal, message)
+            with self.subTest(literal=literal, where="header"):
+                message = self.refuse([header, self.CONFIGURATION % self.PAYLOAD])
+                self.assertIn(self.log, message)
+                self.assertNotIn(literal, message)
+            with self.subTest(literal=literal, where="record"):
+                message = self.refuse([self.HEADER, self.CONFIGURATION % payload])
+                self.assertIn(self.log, message)
+                self.assertNotIn(literal, message)
+
+    def test_an_integer_beyond_the_conversion_limit_is_refused_in_the_configuration_and_the_log(self):
+        digits = "9" * 5000
+        payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % digits
+        header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % digits
+        cases = {"configuration": ([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload, self.config),
+                 "header": ([header, self.CONFIGURATION % self.PAYLOAD], self.CONFIG, self.log),
+                 "record": ([self.HEADER, self.CONFIGURATION % payload], self.CONFIG, self.log),
+                 "truncated after it": ([self.HEADER, '{"record":{"x":' + digits], self.CONFIG, self.log)}
+        for name, (lines, config, path) in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines, config)
+                self.assertIn(path, message)
+                self.assertNotIn("99999", message)
+
     def test_truncated_json_is_refused_naming_the_path_only(self):
         full = self.CONFIGURATION % self.PAYLOAD
         cases = {"header": ([self.HEADER[:-20], full], self.CONFIG, self.log),
