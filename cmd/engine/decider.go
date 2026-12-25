@@ -343,9 +343,24 @@ func (e *recordingFailed) Error() string {
 
 func (e *recordingFailed) Unwrap() error { return e.err }
 
+// namedRecording is the failure to record the operator record or Flex input
+// that what names, around its journal.DurabilityError. withoutWrappers keeps
+// what, so the text says which record it was, and drops the rest.
+type namedRecording struct {
+	what string
+	err  error
+}
+
+func (e *namedRecording) Error() string {
+	return "engine: " + e.what + " could not be recorded: " + e.err.Error()
+}
+
+func (e *namedRecording) Unwrap() error { return e.err }
+
 // withoutWrappers is err's text without the wrappers around its
 // journal.DurabilityError, which name the sequence the record was given or
-// what delivery follows; every cause beside it keeps its full text.
+// what delivery follows; every cause beside it keeps its full text. The
+// operator record or Flex input a namedRecording names stays named.
 func withoutWrappers(err error) string {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		var parts []string
@@ -353,6 +368,9 @@ func withoutWrappers(err error) string {
 			parts = append(parts, withoutWrappers(part))
 		}
 		return strings.Join(parts, "; ")
+	}
+	if named := new(namedRecording); errors.As(err, &named) {
+		return named.what + ": " + withoutWrappers(named.err)
 	}
 	// err wraps its first DurabilityError, rather than being it, when the
 	// error it wraps holds that same one.

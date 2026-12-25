@@ -269,7 +269,12 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 			if durability := new(journal.DurabilityError); errors.As(err, &durability) {
 				// It may or may not be in the log (ADR 0027 §§4-5), so no
 				// delivery is promised.
-				return next, fmt.Errorf("engine: Flex input %s could not be recorded: %w", in.ID, err)
+				return next, &namedRecording{what: "Flex input " + in.ID, err: err}
+			}
+			if ceiling := new(journal.EmissionLimitError); errors.As(err, &ceiling) {
+				// A later run reads the ledger again and may trip the ceiling
+				// again.
+				return next, fmt.Errorf("engine: Flex input %s was not delivered and the run stops; it caused more decisions than one input may (the emission ceiling), so a later run may stop on it again: %w", in.ID, err)
 			}
 			return next, fmt.Errorf("engine: Flex input %s was not delivered, so it is delivered at the next start: %w", in.ID, err)
 		}
