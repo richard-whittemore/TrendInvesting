@@ -890,12 +890,16 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
 					changed = true
 				}
+				// The page is routed with the same decision as the hold, so a
+				// failure decided near reaches every near channel in this
+				// firing (alerts-and-dashboard.md, "Paging invariant").
+				routed := policy.classified(decided)
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				case resolves:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
 				default:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, policy))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
 				}
 				continue
 			}

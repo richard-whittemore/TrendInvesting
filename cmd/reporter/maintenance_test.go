@@ -1574,6 +1574,41 @@ func TestAUnitStepDecidesOnTheClockAtTheDecision(t *testing.T) {
 	}
 }
 
+// A step that starts before 05:30 ET and decides an engine failure after it
+// routes the page by the decision too: under session escalation Pushover
+// takes it in that firing, never only a later one (alerts-and-dashboard.md,
+// "Maintenance windows": a failure the firing classified capital-safety
+// still reaches Pushover).
+func TestAUnitStepRoutesByTheClockAtTheDecision(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	const phoneHost = "api.pushover.net"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	start := tuesday(5, 29).Add(50 * time.Second)
+	decision := tuesday(5, 30).Add(20 * time.Second)
+	senders, setAside, err := buildSenders("ntfy", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders = append(senders, &pushoverSender{url: "https://" + phoneHost + "/1/messages.json", client: &http.Client{Transport: r}})
+	window := func() time.Time { return decision.Add(20 * time.Minute) }
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+	if sessionNear(start) {
+		t.Fatal("the step's start is near; the test needs it before 05:30 ET")
+	}
+	if _, err := unitStep(path, []string{unit}, nil, samples, start, systemd.journalctl(), nil, senders, setAside, start, func() time.Time { return decision }, false, time.Hour, window, nil, nil, &pagingPolicy{session: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pagesFor(r, ntfyHost, unit); n != 1 {
+		t.Errorf("%s was paged on ntfy %d times, want 1", unit, n)
+	}
+	if n := len(r.to(phoneHost)); n != 1 {
+		t.Errorf("Pushover took %d pages, want 1: the decision after 05:30 ET is capital-safety", n)
+	}
+}
+
 // A firing whose sample and first readings were before 05:30 ET, and whose
 // unit step pages an engine failure after it, withholds the outside
 // heartbeat: the ping is judged with the clock at the ping too, so the
@@ -1596,13 +1631,15 @@ func TestAFiringCrossingTheSessionOpenWithholdsTheHeartbeatForAPagedEngineFailur
 			systemd.fail(unit)
 			dir := t.TempDir()
 			openWindow(t, dir, tuesday(5, 25), tuesday(5, 50))
-			calls := 0
+			// Every reading before the unit step holds the record's lock (the
+			// sample, the firing's own time and the step's start) is 05:29;
+			// the decision under the lock and the ping read c.after.
+			lock := filepath.Join(dir, "unit-failures.json.lock")
 			clock := func() time.Time {
-				calls++
-				if calls <= 5 {
-					return tuesday(5, 29) // the sample and the readings up to the firing's own time
+				if _, err := os.Stat(lock); err != nil {
+					return tuesday(5, 29)
 				}
-				return c.after // the unit step and the ping
+				return c.after
 			}
 			environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost, "TI_HEARTBEAT_URL": "https://hc.test/ping/x"}
 			args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
@@ -1611,6 +1648,16 @@ func TestAFiringCrossingTheSessionOpenWithholdsTheHeartbeatForAPagedEngineFailur
 			}
 			if n := pagesFor(r, ntfyHost, unit); n != c.wantPages {
 				t.Errorf("%s was paged %d times, want %d", unit, n, c.wantPages)
+			}
+			// The step's start, read after the firing's sample and own time,
+			// is the observation it records: before 05:30 ET, so the firing's
+			// own classification was not near and the page and the withheld
+			// ping came from the readings after it.
+			if c.wantPages > 0 {
+				before := `"observed|unit-failed:` + unit + `/` + firstRun + `":"` + tuesday(5, 29).Format(time.RFC3339) + `"`
+				if !strings.Contains(recordText(t, dir, "unit-failures.json"), before) {
+					t.Errorf("the firing's own readings were not all before 05:30 ET: %s", recordText(t, dir, "unit-failures.json"))
+				}
 			}
 			if n := len(r.to("hc.test")); n != c.wantPings {
 				t.Errorf("pings = %d, want %d", n, c.wantPings)

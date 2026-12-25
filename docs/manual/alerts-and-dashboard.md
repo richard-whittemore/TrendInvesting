@@ -726,7 +726,9 @@ or 16:00 New York time never pages a failure and also pings, or holds it and
 stops the ping, and a failure it classified capital-safety still reaches
 Pushover if the delivery comes after 16:00. The unit check also counts as
 near when the clock, read under the unit-state lock at each unit's decision,
-is near. The failure hook likewise
+is near, and that decision routes the unit's page as well as its hold: a
+failure decided after 05:30 reaches Pushover in the same firing, even when
+the firing began before 05:30. The failure hook likewise
 decides the hold and the route once, under the unit-state lock, and counts as
 near when either its first reading or the reading under the lock is near. A
 broader rule, no ping while any capital-safety incident is open on any
