@@ -283,6 +283,19 @@ class CommandTests(unittest.TestCase):
         self.assertIn(("req_executions", REQUEST_ID_BASE + 1, ACCOUNT), self.fake.calls)
         self.assertNotIn(ACCOUNT, self.err.getvalue(), "the account number is never written to the log")
 
+    def test_probe_without_mode_is_a_usage_error_on_a_paper_start(self):
+        self.assertEqual(self.run_main(self.argv()), 0, self.err.getvalue())
+        self.assertIn("ibkr adapter starting mode=paper", self.err.getvalue())
+        journal = self.dir / "adapter.txt"
+        journal.write_text(self.err.getvalue())
+        result = subprocess.run([sys.executable, "-m", "adapter.ibkr", "probe", "--journal", str(journal),
+                                 "--engine-log", str(self.engine_log), "--client-id", "11", "--snapshot-version", "3"],
+                                cwd=str(repo), capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertRegex(result.stderr, r"required.*--mode")
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("probe: FAILED", result.stderr)
+
     def test_client_id_mismatch_precedes_snapshot_config_refusal(self):
         self.write_config(dict(CONFIG, account_snapshot_version=5))
         self.assertEqual(self.run_main(self.argv("--client-id", "12")), 1)
