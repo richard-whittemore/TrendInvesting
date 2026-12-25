@@ -2092,13 +2092,18 @@ A new `ibkr adapter starting` restarts the three-hour detection clock.
 The Pushover page carries the title and instructions. The full message
 (ntfy and the alerts issue) also carries the evidence. The three-hour sentence
 appears only when a qualifying three-hour loss establishes the outage at that
-firing. With a current unrestored loss and IBC's newest login event a
-completed login, but no such firing, the body says an
-adapter reports a lost IBKR link that has not been restored and names the
-adapters. With no current loss evidence (a restoration, a rotated journal),
-it says only that the incident is still open, that IBKR's servers were
-reported unreachable earlier in it and that this check shows no IBC logout,
-plus any continuing failure to start; no adapter is named.
+firing with IBC's newest login event a completed login. With a current
+unrestored loss and IBC's newest login event a completed login, but no such
+firing, the body says an adapter reports a lost IBKR link that has not been
+restored and names the adapters. The same holds when IBC's login lines have
+rotated away (the journal holds no login event in the last 14 days) while a
+qualifying three-hour loss is current and the incident already carries the
+notice: the body says an adapter reports a lost link that has not been
+restored and names the adapters, without the three-hour sentence, since
+nothing then shows a completed login. With no current loss evidence (a
+restoration, a rotated journal), it says only that the incident is still open,
+that IBKR's servers were reported unreachable earlier in it and that this check
+shows no IBC logout, plus any continuing failure to start; no adapter is named.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
@@ -2893,7 +2898,7 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 
 Every download is fixed in `deploy/versions.env` by version and SHA-256, and provisioning stops on a mismatch.
 
-Each download `provision.sh` makes (the Gateway installer, IBC, the TWS API, protobuf, Tailscale and ntfy) has a 20-second connect timeout, an hour per attempt and a 2 GiB cap, as `ti-release`'s downloads have their own limits (five minutes per attempt, ten minutes in all). An attempt that moves under 1 KiB a second for a minute counts as stalled and ends then, and no retry starts after the first hour, so the worst case is about two hours for one download (a stalled one ends in a few minutes) before "could not download ..." is printed instead of hanging `provision.sh gateway`.
+Each download `provision.sh` makes (the Gateway installer, IBC, the TWS API, protobuf, Tailscale and ntfy) has a 20-second connect timeout, an hour per attempt and a 2 GiB cap, as `ti-release`'s downloads have their own limits (five minutes per attempt, ten minutes in all). An attempt that moves under 1 KiB a second for a minute counts as stalled and ends then, and no retry starts after the first hour, so the worst case is about two hours for one download (a stalled one ends in a few minutes) before "could not download ..." is printed instead of hanging `provision.sh gateway`. In both, a download that leaves no regular file at the output is refused like any other failed download (some curl builds exit 0 after a failed read and write nothing), while an empty (zero-byte) regular file reaches the caller's checks (checksum, attestation or parse), which refuse it; and a regular file left at the same path by an earlier download is removed first so it cannot stand in for it. A symlink, or anything else that is not a regular file, already at the output path is refused before downloading, and nothing there is removed.
 
 The one exception is the container rehearsal (`deploy/rehearse.sh`): IBKR replaces the Gateway's and the TWS API's installers at their links, so the rehearsal checks the files served today against the checksum it computes, through `TI_REHEARSAL_INSTALLER_SHA256_GATEWAY` and `TI_REHEARSAL_INSTALLER_SHA256_TWSAPI`, and logs both the pin and the value it used. A TWS API file that installs another `ibapi` version than the pin fails the rehearsal, naming both versions; one that reports the pinned version is logged as not the pinned file, since the install record then names the pinned version with the rehearsal's checksum. On the server either setting stops `provision.sh` with a message; the pins here never change that way (`docs/runbooks/lightsail-deployment.md`, "Bumping a pinned version").
 

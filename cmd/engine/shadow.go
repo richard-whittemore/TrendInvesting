@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -171,13 +173,12 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // fail-closed rule (AGENTS.md rule 5; the shadow-replay manual, "Running
 // it"): an argument that cannot be read, a folder that cannot be listed or
 // holds no log, and such an entry are reported, never skipped, and
-// returned. Each regular file is stat'ed just
-// before visit is called with it, and visit opens it (openShadowLog, which
-// takes the log's identity from the open file), reads it and closes it
-// before the next log is stat'ed, so no log waits between the stat that
-// found it and its open while another is replayed, and at most one log is
-// open at a time, besides the one folder it was listed from, held open until
-// its logs are read (listShadowFolder).
+// returned. Each regular file is stat'ed just before visit is called with
+// it, and visit opens it (openShadowLog, which takes the log's identity from
+// the open file), reads it and closes it before the next log is stat'ed, so
+// no log waits between the stat that found it and its open while another is
+// replayed, and at most one log is open at a time, besides the one folder it
+// was listed from, held open until its logs are read (listShadowFolder).
 func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogReport {
 	var failures []shadow.LogReport
 	for _, arg := range args {
@@ -425,8 +426,8 @@ var shadowLogPathChecked func(path string)
 var shadowFolderOpened func(path string)
 
 // shadowLogRecovered, when set, is called with a log's path once recovery
-// has read it, before its end is checked. Only tests set it, to change the
-// log on disk at that point.
+// has read it, before it is read again and its end is checked. Only tests
+// set it, to change the log on disk at that point.
 var shadowLogRecovered func(path string)
 
 // shadowLog re-decides one durable log.
@@ -688,15 +689,17 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // listing (shadowLogInFolder), never a link, so a link pointed at another
 // folder after the listing, whether left there or pointed back, cannot
 // substitute that folder's logs. A log whose size or modification time,
-// read from the open file once recovery ends, differs from those it was
+// read from the open file once it has been read, differs from those it was
 // listed with, or of which recovery read fewer or more bytes than that
 // size, is refused whatever recovery made of it: a log cut in place to an
 // earlier commit reads as a whole shorter run, and would otherwise pass with
 // committed sessions lost (fail closed, AGENTS.md rule 5; the shadow-replay
-// manual, "Running it"). A log cut and grown back with zeros while it is
-// read, then restored, contents and modification time, before its end is
-// checked, reads its listed size with the zeros taken as a torn tail and is
-// not refused: the shadow-replay manual, "Running it", states this limit.
+// manual, "Running it"). A log recovery read whole is read a second time from
+// the same open file (sameBytesAgain) and refused unless that read holds the
+// same bytes, so a log cut, grown back with zeros that read as a torn tail
+// and restored before the second read is refused too. A change that neither
+// read saw passes if the size and modification time are put back by the
+// final check: the shadow-replay manual, "Running it", states this limit.
 func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 	file, err := openShadowLog(log.path, log.info)
 	if err != nil {
@@ -714,11 +717,19 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 	if shadowLogOpened != nil {
 		shadowLogOpened(log.path)
 	}
-	counted := &countingReader{r: file}
+	read := sha256.New()
+	counted := &countingReader{r: io.TeeReader(file, read)}
 	reader := &faultRecordingReader{r: counted}
 	recovery, err := journal.RecoverLog(reader)
 	if shadowLogRecovered != nil {
 		shadowLogRecovered(log.path)
+	}
+	// Only a log recovery read whole, to its listed size, is read again; a
+	// recovery that failed is never read again, so it is refused as it
+	// failed unless its size or modification time also changed.
+	var again error
+	if err == nil && counted.read == log.info.Size() {
+		again = sameBytesAgain(file, log.info.Size(), read.Sum(nil))
 	}
 	ended, statErr := file.Stat()
 	switch {
@@ -732,6 +743,8 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 		// run; recovery reads a sound log to its end, so the bytes read
 		// must be the size listed.
 		return journal.Recovery{}, fmt.Errorf("the log changed while it was read (listed at %d byte(s), %d byte(s) read); copy the logs again and re-run with nothing changing them", log.info.Size(), counted.read)
+	case again != nil:
+		return journal.Recovery{}, again
 	}
 	var damage *journal.LogDamageError
 	switch {
@@ -743,4 +756,26 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 		return journal.Recovery{}, fmt.Errorf("it is damaged, not as a crash leaves a log: %w; copy it again from the server as the engine wrote it, never edited", err)
 	}
 	return journal.Recovery{}, fmt.Errorf("it is not a readable durable log: %w", err)
+}
+
+// sameBytesAgain reads the first size bytes of r a second time, from offset
+// 0 and never past size, and refuses them unless their SHA-256 digest is
+// want, the digest of the bytes recovery read. On a log's open file this is
+// a positioned read of the same descriptor, with no reopen or seek, so a log
+// changed while recovery read it and put back before this read, or changed
+// after recovery and kept for it, is refused (fail closed, AGENTS.md rule 5;
+// the shadow-replay manual, "Running it"). Growth past size is left to the
+// final check of the log's size.
+func sameBytesAgain(r io.ReaderAt, size int64, want []byte) error {
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.NewSectionReader(r, 0, size))
+	switch {
+	case err != nil:
+		return fmt.Errorf("the log cannot be read: %w", err)
+	case n < size:
+		return fmt.Errorf("the log changed while it was read (listed at %d byte(s), %d byte(s) read again); copy the logs again and re-run with nothing changing them", size, n)
+	case !bytes.Equal(digest.Sum(nil), want):
+		return errors.New("the log changed while it was read (its bytes differ when read again); copy the logs again and re-run with nothing changing them")
+	}
+	return nil
 }

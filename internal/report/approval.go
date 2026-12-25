@@ -29,7 +29,10 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // account Normal, and a misplaced one carrying an incident is not taken
 // either. A log whose first record is not the configuration, or whose
 // configuration does not read, is not one the engine began, so its
-// second-record approval clears nothing (fail closed, AGENTS.md).
+// second-record approval clears nothing (fail closed, AGENTS.md). The chain
+// of runs holds the same placement rule (restart.FollowChain), since this
+// package reads the chain and the chain cannot read this package, so it
+// follows no other approval to an earlier run.
 //
 // The engine refuses a second-record approval for another account or one
 // carrying the other strategy's state (strategies share no state, AGENTS.md
