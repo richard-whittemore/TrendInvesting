@@ -321,7 +321,9 @@ summary is no longer used.
   the engine and count as urgent ([the margin-cushion
   alarm](states-and-kill-switch.md#the-margin-cushion-alarm)). A pending
   file that holds JSON `null` or anything but an input object is refused
-  here too. It does not check staged files while running.
+  here too. It does not check staged files while running. At start and
+  while running, a pending file the adapter cannot tell is there counts
+  as there, so a JSON `null` read from it is refused, never taken as no file.
 
   The check reads the pending file and the outbox once, at the top of the
   turn, so it judges what was saved before the turn began. An entry

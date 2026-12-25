@@ -1600,3 +1600,52 @@ class CheckWhileRunningTests(unittest.TestCase):
     def test_a_non_object_envelope_is_refused(self):
         from outbox_guard import _problem
         self.assertIn("envelope must be a JSON object", _problem(dict(id="x", envelope=[]), "staged", zero_rule=False))
+
+
+class NullPendingPresenceTests(unittest.TestCase):
+    """A pending file holding JSON null that cannot be looked at counts as there (fail closed, AGENTS.md)."""
+
+    setUp = CheckWhileRunningTests.setUp
+
+    def unlookable(self):
+        # An lstat of the pending file fails with EIO; every other path is looked at normally.
+        real = os.lstat
+        path = self.pending.path
+
+        def lstat(target, *args, **kwargs):
+            if os.fspath(target) == path:
+                raise OSError(5, "Input/output error", path)
+            return real(target, *args, **kwargs)
+        return mock.patch("os.lstat", side_effect=lstat)
+
+    def test_an_unlookable_pending_file_counts_as_there(self):
+        from outbox_guard import _pending_there
+        for error in (OSError(5, "Input/output error"), ValueError("embedded null byte")):
+            with self.subTest(error=type(error).__name__), mock.patch("os.lstat", side_effect=error):
+                self.assertIs(_pending_there(self.pending), True)
+        self.assertIs(_pending_there(self.pending), False)
+
+    def test_running_refuses_a_null_pending_file_whose_lookup_fails(self):
+        from outbox_guard import check_while_running
+        Path(self.pending.path).write_text("null")
+        self.outbox.append(reading())
+        before = (Path(self.pending.path).read_text(), Path(self.outbox.path).read_text())
+        with self.unlookable(), self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        message = str(caught.exception)
+        for word in (f"pending {self.pending.path}", "not an input object", CHECK_PENDING, STOP):
+            self.assertIn(word, message)
+        self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)
+
+    def test_start_refuses_a_null_pending_file_whose_lookup_fails(self):
+        from outbox_guard import check_at_start
+        Path(self.pending.path).write_text("null")
+        self.outbox.append(reading())
+        before = (Path(self.pending.path).read_text(), Path(self.outbox.path).read_text())
+        log = self.pending.path + ".no-engine-log"
+        with self.unlookable(), self.assertRaises(relay.OutboxInvalid) as caught:
+            check_at_start(self.pending, self.outbox, None, log)
+        message = str(caught.exception)
+        for word in (f"pending {self.pending.path}", "not an input object", STOP):
+            self.assertIn(word, message)
+        self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)

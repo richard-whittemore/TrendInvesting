@@ -179,8 +179,9 @@ def start_refusals(pending, outbox, delivery):
         # Not UTF-8 stops as a refusal, so check_at_start adds the hand-over
         # risk and the do-not-edit list (docs/manual/ibkr-adapter.md).
         raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
-    if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
-        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
+    if not isinstance(waiting, dict) and (waiting is not None or _pending_there(pending)):
+        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing
+        # file, and one lookup that cannot tell counts the file as there.
         where = f"pending {pending.path}"
         refusals.append(Refusal(None, where, f"cannot be judged: holds {json.dumps(waiting)[:40]}, not an input object",
                                 None))
@@ -261,7 +262,10 @@ def check_while_running(pending, outbox, delivery=None):
     line come before the long file list.
     """
     refusals = []
-    check = f"{_CHECK_PENDING} " if _pending_there(pending) else ""
+    # One conservative lookup decides both the check-IBKR line and whether a
+    # null pending input is a file (fail closed, AGENTS.md).
+    there = _pending_there(pending)
+    check = f"{_CHECK_PENDING} " if there else ""
     files = _do_not_edit(pending, outbox, delivery)
 
     def stop(summary):
@@ -284,7 +288,7 @@ def check_while_running(pending, outbox, delivery=None):
         raise _restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}")
     except Exception as err:
         raise _restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}")
-    if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
+    if not isinstance(waiting, dict) and (waiting is not None or there):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
                         f"holds {json.dumps(waiting)[:40]}, not an input object")
