@@ -58,18 +58,36 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 	}
 }
 
-// The Boost retirement notice is never read as "nothing for the order" or
-// as clearing the check unless it says so: every chapter that explains it
-// sends the operator to IBKR by orderRef first.
+// Every manual chapter that explains the Boost retirement notice sends the
+// operator to IBKR by orderRef before any action and never reads the notice
+// as proof that nothing reached IBKR (docs/manual/order-lifecycle.md; ADR
+// 0026, "Boost"). The four order chapters also say never to approve a fresh
+// run on the notice alone; the alerts chapter carries the IBKR check.
 func TestRetirementNoticeChaptersKeepTheIBKRCheck(t *testing.T) {
-	for _, file := range []string{
-		"docs/manual/paper-trading.md", "docs/manual/ibkr-adapter.md",
-		"docs/manual/boost.md", "docs/manual/order-lifecycle.md",
+	const ibkrCheck = "open orders and executions by orderref"
+	const noFreshRun = "never approve a fresh run"
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{"docs/manual/paper-trading.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/ibkr-adapter.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/boost.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/order-lifecycle.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/alerts-and-dashboard.md", []string{ibkrCheck}},
 	} {
-		text := strings.Join(strings.Fields(readRepoFile(t, file)), " ")
-		for _, stale := range []string{"Nothing for the order", "unless the notice says"} {
+		text := strings.ToLower(strings.Join(strings.Fields(readRepoFile(t, tc.file)), " "))
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q", tc.file, want)
+			}
+		}
+		for _, stale := range []string{
+			"nothing for the order", "unless the notice says",
+			"| nothing ([order lifecycle]", "nothing for `session over`",
+		} {
 			if strings.Contains(text, stale) {
-				t.Errorf("%s still says %q", file, stale)
+				t.Errorf("%s still says %q", tc.file, stale)
 			}
 		}
 	}
