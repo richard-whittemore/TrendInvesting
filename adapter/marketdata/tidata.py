@@ -516,7 +516,7 @@ class _Holdings:
                           "(its final record hash {}, the approval's {}{}): {}".format(
                               previous, self.path, log.final_hash, final_hash,
                               "; its record hash chain breaks" if log.chain_break is not None else "",
-                              _owner_stop("keep the log as the engine wrote it")))
+                              _owner_stop("keep the log as the engine wrote it")), owner_stop=True)
         return tuple(sorted(set(before.held()) | self.current))
 
 
@@ -627,9 +627,9 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. To resolve it, {}. If this run is a crash resume, "
-            "its first run's log, as the engine wrote it, is the one to find; if a log is an old run's, once its "
-            "run has ended, {}".format(
+            "and no warm-up is to be run for this run's name. If this run is a crash resume, {}, and the owner "
+            "finds its first run's log as the engine wrote it; only if a log is an old run's, once its run has "
+            "ended, {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
                 _owner_stop("keep the logs and folders as they are", section=CRASH),
                 _move_aside(engine_streams, logs)))

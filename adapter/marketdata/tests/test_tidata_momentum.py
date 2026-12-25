@@ -1146,8 +1146,8 @@ def warmed(root, data=None, **kw):
 
 
 def assert_stops_for_the_owner(case, err):
-    """A published file or manifest gone or changed stops the job for the owner, never a backup restore: the only
-    backup is a whole-server snapshot, which rolls back both accounts (manual, Server, "Backups")."""
+    """A published file, manifest or engine log the job cannot trust stops the job for the owner, never a backup
+    restore: the only backup is a whole-server snapshot, which rolls back both accounts (manual, Server, "Backups")."""
     case.assertIn("write nothing", err)
     case.assertIn("stop every data timer", err)
     case.assertIn("bring it to the owner", err)
@@ -1422,6 +1422,8 @@ class InheritedBookTest(unittest.TestCase):
         with self.assertRaises(tidata.Refused) as caught:
             tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")
         self.assertIn("run-0.log", str(caught.exception))
+        assert_stops_for_the_owner(self, str(caught.exception))
+        self.assertTrue(caught.exception.owner_stop)
         write_momentum_log(self.dir / "run-1.log", momentum_config(), [self.approval("run-9.log", "sha256:" + "0" * 64)])
         with self.assertRaises(tidata.Refused):
             tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")

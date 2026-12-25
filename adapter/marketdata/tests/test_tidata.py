@@ -973,6 +973,23 @@ class DailyTest(unittest.TestCase):
             self.assert_stops_for_the_owner(err)
             self.assertEqual(err.count("bring it to the owner"), 1, err)
 
+    def test_a_named_log_unreadable_after_its_head_stops_for_the_owner_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            write_log(Path(root, "run-y.log"), config=job.cfg, inputs=3)
+            lines = Path(root, "run-y.log").read_text().splitlines(keepends=True)
+            lines[-2] = "not json\n"  # the third input's record, after the head's two commits
+            Path(root, "run-y.log").write_text("".join(lines))
+            (job.streams / "boost" / "run-y").mkdir()
+            Path(root, "run-c.log").write_bytes(job.log.read_bytes())
+            job.log = Path(root, "run-c.log")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("names this run in its first records but cannot be read", err)
+            self.assertIn("Never edit it", err)
+            self.assert_stops_for_the_owner(err)
+            self.assertEqual(err.count("bring it to the owner"), 1, err)
+
     def test_an_unsettled_session_is_refused_and_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as root:
             job = self.warmed(root)
