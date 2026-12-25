@@ -238,7 +238,9 @@ fill, no sale proceeds, no book that changes after a trade, no risk-gate
 refusal and no Degraded or Halted state, and Boost's sale is only to the
 98% weight, not its exit from a held 147%. A change to those decides no committed log differently; the engine's own
 tests are what cover them. Each log's SHA-256 is pinned in
-`cmd/engine/testdata/shadow-replay/SHA256SUMS`. `make check` fails, and
+`cmd/engine/testdata/shadow-replay/SHA256SUMS`. The replay script checks
+every `*.log` entry the engine will read in that folder, including hidden
+logs and names beginning with `-`. `make check` fails, and
 the release's and the nightly run's replay script stops before the engine
 runs, when a log is cut short, edited, missing from that list or listed
 but not committed, or a name is listed twice, so a torn log cannot pass by
