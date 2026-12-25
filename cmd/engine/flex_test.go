@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,7 @@ const readStatus = `{"checked_at": "2026-06-03T01:30:00Z", "covered_to": "202606
 // instanceDirs lays out a server's state for instance: its engine's state
 // directory, holding the durable log at logPath, and its Flex directory,
 // holding the ledger at ledgerPath.
-func instanceDirs(t *testing.T, instance string) (logPath, ledgerPath string) {
+func instanceDirs(t testing.TB, instance string) (logPath, ledgerPath string) {
 	t.Helper()
 	root := t.TempDir()
 	for _, d := range []string{filepath.Join(root, "engines", instance), filepath.Join(root, "flex", instance)} {
@@ -45,7 +46,7 @@ func instanceDirs(t *testing.T, instance string) (logPath, ledgerPath string) {
 	return filepath.Join(root, "engines", instance, "run-1.log"), filepath.Join(root, "flex", instance, "cash-movements.jsonl")
 }
 
-func writeFile(t *testing.T, path, content string) {
+func writeFile(t testing.TB, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 		t.Fatal(err)
@@ -66,7 +67,7 @@ func appendFile(t *testing.T, path, content string) {
 
 // flexWiring is a decider over an accepting handler with ledgerPath's
 // ledger delivered before each adapter input, its output in out.
-func flexWiring(t *testing.T, logPath, ledgerPath string, recovered *journal.Recovery, out *bytes.Buffer) (func(event.Envelope) (event.Envelope, error), *journal.Recorder) {
+func flexWiring(t testing.TB, logPath, ledgerPath string, recovered *journal.Recovery, out *bytes.Buffer) (func(event.Envelope) (event.Envelope, error), *journal.Recorder) {
 	t.Helper()
 	accepting := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) { return nil, nil })
 	engine, recorder, err := durableWiring(t, logPath, flexHash, accepting, recovered)
@@ -416,5 +417,44 @@ func TestTheEngineReadsTheStatusFileTheFlexReaderWrites(t *testing.T) {
 	want := event.FlexStatusPayload{AccountID: "joint", State: event.FlexStateRead, CheckedAt: time.Date(2027, time.January, 16, 2, 30, 0, 0, time.UTC), CoveredTo: "20270114"}
 	if len(journalled) != 1 || journalled[0] != want {
 		t.Errorf("journalled %+v, want %+v; the engine said %q", journalled, want, out.String())
+	}
+}
+
+// BenchmarkAnAdapterInputOverHeldFlexLedgers measures what each adapter
+// input costs once every record of both Flex ledgers is journalled: the
+// ledgers are read, decoded, rebuilt and checked against the held copies
+// in full at every input, under the wire guard's lock (ADR 0027, amendment
+// "re-delivery on request"), so the cost grows with the ledgers. Run it
+// with go test -run '^$' -bench AnAdapterInputOverHeldFlexLedgers
+// ./cmd/engine before deciding the held records' content needs caching.
+func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
+	for _, n := range []int{100, 1_000} {
+		b.Run(fmt.Sprintf("records=%d", n), func(b *testing.B) {
+			logPath, ledgerPath := instanceDirs(b, "trad-ira")
+			var transfers, costs strings.Builder
+			for i := range n {
+				transfers.WriteString(ledgerRecord(fmt.Sprintf("T%d", i)))
+				costs.WriteString(costRecord(fmt.Sprintf("C%d", i), false))
+			}
+			writeFile(b, ledgerPath, transfers.String())
+			writeFile(b, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costs.String())
+			writeFile(b, ledgerPath+".status.json", readStatus)
+			decide, _ := flexWiring(b, logPath, ledgerPath, nil, &bytes.Buffer{})
+			// The first input journals every record and the status.
+			sequence := uint64(2)
+			reply, err := decide(adapterInput(b, "adapter:0", sequence, flexHash))
+			if err != nil || reply.Sequence != sequence+uint64(2*n+1) {
+				b.Fatalf("first reply at %d, %v; want %d", reply.Sequence, err, sequence+uint64(2*n+1))
+			}
+			sequence = reply.Sequence + 1
+			b.ResetTimer()
+			for i := range b.N {
+				reply, err := decide(adapterInput(b, fmt.Sprintf("adapter:%d", i+1), sequence, flexHash))
+				if err != nil || reply.Sequence != sequence {
+					b.Fatalf("reply at %d, %v; want %d: every Flex input is held", reply.Sequence, err, sequence)
+				}
+				sequence++
+			}
+		})
 	}
 }
