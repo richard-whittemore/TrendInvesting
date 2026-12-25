@@ -28,11 +28,12 @@ exported month's execution settings (delay, rebalance band, price band,
 fee allowance, and for D7-F its sizing) and the IraParity delay are the
 variant's (build_variants.VARIANTS over the template's defaults); and the
 two runs of each pair report the same Fundamentals reading and the same
-date in DIR/runs.txt (the runbook's same-day pairs). It exits 1 when any
+date in DIR/runs.txt, the two pairs on different dates (the runbook's
+same-day pairs). It exits 1 when any
 of these does not hold; 2 when an input is missing, unreadable or of the
 wrong shape (DIR/runs.txt missing, a line not in its form, a run missing,
-listed twice or not Completed, a backtest ID twice, a results file naming
-another backtest, an IRA record that is not one JSON object, an order without
+listed twice or not Completed, a backtest ID twice in any case, a results
+file without its backtestId or naming another backtest, an IRA record that is not one JSON object, an order without
 events, an event not of its order or twice, a duplicate key in any case, a
 Fundamentals or IraParity reading not in the exact form the template
 writes, a NaN or Infinity constant), the checkout has any local change
@@ -196,12 +197,16 @@ def _load(path):
         raise InputError("cannot read {}: {}".format(path, e))
 
 
-def _one(body, name, where):
+#: What _one answers for a field that is absent, unlike one present as null.
+ABSENT = object()
+
+
+def _one(body, name, where, absent=None):
     # Any letter case, as Go's encoding/json matches field names.
     present = [k for k in body if k.casefold() == name.casefold()]
     if len(present) > 1:
         raise InputError("{}: both {} and {}".format(where, *present[:2]))
-    return body[present[0]] if present else None
+    return body[present[0]] if present else absent
 
 
 def _events(oid, events, where):
@@ -251,8 +256,9 @@ def orders_of(body, where):
         if oid in by_id:
             raise InputError("{}: order {} twice".format(where, oid))
         by_id[oid] = o
-    listed = _one(body, "orderEvents", where)
-    if listed is not None:
+    # Present as null is present: refused below, never read as absent.
+    listed = _one(body, "orderEvents", where, ABSENT)
+    if listed is not ABSENT:
         if not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
             raise InputError("{}: orderEvents is not a list of events".format(where))
         # Case-folded, as Go's encoding/json matches field names.
@@ -313,14 +319,20 @@ def expected_settings(run):
     class defaults, the rebalance band included; the D7-F fields only for a
     D7-F run."""
     template, params = build_variants.VARIANTS[run]
-    with open(os.path.join(HERE, template)) as f:
-        text = f.read()
+    try:
+        with open(os.path.join(HERE, template)) as f:
+            text = f.read()
+    except (OSError, ValueError) as e:
+        raise InputError("cannot read {}: {}".format(template, e))
     defaults = {}
-    for name in set(_EXEC_FIELDS.values()) | set(_D7F_FIELDS.values()):
+    for name in sorted(set(_EXEC_FIELDS.values()) | set(_D7F_FIELDS.values())):
         m = re.search(r"^    {} = ([^#\n]+)".format(name), text, re.M)
         if m is None:
             raise InputError("{}: no default for {}".format(template, name))
-        defaults[name] = ast.literal_eval(m.group(1).strip())
+        try:
+            defaults[name] = ast.literal_eval(m.group(1).strip())
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError) as e:
+            raise InputError("{}: the default of {} is not a literal: {}".format(template, name, e))
     value = lambda name: params.get(name, defaults[name])
     want = {k: value(v) for k, v in _EXEC_FIELDS.items()}
     if value("SHARE_QUANTITY") == "fractional":
@@ -331,8 +343,14 @@ def expected_settings(run):
 def settings_differ(records, want):
     """Why a record's execution settings are not want (a field missing, of
     another type or another value; a D7-F field on a whole-share run), or
-    None when every record matches."""
+    None when every record matches. A record names the settings its month
+    was planned under, and the comparison is of the variant named only
+    (the parity chapter, "The one rule: no mismatch is ever excused"; ADR
+    0026, D7-F and its amendment of 2026-10-31 for the D7-F fields).
+    Field names are matched in any letter case, as Go's encoding/json
+    reads them (keys are unique case-folded, _no_duplicates)."""
     for record in records:
+        record = {k.casefold(): v for k, v in record.items()}
         for k, v in want.items():
             got = record.get(k)
             if type(got) is bool or got is None or type(got) is not type(v) and not (
@@ -372,10 +390,10 @@ def read_runs(directory, runs):
             raise InputError("{}: {} is not a date".format(path, date))
         if run not in known or run in found:
             raise InputError("{}: run {} unknown or listed twice".format(path, run))
-        if backtest in ids:
-            raise InputError("{}: backtest {} listed twice".format(path, backtest))
+        if backtest.casefold() in ids:
+            raise InputError("{}: backtest {} listed twice (in any letter case)".format(path, backtest))
         found[run] = (date, backtest, status)
-        ids.add(backtest)
+        ids.add(backtest.casefold())
     for run in runs:
         if run not in found:
             raise InputError("{}: no line for {}".format(path, run))
@@ -478,8 +496,12 @@ def _read_all(directory, pairs):
             body = _load(path)
             orders = orders_of(body, path)
             # A results file that names its backtest names the one recorded.
+            # Required: without it nothing binds this file to the run
+            # recorded, and an earlier download could pass as this run.
             named = _one(body, "backtestId", path)
-            if named is not None and named != provenance[run][1]:
+            if not isinstance(named, str) or not named:
+                raise InputError("{}: no backtestId (the file cannot be bound to its run)".format(path))
+            if named != provenance[run][1]:
                 raise InputError("{}: backtest {!r}, not the {} recorded".format(path, named, provenance[run][1]))
             records = ira_records(orders, path)
             fundamentals, (reads, hits) = _statistic(body, "Fundamentals", _FUNDAMENTALS, path)
@@ -587,6 +609,12 @@ def compare(directory, pair, calendar, runner, out):
             # Same-day pairs (runbook, "Ground rules") by the day's record.
             print("pair {}: FAIL: the two runs were not run on the same day: {}".format(
                 p, "; ".join("{} {}".format(r, d) for r, d in days)), file=out)
+            code = 1
+    if len(pairs) == 2:
+        # The in-sample pair on one day, the held-out pair on another
+        # (runbook, "Ground rules").
+        if {item[6][0] for item in planned if item[0] == "is"} & {item[6][0] for item in planned if item[0] == "oos"}:
+            print("pairs is and oos: FAIL: both were run on the same day", file=out)
             code = 1
     try:
         with tempfile.TemporaryDirectory(prefix="parity-892-work-") as work:

@@ -55,9 +55,13 @@ def _orders(run="IRA_PARITY", record=None):
 
 _STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=1 bytes=9 dummies=0 lost=0"}
 _LOST_1 = "delay=1 logged=1 bytes=9 dummies=0 lost=1"
-#: The day's record of the runs (runbook, Step 4): synthetic backtest IDs.
-_RUNS = "".join("2020-01-06 {} {:032x} Completed\n".format(run, n + 1)
-                for n, run in enumerate(["IRA_PARITY", "IRA_D7F_PARITY", "OOS_IRA_PARITY", "OOS_IRA_D7F_PARITY"]))
+#: Synthetic backtest IDs, one per run, as the results files carry them.
+_IDS = {run: "{:032x}".format(n + 1)
+        for n, run in enumerate(["IRA_PARITY", "IRA_D7F_PARITY", "OOS_IRA_PARITY", "OOS_IRA_D7F_PARITY"])}
+#: The day's record of the runs (runbook, Step 4): the in-sample pair on one
+#: day, the held-out pair on another.
+_RUNS = "".join("{} {} {} Completed\n".format("2020-01-07" if run.startswith("OOS") else "2020-01-06", run, i)
+                for run, i in _IDS.items())
 
 
 class _Runner:
@@ -126,7 +130,7 @@ class CompareTest(unittest.TestCase):
 
     def _results(self, run, orders=None, stats=None, extra=None):
         body = {"runtimeStatistics": dict(_STATS) if stats is None else stats,
-                "orders": _orders(run) if orders is None else orders}
+                "orders": _orders(run) if orders is None else orders, "backtestId": _IDS[run]}
         body.update(extra or {})
         with open(self._path(run), "w") as f:
             json.dump(body, f)
@@ -560,7 +564,9 @@ class CompareTest(unittest.TestCase):
                             ("IRA_D7F_PARITY", {"fractional_increment": None}),
                             ("IRA_D7F_PARITY", {"delay": None}), ("IRA_D7F_PARITY", {"delay": True}),
                             ("IRA_PARITY", {"share_quantity": "fractional"}),
-                            ("IRA_PARITY", {"rounding_slack": 0.10})):
+                            ("IRA_PARITY", {"rounding_slack": 0.10}),
+                            ("IRA_PARITY", {"Share_Quantity": "fractional"}),
+                            ("IRA_D7F_PARITY", {"rounding_slack": None, "Rounding_Slack": 0.2})):
             with self.subTest(run=run, change=change):
                 self._pair()
                 self._results(run, orders=_orders(run, _record(run, **change)))
@@ -603,7 +609,7 @@ class CompareTest(unittest.TestCase):
         self._pair()
         code, out = self._compare("is", _passing("is"))
         self.assertEqual(code, 0, out)
-        self.assertIn("IRA_PARITY backtest {:032x} Completed 2020-01-06".format(1), out)
+        self.assertIn("IRA_PARITY backtest {} Completed 2020-01-06".format(_IDS["IRA_PARITY"]), out)
 
     def test_missing_or_unusable_provenance_is_an_input_error(self):
         lines = _RUNS.splitlines(True)
@@ -636,8 +642,59 @@ class CompareTest(unittest.TestCase):
         self._pair()
         self._results("IRA_PARITY", extra={"backtestId": "{:032x}".format(7)})
         self.assertEqual(self._compare("is", _Runner({}))[0], 2)
-        self._results("IRA_PARITY", extra={"backtestId": "{:032x}".format(1)})
+        body = json.load(open(self._path("IRA_PARITY")))
+        del body["backtestId"]
+        body["BacktestID"] = _IDS["IRA_PARITY"]    # its name in any letter case
+        with open(self._path("IRA_PARITY"), "w") as f:
+            json.dump(body, f)
         self.assertEqual(self._compare("is", _passing("is"))[0], 0)
+
+    def test_a_results_file_without_its_backtest_id_is_an_input_error(self):
+        # Without it nothing binds the file compared to the run recorded.
+        for value in (None, "absent", 7, ""):
+            with self.subTest(value=value):
+                self._pair()
+                body = json.load(open(self._path("IRA_PARITY")))
+                if value == "absent":
+                    del body["backtestId"]
+                else:
+                    body["backtestId"] = value
+                with open(self._path("IRA_PARITY"), "w") as f:
+                    json.dump(body, f)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+
+    def test_a_backtest_id_twice_in_another_case_is_an_input_error(self):
+        self._runs("2020-01-06 IRA_PARITY abcdef0123456789 Completed\n"
+                   "2020-01-06 IRA_D7F_PARITY ABCDEF0123456789 Completed\n")
+        with self.assertRaisesRegex(c.InputError, "listed twice"):
+            c.read_runs(self.dir, c.PAIRS["is"])
+
+    def test_both_pairs_on_one_day_fail(self):
+        # The in-sample pair on one day, the held-out pair on another
+        # (runbook, "Ground rules").
+        for pair in ("is", "oos"):
+            self._pair(pair)
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 0, out)
+        self._runs(_RUNS.replace("2020-01-07", "2020-01-06"))
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pairs is and oos: FAIL: both were run on the same day", out)
+
+    def test_an_unreadable_template_or_default_is_an_input_error(self):
+        bad = os.path.join(self.dir, "template.py")
+        with open(bad, "w") as f:
+            f.write("".join("    {} = 1\n".format(n) for n in ("EXEC_DELAY", "PRICE_BAND", "MAX_FEES",
+                    "SHARE_QUANTITY", "FRACTIONAL_INCREMENT", "CASH_BUFFER_FRACTION", "ROUNDING_SLACK"))
+                    + "    REBALANCE_BAND = float(1)\n")
+        params = build_variants.VARIANTS["IRA_PARITY"][1]
+        for template in (bad, os.path.join(self.dir, "missing.py")):
+            with self.subTest(template=template):
+                self._pair()
+                with mock.patch.dict(build_variants.VARIANTS, {"IRA_PARITY": (template, params)}):
+                    self.assertEqual(self._compare("is", _Runner({}))[0], 2)
 
     # The report's pass is marked provisional.
 
@@ -650,10 +707,18 @@ class CompareTest(unittest.TestCase):
 
     # Events listed apart are found under their name in any letter case.
 
-    def test_events_listed_apart_in_another_case_are_read(self):
-        self._results("IRA_PARITY", extra={"ORDEREVENTS": [_event(1, 1)]})
-        with self.assertRaisesRegex(c.InputError, "both nested"):
-            self._orders_of("IRA_PARITY")
+    def test_events_listed_apart_in_another_case_are_recognised(self):
+        for listed in ([_event(1, 1)], None):
+            with self.subTest(listed=listed):
+                self._results("IRA_PARITY", extra={"ORDEREVENTS": listed})
+                with self.assertRaises(c.InputError):
+                    self._orders_of("IRA_PARITY")
+
+    def test_events_listed_apart_alone_in_another_case_are_read(self):
+        orders = _orders("IRA_PARITY")
+        events = [e for o in orders.values() for e in o.pop("events")]
+        self._results("IRA_PARITY", orders=orders, extra={"ORDEREVENTS": events})
+        self.assertEqual([len(o["events"]) for o in self._orders_of("IRA_PARITY")], [2, 2])
 
     # Other inputs.
 
