@@ -45,8 +45,10 @@ It proves, in order, and stops at the first that fails, exiting 1:
    a new run name (engine -resume), the adapter started on the new log on
    the same morning clock, when a release is sent, not retired (ADR 0026,
    amended 2026-12-05); the adapter asks again for the input's reply, gets
-   the same release, finds the order among IBKR's open orders by its tag,
-   and settles the input; the fake gateway's placement list is unchanged,
+   the same release, once and unchanged (ADR 0027 §4 and §6, amendment of
+   2026-10-17, re-delivery on request), finds the order among IBKR's open
+   orders by its tag, marks it sent (read back from its record) and settles
+   the input; the fake gateway's placement list is unchanged,
    so the order was not sent again; IBKR's acceptance then arrives live and
    reaches the resumed engine as one lifecycle input; phases 5 and 6 run on
    this log;
@@ -108,6 +110,7 @@ from book_basis import cash_change  # noqa: E402
 from cli import main as adapter_main  # noqa: E402
 from config import is_paper_account  # noqa: E402
 from connection import StopRequested  # noqa: E402
+from engine_client import connector  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
@@ -214,6 +217,61 @@ def check(ok, what):
     if not ok:
         raise RehearsalFailed(what)
     print("PASS: " + what)
+
+
+def resumed_release_problem(committed, replies):
+    """Why the resumed engine's replies to the re-asked input are not the committed release, once; "" when they are.
+
+    committed is the release's payload in the crashed run's log; replies are
+    the decision envelopes the resumed engine returned for that input. The
+    release is served again unchanged, under the same client order ID (ADR
+    0027, amendment of 2026-10-17, re-delivery on request); the relay matches
+    a release by its client order ID alone, so a second or changed one under
+    that ID would pass the placement checks unseen.
+    """
+    if not replies:
+        return "the resumed engine was not asked again for the input"
+    cid = committed.get("client_order_id")
+    released = [d.get("payload") for r in replies for d in r["payload"]["decisions"] if d.get("type") == RELEASED]
+    if len(released) != 1:
+        return "{} releases came back, not the one committed under {}".format(len(released), cid)
+    if released[0] != committed:
+        return "the resumed release differs from the committed one: {!r}, not {!r}".format(released[0], committed)
+    return ""
+
+
+def observing(mark, marked):
+    """PendingInput.mark, writing first, then recording in marked the mark the record then holds for the order.
+
+    The mark recorded is the one read back from the write-ahead record, not
+    the one asked for, so a write that was skipped shows as the earlier mark
+    (docs/manual/redelivery.md, "What it does").
+    """
+    def recording_mark(self, client_order_id, state):
+        result = mark(self, client_order_id, state)
+        marked.append((client_order_id, self.handovers().get(client_order_id)))
+        return result
+    return recording_mark
+
+
+def recording_connect(exchanges):
+    """cli.main's engine_connect: the real socket connector (engine_client.connector), each exchange recorded in
+    exchanges as (input envelope, decision envelope)."""
+    def engine_connect(path, timeout):
+        connect = connector(path, timeout)
+
+        def opened():
+            client = connect()
+            decide = client.decide
+
+            def recorded(envelope):
+                reply = decide(envelope)
+                exchanges.append((envelope, reply))
+                return reply
+            client.decide = recorded
+            return client
+        return opened
+    return engine_connect
 
 
 _BUILT = {}
@@ -429,8 +487,9 @@ def rehearse(work, account):
     # it, still pending submission). The engine process is killed by its own
     # pid inside the hand-over, and the adapter, which runs in this process,
     # is stopped by a requested stop raised out of its send, before it can
-    # mark the order sent or clear the input awaiting its reply (ADR 0026,
-    # amended 2026-12-05; docs/manual/redelivery.md, "What it does").
+    # mark the order sent or clear the input awaiting its reply (ADR 0027
+    # §4 and §6, amendment of 2026-10-17, re-delivery on request;
+    # docs/manual/redelivery.md, "What it does").
     crashing = {"on": False}
 
     def take(order_id, contract_, order_):
@@ -478,10 +537,10 @@ def rehearse(work, account):
                 "--cash-ledger", str(ledger)]
     log = (work / "adapter.log").open("w")
 
-    def run(phase, engine_log):
+    def run(phase, engine_log, engine_connect=None):
         guard.log_path = engine_log
-        status = adapter_main(argv(engine_log), api_factory=lambda cfg: gateway, should_stop=phase, err=log,
-                              poll=0.01,
+        status = adapter_main(argv(engine_log), api_factory=lambda cfg: gateway, engine_connect=engine_connect,
+                              should_stop=phase, err=log, poll=0.01,
                               ibapi_version=lambda: tuple(int(p) for p in version.split(".")), protobuf_version=lambda: protobuf,
                               today=lambda: calendar["day"],
                               now=lambda: datetime.fromtimestamp(gateway.server_time, timezone.utc))
@@ -653,16 +712,18 @@ def rehearse(work, account):
         crashed_log = run_log
         run_log = engine.start(RUN + "-in-flight", "-resume", str(crashed_log))
         matched = {}
-        # Every mark the resumed adapter writes, in order: the resumed log
-        # copies the crashed run's records, so only the adapter's own SENT
-        # mark, written when the re-reply releases the order and IBKR shows
-        # it, proves the hand-over was settled against the release.
+        # Every mark the resumed adapter writes, in order, as read back from
+        # its record once written: the resumed log copies the crashed run's
+        # records, so only the adapter's own SENT mark, written when the
+        # re-reply releases the order and IBKR shows it, proves the hand-over
+        # was settled against the release. Every exchange with the resumed
+        # engine is recorded too: its reply to the day's close must be the
+        # committed release, once, unchanged (ADR 0027 §4 and §6, amendment
+        # of 2026-10-17, re-delivery on request).
         marked = []
+        exchanges = []
         mark = PendingInput.mark
-
-        def recording_mark(self, client_order_id, state):
-            marked.append((client_order_id, state))
-            return mark(self, client_order_id, state)
+        recording_mark = observing(mark, marked)
 
         def acknowledge():
             # Before IBKR's live acceptance: what the resumed start settled,
@@ -685,9 +746,12 @@ def rehearse(work, account):
                 (lambda: len(gateway.called("connect")) == matched["connects"] + 1
                  and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
                  "the reconnect to be reconciled again"),
-            ]), run_log)
+            ]), run_log, engine_connect=recording_connect(exchanges))
         finally:
             PendingInput.mark = mark
+        why = resumed_release_problem(released, [reply for sent, reply in exchanges if sent["id"] == day_close])
+        check(not why, "the resumed engine served the day's close's committed release again, once and unchanged, "
+              "under its client order ID" + (": " + why if why else ""))
         check(placed() == sent_once and guard.judged == 1 and PendingInput(str(pending)).load() is None
               and PendingInput(str(pending)).handovers() == {}
               and matched.get("marked") == [(released["client_order_id"], SENT)],

@@ -329,9 +329,10 @@ through the fake gateway. It prints a `PASS` line for each of:
   over. The engine is resumed under a new run name on the same morning
   clock, when an order is sent, not retired, and the adapter started on the
   resumed log: it asks the resumed engine again for that reply, gets the
-  same release back, finds the order among IBKR's open orders by its tag
-  and does not send it again (the fake gateway's list of placed orders is
-  unchanged). IBKR's acceptance then arrives live and reaches the resumed
+  same release back (once, unchanged: the same client order ID, quantity
+  and limit), finds the order among IBKR's open orders by its tag, records
+  it as sent (checked by reading the record back) and does not send it
+  again (the fake gateway's list of placed orders is unchanged). IBKR's acceptance then arrives live and reaches the resumed
   engine as one lifecycle record;
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
