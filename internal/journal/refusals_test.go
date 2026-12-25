@@ -77,22 +77,31 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 // payload states a top-level field twice, in any case, is damaged whichever
 // copy reads: encoding/json keeps the last copy, so the reading would depend
 // on order (ADR 0015, fail closed). A processing failure's mark stays under
-// ErrProcessingFailed, since its version alone says the report was counted;
-// a refusal's never is.
+// ErrProcessingFailed only when every copy of its input's identity names its
+// own group's input; a refusal's never is.
 func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
 	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
 	for name, c := range map[string]struct {
 		version uint32
 		payload string
+		counted bool // under ErrProcessingFailed: every copy names its own input
 	}{
-		"refused, reason malformed then valid": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"","reason":"already terminal"}`},
-		"refused, reason valid then malformed": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal","reason":""}`},
-		"refused, input id another then own":   {1, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`},
-		"refused, reason under another case":   {1, `{"input_id":"fill:1","input_type":"execution.fill","Reason":"x","reason":"already terminal"}`},
-		"failed, reason malformed then valid":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"","reason":"no buys"}`},
-		"failed, reason valid then malformed":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys","reason":""}`},
-		"failed, input id another then own":    {2, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`},
-		"failed, outcome under another case":   {2, `{"input_id":"fill:1","input_type":"execution.fill","OUTCOME":"x","outcome":"processing_failed","reason":"no buys"}`},
+		"refused, reason malformed then valid": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"","reason":"already terminal"}`, false},
+		"refused, reason valid then malformed": {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal","reason":""}`, false},
+		"refused, input id another then own":   {1, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`, false},
+		"refused, reason under another case":   {1, `{"input_id":"fill:1","input_type":"execution.fill","Reason":"x","reason":"already terminal"}`, false},
+		"failed, reason malformed then valid":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"","reason":"no buys"}`, true},
+		"failed, reason valid then malformed":  {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys","reason":""}`, true},
+		"failed, outcome under another case":   {2, `{"input_id":"fill:1","input_type":"execution.fill","OUTCOME":"x","outcome":"processing_failed","reason":"no buys"}`, true},
+		"failed, input id another then own":    {2, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input id own then another":    {2, `{"input_id":"fill:1","input_id":"fill:2","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input id under another case":  {2, `{"INPUT_ID":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input type another then own":  {2, `{"input_id":"fill:1","input_type":"execution.order.lifecycle","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, another input, reason twice":  {2, `{"input_id":"fill:2","input_type":"execution.fill","outcome":"processing_failed","reason":"a","reason":"no buys"}`, false},
+		"failed, no input id, reason twice":    {2, `{"input_type":"execution.fill","outcome":"processing_failed","reason":"a","reason":"no buys"}`, false},
+		"failed, not an object":                {2, `nope`, false},
+		"failed, cut off after a field":        {2, `{"input_id":"fill:1","input_id":"fill:1",`, false},
+		"failed, cut off before a value":       {2, `{"input_id":"fill:1","input_id":`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := journal.Refusals([]journal.Entry{fill, markOf(c.version, c.payload)})
@@ -103,8 +112,8 @@ func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
 			if r.Damaged == nil || !strings.Contains(r.Damaged.Error(), "input-refused:x does not read as a mark stating each field once") {
 				t.Errorf("damaged: %v, want it to name the mark and say it does not state each field once", r.Damaged)
 			}
-			if failed := errors.Is(r.Damaged, journal.ErrProcessingFailed); failed != (c.version == event.InputProcessingFailedVersion) {
-				t.Errorf("damaged: %v, under ErrProcessingFailed %v, want it only for a processing failure's mark", r.Damaged, failed)
+			if failed := errors.Is(r.Damaged, journal.ErrProcessingFailed); failed != c.counted {
+				t.Errorf("damaged: %v, under ErrProcessingFailed %v, want %v", r.Damaged, failed, c.counted)
 			}
 		})
 	}
