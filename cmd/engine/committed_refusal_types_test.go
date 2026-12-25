@@ -212,9 +212,11 @@ func TestAnAmbiguousMomentumReconciliationStopsTheRunAndBothStarts(t *testing.T)
 // log, each under prior's mode and configuration with base's other options
 // for the strategy, and checks that each refuses for a person, writes no new
 // log, and leaves the refused log byte-identical (ADR 0027, "How it is
-// read"; docs/manual/restart.md, "The stop sentence"). The approval is well
-// formed, so only the log can refuse it; its previous-log hash matches no
-// record, since the reader refuses the log before any hash is compared.
+// read"; docs/manual/restart.md, "The stop sentence"). A fresh run reads
+// every log in the folder before it reads the approval, so the refused log
+// stops it first; the approval's previous-log hash is well formed but matches
+// no record, so a start that read past the log would still fail, with a
+// different sentence.
 func assertBothStartsRefuse(t *testing.T, prior options, base func(*testing.T, string) options, asOf string, approval event.OperatorRunApprovedPayload) {
 	t.Helper()
 	dir := filepath.Dir(prior.logPath)
