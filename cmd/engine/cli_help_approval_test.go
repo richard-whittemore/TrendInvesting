@@ -31,8 +31,10 @@ func flagHelp(t *testing.T, name string) string {
 }
 
 // TestTheApprovalHelpStatesTheCutShortResume: -approval is refused with a
-// -resume of a log whose start is complete, but a log cut short before its
-// approval was recorded resumes with the approval its start was given, and
+// -resume of a log whose start is complete, but the latest run, crashed with
+// its configuration its only committed record (an empty log or an abandoned
+// resume is refused, checkResumesLatest), resumes with the approval its
+// start was given, and
 // a first paper or live run needs the first run's approval, as does a dry
 // run the IBKR adapter feeds, which halts on its first reading without the
 // starting book (ADR 0027, the restart model; docs/manual/restart.md,
@@ -44,7 +46,7 @@ func TestTheApprovalHelpStatesTheCutShortResume(t *testing.T) {
 	if strings.Contains(approval, "never with -resume") {
 		t.Errorf("-approval help = %q, which says it is never given with -resume", approval)
 	}
-	for _, want := range []string{"cut short before its approval was recorded", "operator approve -first-run", "paper or live", "a dry run the IBKR adapter feeds"} {
+	for _, want := range []string{"the latest run, crashed with its configuration its only committed record before its approval was recorded", "operator approve -first-run", "paper or live", "a dry run the IBKR adapter feeds"} {
 		if !strings.Contains(approval, want) {
 			t.Errorf("-approval help = %q, want it to say %q", approval, want)
 		}
@@ -52,7 +54,7 @@ func TestTheApprovalHelpStatesTheCutShortResume(t *testing.T) {
 	if !strings.Contains(approval, "or the IBKR adapter feeds it") {
 		t.Errorf("-approval help = %q, want the cut-short resume to need the approval when the IBKR adapter feeds the run", approval)
 	}
-	if resume := flagHelp(t, "resume"); !strings.Contains(resume, "cut short before its approval was recorded") {
+	if resume := flagHelp(t, "resume"); !strings.Contains(resume, "the latest run, crashed with its configuration its only committed record before its approval was recorded") {
 		t.Errorf("-resume help = %q, want it to name the cut-short resume that takes -approval", resume)
 	}
 }
@@ -108,7 +110,10 @@ func TestAResumeOfAnEmptyFirstLogGivesTheModesApprovalStep(t *testing.T) {
 				t.Errorf("a dry-run resume of an empty first log: %v, which says the dry run needs no approval", err)
 			}
 		}
-		for _, want := range []string{"the IBKR adapter feeds", "operator approve -first-run", "docs/runbooks/first-dry-run-day.md"} {
+		// An IRA's first run is approved with -strategy momentum (the
+		// IRA's step I-2), for checkApprovalFor refuses Boost's approval
+		// for a Momentum run.
+		for _, want := range []string{"the IBKR adapter feeds", "operator approve -first-run", "docs/runbooks/first-dry-run-day.md", "step 2", "with -strategy momentum for an IRA", "step I-2"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("a dry-run resume of an empty first log: %v, want it to say %q", err, want)
 			}

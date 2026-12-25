@@ -229,9 +229,11 @@ written out: `-mode` (from `/etc/trend-investing/engines/<instance>.env`,
 `TI_MODE`), `-config`, `-socket` (in `/run/ti-engine-<instance>`, a folder
 only the engine's user can open), `-log` and `-out` (named by `TI_RUN`),
 `-as-of` (`TI_AS_OF`) and, for a restart, `-approval` or `-resume`
-(`TI_RESTART_ARGS`; both together only to resume a start cut short before
-its approval was recorded, [restart](restart.md), "Resuming after a
-crash"). A paper or live first run needs `-approval` too, naming the file
+(`TI_RESTART_ARGS`; both together only to resume the latest run, crashed
+with its configuration its only committed record before its approval was
+recorded; a log holding no committed record, or a resume abandoned
+partway, is refused whatever is given; [restart](restart.md), "Resuming
+after a crash"). A paper or live first run needs `-approval` too, naming the file
 `operator approve -first-run` writes, and so does a dry run the IBKR
 adapter feeds, which otherwise halts on its first reading. You write `TI_RUN`, `TI_AS_OF` and `TI_RESTART_ARGS`
 before every start in `/var/lib/trend-investing/engines/<instance>/run.env`
