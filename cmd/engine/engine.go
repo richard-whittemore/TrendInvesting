@@ -98,6 +98,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -218,6 +219,16 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	}
 	if opts.resumePath != "" && opts.logPath == "" {
 		missing = append(missing, errors.New("-resume requires -log: a resumed run streams its own durable log, which begins with the records it resumes (ADR 0027)"))
+	}
+	// A later start finds the latest run only among the files restart.ListLogs
+	// lists in the folder of -log, those whose name ends in durableLogSuffix,
+	// case-sensitively; a log under any other name would hold evidence no
+	// restart check reads, so it is refused by the same rule before anything
+	// is created (ADR 0027; docs/manual/restart.md; fail closed, AGENTS.md).
+	for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-resume", opts.resumePath}} {
+		if named.path != "" && !strings.HasSuffix(filepath.Base(named.path), durableLogSuffix) {
+			missing = append(missing, fmt.Errorf("%s %s does not end in %s: a later start finds the latest run only among the files ending in %s in the folder of -log, so a log under another name would hold evidence no restart check reads (ADR 0027; docs/manual/restart.md); name the log <run>%s", named.flag, named.path, durableLogSuffix, durableLogSuffix, durableLogSuffix))
+		}
 	}
 	if opts.resumePath != "" && strings.HasSuffix(opts.build, "-dirty") {
 		missing = append(missing, fmt.Errorf("-resume refuses build %q: a dirty build that does not identify its tree names every uncommitted change at its commit alike, and a run never resumes across builds (ADR 0027, owner decision 2026-10-16); `make engine` stamps a dirty tree with its own tree hash", opts.build))

@@ -509,7 +509,9 @@ Known exceptions, not covered yet:
 
 Every `*.log` in the root of the account's state directory,
 `/var/lib/trend-investing/engines/<instance>/`, is read to find the latest
-run. A log whose content the engine cannot recover (ADR 0027 §5: a damaged file, an old
+run. The engine refuses a `-log` or `-resume` whose name does not end in
+`.log` before it creates anything, so no run's log can sit where this
+reading would pass it over ([restart](../manual/restart.md)). A log whose content the engine cannot recover (ADR 0027 §5: a damaged file, an old
 log whose bytes rotted after it was superseded and still read back, or a stray file ending in
 `.log`; rot the disk reports as a read error is "A log that cannot be read") refuses every start, resume and fresh run alike, with a message
 ending "move `<name>`, unchanged, into `<state directory>/quarantine`". An
