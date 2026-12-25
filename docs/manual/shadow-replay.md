@@ -124,6 +124,18 @@ commit:
    the size and the modification time is not noticed, so copy the logs
    into a folder nothing else writes.
 
+   **Known limit.** A log cut back to an earlier commit while it is read,
+   grown back to its listed length with zeros, and then restored, contents
+   and modification time, before its end is checked can pass: the zeros
+   read as a torn tail, the bytes read are its listed size, and its later
+   sessions are never compared. Only someone deliberately tampering with
+   the log files mid-read can do this. Shadow replay is read-only
+   evidence, not a trading path: it never sends an order or changes a log.
+   The engine install procedure already copies the logs again and hashes
+   them before the replay (see [Rehearsing an IRA
+   month](#rehearsing-an-ira-month) and its runbook), so the limit matters
+   only if the log files are tampered with mid-read.
+
    A folder named through a link is opened as a folder only (a named pipe
    put in its place is refused at once, never waited on) and held open
    while its logs are read, so a replay holds that one folder and one log
@@ -135,8 +147,12 @@ commit:
    another folder after the listing, whether left there or pointed back
    before the check, fails each log read through it with `the folder was
    replaced since it was listed` (or, if the held folder no longer has an
-   entry of that name, `the log is no longer in the folder listed`), so
-   another folder's log of the same name is not read in its place.
+   entry of that name, `the log is no longer in the folder listed`, or, if
+   that entry is now a link, `the log is a symbolic link in the folder`),
+   so another folder's log of the same name is not read in its place. An
+   entry in the other folder that is the very file listed (a hard link to
+   it, or a link to it while the held folder's entry is still that file) is
+   read as that file: the bytes read are the listed log's own.
 
 A log may end in a **torn tail**: the part after its last commit that a
 crash left, or the end of a copy taken while the engine was writing. It was
@@ -744,7 +760,7 @@ older-rules result. Together with `internal/shadow/refused_close_test.go`
 it checks that the report counts inputs, names each refused close date
 once and counts each affected log once.
 
-`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe, dangling link or link to a regular file fails, and a named pipe given directly as an argument fails the same way. `TestAReplayHoldsOneLogOpenAtATime` replays 64 recorded logs in full, each matching, and checks that exactly one descriptor is held while each is replayed, so each is closed before the next is opened, and none is left open; only its first count of open descriptors may skip it, where they cannot be counted at all. `TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed` replaces a later log while an earlier one is replayed, and the current log just after it is opened: the later log is read as the file then at its path, never refused against a stat taken earlier, and the current log is read whole from the file opened. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe. `TestALogTruncatedInPlaceDuringTheReplayIsRefused` cuts a listed log in place, just after it is opened, to a valid committed prefix: it is refused as changed while it was read, never PASS. `TestAFolderRetargetedAfterItIsListedIsRefused` points the link a folder was named through at another folder holding logs of the same names while the first log is replayed: the next log is refused as read from a folder replaced since it was listed, never PASS. `TestATestHookFailingInsideTheOpenLeavesNothingOpen` checks that the open closes its file on every way out but returning it.
+`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe, dangling link or link to a regular file fails, and a named pipe given directly as an argument fails the same way. `TestAReplayHoldsOneLogOpenAtATime` replays 64 recorded logs in full, each matching, and checks that exactly one descriptor is held while each is replayed, so each is closed before the next is opened, and none is left open; only its first count of open descriptors may skip it, where they cannot be counted at all. `TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed` replaces a later log while an earlier one is replayed, and the current log just after it is opened: the later log is read as the file then at its path, never refused against a stat taken earlier, and the current log is read whole from the file opened. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe. `TestALogTruncatedInPlaceDuringTheReplayIsRefused` cuts a listed log in place, just after it is opened, to a valid committed prefix: it is refused as changed while it was read, never PASS. `TestAFolderRetargetedAfterItIsListedIsRefused` points the link a folder was named through at another folder holding logs of the same names while the first log is replayed: the next log is refused as read from a folder replaced since it was listed, never PASS. `TestAFolderRetargetedWithLinkedEntriesIsRefused` swaps a listed log for a link to the same file while the first log is replayed and points the folder link, for good, at another folder whose entry links to that file: the log is refused as a symbolic link in the folder, never PASS. `TestALogCutAndRestoredWhileItIsReadIsRefused` cuts a listed log to a committed prefix once it is open and restores its contents and modification time exactly before its end is checked: it is refused by the count of bytes read, never PASS. `TestATestHookFailingInsideTheOpenLeavesNothingOpen` checks that the open closes its file on every way out but returning it.
 
 `cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
 the real engine (invented prices, never market data) and replays them: the

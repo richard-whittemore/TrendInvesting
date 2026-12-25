@@ -162,11 +162,12 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // characters such as [ or * in its name cannot omit or swap a log, and each
 // log's path is the argument as given plus the entry's name, never lexically
 // cleaned, so it opens the folder that was listed even when the argument
-// passes a symbolic link before "..". An entry in a folder that is not a
-// regular file once links are followed (a directory, a named pipe that would
-// block the reader, a dangling link), and an argument that is neither a
-// folder nor a regular file (a named pipe, a device), is reported as a log
-// that cannot be replayed. This is the fail-closed rule (AGENTS.md rule 5;
+// passes a symbolic link before "..". An entry in a folder that is a
+// symbolic link, to anything, is reported as a link before anything is
+// stat'ed through it (errShadowLogLinked); any other entry that is not a
+// regular file (a directory, a named pipe that would block the reader), and
+// an argument that is neither a folder nor a regular file (a named pipe, a
+// device), is reported as a log that cannot be replayed. This is the fail-closed rule (AGENTS.md rule 5;
 // the shadow-replay manual, "Running it"): an argument that cannot be read,
 // a folder that cannot be listed or holds no log, and such an entry are
 // reported, never skipped, and returned. Each regular file is stat'ed just
@@ -689,10 +690,12 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // read from the open file once recovery ends, differs from those it was
 // listed with, or of which recovery read fewer or more bytes than that
 // size, is refused whatever recovery made of it: a log cut in place to an
-// earlier commit reads
-// as a whole shorter run, and would otherwise pass with committed sessions
-// lost (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
-// it").
+// earlier commit reads as a whole shorter run, and would otherwise pass with
+// committed sessions lost (fail closed, AGENTS.md rule 5; the shadow-replay
+// manual, "Running it"). A log cut and grown back with zeros while it is
+// read, then restored, contents and modification time, before its end is
+// checked, reads its listed size with the zeros taken as a torn tail and is
+// not refused: the shadow-replay manual, "Running it", states this limit.
 func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 	file, err := openShadowLog(log.path, log.info)
 	if err != nil {

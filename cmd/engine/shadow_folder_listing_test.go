@@ -730,13 +730,14 @@ func TestALogRewrittenAtItsSizeDuringTheReplayIsRefused(t *testing.T) {
 	}
 }
 
-// TestAFolderRetargetedWithLinkedEntriesIsRefused: a log listed from a
-// folder is refused unless the folder's path still names the folder held
-// open, so a link pointed at another folder for good cannot pass that
-// folder's logs even when each entry is itself a link through the folder's
-// path, which the check through the held folder alone would follow to the
-// same file (fail closed, AGENTS.md rule 5; the shadow-replay manual,
-// "Running it").
+// TestAFolderRetargetedWithLinkedEntriesIsRefused: b.log is a regular file
+// when its folder is listed; while a.log is replayed it is moved aside in
+// the listed folder and replaced by a link to itself, and the link the
+// folder was named through is pointed, for good, at another folder whose
+// b.log is a link to that same file. Every check through a path then finds
+// the file listed, so only the look through the held folder, which never
+// follows a link, refuses b.log as a link, never PASS (fail closed,
+// AGENTS.md rule 5; the shadow-replay manual, "Running it").
 func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
 	recorded, err := os.ReadFile(boostDryRunLog(t))
 	if err != nil {
@@ -748,32 +749,33 @@ func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "data"), recorded, 0o600); err != nil {
+	}
+	for _, name := range []string{"a.log", "b.log"} {
+		if err := os.WriteFile(filepath.Join(listed, name), recorded, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(listed, "a.log"), recorded, 0o600); err != nil {
-		t.Fatal(err)
 	}
 	link := filepath.Join(root, "logs")
 	if err := os.Symlink(listed, link); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
-	if err := os.Symlink(filepath.Join("..", "logs", "data"), filepath.Join(listed, "b.log")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("data", filepath.Join(other, "b.log")); err != nil {
-		t.Fatal(err)
-	}
-	// While a.log is replayed the link is pointed at the other folder, and
-	// left there.
+	// While a.log is replayed, b.log is swapped for a link to the same file
+	// and the folder link is pointed at the other folder, and left there.
 	shadowLogOpened = func(p string) {
-		if filepath.Base(p) == "a.log" {
-			if err := os.Remove(link); err != nil {
+		if filepath.Base(p) != "a.log" {
+			return
+		}
+		steps := []func() error{
+			func() error { return os.Rename(filepath.Join(listed, "b.log"), filepath.Join(listed, "data")) },
+			func() error { return os.Symlink("data", filepath.Join(listed, "b.log")) },
+			func() error { return os.Symlink(filepath.Join("..", "listed", "data"), filepath.Join(other, "b.log")) },
+			func() error { return os.Remove(link) },
+			func() error { return os.Symlink(other, link) },
+		}
+		for _, step := range steps {
+			if err := step(); err != nil {
 				t.Error(err)
-			}
-			if err := os.Symlink(other, link); err != nil {
-				t.Error(err)
+				return
 			}
 		}
 	}
@@ -861,15 +863,19 @@ func TestAFolderEntryReplacedByALinkToTheOpenLogIsRefused(t *testing.T) {
 	}
 }
 
-// TestALogCutAndRestoredWhileItIsReadIsRefused: a log cut while it is read
-// and restored, size and modification time included, before its end is
-// checked is refused, since fewer bytes were read than it was listed with
-// (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
+// TestALogCutAndRestoredWhileItIsReadIsRefused: a log cut to a committed
+// prefix while it is read and restored, size and modification time
+// included, before its end is checked is refused by the count of bytes
+// read, which is the prefix and not the size listed; the restoration is
+// checked to have left the listed size and modification time exactly, so
+// only that count can refuse it (fail closed, AGENTS.md rule 5; the
+// shadow-replay manual, "Running it").
 func TestALogCutAndRestoredWhileItIsReadIsRefused(t *testing.T) {
 	recorded, err := os.ReadFile(boostDryRunLog(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	prefix := shadowCommittedPrefix(t, recorded)
 	path := writeListed(t, filepath.Join(t.TempDir(), "logs"), "run.log")
 	if err := os.WriteFile(path, recorded, 0o600); err != nil {
 		t.Fatal(err)
@@ -879,10 +885,11 @@ func TestALogCutAndRestoredWhileItIsReadIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	shadowLogOpened = func(p string) {
-		if err := os.Truncate(p, int64(len(recorded)/2)); err != nil {
+		if err := os.Truncate(p, int64(prefix)); err != nil {
 			t.Error(err)
 		}
 	}
+	restored := false
 	shadowLogRecovered = func(p string) {
 		if err := os.WriteFile(p, recorded, 0o600); err != nil {
 			t.Error(err)
@@ -890,12 +897,23 @@ func TestALogCutAndRestoredWhileItIsReadIsRefused(t *testing.T) {
 		}
 		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
 			t.Error(err)
+			return
 		}
+		now, err := os.Stat(p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		restored = now.Size() == info.Size() && now.ModTime().Equal(info.ModTime())
 	}
 	t.Cleanup(func() { shadowLogOpened, shadowLogRecovered = nil, nil })
 	var out strings.Builder
 	err = runShadowReplay(t.Context(), []string{filepath.Dir(path)}, &out, candidateBuild)
-	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
-		t.Fatalf("replay = %v, want the log refused as changed while it was read, never PASS:\n%s", err, out.String())
+	if !restored {
+		t.Fatalf("the log was not restored to its listed size and modification time before its end was checked, so the byte count is not what is tested")
+	}
+	want := fmt.Sprintf("the log changed while it was read (listed at %d byte(s), %d byte(s) read)", len(recorded), prefix)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), want) {
+		t.Fatalf("replay = %v, want the log refused with %q, never PASS:\n%s", err, want, out.String())
 	}
 }
