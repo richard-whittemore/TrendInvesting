@@ -513,9 +513,9 @@ the key while the bytes state another, so nothing in it is trusted.
 - It commits the input with one `strategy.input.refused` mark whose reason
   reads `the engine refused <type> <id>, so its state needs investigation:
   <type> payload: key "<key>" is stated more than once, at <path>` (a key
-  that is not a plain lower-case name reads `a key`), `... a key outside
-  ASCII, which encoding/json can match to another key, at <path>`. It
-  never shows a value.
+  that is not a plain lower-case name reads `a key`), or, for a key outside
+  ASCII, `... a key outside ASCII, which encoding/json can match to another
+  key, at <path>`. It never shows a value.
 - The run stops: it applies no later input, and the adapter stops. The next
   start, resume or fresh run, refuses the log for a person
   ([restart](restart.md#the-stop-sentence)).
@@ -531,16 +531,27 @@ the key while the bytes state another, so nothing in it is trusted.
   it, even when it states one order's ID clearly, so every such order is
   named and none is retired as never sent. A dry-run names none.
 - 9997 is the deepest payload whose log line, three objects deeper, a later
-  start can read back. A deeper payload cannot be written to the log at all,
-  so its mark is never committed either: the run stops on the recording
-  failure (`engine: recording failed, so the run stops; recover the log to
-  see where it ends: ...`), and the log reads clean to its previous commit,
-  with no byte of the input. The refusal's reason, `<type> payload cannot
-  be walked for repeated keys, so it is refused whole`, appears only in the
-  stop error and the adapter's log, never in a committed mark. The next
-  start does not refuse that log by itself; the stop sentence and the
-  adapter's pending input are the evidence, so the stop sentence still
-  applies.
+  start can read back. A deeper payload that the engine's socket admits
+  cannot be written to the durable log at all, so its mark is never
+  committed there either: the run stops on the recording failure
+  (`engine: recording failed, so the run stops; recover the log to see
+  where it ends: ...`), and the durable log reads clean to its previous
+  commit, with no byte of the input. The refusal's reason, `<type> payload
+  cannot be walked for repeated keys, so it is refused whole`, is in the
+  stop error and the adapter's log, never in a committed mark. The engine
+  still holds the input and that mark in memory and writes its end-of-run
+  journal on the way out; a journal record encloses the payload in two
+  objects, not three, so a payload of 9998 levels can appear there with
+  its mark; keep it unchanged. The next start does not refuse the durable
+  log by itself; the stop error, the adapter's pending input and any such
+  journal are the evidence, so the stop sentence still applies.
+- The socket admits a payload only while the whole request, which encloses
+  it in one object, nests within `encoding/json`'s 10000 levels. A payload
+  of 10000 levels or more is rejected before it reaches this check: the
+  engine replies `invalid_frame`, records nothing, does not stop and keeps
+  serving. An adapter sent that reply stops, as on any error the engine
+  states, with the input still pending; follow the stop sentence the same
+  way.
 
 What you do: follow [the stop sentence](restart.md#the-stop-sentence). Keep
 both programs stopped and the pending input unchanged; do not settle it as

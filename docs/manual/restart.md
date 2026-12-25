@@ -103,12 +103,17 @@ refused earlier, before it is recorded: the inbox does not decode a file
 that repeats a field or is not the record the operator tool writes, so the
 run stops with `engine: operator record <file> cannot be decoded`, no input
 or mark is committed, and the file stays pending; keep it unchanged. 9997 is the deepest payload whose log line,
-three objects deeper, a later start can read back; a deeper one is not
-written at all, so neither it nor its mark is committed: the run stops on
-the recording failure, the log reads clean to its previous commit, and the
-next start does not refuse it by itself. The stop sentence below still
-applies, with the stop message and the adapter's pending input as the
-evidence.
+three objects deeper, a later start can read back; a deeper one the socket
+admits is not written to the durable log at all, so neither it nor its mark
+is committed there: the run stops on the recording failure, the durable log
+reads clean to its previous commit, and the next start does not refuse it by
+itself. The end-of-run journal, whose records enclose the payload in two
+objects, can still hold a payload of 9998 levels and its mark; keep it
+unchanged. A payload of 10000 levels or more is rejected by the socket as
+`invalid_frame` before the check, records nothing and does not stop the
+engine; the adapter stops on that reply. The stop sentence below still
+applies, with the stop message, the adapter's pending input and any such
+journal as the evidence.
 Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.

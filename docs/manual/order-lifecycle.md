@@ -98,11 +98,15 @@ reporter runs, and it does not repeat. Once the acknowledgement is in the
 log, the alert is no longer raised, and if you were already paged, one
 **routine** message says "order … acknowledged".
 
-A report the engine refused because it repeats a key at any depth, states a
-key outside ASCII or nests too deep to check is different: the run stops, and
-the reader refuses the whole log, so the reporter may raise no alert about the
-report at all. Do not wait for one: use the engine's stop error and the
-adapter's log, and follow [the stop sentence](restart.md#the-stop-sentence)
+A report the engine refused because it repeats a key at any depth or states a
+key outside ASCII is different: the run stops, and the reader refuses the
+whole log, so the reporter may raise no alert about the report at all. A
+report nested too deep to check is different again: the run stops on the
+recording failure, nothing of the report is in the durable log, and the log
+stays readable to its previous commit, so a later start would accept it.
+Despite that, keep both programs stopped and investigate. In either case do
+not wait for an alert: use the engine's stop error and the adapter's log, and
+follow [the stop sentence](restart.md#the-stop-sentence)
 ([engine](engine.md#an-input-that-repeats-a-key)).
 
 A report from IBKR that the engine refused acknowledges nothing, and gets its

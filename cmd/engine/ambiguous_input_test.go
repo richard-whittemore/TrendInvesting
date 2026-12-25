@@ -113,6 +113,16 @@ func testTooDeepInputStops(t *testing.T, eventType string, version uint32, id st
 	if err != nil {
 		t.Fatalf("the log before the deep input reads back as %v", err)
 	}
+	if before.Torn != nil {
+		t.Fatalf("the log before the deep input ends in a torn fragment %+v, want it to end on a commit", *before.Torn)
+	}
+	// The bytes, not only the recovered entries: RecoverLog returns the
+	// previous commit's entries and hash even when a partial final group
+	// follows it, so only the bytes show that the failed input left none.
+	baseline, err := os.ReadFile(opts.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	at := time.Date(2025, time.February, 3, 15, 0, 0, 0, time.UTC)
 	depth := event.LivePayloadKeyDepth + 1
 	deep := json.RawMessage(head(cfg) + strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1) + `}`)
@@ -137,6 +147,12 @@ func testTooDeepInputStops(t *testing.T, eventType string, version uint32, id st
 		after, err := recoverLogFile(path)
 		if err != nil {
 			t.Fatalf("%s: the log after the deep input reads back as %v, want it clean", name, err)
+		}
+		if after.Torn != nil {
+			t.Fatalf("%s: the log after the deep input ends in a torn fragment %+v, want no byte of the input", name, *after.Torn)
+		}
+		if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, baseline) {
+			t.Fatalf("%s: the log after the deep input is not byte for byte the log before it (%v), want no byte of the input", name, err)
 		}
 		if len(after.Entries) != len(before.Entries) || after.FinalRecordHash != before.FinalRecordHash {
 			t.Fatalf("%s: the log holds %d entries ending %s after the deep input, want the %d before it ending %s",
