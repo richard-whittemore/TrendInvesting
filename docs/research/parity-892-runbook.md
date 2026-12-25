@@ -77,6 +77,39 @@ repository or through an existing symlink. `parity_export.py` is
 `research/edge-search/momentum/parity_export.py`, copied unchanged. Paste
 these files, not the repository's templates: the template alone will not run.
 
+### Before day 1: check one Download Results file (no credits spent)
+
+The comparison refuses a results file that does not carry its own
+`backtestId` (Step 4), and no Download Results file from the web IDE has
+been checked for one yet. Before running any of the four backtests, open
+the **Download Results** file of any backtest you have already made (any
+project; it costs nothing) in TextEdit. Look for a field named
+`"backtestId"` (any ASCII letter case, for example `"BacktestID"`, is
+accepted) at the top level of the file (directly inside its outermost
+`{ … }`, not inside `orders` or any other part), whose value is text in
+quotes made only of 8 to 64 ASCII letters and digits (no hyphens, spaces
+or other characters), for example `"backtestId": "<letters and digits>"`,
+and is exactly the Backtest ID shown on that backtest's page, letter case
+included. The comparison accepts only such an ID: in Step 4 it is written
+into `runs.txt`, which allows nothing else, and the file's `backtestId` must
+equal it exactly. The word appearing somewhere else in the file does not
+count. If the field is there and its value is such an ID, go on. If it is
+not, or its value is empty, `null`, contains any other character or
+differs from the page's ID, **stop and tell the supervisor before spending
+any credits**: the comparison would refuse every run's file with exit 2.
+
+Also check, on the same file, that no field name anywhere in it contains
+a non-ASCII character (the comparison refuses the whole file otherwise).
+In Terminal, with the file's path in place of `FILE`, this prints every
+such name, and prints nothing when there is none:
+
+```
+python3 -c 'import json,sys; json.load(open(sys.argv[1]), object_pairs_hook=lambda p: [print(ascii(k)) for k,_ in p if not k.isascii()] and None or dict(p))' FILE
+```
+
+If it prints any name, **stop and tell the supervisor before spending any
+credits**.
+
 ## Step 2: set up a project in QuantConnect (once per run)
 
 For each run, in the order of the table:
@@ -128,10 +161,31 @@ backtest results page:
 The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
 The comparison needs each order's events (its fills and cancels, each with
-its `orderId`, `orderEventId` and `fillQuantity`), either inside every
-order or as a separate `orderEvents` list in the same file, not both.
+its `orderId`, `orderEventId` and `fillQuantity`), either nested in every
+order under a key named `events` (exact case), or as a separate `orderEvents` list (its name in any ASCII letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. The comparison script itself reads `backtestId`, `orders` and `orderEvents` in the results file, and the execution settings in each IRA export record, in any ASCII letter case. The other fields it checks (an order's `id`, `tag` and nested `events`, an event's `orderId`, `orderEventId` and `fillQuantity`, and the runtime statistics) it reads in their exact case only. What it hands to cmd/parity is only the list of orders, each with its events attached; every field inside those orders and events is passed unchanged, and cmd/parity's Go decoder matches field names its own way (ASCII letter case ignored). Nothing else in the file is passed on. Any field name anywhere in the file that contains a non-ASCII character (a ligature, the Kelvin sign, a long s, a dotless i, a dotted capital I, or any other) is refused with exit 2, whether or not it looks like a field the comparison reads, and including the parts it otherwise ignores (for example chart or series names).
 
-Then add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
+Then record each finished run in the day's folder, in a plain text file
+named `runs.txt` (TextEdit: Format, Make Plain Text), one line per run,
+exactly the date the run was made, the run's name, its backtest ID and its
+status, separated by single spaces:
+
+```
+2026-12-26 IRA_PARITY <backtest ID> Completed
+2026-12-26 IRA_D7F_PARITY <backtest ID> Completed
+```
+
+The comparison reads it: it stops with exit 2 if the file is missing, a
+line is not in exactly that form or not a real date, a run of the pair has
+no line, a run is listed twice or with a status other than `Completed`, two
+runs share a backtest ID (in any letter case), or a results file does not
+carry its own `backtestId` or carries one other than its run's line. A
+results file without its `backtestId` is refused, not guessed at: nothing
+else ties the file to the run recorded. If the pair's two dates differ, the
+pair is a FAIL (not a same-day pair); and when both pairs are compared
+together, a date shared by the two pairs is a FAIL too (the in-sample and
+out-of-sample pairs are run on different days).
+
+Also add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
 the date, the run name, the backtest ID, the status, and two runtime
 statistics copied from the results page's runtime statistics:
 **`Fundamentals`** (exactly `reads=<n> hits=<n>`) and **`IraParity`**
@@ -141,7 +195,16 @@ statistics copied from the results page's runtime statistics:
 results file. The two runs of a pair must show the same `Fundamentals`
 reading: if they differ, the pair is a FAIL (the runs saw different data).
 `IraParity` must end in `lost=0`; any other count is a FAIL (an IRA record
-was never sent). A reading missing or not in exactly that form (whole
+was never sent). Its `logged` count must equal the number of IRA export
+orders (tag `IRAPARITY1 …`) in the results file; any other number is a FAIL
+too (an export is missing from the download). Its `delay` must be the
+run's, and so must the execution settings each exported month records (the
+buy delay, the 25% rebalance band, the 5% price band, the $2 fee allowance
+and, for a D7-F run, its increment, cash buffer and rounding slack), as
+`build_variants.py` sets them over the template's own defaults: a month
+recorded with other settings is a FAIL (the run was not the variant named).
+An IRA export whose record is not a single JSON object, or repeats a key in
+any letter case, stops the comparison with exit 2. A reading missing or not in exactly that form (whole
 numbers, single spaces, nothing else; and for `Fundamentals`, at least one
 read and at most two hits per read) stops the comparison with exit 2.
 
@@ -161,7 +224,7 @@ python3 research/edge-search/parity_892_compare.py compare --pair is --dir "$D" 
 `pipefail` makes the line's exit the comparison's, not `tee`'s; `tee -a`
 adds to the report file, so a repeated comparison keeps the earlier report
 above the new one. The pair passes only when **both** the last line printed
-is `exit 0` **and** the report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
+is `exit 0` **and** the report's last line begins `Overall: PASS`. After day 2, the same with `--pair oos`,
 day 2's folder and `report_oos.txt`. Always name the pair and its day's
 folder: `--pair both` (the default) needs all four runs in one folder, which
 the dated folders never hold, so it stops with exit 2.
@@ -186,8 +249,10 @@ since the report would then name code that was not compared: the build
 compiles more than `cmd/parity` and `internal/parity`, and runs with
 `GOWORK=off`. It checks again once the build is done, and stops with exit 2
 if the checkout changed or `HEAD` moved meanwhile. It prints each run's
-`cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
-`Overall: FAIL`.
+`cmd/parity` report, then the run's PASS or FAIL, then
+`Overall: PASS (provisional: cmd/parity PASS plus format checks; see the runbook, Step 5)`
+or `Overall: FAIL`. Before each run's report it prints the run's line of
+`runs.txt` (`<RUN> backtest <ID> Completed <date>`).
 
 The verdict is `cmd/parity`'s own, read strictly: a run passes only when
 `cmd/parity` exits 0, its report has exactly one line naming `Overall` and
@@ -199,13 +264,17 @@ remaining parity scope"; the [parity chapter](../manual/parity.md), "The one
 rule: no mismatch is ever excused").
 
 PASS = cmd/parity PASS plus format checks. It is not complete evidence for
-the limited-live checklist until #1686 items 2-4 have landed.
+the limited-live checklist while two checks are still missing: the script
+does not read `cmd/parity`'s checks table row by row (each required check
+present exactly once, for this run only, its counts agreeing), and it does
+not reconcile each order's fill quantities with the order's quantity and
+final status. Both are listed in issue #1686.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
-| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
-| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0` with `logged` equal to its IRA export orders, every exported month's execution settings and the `IraParity` delay are the run's, and each pair's two `Fundamentals` readings and `runs.txt` dates are the same |
+| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or the two pairs share a date; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
+| 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -238,6 +307,8 @@ When the runs are made, the results (backtest IDs, `Fundamentals`, the
 PASS/FAIL table, each failure) go into `docs/research/` and the
 [parity chapter](../manual/parity.md)'s status. A pass is recorded there as
 provisional: PASS = cmd/parity PASS plus format checks, not complete evidence
-for the limited-live checklist until #1686 items 2-4 have landed (Step 5).
+for the limited-live checklist until the checks table is read row by row and
+fill quantities are reconciled with each order's quantity and final status
+(Step 5; issue #1686).
 Only then is it added to the limited-live gate checklist in the manual, as
 the supervisor's note on the issue asks.
