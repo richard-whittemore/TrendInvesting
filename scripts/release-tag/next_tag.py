@@ -221,9 +221,9 @@ def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main")
     if cwd is not None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
-    def git(*args):
+    def git(*args, text=True):
         return subprocess.run(["git", *args], cwd=cwd, check=True,
-                              capture_output=True, text=True, env=env).stdout
+                              capture_output=True, text=text, env=env).stdout
 
     refs = git("for-each-ref", "--format=%(refname:strip=2) %(objecttype) %(*objecttype)",
                "refs/tags/v*")
@@ -235,10 +235,10 @@ def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main")
     base = highest(git("tag", "--list", "--merged", after, "v*").splitlines())
     if base:
         start = git("rev-parse", "--verify", f"refs/tags/{base}^{{commit}}").strip()
+        paths = git("diff", "--name-only", "-z", "--no-renames", start, after, text=False)
+        changed = [os.fsdecode(path) for path in paths.split(b"\0") if path]
     else:
-        start = None
-    changed = (git("diff", "--name-only", "--no-renames", start, after).splitlines()
-               if start else None)
+        changed = None
     if not package_dirs:
         raise ValueError("the release package list is empty")
     return decide(changed, tags, head_tags, containing, package_dirs, base)
@@ -249,7 +249,7 @@ def failure(e):
     error text, which capture_output would otherwise keep out of the run's
     log."""
     cmd = " ".join(e.cmd) if isinstance(e.cmd, (list, tuple)) else str(e.cmd)
-    detail = (e.stderr or "").strip()
+    detail = os.fsdecode(e.stderr or "").strip()
     return f"next_tag: {cmd} failed (exit {e.returncode})" + (f": {detail}" if detail else "")
 
 

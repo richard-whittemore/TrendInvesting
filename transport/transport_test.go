@@ -1044,6 +1044,44 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 	}
 }
 
+// The repeated-name check reads the first string after a top-level comma as a
+// field name without checking the syntax before it. A malformed frame it reads
+// as repeating a name is refused as a repeat and supplies the stop cause; a
+// valid frame whose value equals a field name is decided as usual
+// (ADR 0025, point 3; docs/manual/engine.md).
+func TestSocketRepeatedKeyScanIsStructural(t *testing.T) {
+	clean := barFrame(t, string(newBar(t, "bar-1", 1).Payload))
+	probe := func(t *testing.T) (*frameProbe, <-chan error) {
+		causes := make(chan error, 2)
+		cfg := transport.ServerConfig{BeforeRefusal: func(cause error) { causes <- cause }}
+		return newFrameProbeConfig(t, cfg), causes
+	}
+	for name, frame := range map[string]string{
+		"Short":    `{"source":"ibkr",id:"source"}`,
+		"Envelope": clean[:len(clean)-1] + `,id:"source"}`,
+	} {
+		t.Run("UnquotedKey/"+name, func(t *testing.T) {
+			p, causes := probe(t)
+			p.duplicate(t, frame, clean)
+			if len(causes) != 1 {
+				t.Fatalf("want one stop cause, got %d", len(causes))
+			}
+		})
+	}
+	t.Run("ValueEqualsName", func(t *testing.T) {
+		p, causes := probe(t)
+		frame := strings.Replace(clean, `"id":"bar-1"`, `"id":"source"`, 1)
+		if frame == clean {
+			t.Fatalf("no id to replace in %s", clean)
+		}
+		p.exchange(t, frame, "", "source")
+		p.exchange(t, `{"source":"ibkr","id":"source"}`, transport.CodeInvalidEnvelope, "source")
+		if len(causes) != 0 {
+			t.Fatalf("want no stop cause, got %d", len(causes))
+		}
+	})
+}
+
 // The socket test checks the end-to-end path at a configured limit filled
 // with distinct names. The scan's linear work bound at the default limit's
 // key count is checked without a clock in TestFrameKeyComparisonMatchesEqualFold
