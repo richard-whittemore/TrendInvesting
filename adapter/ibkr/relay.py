@@ -3745,7 +3745,10 @@ def _is_outbox_entry(entry):
     """Whether entry is one outbox entry as Outbox writes it.
 
     A stream entry's envelope must name the same input as the entry itself:
-    its ID, type, schema version, event time and payload.
+    its ID, type, schema version, event time and payload, each stated in the
+    envelope and equal to the entry's own as JSON (_same_json): false is
+    never 0 and 1 is never 1.0 (docs/manual/ibkr-adapter.md, "The margin
+    ratio").
     """
     if not isinstance(entry, dict) or tuple(sorted(entry)) not in (OUTBOX_FIELDS, OUTBOX_STREAM_FIELDS,
                                                                    OUTBOX_RUN_FIELDS):
@@ -3758,9 +3761,23 @@ def _is_outbox_entry(entry):
         return True
     envelope = entry["envelope"]
     return isinstance(envelope, dict) and all(
-        envelope.get(k) == entry[f] for k, f in (("id", "id"), ("type", "event_type"),
-                                                  ("schema_version", "schema_version"),
-                                                  ("event_time", "event_time"), ("payload", "payload")))
+        k in envelope and _same_json(envelope[k], entry[f]) for k, f in (
+            ("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
+            ("event_time", "event_time"), ("payload", "payload")))
+
+
+def _same_json(a, b):
+    """Whether a and b are the same JSON value: type for type (false is never 0, 1 never 1.0), key order aside.
+
+    Every "as JSON" comparison of saved copies goes through this one helper,
+    so no two drift. It never raises: a NaN in both copies is equal here and
+    refused where amounts are judged.
+    """
+    return _canonical_json(a) == _canonical_json(b)
+
+
+def _canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def _is_entry_text(text):

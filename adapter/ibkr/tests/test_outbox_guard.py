@@ -378,6 +378,12 @@ class StartTests(unittest.TestCase):
                         Path(loop.outbox.path).write_text(encode([entry]))
                     else:
                         stage(loop, [entry], encode=encode)
+                        if not token.startswith("9"):
+                            # The staged read refuses a number the outbox's
+                            # strict writer cannot encode before any judging.
+                            self.refused(loop.delivery.staged.path, "line 1 holds a number the adapter never writes",
+                                         exception=delivery.DeliveryRecordInvalid)
+                            continue
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
 
     def test_a_saved_unset_marker_or_subnormal_figure_is_refused(self):
@@ -1111,11 +1117,13 @@ class StartTests(unittest.TestCase):
                         envelope[spelling] = kind
                     entry = dict(item, event_type=None, envelope=envelope)
                     if where == "outbox":
-                        loop.outbox.append(entry)
-                        self.refused("stream", loop.outbox.path, "cannot be judged", "event type")
+                        # Written directly: the outbox's own writer refuses it.
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
                     else:
                         stage(loop, [snapshot(), entry], 1)
-                        self.refused("stream", loop.delivery.staged.path, "line 2", "cannot be judged", "event type")
+                        self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                                     exception=delivery.DeliveryRecordInvalid)
 
     def test_a_saved_entry_whose_event_type_is_not_text_is_refused(self):
         for kind in (None, 7, ""):
@@ -1129,7 +1137,8 @@ class StartTests(unittest.TestCase):
             with self.subTest(envelope=envelope):
                 loop = self.fresh()
                 stage(loop, [snapshot(), dict(id="tail", envelope=envelope)], 1)
-                self.refused("tail", loop.delivery.staged.path, "line 2", "cannot be judged", "envelope")
+                self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                             exception=delivery.DeliveryRecordInvalid)
 
     def test_a_decision_read_failure_during_the_order_check_still_reports_the_stop(self):
         loop = self.released()

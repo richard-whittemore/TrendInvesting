@@ -117,8 +117,8 @@ import re
 from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
-from relay import (LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_text, _shown_id,
-                   _shown_name, head_identity, read_engine_log, run_identity)
+from relay import (LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
+                   _same_json, _shown_id, _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
 
@@ -434,19 +434,25 @@ class StagedBatch:
             os.close(fd)
         return {"entries": count, "queued": 0, "sha256": digest.hexdigest()}
 
-    def read(self, staged, start, count):
-        """The entries start .. start+count-1 of the staged file staged names (fewer at its end)."""
-        return self._scan(staged, lambda n: start <= n < start + count, lambda entry: entry)
+    def read(self, staged, run, start, count):
+        """The entries start .. start+count-1 of the staged file staged names (fewer at its end), run its batch's."""
+        return self._scan(staged, run, lambda n: start <= n < start + count, lambda entry: entry)
 
-    def ids(self, staged):
+    def ids(self, staged, run):
         """The input ID of every entry of the staged file staged names, in order, holding only the IDs."""
-        return self._scan(staged, lambda n: True, lambda entry: entry["id"])
+        return self._scan(staged, run, lambda n: True, lambda entry: entry["id"])
 
-    def _scan(self, staged, wanted, keep, texts=False):
+    def _scan(self, staged, run, wanted, keep, texts=False):
         """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file.
 
-        With texts, keep(entry, text), text the line as decoded."""
-        digest, lines, out = hashlib.sha256(), 0, []
+        With texts, keep(entry, text), text the line as decoded. A wanted
+        line is kept only when it is exactly what the adapter stages (fail
+        closed, AGENTS.md; docs/manual/market-data.md, "What happens to the
+        file"): a whole outbox entry of the batch's run, one the outbox's
+        strict writer can encode, naming no input an earlier line names.
+        Anything else raises before keep sees it, so nothing is struck
+        against or queued from it."""
+        digest, lines, out, seen = hashlib.sha256(), 0, [], set()
         try:
             with open(self.path, "rb") as f:
                 for line in f:
@@ -457,8 +463,16 @@ class StagedBatch:
                             entry = json.loads(text)
                         except ValueError:
                             raise self._invalid("line {} is not JSON".format(lines + 1)) from None
-                        if not isinstance(entry, dict) or not _is_text(entry.get("id")):
+                        if not _is_outbox_entry(entry) or _entry_run(entry) != run:
                             raise self._invalid("line {} is not an outbox entry".format(lines + 1))
+                        try:
+                            _text(entry)
+                        except ValueError:
+                            raise self._invalid("line {} holds a number the adapter never writes".format(
+                                lines + 1)) from None
+                        if entry["id"] in seen:
+                            raise self._invalid("line {} names an input an earlier line names".format(lines + 1))
+                        seen.add(entry["id"])
                         out.append(keep(entry, text) if texts else keep(entry))
                     lines += 1
         except FileNotFoundError:
@@ -849,7 +863,7 @@ class Deliverer:
             visit(entry, self.staged.path, line, *text)
 
         try:
-            self.staged._scan(batch["staged"], lambda n: True, keep, texts)
+            self.staged._scan(batch["staged"], batch["run"], lambda n: True, keep, texts)
         except OSError as err:
             raise self.staged._invalid(str(err)) from None
 
@@ -959,7 +973,7 @@ class Deliverer:
         if any(_entry_run(e) is not None for e in self._outbox.load()):
             return  # a part is still being sent
         staged = batch["staged"]
-        part = self.staged.read(staged, staged["queued"], CHUNK_ENTRIES)
+        part = self.staged.read(staged, batch["run"], staged["queued"], CHUNK_ENTRIES)
         self._outbox.extend(part)
         queued = staged["queued"] + len(part)
         self.record.advance(queued)
@@ -984,15 +998,28 @@ class Deliverer:
         staged = batch["staged"]
         if staged["queued"] != 0:
             return
-        first = self.staged.read(staged, 0, 1)[0]
+        first = self.staged.read(staged, batch["run"], 0, 1)[0]
         head = {batch["snapshot"], _derived(batch["snapshot"], ACCOUNT_SNAPSHOT_TYPE),
                 _derived(batch["snapshot"], RECONCILIATION_TYPE)}
         if first["id"] in head:
             return
-        held = {e["id"] for e in self._outbox.load()}
+        held = {e["id"]: e for e in self._outbox.load()}
         if first["id"] not in held:
             return
-        moved = [i for i in self.staged.ids(staged) if i in held]
+        line = 0
+
+        def moved_id(entry):
+            # A copy is struck as moved only when it is the staged one, as
+            # JSON: otherwise which copy is right is a person's to decide.
+            nonlocal line
+            line += 1
+            ident = entry["id"]
+            if ident in held and not _same_json(entry, held[ident]):
+                raise self.staged._invalid("line {} disagrees with the outbox copy of {} in {}; check both".format(
+                    line, _shown_name(ident), self._outbox.path))
+            return ident
+
+        moved = [i for i in self.staged._scan(staged, batch["run"], lambda n: True, moved_id) if i in held]
         self._outbox.strike_all(moved)
         log.info("ibkr stream batch files=%s: %d of its inputs a stop left in the outbox and its staged file struck "
                  "off the outbox, to go a part at a time", ",".join(f["name"] for f in batch["files"]), len(moved))

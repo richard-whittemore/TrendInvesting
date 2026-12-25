@@ -2008,6 +2008,11 @@ every other input does ([re-delivery](redelivery.md)). So:
   restart, a reconnect, or a later file;
 - if it stops partway through a file, the next start carries on from the
   next line; the lines already sent are not sent again;
+- it reads a staged line only when it is exactly what it wrote: a whole
+  input of this batch's run, holding no number it never writes (`NaN`,
+  `Infinity`), naming no input an earlier line names, and the same as any
+  outbox copy under its ID. Anything else stops with "the staged batch ...
+  cannot be read", naming the line; nothing is struck or queued from it;
 - if it stops between writing down the files and the outbox write, the next
   start finds nothing of them in the outbox or in the engine's log, takes a
   fresh snapshot and hands them over then; if it stops just after the
