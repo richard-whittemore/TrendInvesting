@@ -1064,7 +1064,9 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // pending-cash-read) with no later result deciding it: one for the same
 // reconciliation input, explained or unexplained (risklimit's settlement).
 // A result that cannot be read at its schema version refuses, naming it in
-// logName (readDecision).
+// logName (readDecision), and so does a settlement of a pending difference
+// classified other than explained or unexplained (ADR 0019, note of
+// 2026-12-25).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	var pending []PendingCashRead
 	for _, entry := range entries {
@@ -1075,6 +1077,9 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		p, err := readDecision[event.ReconciliationResultPayload](env, event.ReconciliationResultVersions(), logName)
 		if err != nil {
 			return nil, err
+		}
+		if strings.Contains(env.ID, pendingCashSettlementMark) && p.Classification != event.ReconciliationExplained && p.Classification != event.ReconciliationUnexplained {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles a pending cash difference only explained or unexplained, and it is %s", p.Classification))
 		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })
@@ -1089,6 +1094,19 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		pending = append(pending, pc)
 	}
 	return pending, nil
+}
+
+// pendingCashSettlementMark is the part of a reconciliation result's ID that
+// names it a settlement of an earlier pending cash difference: risklimit
+// names it the triggering result's ID, this mark and the pending input's ID.
+const pendingCashSettlementMark = ":pending-cash:"
+
+// brokenGroup refuses a fresh run's approval past a reconciliation group in
+// logName that does not validate whole, naming the result id and the check
+// it failed. A book stated beside it does not make it safe (ADR 0019, note
+// of 2026-12-25).
+func brokenGroup(logName, id, failed string) error {
+	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
 }
 
 // pendingRefusal states why a fresh run's approval without a starting book
@@ -1109,7 +1127,9 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
 // Before any cash reading, and whether or not a starting book is stated,
 // the log's own approval must be identifiable and readable at its recorded
-// schema (ADR 0027, ADR 0015).
+// schema (ADR 0027, ADR 0015). A starting book supersedes a pending
+// difference except that a broken reconciliation group refuses whether or
+// not a book is stated (ADR 0019, note of 2026-12-25).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	if _, _, err := approvalIndex(entries, logName); err != nil {
