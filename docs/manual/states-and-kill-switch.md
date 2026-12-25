@@ -816,8 +816,18 @@ account (for the Traditional IRA, see the end of this section):
    ([redelivery](redelivery.md)). A fresh run's adapter never sends an
    earlier run's order (step 2). The approval carries the incident and
    whether its sale was attempted. `operator approve` writes that from the
-   log. If your sale was the incident's (the account Halted, or Degraded with the
-   instrument in its scope), what you add depends on the log:
+   log. First, if a broker listing that could name a released sale of the
+   incident without identifying it follows that release (a listing absent,
+   null, declared unreadable or not read in full), the tool refuses approval
+   from this log, whatever came after it ([restart](restart.md)). Every
+   page from then on says so instead of giving the options below: an earlier
+   sale may have reached IBKR, treat the attempt as spent, approval from this
+   history is blocked, keep the adapter and engine stopped and check IBKR
+   orders and executions by orderRef before acting. No flag, `-never-sent`,
+   book or clearance fixes that history. The stop and containment steps
+   still apply. Otherwise, if your sale was the incident's (the account
+   Halted, or Degraded with the instrument in its scope), what you add
+   depends on the log:
    - **The log already records the attempt** (the sale was released, refused
      at the gate, or withheld as `broker-values-unreadable` or
      `unknown-working-sell`): add nothing. The tool carries it as attempted,

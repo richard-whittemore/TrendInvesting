@@ -841,12 +841,24 @@ func NewSaleRetirements(account string) SaleRetirements {
 // identifying it, may name every order released before it,
 // so none of their retirements is applied (ADR 0019, amended 2026-10-17,
 // reading 4); the approval's own reading refuses the log over it.
-func (s SaleRetirements) Observe(env event.Envelope) {
+//
+// Observe returns the client order IDs released before such a listing, which
+// it may name, and nil for any other record. The approval's reading refuses
+// the log when one of them is a sale of the incident it reads, so a caller
+// giving advice from the same log must treat that history as blocked from
+// that record on.
+func (s SaleRetirements) Observe(env event.Envelope) (couldName []string) {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
 		kind = journal.KindDecision
 	}
-	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	err := s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	if ambiguous := (*ambiguousListing)(nil); errors.As(err, &ambiguous) {
+		for id := range s.r.released {
+			couldName = append(couldName, id)
+		}
+	}
+	return couldName
 }
 
 // Retire reports whether the engine applies retirement p, journalled as input

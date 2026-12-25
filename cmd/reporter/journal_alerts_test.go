@@ -93,7 +93,7 @@ func TestTheReportersJournalAlertsKeepTheirOrderKeysAndText(t *testing.T) {
 			want = append(want, report.UnreadReportAlerts("trad-ira", unread)...)
 			want = append(want, report.IncompleteSellAlerts("trad-ira", entries, momentum)...)
 			want = append(want, report.SellEndedAlerts("trad-ira", entries, momentum)...)
-			want = append(want, report.UnacknowledgedAlerts(orders, tc.now, within, func(key string) bool { return tc.seen["stdout|"+key] })...)
+			want = append(want, report.UnacknowledgedAlertsFor(momentum, orders, tc.now, within, func(key string) bool { return tc.seen["stdout|"+key] })...)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("alerts\n%+v\nwant\n%+v", got, want)
 			}

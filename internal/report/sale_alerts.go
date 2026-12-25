@@ -426,6 +426,12 @@ const (
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."
+	// attemptBlocked is for any sale once a listing that could name a
+	// released sale of the incident without identifying it follows that
+	// release (incidentSale.blocked): the operator tool refuses approval from
+	// the log, so the page gives no approval command, flag or settlement
+	// advice (restart.ReadEndState; ADR 0019, amended 2026-10-17, reading 4).
+	attemptBlocked attemptAdvice = "An earlier sale may have reached IBKR. Treat the attempt as spent. Approval from this history is blocked. Keep the adapter and engine stopped and check IBKR orders and executions by orderRef before acting, and raise the discrepancy (docs/manual/restart.md)."
 )
 
 // incidentSale follows the incident the log is in, as restart.ReadEndState
@@ -451,6 +457,23 @@ type incidentSale struct {
 	// the attempt for each one passed: it may have reached the venue
 	// (restart.ReadEndState, countPassed; ADR 0019, amended 2026-10-15).
 	sales, passed, counted map[string]bool
+	// blocked is set once a broker listing that could name one of sales,
+	// already released, without identifying it follows that release
+	// (restart.SaleRetirements.Observe): the operator tool refuses approval
+	// from the log from then on, whatever follows, so every later page warns
+	// instead of advising (ADR 0019, amended 2026-10-17, reading 4). It
+	// changes advice only, never attempted, held, passed or counted.
+	blocked bool
+}
+
+// listed takes the orders a broker listing could name without identifying
+// them (restart.SaleRetirements.Observe).
+func (i *incidentSale) listed(couldName []string) {
+	for _, id := range couldName {
+		if i.sales[id] {
+			i.blocked = true
+		}
+	}
 }
 
 // approved takes the incident the run's approval carries in force. An
@@ -577,6 +600,9 @@ func (i *incidentSale) refusedRetirement(e event.Envelope) {
 // (risklimit.Gate.SaleTag).
 func (i *incidentSale) adviceFor(tag string) attemptAdvice {
 	switch {
+	case i.blocked:
+		// The whole log is refused, so no sale's steps may name its approval.
+		return attemptBlocked
 	case i.id == "" || tag != i.id:
 		return attemptNotIncidents
 	case i.attempted && i.held:
@@ -591,6 +617,9 @@ func (i *incidentSale) adviceFor(tag string) attemptAdvice {
 // sale back to 98%: the incident's when the state in force freezes the
 // instrument, as the gate tags a sale then.
 func (i *incidentSale) adviceOn(instrument string, inForce *gateState) attemptAdvice {
+	if i.blocked {
+		return attemptBlocked
+	}
 	if inForce == nil || !inForce.freezes(instrument) {
 		return attemptNotIncidents
 	}

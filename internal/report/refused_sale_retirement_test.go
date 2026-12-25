@@ -1,9 +1,12 @@
 package report_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -505,5 +508,124 @@ func TestARefusedRetirementLaterAppliedLeavesNothingSpent(t *testing.T) {
 	}
 	if !strings.Contains(pageOn(t, envelopes, "replan-withheld:"), addsSaleAttempted) {
 		t.Error("envelopes: the tool accepts the flag, want the page to add it")
+	}
+}
+
+// unreadableListing is a broker snapshot of the joint account on day n whose
+// open-order listing is declared unreadable, so it may list any order
+// released before it without identifying it.
+func (s *stream) unreadableListing(n int) {
+	s.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, fmt.Sprintf("broker:unreadable:%d", n), day(n).Add(time.Hour),
+		json.RawMessage(`{"account_id":"joint","open_orders":null}`))
+}
+
+// TestAdviceAfterAmbiguousListing: once a listing that could name the
+// incident's released sale without identifying it follows the release, the
+// operator tool refuses approval from the log (restart.ReadEndState), so no
+// later page tells the owner to add or leave out -sale-attempted, offers
+// -never-sent, promises the tool carries the attempt, or gives the approval
+// command; it warns that approval from this history is blocked and keeps the
+// stop and containment steps (ADR 0019, amended 2026-10-17, reading 4;
+// docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 6).
+// A retirement after the listing does not free the attempt for advice.
+func TestAdviceAfterAmbiguousListing(t *testing.T) {
+	for name, after := range map[string]func(*stream){
+		"listing alone":                func(*stream) {},
+		"listing then retirement":      func(s *stream) { s.retiredUnsent("sale-1", "joint") },
+		"listing then a clear listing": func(s *stream) { s.snapshot(1, 1000, 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.unreadableListing(1)
+			after(s)
+			s.rejectedTwice()
+			if toolAddsTheFlag(t, s) {
+				t.Fatal("setup: the tool accepts the flag on this log")
+			}
+			pages := map[string][]report.Alert{}
+			fromLog, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages["envelopes"] = fromLog
+			if fromJournal, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); err == nil {
+				pages["journal"] = fromJournal
+			}
+			for path, alerts := range pages {
+				body := pageOn(t, alerts, "replan-withheld:")
+				for _, unsafe := range []string{"-sale-attempted", "-never-sent", "carries it", "operator approve", "-clear-incident"} {
+					if strings.Contains(body, unsafe) {
+						t.Errorf("%s: the page says %q on a blocked history:\n%s", path, unsafe, body)
+					}
+				}
+				for _, want := range []string{"Approval from this history is blocked", "Treat the attempt as spent", "sudo systemctl stop ti-adapter-boost", "check IBKR orders and executions"} {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s: the page lacks %q:\n%s", path, want, body)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestAdviceWithoutAmbiguousListingIsUnchanged: the clean control. With no
+// listing after the release, the page still gives the ordinary spent advice
+// and the approval command.
+func TestAdviceWithoutAmbiguousListingIsUnchanged(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.snapshot(1, 1000, 0)
+	s.rejectedTwice()
+	alerts, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := pageOn(t, alerts, "replan-withheld:")
+	checkSpent(t, "envelopes", body)
+	if strings.Contains(body, "Approval from this history is blocked") || !strings.Contains(body, "operator approve") {
+		t.Errorf("a clean history gets the blocked warning:\n%s", body)
+	}
+}
+
+// TestAnAlarmsSalePageAfterAnAmbiguousListingWarns: a page about another
+// sale, the margin alarm's, after the incident's sale was released and a
+// listing that could name it followed, keeps its own sale's steps but gives
+// no approval command or flag advice: the operator tool refuses approval
+// from the whole log (ADR 0019, amended 2026-10-17, reading 4). Without the
+// listing the page keeps the ordinary non-incident advice.
+func TestAnAlarmsSalePageAfterAnAmbiguousListingWarns(t *testing.T) {
+	for _, ambiguous := range []bool{true, false} {
+		s := newStream(t)
+		s.degraded(degradedIncident, "SPY")
+		s.incidentSaleReleased(degradedIncident)
+		if ambiguous {
+			s.unreadableListing(1)
+		} else {
+			s.snapshot(1, 1000, 0)
+		}
+		s.saleWithheld(2, "sale-a", event.SaleWithheldNotPositive)
+		alerts, err := report.Alerts(s.out, "boost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		for _, a := range alerts {
+			if strings.Contains(a.Body, "sale-a") && strings.Contains(a.Body, "Before you sell anything by hand") {
+				body = a.Body
+			}
+		}
+		if body == "" {
+			t.Fatalf("ambiguous %v: no hand-sale page for sale-a in %+v", ambiguous, alerts)
+		}
+		blocked := strings.Contains(body, "Approval from this history is blocked")
+		if ambiguous && (!blocked || strings.Contains(body, "operator approve") || strings.Contains(body, "-sale-attempted")) {
+			t.Errorf("after the listing: want the blocked warning and no approval step:\n%s", body)
+		}
+		if !ambiguous && (blocked || !strings.Contains(body, "this is not an incident's sale")) {
+			t.Errorf("clean control: want the ordinary non-incident advice:\n%s", body)
+		}
 	}
 }

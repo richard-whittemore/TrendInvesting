@@ -49,7 +49,7 @@ func TestARetiredNoticeNeverSaysNoVenueReceivedAnOrderTheVenueReportedOn(t *test
 					t.Fatal(err)
 				}
 				// Before the notice's first delivery: nothing has been sent yet.
-				got := report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+				got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
 				key := "order-retired:tw-1@joint"
 				if late != nil {
 					key = "order-retired-reported:tw-1@joint"
@@ -59,8 +59,10 @@ func TestARetiredNoticeNeverSaysNoVenueReceivedAnOrderTheVenueReportedOn(t *test
 				}
 				body := got[0].Body
 				if late == nil {
-					if !strings.Contains(body, "No venue received it") || strings.Contains(body, "check IBKR") {
-						t.Errorf("body %q, want a plain retirement to keep saying no venue received it", body)
+					if strategy == event.TargetWeightStrategyBoost {
+						checkQualifiedBoostRetirement(t, body)
+					} else if !strings.Contains(body, "No venue received it") || strings.Contains(body, "check IBKR") {
+						t.Errorf("body %q, want a plain Momentum retirement to keep saying no venue received it", body)
 					}
 					if len(unread) != 0 {
 						t.Errorf("unread %+v, want none", unread)
@@ -191,11 +193,15 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				got := report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+				got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
 				if len(got) != 1 || got[0].Kind != report.KindRetired {
 					t.Fatalf("alerts %+v, want one retirement notice", got)
 				}
 				body := got[0].Body
+				if !c.cautious && strategy == event.TargetWeightStrategyBoost {
+					checkQualifiedBoostRetirement(t, body)
+					return
+				}
 				if c.cautious && (strings.Contains(body, "No venue received it") || !strings.Contains(body, "check IBKR")) {
 					t.Errorf("body %q, want the cautious wording: an unreadable report may name this order", body)
 				}
@@ -205,4 +211,38 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 			})
 		}
 	}
+}
+
+// checkQualifiedBoostRetirement fails unless body, a plain Boost retirement
+// notice, says the engine recorded the retirement and the order may have
+// reached IBKR, with no assurance that it was never sent: a listing the
+// notice does not read may have named it (ADR 0019, amended 2026-10-17,
+// reading 4; docs/manual/order-lifecycle.md).
+func checkQualifiedBoostRetirement(t *testing.T, body string) {
+	t.Helper()
+	for _, unsafe := range []string{"No venue received it", "never sent", "none will acknowledge it"} {
+		if strings.Contains(body, unsafe) {
+			t.Errorf("body %q, want no assurance of non-delivery (%q)", body, unsafe)
+		}
+	}
+	for _, want := range []string{"The engine recorded this retirement", "may have reached IBKR", "check IBKR open orders and executions", "orderRef tw-1", "session over"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body %q, want %q", body, want)
+		}
+	}
+}
+
+// TestUnacknowledgedAlertsWithoutStrategyQualifiesRetirement: a caller that
+// passes no strategy gets the qualified notice, the safe default.
+func TestUnacknowledgedAlertsWithoutStrategyQualifiesRetirement(t *testing.T) {
+	r, _, _ := retiredLog(t, event.TargetWeightStrategyBoost)
+	orders, _, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.UnacknowledgedAlerts(orders, day(2), 10*time.Minute, func(string) bool { return false })
+	if len(got) != 1 || got[0].Key != "order-retired:tw-1@joint" || got[0].Severity != report.Routine {
+		t.Fatalf("alerts %+v, want one routine notice under the ordinary key", got)
+	}
+	checkQualifiedBoostRetirement(t, got[0].Body)
 }

@@ -381,7 +381,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
-		incident.retirements.Observe(e)
+		incident.listed(incident.retirements.Observe(e))
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			decided = !marks.names(e.ID)
@@ -1414,6 +1414,9 @@ func handSaleSteps(account, instance string, attempt attemptAdvice) string {
 		return unknownInstance + ". Before selling by hand, follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded (docs/manual/states-and-kill-switch.md, 'Selling by hand safely')."
 	}
 	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
+	if attempt == attemptBlocked {
+		return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[1]s, then sudo systemctl stop %[2]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[1]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. %[3]s Never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", adapter, engine, attempt)
+	}
 	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt)
 }
 
@@ -1435,8 +1438,8 @@ func rejectionAlert(account, instance string, e event.Envelope, w event.BoostRep
 	return Alert{
 		Key: "replan-withheld:" + w.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected, two orders in a row; Boost buys stopped", account, w.ClientOrderID),
-		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
-			w.ClientOrderID, w.Filled, w.Released, after, handSaleSteps(account, instance, attempt)),
+		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then %s",
+			w.ClientOrderID, w.Filled, w.Released, after, handSaleSteps(account, instance, attempt), freshRunStep(attempt)),
 	}
 }
 
@@ -1457,9 +1460,20 @@ func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.B
 	return Alert{
 		Key: "rejected-while-stopped:" + r.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)", account, r.ClientOrderID, ordinal(nth)),
-		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
-			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, handSaleSteps(account, instance, attempt)),
+		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then %s",
+			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, handSaleSteps(account, instance, attempt), freshRunStep(attempt)),
 	}
+}
+
+// freshRunStep closes a rejection page: approve a fresh run, unless the
+// operator tool refuses approval from this log (attemptBlocked), when the
+// owner is told so instead of being given a command it refuses (ADR 0019,
+// amended 2026-10-17, reading 4; docs/manual/restart.md).
+func freshRunStep(attempt attemptAdvice) string {
+	if attempt == attemptBlocked {
+		return "raise it before acting: approval from this history is blocked, so no approval, flag, book or clearance from this log starts a fresh run."
+	}
+	return "approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident)."
 }
 
 // orderName writes a Boost order rejected in a row by its client order ID

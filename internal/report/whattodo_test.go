@@ -542,3 +542,23 @@ func TestPhoneAcknowledgementOnlyChangesHiddenKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestARetiredOrdersPhoneInstructionChecksIBKR: the retirement title is
+// shared by Boost and Momentum, and a Boost retirement may have reached
+// IBKR (a listing the notice does not read may have named it), so the phone
+// instruction never says there is nothing to do: it says to check IBKR by
+// orderRef before acting, and gives no fresh-start step (ADR 0019, amended
+// 2026-10-17, reading 4; docs/manual/order-lifecycle.md).
+func TestARetiredOrdersPhoneInstructionChecksIBKR(t *testing.T) {
+	for _, reason := range []string{"session over", "owner"} {
+		got := WhatToDo("joint: order tw-1 retired (" + reason + ")")
+		if strings.HasPrefix(got, "Nothing") || strings.Contains(got, "fresh run") || strings.Contains(got, "operator approve") {
+			t.Errorf("%s: %q, want no all-clear and no fresh-start step", reason, got)
+		}
+		for _, want := range []string{"check IBKR open orders and executions", "orderRef", "approval"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q, want %q", reason, got, want)
+			}
+		}
+	}
+}
