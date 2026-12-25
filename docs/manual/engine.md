@@ -766,7 +766,7 @@ report as uncounted.
 - **The Traditional IRA's sell pages read the report as counted**, never as
   shares still outstanding, and say the engine may have stopped, so no buys are
   taken as planned.
-- **The adapter stops on the log, however old.** Every walk of the chain of
+- **The adapter stops on any log it reads.** Every walk of the chain of
   runs' logs refuses a report marked more than once in any log it reads, not
   only the readers that judge an order by that report: the adapter's start
   (the book basis), the walk of the runs IBKR's lists still show (the

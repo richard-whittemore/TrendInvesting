@@ -1038,6 +1038,15 @@ class StartupWalkTests(unittest.TestCase):
                 previous_close(str(self.root / "b.log"), str(cache), fresh=True)
             self.assertEqual(caught.exception.errno, 5)
             self.assertFalse(tmp.exists(), "no temporary file is left behind")
+        with self.subTest("a failed removal keeps the named error"), \
+                mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")), \
+                mock.patch("os.unlink", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            said = str(caught.exception)
+            self.assertIn("the kept bases file {} could not be written".format(cache), said)
+            self.assertEqual(caught.exception.errno, 5)
+            self.assertEqual(cache.read_bytes(), before)
 
     def test_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))

@@ -137,7 +137,7 @@ order's release; an older log is not read. It stops for a person on any
 fault above, and also on a log it needs that is missing, unreadable or
 changed, a broken record chain, a refusal or failure mark on a
 reconciliation or broker snapshot, an invalid mark, or a report marked
-more than once (however old its log), an outbox fill, or a fill committed
+more than once in any log it reads, an outbox fill, or a fill committed
 in any log the walk reads, at a version this build never wrote or that is
 not a fill as the adapter records one, or a basis that cannot be compared
 with (such as a starting book in another currency). A single valid
@@ -168,8 +168,8 @@ file, so a malformed one logs no warning: the next walk for both
 historical bases overwrites it, and it is left as it is when either basis
 is the running log's own. A refresh that cannot be written, synced or
 renamed stops the adapter with `the kept bases file ... could not be
-written`; the file before it stays in place, unused, and no `.basis.tmp`
-is left beside it.
+written`; the file before it stays in place, unused, and the `.basis.tmp`
+beside it is removed when it can be.
 
 ### How the balances are read
 

@@ -506,12 +506,13 @@ def _keep(cache_path, key, bases):
         os.replace(tmp, cache_path)
     except OSError as err:
         # Named, so a person knows which file failed, and the partial
-        # temporary file removed; the one before it is left in place. The
+        # temporary file removed when it can be; the one before it is left
+        # in place. A failed removal never replaces the named error. The
         # adapter never reads it (previous_close, fresh), so a failed
         # refresh loses no evidence (AGENTS.md: fail closed).
         try:
             os.unlink(tmp)
-        except FileNotFoundError:
+        except OSError:
             pass
         message = "the kept bases file {} could not be written ({})".format(cache_path, err)
         raise (OSError(message) if err.errno is None else OSError(err.errno, message)) from err
