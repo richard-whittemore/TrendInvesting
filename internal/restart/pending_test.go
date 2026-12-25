@@ -317,3 +317,34 @@ func TestASettlementOfNoOpenPendingRefusesTheFreshRun(t *testing.T) {
 		}
 	}
 }
+
+// A committed account.reconciliation input has exactly its own result after
+// it; one with none (a processing failure, a stamp failure that kept a valid
+// prefix, or a refusal before marks) leaves the log's pending cash unknown,
+// so the approval is refused whether or not a starting book is stated, and
+// before any settlement in that group applies (ADR 0019, note of 2026-12-25).
+func TestAReconciliationWithNoResultOfItsOwnRefusesTheFreshRun(t *testing.T) {
+	const log = "run-1.log"
+	input := func(id string) journal.Entry {
+		return recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion, map[string]string{})
+	}
+	pending := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), input("reconciliation:7"))
+	settlement := caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", event.ReconciliationExplained), input("reconciliation:8"))
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for name, entries := range map[string][]journal.Entry{
+		"no emissions":                   {input("reconciliation:8")},
+		"settlements without own result": {input("reconciliation:7"), pending, input("reconciliation:8"), settlement},
+	} {
+		for _, startingBook := range []*event.StartingBook{nil, book} {
+			proposal := boostApprovalPayload(false, false)
+			proposal.StartingBook = startingBook
+			err := restart.CheckPendingCash(entries, proposal, log)
+			for _, part := range []string{log, "reconciliation:8", "has no result of its own", "stop for a person"} {
+				if err == nil || !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckPendingCash(%s, book=%t) = %v, want %q", name, startingBook != nil, err, part)
+					break
+				}
+			}
+		}
+	}
+}
