@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from marketdata import encode, nyse_calendar, record, tidata
+from marketdata import encode, fx, kinds, massive, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_marketdata import grouped, midnight_ms
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
@@ -143,6 +143,7 @@ class MomentumJob:
         self.client = client or FakeMassive()
         self.ranker = ranker
         self.sectors_get = sectors_get
+        self.fx_get = lambda url: (fx_archive(), url)
 
     def write_log(self, inputs=()):
         write_momentum_log(self.log, self.cfg, inputs)
@@ -157,8 +158,7 @@ class MomentumJob:
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
             status = tidata.main(self.argv(*extra, ranker=ranker_path), now=lambda: now,
                                  client_factory=lambda key: self.client, ranker=self.ranker,
-                                 sectors_get=self.sectors_get,
-                                 fx_get=lambda url: (fx_archive(), url))
+                                 sectors_get=self.sectors_get, fx_get=self.fx_get)
         return status, out.getvalue(), err.getvalue()
 
     def stream_dir(self):
@@ -254,11 +254,20 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.warm_up()
         self.assertEqual(self.job.main(after_settle(CHURN_LAST))[0], 0)
         before = self.job.path(CHURN_LAST).read_bytes()
-        self.job.client = mock.Mock(side_effect=AssertionError("fetched"))
+        self.job.client = mock.Mock()
+        self.job.sectors_get = mock.Mock(side_effect=OSError("sector source down"))
+        self.job.fx_get = mock.Mock(side_effect=massive.MarketDataError("ECB down"))
         status, out, err = self.job.main(after_settle(CHURN_LAST, minutes=600))
         self.assertEqual(status, 0, err)
         self.assertEqual(out.strip(), str(self.job.path(CHURN_LAST)))
         self.assertEqual(self.job.path(CHURN_LAST).read_bytes(), before)
+        self.assertEqual(self.job.client.method_calls, [])
+        # The latest session's missing sector labels and the ECB history are still asked for (manual, Market
+        # data); a source that fails is warned about and does not fail the firing.
+        self.job.sectors_get.assert_called_once_with(sectors.IWV_URL)
+        self.job.fx_get.assert_called_once_with(fx.URL)
+        self.assertIn("the sector labels of {} were not recorded".format(CHURN_LAST), err)
+        self.assertIn("ECB history fetch failed", err)
 
     def test_a_daily_firing_before_the_warm_up_is_refused_naming_it(self):
         status, _, err = self.job.main(after_settle(CHURN_LAST))
@@ -335,9 +344,12 @@ class MomentumHoldingsTest(unittest.TestCase):
         self.assertEqual(held.held(), ("AAA",))
 
     def test_positions_contract_documents_fractional_snapshots(self):
-        self.assertIn("6", tidata._positions.__doc__)
-        self.assertIn("ADR 0026", tidata._positions.__doc__)
-        self.assertIn("never read as holding nothing", tidata._positions.__doc__)
+        self.assertEqual(kinds.POSITIONS_SNAPSHOTS, (("account.snapshot", 3), ("account.snapshot", 4),
+                                                     ("account.snapshot", 6), ("account.snapshot", 7)))
+        doc = " ".join(tidata._positions.__doc__.split())
+        self.assertIn("account.snapshot versions 3, 4, 6 and 7", doc)
+        self.assertIn("ADR 0026 D7-F; ADR 0027", doc)
+        self.assertIn("never read as holding nothing", doc)
 
     def test_fractional_snapshot_and_fill_keep_holdings_coverage(self):
         inputs = [("account.snapshot", 6, {"positions": [
@@ -371,6 +383,15 @@ class MomentumHoldingsTest(unittest.TestCase):
         with self.assertRaises(tidata.Refused) as caught:
             tidata.read_engine_log(str(log), engine="momentum")
         self.assertIn("positions", str(caught.exception))
+
+    def test_bad_position_reports_only_its_location_and_field(self):
+        marker = "synthetic-private-position"
+        positions = [{"instrument_id": "AAA"}, {"instrument_id": None, "note": marker}]
+        job = MomentumJob(self.tmp.name, inputs=[SNAPSHOT + ({"positions": positions},)])
+        status, _, err = job.main(after_settle(D(2026, 11, 30)))
+        self.assertEqual(status, 1)
+        self.assertNotIn(marker, err)
+        self.assertIn("line 4: cannot read holdings: invalid positions[1].instrument_id", err)
 
     def test_there_is_no_flag_for_the_holdings(self):
         job = MomentumJob(self.tmp.name, data=self.data)
@@ -469,6 +490,36 @@ class MomentumJobTest(unittest.TestCase):
         self.assertTrue((self.data / "sectors-nasdaq_2026-11-27.json").exists())
         snapshots = [e for e in job.envelopes(D(2026, 11, 27)) if e["type"] == "market.universe.snapshot"]
         self.assertEqual([e["payload"]["session"] for e in snapshots], ["2026-11-27"])
+
+    def test_sector_directory_sync_failure_propagates_after_installation(self):
+        day = D(2026, 11, 27)
+        with mock.patch.object(record, "_sync_dir", side_effect=OSError("sync failed")):
+            with self.assertRaises(record.NotDurable) as caught:
+                tidata._record_sectors(str(self.data), day, sector_pages, lambda: after_settle(day),
+                                       tidata.steps.SETTLE, mock.Mock())
+        self.assertEqual(Path(caught.exception.path), self.data / "sectors-iwv_2026-11-27.json")
+        self.assertEqual(record.read(caught.exception.path)["session"], str(day))
+
+    def test_sector_directory_sync_failure_stops_the_firing_before_a_new_stream(self):
+        day = D(2026, 11, 27)
+        job = MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({day: bars_for(day)}), ranker=FakeRanker())
+        installed = self.data / "sectors-iwv_2026-11-27.json"
+        sync_dir = record._sync_dir
+
+        def fail_sector_sync(path):
+            if Path(path) == self.data and installed.exists():
+                sync.side_effect = sync_dir
+                raise OSError("sync failed")
+            sync_dir(path)
+
+        last_firing = dt.datetime(2026, 11, 30, 8, 15, tzinfo=nyse_calendar.NEW_YORK)
+        with mock.patch.object(record, "_sync_dir", side_effect=fail_sector_sync) as sync:
+            status, _, err = job.main(last_firing, "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertIn(str(installed), err)
+        self.assertEqual(record.read(str(installed))["session"], str(day))
+        self.assertFalse(job.path(day).exists())
 
     def test_a_session_with_no_labels_within_a_week_gets_no_universe_and_the_next_morning_carries_on(self):
         # The sector sources are down at 11-27 and no labels are recorded within the week before it: the
@@ -817,6 +868,47 @@ class RankerConfigurationTest(unittest.TestCase):
 
 
 class ExclusionReportTest(unittest.TestCase):
+    def test_exclusion_does_not_print_an_untrusted_ticker_as_a_label(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(job.data)
+            path = job.data / "universe_2026-11-30.json"
+            rec = record.read(path)
+            path.unlink()
+            next(row for row in rec["bars"] if row["T"] == "DDD").update(T=url, c=None)
+            next(row for row in rec["tickers"] if row["ticker"] == "DDD").update(ticker=url)
+            record.write(job.data, rec)
+            status, out, err = job.main(after_settle(D(2026, 11, 30)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertNotIn(url, out + err)
+            self.assertIn("excluded [nonstandard ticker] from 2026-11-30", err)
+
+    def test_published_exclusion_names_the_bad_close_without_printing_the_key(self):
+        from marketdata.tests.test_encode import rewrite
+        day = D(2026, 11, 27)
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            build(str(job.data))
+            rewrite(job.data, "grouped", str(day), "DDD", c=SYNTHETIC_VALUE)
+            status, out, err = job.main(after_settle(day), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertTrue(job.path(day).is_file())
+            self.assertNotIn(SYNTHETIC_VALUE, out + err)
+            self.assertRegex(err, r"ti-data: excluded DDD from 2026-11-27 to 2026-11-27 .*close is not a positive finite number")
+
+    def test_exclusion_masks_the_key_even_in_the_ticker(self):
+        from marketdata.tests.test_encode import break_bar
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker())
+            job.env_file.write_text("MASSIVE_API_KEY=DDD\n")
+            build(str(job.data))
+            break_bar(str(job.data), "2026-11-27", "DDD")
+            status, _, err = job.main(after_settle(D(2026, 11, 27)), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+            self.assertIn("ti-data: excluded [MASSIVE_API_KEY] from", err)
+            self.assertNotIn("DDD", err)
+
     def test_a_member_left_out_for_bad_data_is_named_on_stderr(self):
         from marketdata.tests.test_encode import break_bar
         with tempfile.TemporaryDirectory() as root:
@@ -1416,6 +1508,68 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertEqual(status, 0, err)
             self.assertEqual([f["sha256"] for f in json.loads(manifest.read_text())["files"]],
                              [f["sha256"] for f in before["files"]])
+
+    def test_a_readable_manifest_whose_entry_contradicts_its_name_is_kept_for_a_person(self):
+        # ADR 0027: a readable manifest is the record of what the job published, so its remedy never
+        # suggests the rebuild that refuses a readable manifest.
+        for name in ("trad-ira-2026-11-23.jsonl", "trad-ira-2026-11-31.jsonl"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                manifest = job.stream_dir() / "manifest.json"
+                contents = json.loads(manifest.read_text())
+                contents["files"][-1]["name"] = name
+                manifest.write_text(json.dumps(contents))
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
+                self.assertEqual(status, 1)
+                self.assertIn("not that file's name or a span", err)
+                self.assertNotIn("--rebuild-manifest", err)
+                self.assertIn("bring it to the owner", err)
+                self.assertIn("never a server snapshot restore", err)
+                self.assertNotIn("from the backup", err)
+
+    def kept_for_the_owner(self, job, reason):
+        """The firing refuses for ``reason`` and, the manifest being readable, names the owner and not the
+        rebuild that would refuse it (ADR 0027; manual, Market data, "A job for the IRAs")."""
+        status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
+        self.assertEqual(status, 1, err)
+        self.assertIn(reason, err)
+        self.assertNotIn("--rebuild-manifest", err)
+        self.assertIn("leave manifest.json and the run's files unchanged and bring it to the owner", err)
+        self.assertIn("never a server snapshot restore", err)
+        self.assertNotIn("from the backup", err)
+
+    def test_a_listed_file_ending_early_under_a_readable_manifest_is_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            path = job.path(D(2026, 11, 25))
+            lines = path.read_text().splitlines(keepends=True)
+            cut = max(i for i, line in enumerate(lines)
+                      if '"type":"market.session.closed"' in line and '"2026-11-24T' in line)
+            path.write_text("".join(lines[:cut + 1]))
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][0].update(bytes=path.stat().st_size, sha256=sha256_of(path))
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "not at the 2026-11-25 its manifest lists")
+
+    def test_wrong_omissions_in_a_readable_manifest_are_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][-1]["without_universe"] = [contents["files"][-1]["last"]]
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "manifest without_universe does not match")
+
+    def test_a_broken_chain_in_a_readable_manifest_is_kept_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            manifest = job.stream_dir() / "manifest.json"
+            contents = json.loads(manifest.read_text())
+            contents["files"][-1]["first"] = contents["files"][-1]["last"]
+            contents["files"][0]["first"] = contents["files"][0]["last"]
+            manifest.write_text(json.dumps(contents))
+            self.kept_for_the_owner(job, "does not list one unbroken chain")
 
     def test_a_rebuild_refuses_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:

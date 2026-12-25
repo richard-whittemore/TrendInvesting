@@ -22,7 +22,8 @@ import glob
 import os
 
 from . import massive, nyse_calendar, record
-from .steps import SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, grouped_bars, require_settled
+from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, fetch_context,
+                    grouped_bars, require_settled)
 
 KINDS = ("splits", "dividends")
 
@@ -35,7 +36,8 @@ SPLIT_FIELDS = ("ticker", "execution_date", "split_from", "split_to")
 
 
 class Gap(Exception):
-    """A trading day, or a day of an action range, has no recording."""
+    """A trading day, or a day of an action range, has no recording; or a
+    retracted day has a bar recording, which contradicts its retraction."""
 
 
 class ConflictingActions(Exception):
@@ -58,8 +60,9 @@ def _weekdays_back(asof):
 def fetch_grouped(client, day, now, settle):
     """Fetch and check one settled session before recording it (manual, Market data, Recording)."""
     require_settled(day, now, settle)
-    body = client.grouped(day)
-    bars = grouped_bars(body, day)
+    with fetch_context("grouped bars for {}".format(day)):
+        body = client.grouped(day)
+        bars = grouped_bars(body, day)
     return {"kind": "grouped", "source": SOURCE, "session": day.isoformat(),
             "fetched_at": _stamp(now), "adjusted": body["adjusted"], "bars": bars}
 
@@ -68,12 +71,20 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     """Records the grouped bars of the last ``sessions`` sessions on or before
     ``asof``, skipping any day already on disk. A ``retracted`` day (one the
     exchange cancelled, encode.load_retractions) is no session: it is neither
-    fetched nor counted. Returns counts."""
+    fetched nor counted, and one whose grouped or universe bars are recorded
+    contradicts itself: Gap before any request, for a person to settle
+    (docs/manual/market-data.md, "A session the exchange cancels").
+    Returns counts."""
+    for day in sorted(retracted):
+        for kind in ("grouped", "universe"):
+            if os.path.exists(os.path.join(directory, "{}_{}.json".format(kind, day))):
+                raise Gap("{} is retracted, but its {} bars are recorded; this stops the backfill "
+                          "for a person".format(day, kind))
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
-    for n, day in enumerate(_weekdays_back(asof)):
-        if have == sessions:
-            break
+    days = enumerate(_weekdays_back(asof))
+    while have != sessions:
+        n, day = next(days)
         if day in retracted:
             continue
         if n >= max_weekdays:

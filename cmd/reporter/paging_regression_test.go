@@ -125,9 +125,6 @@ func TestPagingHookUsesClockAfterLock(t *testing.T) {
 			clock := func() time.Time {
 				calls++
 				if calls == 1 {
-					return before
-				}
-				if calls == 2 {
 					close(observed)
 					<-resume
 					return before

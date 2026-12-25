@@ -1,6 +1,8 @@
 """Tests for the market-data step. Every response is synthetic; no network."""
 import datetime as dt
+import gc
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -10,6 +12,7 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+import warnings
 import zoneinfo
 
 from marketdata import history, massive, record, steps
@@ -95,6 +98,103 @@ def daily(day, close, adjusted):
 
 
 class ClientTest(unittest.TestCase):
+    def test_http_errors_close_before_retry_and_raise_without_sensitive_warnings(self):
+        bodies = [io.BytesIO(), io.BytesIO()]
+        responses = iter(zip((429, 403), bodies))
+        at_sleep = []
+
+        def opener(req, timeout):
+            code, body = next(responses)
+            raise urllib.error.HTTPError(req.full_url, code, "refused " + KEY, {}, body)
+
+        client = massive.Client(KEY, opener=opener, min_interval=0,
+                                sleep=lambda delay: at_sleep.append(bodies[0].closed))
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always", ResourceWarning)
+            with self.assertLogs("marketdata"), self.assertRaises(massive.MarketDataError) as caught:
+                client.get_url(massive.BASE + massive.DAILY + "private?cursor=" + KEY)
+            self.assertEqual(caught.exception.status, 403)
+            at_raise = bodies[1].closed
+            del caught
+            gc.collect()
+        with self.subTest("before retry"):
+            self.assertEqual(at_sleep, [True])
+        with self.subTest("before raising"):
+            self.assertTrue(at_raise)
+        with self.subTest("cleanup warnings"):
+            for warning in seen:
+                self.assertNotIn(KEY, str(warning.message))
+
+    def test_http_error_close_failure_keeps_the_sanitized_error(self):
+        class BrokenClose(io.BytesIO):
+            def close(self):
+                if not self.closed:
+                    super().close()
+                    raise OSError(KEY)
+
+        body = BrokenClose()
+        error = urllib.error.HTTPError(massive.BASE, 403, KEY, {}, body)
+        client = massive.Client(KEY, opener=mock.Mock(side_effect=error))
+        with self.assertRaises(massive.MarketDataError) as caught:
+            client.grouped(DAY)
+        self.assertTrue(body.closed)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(str(caught.exception), "HTTP 403 from grouped bars")
+
+    def test_retry_and_http_error_log_only_the_endpoint(self):
+        client, _, _ = make_client(429, 403)
+        url = massive.BASE + massive.DAILY + "private-path?cursor=private-query&apiKey=" + KEY
+        with self.assertLogs("marketdata", level="DEBUG") as logs, self.assertRaises(massive.MarketDataError) as caught:
+            client.get_url(url)
+        self.assertEqual(caught.exception.status, 403)
+        messages = "\n".join(logs.output + [str(caught.exception)])
+        for secret in ("private-path", "private-query", KEY, massive.DAILY):
+            self.assertNotIn(secret, messages)
+        self.assertIn("GET daily bars attempt 1", messages)
+        self.assertIn("429 from daily bars", messages)
+        self.assertIn("HTTP 403 from daily bars", messages)
+
+    def test_bad_pages_and_pagination_never_name_the_request_path(self):
+        path = massive.DAILY + "synthetic-secret-path"
+        page = dict(daily(DAY, 1, False), next_url=massive.BASE + path + "?cursor=private-query")
+        for pages, reason in (([{}], "unusable response"), ([dict(page, next_url="bad")], "invalid next_url"),
+                              ([page, page], "repeated a cursor")):
+            with self.subTest(reason=reason):
+                client, _, _ = make_client(*pages)
+                with self.assertRaisesRegex(massive.MarketDataError, reason) as caught:
+                    client.pages(path, {})
+                self.assertIn("daily bars", str(caught.exception))
+                self.assertNotIn(path, str(caught.exception))
+                self.assertNotIn("private-query", str(caught.exception))
+        with self.assertRaises(massive.MarketDataError) as caught:
+            massive.page_rows(path, [])
+        self.assertEqual(str(caught.exception), "missing pages from daily bars")
+
+    def test_rejected_urls_do_not_echo_the_authority(self):
+        client, opener, _ = make_client()
+        for url in ("https://" + KEY + "@invalid.example/", "https://[" + KEY + "]/"):
+            with self.subTest(url=url):
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    client.get_url(url)
+                self.assertNotIn(KEY, str(caught.exception))
+        self.assertEqual(opener.requests, [])
+
+    def test_cli_does_not_print_a_transport_error_url_or_an_echoed_key(self):
+        from marketdata import __main__ as cli
+        url = massive.BASE + "/private-path?cursor=private-query&apiKey=" + KEY
+        for response, expected in ((http.client.BadStatusLine(url), "grouped bars"),
+                                   (FakeResponse(dict(grouped(bar("AAA")), adjusted=KEY)), "adjusted=false")):
+            client = massive.Client(KEY, opener=mock.Mock(side_effect=[response]))
+            with (self.subTest(expected=expected), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY),
+                  mock.patch.object(massive, "Client", return_value=client),
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stderr", io.StringIO()) as err):
+                self.assertEqual(cli.main(["bars", "--out", d, "--asof", str(DAY)]), 1)
+                for secret in ("private-path", "private-query", KEY):
+                    self.assertNotIn(secret, err.getvalue())
+                self.assertIn(expected, err.getvalue())
+
     def test_key_goes_in_a_header_never_in_the_url(self):
         client, opener, _ = make_client(grouped(bar("AAA")))
         client.grouped(DAY)
@@ -184,7 +284,7 @@ class ClientTest(unittest.TestCase):
                                  "next_url": massive.BASE + massive.TICKERS + "?cursor=" + str(requests)})
 
         client = massive.Client(KEY, min_interval=0, opener=endless)
-        with self.assertRaisesRegex(massive.MarketDataError, "pagination of /v3/reference/tickers exceeded 300 pages"):
+        with self.assertRaisesRegex(massive.MarketDataError, "pagination of tickers exceeded 300 pages"):
             client.tickers(DAY, "CS")
         self.assertEqual(requests, 300)
 
@@ -379,7 +479,94 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(cli.parse(["backfill", "--out", "x"]).sessions, 260)
 
 
+class HistoryCommandTest(unittest.TestCase):
+    def test_backfill_skips_a_recorded_cancellation_without_counting_it(self):
+        from marketdata import __main__ as cli, encode
+        previous = DAY - dt.timedelta(days=1)
+        client, opener, _ = make_client(grouped(bar("A", day=previous)))
+        with (tempfile.TemporaryDirectory() as d,
+              mock.patch.object(massive, "load_key", return_value=KEY),
+              mock.patch.object(massive, "Client", return_value=client),
+              mock.patch.object(logging, "basicConfig"),
+              mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err):
+            encode.record_retraction(d, DAY, "synthetic closure", now=lambda: NOW)
+            result = cli.main(["backfill", "--out", d, "--asof", str(DAY), "--sessions", "1"])
+            self.assertEqual(result, 0, err.getvalue())
+            self.assertEqual(len(opener.requests), 1)
+            self.assertIn(str(previous), opener.requests[0].full_url)
+            self.assertEqual(sorted(os.listdir(d)), ["grouped_2026-03-26.json", "retraction_2026-03-27.json"])
+
+    def test_invalid_history_arguments_are_refused_before_creating_a_client(self):
+        from marketdata import __main__ as cli
+        for command, flag, value in (("backfill", "--sessions", "-1"), ("backfill", "--sessions", "0"),
+                                     ("actions", "--lookback-days", "-1"), ("bars", "--lookback-days", "-1")):
+            with (self.subTest(command=command, flag=flag, value=value), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY) as key,
+                  mock.patch.object(massive, "Client") as client,
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as err):
+                with self.assertRaises(SystemExit) as caught:
+                    cli.main([command, "--out", d, "--asof", str(DAY), flag, value])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn(flag, err.getvalue())
+                key.assert_not_called()
+                client.assert_not_called()
+                self.assertEqual(os.listdir(d), [])
+
+    def test_zero_lookback_keeps_the_end_day(self):
+        from marketdata import __main__ as cli
+        for command in ("actions", "bars"):
+            self.assertEqual(cli.parse([command, "--out", "x", "--lookback-days", "0"]).lookback_days, 0)
+
+
 class BarsTest(unittest.TestCase):
+    def test_bars_cli_refuses_the_whole_list_before_any_request_or_write(self):
+        from marketdata import __main__ as cli
+        for text, index in (("", 0), (",AAA", 0), ("AAA,,BBB", 1), ("AAA,", 1), ("AAA,BBB,A/B", 2)):
+            client, opener, _ = make_client(grouped(bar("AAA")))
+            with (self.subTest(text=text), tempfile.TemporaryDirectory() as d,
+                  mock.patch.object(massive, "load_key", return_value=KEY),
+                  mock.patch.object(massive, "Client", return_value=client),
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch("sys.stderr", io.StringIO()) as err):
+                self.assertEqual(cli.main(["bars", "--out", d, "--asof", str(DAY), "--instruments", text]), 1)
+                self.assertEqual(opener.requests, [])
+                self.assertEqual(os.listdir(d), [])
+                self.assertIn("configured instrument {} must be a plain ticker".format(index), err.getvalue())
+
+    def test_empty_instrument_iterator_is_refused(self):
+        client, opener, _ = make_client()
+        with self.assertRaisesRegex(steps.MissingData, "no instruments configured"):
+            steps.fetch_bars(client, iter(()), DAY)
+        self.assertEqual(opener.requests, [])
+
+    def test_invalid_instruments_are_refused_before_building_any_request_path(self):
+        for sym in ("https://evil.example/x?apiKey=sk-SYNTHETIC", "A/B", "XYZ\n", "AB C", "abc", "1A",
+                    "ABCDEFGHIJK", "", None):
+            with self.subTest(sym=sym), mock.patch.object(massive, "daily_path") as path:
+                client = mock.Mock()
+                client.daily_bars.side_effect = steps.MissingData("unexpected request")
+                with self.assertRaises(steps.MissingData) as caught:
+                    steps.fetch_bars(client, ["AAA", sym], DAY)
+                self.assertEqual(str(caught.exception), "configured instrument 1 must be a plain ticker")
+                path.assert_not_called()
+                client.daily_bars.assert_not_called()
+
+    def test_request_and_page_errors_name_the_instrument_and_view(self):
+        raw, split = [daily(DAY, 1, False)], [daily(DAY, 1, True)]
+        for index, view in enumerate(("raw daily bars", "split-adjusted daily bars", "dividends")):
+            for failure, status, detail in ((massive.MarketDataError("refused", status=403), 403, "refused"),
+                                            ([], None, "missing pages")):
+                with self.subTest(view=view, detail=detail):
+                    client = mock.Mock()
+                    client.daily_bars.side_effect = [raw, split][:index] + [failure]
+                    client.dividends.side_effect = [failure]
+                    with self.assertRaises(massive.MarketDataError) as caught:
+                        steps.fetch_bars(client, ["AAA"], DAY)
+                    self.assertTrue(str(caught.exception).startswith("AAA {}: {}".format(view, detail)), caught.exception)
+                    self.assertEqual(caught.exception.status, status)
+                    self.assertTrue(caught.exception.__suppress_context__)
+
     def test_records_raw_split_adjusted_and_dividends_per_instrument(self):
         client, opener, _ = make_client(
             daily(DAY, 100.0, adjusted=False),                 # SPY raw
@@ -579,6 +766,30 @@ class ResponseTest(unittest.TestCase):
 
     empty = {"status": "OK", "count": 0, "results": []}
     next_page = massive.BASE + "/v3/reference/tickers?cursor="
+
+    def test_grouped_errors_name_the_session_and_keep_status_and_type(self):
+        for response, error, status, detail in ((403, massive.MarketDataError, 403, "HTTP 403 from grouped bars"),
+                                                (grouped(), steps.MissingData, None, "Massive grouped response")):
+            with self.subTest(detail=detail):
+                client, _, _ = make_client(response)
+                with self.assertRaises(error) as caught:
+                    history.fetch_grouped(client, DAY, lambda: NOW, steps.SETTLE)
+                self.assertTrue(str(caught.exception).startswith("grouped bars for {}: {}".format(DAY, detail)),
+                                caught.exception)
+                self.assertEqual(caught.exception.status, status)
+                self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_ticker_listing_errors_name_the_session_and_keep_status_and_type(self):
+        for failure, status, detail in ((massive.MarketDataError("refused", status=403), 403, "refused"),
+                                        ([], None, "missing pages")):
+            with self.subTest(detail=detail):
+                client = mock.Mock()
+                client.tickers.side_effect = [failure]
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    steps.universe_with_bars(client, DAY, [], False, lambda: NOW)
+                self.assertTrue(str(caught.exception).startswith("tickers for {}: {}".format(DAY, detail)),
+                                caught.exception)
+                self.assertEqual(caught.exception.status, status)
 
     def test_duplicate_fields_cannot_replace_results_or_a_failure_status(self):
         for body in (b'{"status":"OK","results":[{}],"results":[]}',

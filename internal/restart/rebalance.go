@@ -8,6 +8,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // configurationInput returns the log's first target-weight configuration
@@ -99,31 +100,58 @@ func logStrategy(entries []journal.Entry, logName string) (string, error) {
 	return kind.StrategyID, nil
 }
 
-// readAcceptance checks that the IRA accepted only once and for the
-// configured account (ADR 0027, amended 2026-10-17 and 2026-10-28; ADR 0015).
-func readAcceptance(env event.Envelope, accountID, logName string, alreadyAccepted bool) (event.RunApprovalAcceptedPayload, error) {
+// acceptanceOutsideMomentum refuses a log whose configuration is not
+// Momentum's but which records an approval acceptance, a decision only a
+// Momentum run makes (ADR 0027, note of 2026-10-28). Its wording names no
+// rebalance, which a Boost log does not have.
+func acceptanceOutsideMomentum(logName, id string) error {
+	return fmt.Errorf("engine: %s cannot be read back: %s records an approval acceptance but the configuration does not establish Momentum (ADR 0027)", logName, id)
+}
+
+// readAcceptance checks the IRA's sole acceptance against the configured
+// account and the approval in its input group (ADR 0027, note of 2026-10-28).
+// Read both at their recorded schemas (ADR 0015). The decision remains the
+// source of the carried rebalance.
+func readAcceptance(env event.Envelope, input journal.Entry, accountID, logName string, alreadyAccepted bool) (*event.RebalanceInProgress, *event.OperatorRunApprovedPayload, error) {
 	if alreadyAccepted {
-		return event.RunApprovalAcceptedPayload{}, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
 	}
 	p, err := event.DecodeRunApprovalAccepted(env.Payload, env.SchemaVersion)
 	if err != nil {
-		return p, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s: %w", env.ID, err))
 	}
 	if p.AccountID != accountID {
-		return p, cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepts an approval for account %q, but the log is %q's", env.ID, p.AccountID, accountID))
 	}
-	return p, nil
+	in := input.Envelope
+	if input.Kind != journal.KindInput || in.Type != event.OperatorRunApprovedEventType ||
+		in.ID != p.ApprovalID || in.Sequence != p.ApprovalSequence {
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepts %s at input sequence %d outside that approval's group", env.ID, p.ApprovalID, p.ApprovalSequence))
+	}
+	approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+	switch {
+	case err != nil:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepted %s: %w", env.ID, in.ID, err))
+	case approval.AccountID != p.AccountID:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s names account %q but approval %s is for account %q", env.ID, p.AccountID, in.ID, approval.AccountID))
+	case approval.Momentum == nil:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s names Boost-shaped approval %s with no momentum state", env.ID, in.ID))
+	case !sameRebalance(approval.Momentum.RebalanceInProgress, p.RebalanceInProgress):
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s and approval %s disagree on the rebalance in progress", env.ID, in.ID))
+	}
+	return p.RebalanceInProgress, &approval, nil
 }
 
 // acceptedApprovalIndex finds the input named by the IRA's acceptance in
 // its own input group. A refused input is committed too, so its contents
 // cannot establish the inherited incident (ADR 0027, note of 2026-10-28).
-func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error) {
+func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, *event.OperatorRunApprovedPayload, error) {
 	account, err := logAccount(entries, logName)
 	if err != nil {
-		return -1, err
+		return -1, nil, err
 	}
-	input, accepted := -1, -1
+	input, accepted := 0, -1
+	var approval *event.OperatorRunApprovedPayload
 	var offered string
 	for i, entry := range entries {
 		if entry.Kind == journal.KindInput {
@@ -137,20 +165,16 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, error)
 		if entry.Kind != journal.KindDecision || env.Type != event.RunApprovalAcceptedEventType {
 			continue
 		}
-		p, err := readAcceptance(env, account, logName, accepted >= 0)
+		_, approval, err = readAcceptance(env, entries[input], account, logName, accepted >= 0)
 		if err != nil {
-			return -1, err
-		}
-		if input < 0 || entries[input].Envelope.Type != event.OperatorRunApprovedEventType ||
-			entries[input].Envelope.ID != p.ApprovalID || entries[input].Envelope.Sequence != p.ApprovalSequence {
-			return -1, cannotReadBack(logName, fmt.Errorf("%s accepts %s at input sequence %d outside that approval's group", env.ID, p.ApprovalID, p.ApprovalSequence))
+			return -1, nil, err
 		}
 		accepted = input
 	}
 	if accepted < 0 && offered != "" {
-		return -1, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
+		return -1, nil, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
 	}
-	return accepted, nil
+	return accepted, approval, nil
 }
 
 // cannotReadBack is RebalanceAtEnd's refusal of a log it cannot read: fail
@@ -166,8 +190,9 @@ func cannotReadBack(logName string, err error) error {
 // is the same under any build (ADR 0027 refuses to recompute a run under
 // another build's rules), with one exception, which only makes it stricter:
 // IBKR's listings are read from every broker snapshot of the account that
-// decodes, marked refused or not, by the rule of 1.47.0, which runs before
-// 1.47.0 did not apply (ADR 0026, point 2, note of 2026-12-24). So for a log
+// decodes, marked refused or not, by the listing rules of the log's
+// strategy as this build knows them: Momentum's (ADR 0026, points 2 and 5,
+// notes of 2026-12-24), any other's those of 1.47.0. So for a log
 // of rules before 1.47.0 an order a snapshot listed and its run then
 // retired, unmarked, is read here as working, not retired; where that
 // leaves orders of two rebalances working, the log is refused for a person,
@@ -213,6 +238,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	reports := event.NewOrderReports()
 	decided := map[string]event.TargetsDecidedPayload{}
 	var carried *event.RebalanceInProgress
+	var input int
 	// refused names an approval input the run was given while it had
 	// accepted none, which therefore refused it; "" when there is none.
 	refused, accepted := "", false
@@ -225,6 +251,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// so it is not read here: a run of rules before 1.47.0 retired an order
 	// an IBKR listing had named (ADR 0026, point 2, note of 2026-12-24).
 	unretired := map[string]bool{}
+	// Only a log whose configuration reads cleanly as Boost's keeps the
+	// listing rule of 1.47.0; any other, its strategy missing, unreadable or
+	// unknown, is read by Momentum's stricter rule, so an unread strategy
+	// never loosens the check (ADR 0026, points 2 and 5, notes of
+	// 2026-12-24). An approval acceptance still needs a log that reads as
+	// Momentum's.
+	strategy, strategyErr := logStrategy(entries, logName)
+	momentum := strategyErr == nil && strategy == event.TargetWeightStrategyMomentum
+	boostListings := strategyErr == nil && strategy == event.TargetWeightStrategyBoost
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -234,11 +269,14 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				p, err := readAcceptance(env, accountID, logName, accepted)
+				if !momentum {
+					return nil, "", acceptanceOutsideMomentum(logName, env.ID)
+				}
+				carried, _, err = readAcceptance(env, entries[input], accountID, logName, accepted)
 				if err != nil {
 					return nil, "", err
 				}
-				carried, accepted, refused = p.RebalanceInProgress, true, ""
+				accepted, refused = true, ""
 			case event.TargetsDecidedEventType:
 				p, err := readRecord[event.TargetsDecidedPayload](env, event.TargetsDecidedVersions(), logName)
 				if err != nil {
@@ -263,6 +301,9 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			}
 			continue
 		}
+		if entry.Kind == journal.KindInput {
+			input = i
+		}
 		if env.Type == event.OperatorRunApprovedEventType && !accepted {
 			// Its own group records no acceptance unless the next record is
 			// one, which clears it (above). Whatever account it names, or
@@ -275,19 +316,21 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				refusedPrevious = &p.PreviousLog
 			}
 		}
-		// IBKR's listings: every broker snapshot of the log's account that
-		// decodes, marked or not, is read by the listing rule of 1.47.0
-		// (event.OrderReports' CheckListings, then LearnListings), more
-		// strictly than the run, which learns only from snapshots its gate
-		// accepted. A listing of an order retired as never sent proves the
-		// retirement wrong, so the log is not read back; an order a listing
-		// names is never retired here, which holds a log of rules before
-		// 1.47.0, whose run retired it unmarked, to the stricter rule (ADR
-		// 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+		// Check even unmarked historical snapshots before learning any
+		// row. In a Momentum log only preceding releases in this log can
+		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24),
+		// and so in any log not read as Boost's; a Boost log keeps the
+		// listing rule of 1.47.0
+		// (event.OrderReports' CheckListings), as its rules version is
+		// unchanged (ADR 0016; keep strategies separate, AGENTS.md).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
-				if err := reports.CheckListings(p); err != nil {
+				if !boostListings {
+					if err := targetweight.CheckMomentumListings(reports, p, env.Payload); err != nil {
+						return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", env.ID, err))
+					}
+				} else if err := reports.CheckListings(p); err != nil {
 					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (same section)", env.ID, err))
 				}
 				reports.LearnListings(p)
@@ -422,8 +465,18 @@ func CheckRebalanceInProgress(entries []journal.Entry, approval event.OperatorRu
 		return fmt.Errorf("engine: the approval names rebalance %s with orders %v in progress, but %s ends with no rebalance in progress, so a run approved with it would hold for a rebalance it cannot find (ADR 0026, point 5)", stated.DecisionID, stated.ClientOrderIDs, logName)
 	case stated == nil:
 		return fmt.Errorf("engine: %s ends mid-rebalance (%s, %s, orders %v not terminal), but the approval states none in progress: a fresh run sends nothing for that rebalance until the owner clears it (ADR 0026, point 5), so approve it as `operator approve` writes it", logName, want.DecisionID, want.Phase, want.ClientOrderIDs)
-	case stated.DecisionID != want.DecisionID || !stated.DecisionTime.Equal(want.DecisionTime) || stated.Phase != want.Phase || !slices.Equal(stated.ClientOrderIDs, want.ClientOrderIDs):
+	case !sameRebalance(stated, want):
 		return fmt.Errorf("engine: the approval names rebalance %s (%s, orders %v), but %s ends with %s (%s, orders %v) in progress: the approval's is a rebalance it cannot find (ADR 0026, point 5)", stated.DecisionID, stated.Phase, stated.ClientOrderIDs, logName, want.DecisionID, want.Phase, want.ClientOrderIDs)
 	}
 	return nil
+}
+
+// sameRebalance compares the decision, phase and all nonterminal orders
+// an IRA must carry across a restart (ADR 0027, note of 2026-10-28).
+func sameRebalance(a, b *event.RebalanceInProgress) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.DecisionID == b.DecisionID && a.DecisionTime.Equal(b.DecisionTime) &&
+		a.Phase == b.Phase && slices.Equal(a.ClientOrderIDs, b.ClientOrderIDs)
 }

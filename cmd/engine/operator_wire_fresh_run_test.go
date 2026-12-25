@@ -19,7 +19,7 @@ func TestTheEngineReadsTheOperatorToolsFreshRunApprovalFixture(t *testing.T) {
 	}
 	want := event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-1.log",
-		PreviousLogFinalHash: "sha256:12b994854900a224371853978dc0912a7d4d73c9ac7817b1d0194ae194659465",
+		PreviousLogFinalHash: "sha256:ac962d447f7a4cf534c91ca3c0ca3d3633e493efcea623c5b30ba2448bd794a4",
 		ApprovedBy:           "owner", ApprovedAt: time.Date(2026, 10, 17, 14, 30, 5, 0, time.UTC),
 		Boost: event.BoostStateInForce{Latched: new(true)},
 		IncidentInForce: &event.IncidentInForce{

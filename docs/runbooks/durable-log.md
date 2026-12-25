@@ -214,6 +214,38 @@ The engine reads its settings from
 
 ### Start a fresh run after an earlier one
 
+**Before a Momentum fresh run**, check IBKR for working orders with a client order ID
+starting with `tw-`. Cancel them or let them finish before the fresh run.
+Confirm cancellation or completion before reconciling. A new run has no
+release for those IDs ([Momentum](../manual/momentum.md#ibkr-lists-an-order-and-its-retirement)).
+
+**Before installing a Momentum 1.48.0 build**, with the old engine still
+running, read the IRA's current log back with the 1.48.0 `operator` tool,
+on a copy of the log off the server: `operator approve -log <copy>
+-account <the IRA's account ID> -by owner -out <scratch file>`, then
+discard the scratch file ([operator, "An
+approval"](../manual/operator.md#an-approval)). This is the required check.
+Install only if the log reads back. Only the two refusals [restart,
+step 2](../manual/restart.md#starting-a-fresh-run) names as asking you to
+state the book (`-positions`, `-cash` and `-currency`) for a possible
+sale or a missing snapshot cash figure let the install go ahead, and only
+when no other refusal comes with them: the log read back, and you handle
+it as that operator section says when you approve the real fresh run.
+Every other refusal blocks the install, whether or not it is named here.
+That includes a cash difference pending a reading of IBKR's statement,
+even though it also offers to state the book: keep the old engine running
+until it is explained or decided ([reconciliation](reconciliation.md)),
+then check again. Other examples: one saying the log
+`cannot be read back`, `this run has no release for <id>`, or a field
+stated twice in an open-order row (`open order <n>: key ... is stated
+more than once`). Then do not install and do not stop the old engine for
+the upgrade; leave the log unchanged and open an issue
+([restart](../manual/restart.md#starting-a-fresh-run), step 2). The
+1.48.0 `ti-engine shadow-replay -expected
+cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>` is an
+additional check only, as it does not run the restart read-back; a FAIL
+from it also means do not install.
+
 1. Wait for the end of a session; reconcile under ADR 0019's recovery
    procedure (`reconciliation.md`, *Recover*). If they still run, stop the
    adapter, then the engine, as in "Upgrading the build", step 3. Start the

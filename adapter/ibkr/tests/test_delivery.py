@@ -45,7 +45,7 @@ from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids, Unanswered
 from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, StreamRefused, market_open,
                       read_stream)
 from loop import UNCHECKED, BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
-from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, read_engine_log
+from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, ResolveRefused, read_engine_log
 from reports import FILL_TYPE, UnreportableOrder
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
@@ -357,6 +357,32 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.types(), FIRST + [RECONCILIATION] + [BAR, CLOSED] * 2 + DAY)
         self.assertEqual(len(set(self.ids())), 11)
         self.assertEqual([e["sequence"] for e in self.engine.inputs()], list(range(3, 14)))
+
+    def check_late_bad_basis(self, retry):
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        if retry:
+            with mock.patch.object(Outbox, "extend", side_effect=OSError("synthetic stop")):
+                with self.assertRaises(OSError):
+                    loop.step()
+            self.assertEqual(self.records(), [(RUN, "queuing")])
+        commit(self.engine, "bad:account.snapshot", kind=ACCOUNT_SNAPSHOT, version=3,
+               payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
+        with mock.patch.object(loop.delivery.staged, "write", wraps=loop.delivery.staged.write) as stage, mock.patch.object(
+                loop.delivery, "_waiting") as waiting:
+            with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]snapshot "
+                                                        "has no readable total_cash [(]unpaired[)]"):
+                loop.step()
+            stage.assert_not_called()
+            waiting.assert_not_called()
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_late_bad_basis(self):
+        self.check_late_bad_basis(retry=False)
+
+    def test_late_bad_basis_queuing_retry(self):
+        self.check_late_bad_basis(retry=True)
 
     def test_a_crash_after_the_record_and_before_the_outbox_write_delivers_once_from_a_fresh_snapshot(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))

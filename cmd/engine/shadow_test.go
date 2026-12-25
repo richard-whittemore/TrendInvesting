@@ -1181,11 +1181,14 @@ func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
 	recovery := recoverFile(t, current)
 	header := underRules(t, recovery.Header, "1.20.0")
 	older := rewriteLog(t, "older.log", recovery, header, nil, nil)
+	identity, _, _ := strings.Cut(recovery.Header.StrategyVersion, "+")
+	wantIdentity := "expected " + identity + ", candidate emitted boost/1.20.0"
 	changeShadowCompositionForLog(t, older, func(c *composition) {
 		c.configEnvelope.StrategyVersion = header.StrategyVersion
 	})
 	t.Run("approval setup", func(t *testing.T) {
 		changeShadowCompositionForLog(t, older, func(c *composition) {
+			c.configEnvelope.Sequence++
 			c.handler = replay.HandlerFunc(c.handler.Apply) // No AwaitApproval.
 		})
 		report, err := shadowReplayOf(t, current, older)
@@ -1195,12 +1198,15 @@ func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
 		if err == nil || strings.Contains(report, "PASS:") || !strings.Contains(report, "\nFAIL: a log recorded under older rules holds a strategy identity difference") {
 			t.Fatalf("want the configuration identity difference to fail the replay, got %v\n%s", err, report)
 		}
+		if !strings.Contains(report, wantIdentity) || !strings.Contains(report, "sequence: recorded 1, candidate 2") {
+			t.Fatalf("want both configuration differences alongside the approval failure, got\n%s", report)
+		}
 	})
 	t.Run("replay error", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		r := shadowLog(ctx, older, candidateBuild)
-		if r.Failure != context.Canceled.Error() || !r.IdentityRefused {
+		if !strings.HasPrefix(r.Failure, context.Canceled.Error()) || !strings.Contains(r.Failure, wantIdentity) || !r.IdentityRefused {
 			t.Fatalf("want cancellation to preserve the identity refusal, got failure %q, refused %v", r.Failure, r.IdentityRefused)
 		}
 	})
@@ -1315,5 +1321,22 @@ func TestShadowReportOutput(t *testing.T) {
 				t.Fatalf("want a failed %s write to stop the command, got %v\n%s", part, err, out.String())
 			}
 		})
+	}
+}
+
+// Only the opening envelope disagrees. The candidate can reproduce the
+// header hash, so replay reaches the configuration handler (ADR 0016).
+func TestShadowReplaysOpeningEnvelopeHashMismatch(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	path := rewriteLog(t, "opening.log", recovery, recovery.Header, func(i int) bool { return i == 0 }, func(group []journal.Entry) {
+		group[0].Envelope.ConfigurationHash = flexHash
+	})
+	report := shadowLog(t.Context(), path, candidateBuild)
+	run := report.Run
+	if report.Undeclarable || report.Failure != "" || len(run.Differences) == 0 || run.Differences[0].Kind != shadow.KindConfiguration {
+		t.Fatalf("want a configuration difference and replay, got %+v", report)
+	}
+	if len(run.UnmatchedRefusedInputs) != 1 || !strings.Contains(run.UnmatchedRefusedInputs[0].Detail, "envelope "+flexHash) {
+		t.Fatalf("want the handler to refuse the opening envelope, got %+v", run)
 	}
 }

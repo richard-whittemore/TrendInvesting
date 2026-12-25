@@ -167,7 +167,16 @@ def start_refusals(pending, outbox, delivery):
         if why:
             refusals.append(Refusal(ident, where, why, _content(item, source)))
 
-    waiting = pending.load()
+    # Read first, strictly: a settlement that cannot be read stops the start
+    # before delivery.resume can finish a half-made move and strike its
+    # entries (docs/manual/redelivery.md, "What can go wrong").
+    pending.run_ended()
+    try:
+        waiting = pending.load()
+    except UnicodeDecodeError as err:
+        # Not UTF-8 stops as a refusal, so check_at_start adds the hand-over
+        # risk and the do-not-edit list (docs/manual/ibkr-adapter.md).
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         where = f"pending {pending.path}"
@@ -180,6 +189,11 @@ def start_refusals(pending, outbox, delivery):
     if delivery is not None:
         delivery.scan_staged_at_start(
             lambda entry, path, line: judge(entry, "staged", f"staged {path} line {line}"))
+    # Validate before delivery.resume can strike entries (docs/manual/redelivery.md).
+    # On a margin refusal _handover reports damaged records alongside the refusal.
+    if not refusals:
+        pending.handovers()
+        pending.decisions()
     return refusals, locations
 
 
@@ -347,7 +361,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     failed_load = None
     try:
         refusals, locations = start_refusals(pending, outbox, delivery)
-    except (relay.OutboxInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
+    except (relay.OutboxInvalid, relay.HandoverRecordInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
         failed_load = err
     else:
         if not refusals:
@@ -372,7 +386,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     risk = _handover(pending, engine_log_path, current, unread)
     if risk:
         lines.append(risk)
-    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path]
+    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
     if delivery is not None:
         files.extend((delivery.record.path, delivery.staged.path))
     lines.append("developer intervention required; do not edit the files: " + ", ".join(files))

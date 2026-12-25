@@ -68,7 +68,7 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 						last++
 					}
 					reply, err := decide(ctx, adapterInput(t, id, 2, flexHash))
-					guard.awaitIdle()
+					guard.close()
 					cause := guard.failure()
 					if reply.ID != "" || err == nil || cause == nil || !strings.Contains(cause.Error(), "the run stops") {
 						t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, cause)
@@ -248,7 +248,7 @@ func TestDeliveredRecordTakingTheAdapterIDStopsBeforeApply(t *testing.T) {
 			}
 			writeOperatorRecord(t, inbox.dir, at)
 			reply, err := decide(t.Context(), adapterInput(t, id, 2, flexHash))
-			guard.awaitIdle()
+			guard.close()
 			if reply.ID != "" || err == nil || guard.failure() == nil {
 				t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, guard.failure())
 			}
@@ -323,7 +323,7 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 				t.Fatal(err)
 			}
 			reply, err := decide(t.Context(), adapterInput(t, "adapter:2", 2, flexHash))
-			guard.awaitIdle()
+			guard.close()
 			if reply.ID != "" || err == nil || guard.failure() == nil {
 				t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, guard.failure())
 			}
@@ -368,7 +368,7 @@ func TestAFirstPendingRecordCollisionStatesTheLastCommittedSequence(t *testing.T
 	}
 	decide := newDecider(guard, engine, r, "test", flexHash, inbox)
 	_, err = decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
-	guard.awaitIdle()
+	guard.close()
 	if err == nil || guard.failure() == nil {
 		t.Fatalf("err=%v, stop=%v", err, guard.failure())
 	}
@@ -429,7 +429,7 @@ func TestAFirstPendingRecordRefusedByTheRecorderStatesTheLogsLastSequence(t *tes
 			}
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
 			_, refusal := decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
-			guard.awaitIdle()
+			guard.close()
 			stop := guard.failure()
 			if refusal == nil || stop == nil {
 				t.Fatalf("refusal=%v, stop=%v", refusal, stop)
@@ -526,7 +526,7 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 			disk.fail = true
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
 			_, refusal := decide(t.Context(), adapterInput(t, adapterID, adapterAt, flexHash))
-			guard.awaitIdle()
+			guard.close()
 			stop := guard.failure()
 			if refusal == nil || stop == nil {
 				t.Fatalf("refusal=%v, stop=%v", refusal, stop)
@@ -641,7 +641,7 @@ func TestALaterRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testing.T) {
 			disk.fail = true
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
 			_, refusal := decide(t.Context(), adapterInput(t, "adapter:4", 4, flexHash))
-			guard.awaitIdle()
+			guard.close()
 			stop := guard.failure()
 			if refusal == nil || stop == nil {
 				t.Fatalf("refusal=%v, stop=%v", refusal, stop)

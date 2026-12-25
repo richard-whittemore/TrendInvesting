@@ -43,6 +43,7 @@ while IFS= read -r program; do
   printf '\076\000new-%s' "$program" >>"$work/dist/$program"
 done <"$work/programs"
 printf '\000new-build\000' >>"$work/dist/ti-engine"
+cp "$work/dist/ti-engine" "$work/unstamped-engine"
 # Go records the -X ldflag in each binary's build info; the engine and its
 # operator carry the stamp services compares (docs/manual/server.md, Installing a build).
 printf '\000buildinfo.Version=new-build\000' >>"$work/dist/ti-engine"
@@ -653,14 +654,65 @@ test "$status" != 0 || fail 'late transition accepted'
 grep -Fq 'units, settings, data and Gateway files already provisioned' "$work/out" || fail 'late refusal lacks provisioning diagnostic'
 cmp -s "$work/managed-bin/ti-engine" "$bin/ti-engine" || fail 'late transition replaced engine'
 unset ENGINE_STATE
-# BUILD must be embedded in the staged engine before any installation.
+# The staged engine must carry one distinct stamp equal to BUILD before
+# any installation (docs/manual/server.md, "Installing a build").
+refuse_engine_stamp() {
+  run_scenario
+  test "$status" != 0 || fail "accepted $1"
+  grep -Fq "ti-engine in $work/dist was not built as new-build; copy the whole build again" "$work/out" || fail "missing mismatched BUILD diagnostic for $1"
+  grep -Fq "(its build stamp: $2)" "$work/out" || fail "the refusal for $1 does not name the stamp found ($2): $(cat "$work/out")"
+  if grep -q '^install ' "$work/calls"; then fail "$1 installed files"; fi
+}
 cp "$work/dist/ti-engine" "$work/stamped-engine"
 head -c 20 "$work/stamped-engine" >"$work/dist/ti-engine"
-run_scenario
-test "$status" != 0 || fail 'accepted engine without BUILD stamp'
-grep -Fq "ti-engine in $work/dist was not built as new-build; copy the whole build again" "$work/out" || fail 'missing mismatched BUILD diagnostic'
-if grep -q '^install ' "$work/calls"; then fail 'mismatched BUILD installed files'; fi
+refuse_engine_stamp 'truncated engine' none
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=new-build-2\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with a longer stamp and bare BUILD text' new-build-2
+cp "$work/stamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=another-build\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with two distinct stamps' 'more than one distinct stamp'
+# A partial result cannot prove a single build (server.md, "Installing a build").
+mkdir "$work/sort-error"
+cat >"$work/sort-error/sort" <<'STUB'
+#!/bin/bash
+if test "$1" != -u; then exec "$REAL_SORT" "$@"; fi
+head -n 1
+exit 2
+STUB
+chmod +x "$work/sort-error/sort"
+REAL_SORT=$(command -v sort) PATH="$work/sort-error:$PATH" refuse_engine_stamp 'sort failed after the matching stamp' 'check failed'
+mkdir "$work/grep-error"
+cat >"$work/grep-error/grep" <<'STUB'
+#!/bin/bash
+case $1 in -v*) exit 2 ;; esac
+exec "$REAL_GREP" "$@"
+STUB
+chmod +x "$work/grep-error/grep"
+cp "$work/stamped-engine" "$work/dist/ti-engine"
+REAL_GREP=$(command -v grep) PATH="$work/grep-error:$PATH" refuse_engine_stamp 'stamp validation grep failed' 'check failed'
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+refuse_engine_stamp 'engine with only bare BUILD text' none
+printf '\000otherbuildinfo.Version=new-build\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with a prefixed symbol' malformed
+for engine in unstamped-engine stamped-engine; do
+  cp "$work/$engine" "$work/dist/ti-engine"
+  printf '\000buildinfo.Version=new-build' >>"$work/dist/ti-engine"
+  refuse_engine_stamp "$engine with an unterminated stamp at EOF" malformed
+done
+# A stamp ends at a delimiter the linker leaves (NUL, white space or a
+# quote): one running on into other text is not BUILD.
+for tail in '+other' '/other' ':x'; do
+  cp "$work/unstamped-engine" "$work/dist/ti-engine"
+  printf '\000buildinfo.Version=new-build%s\000' "$tail" >>"$work/dist/ti-engine"
+  refuse_engine_stamp "engine stamped new-build$tail" malformed
+done
+cp "$work/unstamped-engine" "$work/dist/ti-engine"
+printf '\000buildinfo.Version=new-build\000buildinfo.Version=new-build+x\000' >>"$work/dist/ti-engine"
+refuse_engine_stamp 'engine with BUILD and a stamp running past it' malformed
 mv "$work/stamped-engine" "$work/dist/ti-engine"
+# The linker records the same value twice (server.md, "Installing a build").
+printf 'github.com/richard-whittemore/TrendInvesting/internal/buildinfo.Version=new-build"' >>"$work/dist/ti-engine"
 printf 'old engine\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
 # A hard link models the old inode held open by a running engine.
@@ -906,8 +958,8 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
-# g. A staged engine whose own stamp merely contains BUILD is another build:
-# the engine installs as before, operator is left.
+# g. If BUILD is only a stamp prefix, services must leave both programs alone
+# (docs/manual/server.md, "Installing a build").
 mv "$work/dist/ti-engine" "$work/staged-engine"
 printf '\177ELF\002\001\001' >"$work/dist/ti-engine"
 head -c 11 /dev/zero >>"$work/dist/ti-engine"
@@ -915,10 +967,9 @@ printf '\076\000new-ti-engine\000buildinfo.Version=new-build-2-gabc\000' >>"$wor
 reset_operator
 printf 'old engine buildinfo.Version=old-build\n' >"$bin/ti-engine"
 printf 'old-build\n' >"$bin/BUILD"
-run_services
-cmp -s "$work/dist/ti-engine" "$bin/ti-engine" || fail 'engine stamped past BUILD was not installed as before'
+refuse_engine_stamp 'engine with BUILD only as a stamp prefix' new-build-2-gabc
+grep -Fxq 'old engine buildinfo.Version=old-build' "$bin/ti-engine" || fail 'engine stamped past BUILD replaced the installed engine'
 operator_kept 'operator beside a staged engine stamped past BUILD'
-grep -Fq 'operator in '"$work/dist"' is build new-build, but the engine it would run beside is build new-build-2-gabc; '"$work/dist"'/BUILD is new-build; operator left as it is' "$work/out" || fail "missing staged-engine-stamp diagnostic: $(cat "$work/out")"
 mv "$work/staged-engine" "$work/dist/ti-engine"
 # h. A staged engine identical to the installed one, beside its operator.
 reset_operator

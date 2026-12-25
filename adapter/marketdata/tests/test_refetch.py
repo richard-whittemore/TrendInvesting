@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from marketdata import __main__ as cli
 from marketdata import encode, history, massive, record, steps, tidata
 from marketdata.tests.test_marketdata import FakeOpener, grouped
 from marketdata.tests.test_tidata import BASE, WARM, SYNTHETIC_VALUE, Job, after_settle
@@ -27,7 +28,7 @@ class RefetchTest(unittest.TestCase):
         self.credential.write_text("OTHER=ignored\nMASSIVE_API_KEY=" + SYNTHETIC_VALUE + "\n")
         self.body = self.job.client.grouped(DAY)
         self.now = after_settle(WARM)
-        # The re-fetch reads every run's streams under DATA/streams, which the server always has.
+        # The re-fetch requires the shared DATA/streams folder even when no run has published.
         self.job.streams.mkdir(parents=True)
 
     def refetch(self, day=DAY, *extra):
@@ -88,10 +89,39 @@ class RefetchTest(unittest.TestCase):
         self.assertIn(reason, err)
         self.assertEqual(len(self.opener.requests), requests)
         self.assertEqual(self.snapshot(), before)
+        return err
 
     def test_missing_key_never_falls_back_to_environment(self):
         self.credential.write_text("OTHER=anything\nMASSIVE_API_KEY=\n")
         self.refused("MASSIVE_API_KEY")
+
+    def test_both_commands_refuse_bad_grouped_fields_without_echoing_them(self):
+        url = "https://evil.example/x?apiKey=sk-SYNTHETIC"
+        first, second = self.body["results"]
+        for body, rejected, reason in (
+                (dict(self.body, adjusted=url), url, "expected adjusted=false"),
+                (grouped(first, dict(second, t=url)), url, "bar 1 has a timestamp t that is not an integer"),
+                (grouped(first, dict(second, t=10**30)), str(10**30), "bar 1 has an out-of-range timestamp t"),
+                (grouped(first, dict(second, T=url, t=0)), url, "bar 1 timestamp t"),
+                (grouped(dict(first, T=url), dict(second, T=url)), url, "bar 1 has a missing or repeated ticker T"),
+                (grouped(first, dict(second, T=[url])), url, "bar 1 requires a nonblank ticker T")):
+            with self.subTest(command="marketdata", reason=reason):
+                client = massive.Client(SYNTHETIC_VALUE, opener=FakeOpener(body))
+                with (mock.patch.object(massive, "load_key", return_value=SYNTHETIC_VALUE),
+                      mock.patch.object(massive, "Client", return_value=client),
+                      mock.patch("logging.basicConfig"), mock.patch("sys.stderr", io.StringIO()) as err):
+                    status = cli.main(["universe", "--asof", str(DAY), "--out", str(self.data)])
+                self.assertEqual(status, 1)
+                self.assertFalse(self.path.exists())
+                self.assertNotIn(rejected, err.getvalue())
+                self.assertIn(reason, err.getvalue())
+            with self.subTest(command="ti-data", reason=reason):
+                self.body = body
+                status, out, err = self.refetch()
+                self.assertEqual((status, out), (1, ""))
+                self.assertFalse(self.path.exists())
+                self.assertNotIn(rejected, err)
+                self.assertIn(reason, err)
 
     def test_bad_answer_leaves_no_recording_or_directory(self):
         good = self.body
@@ -99,7 +129,7 @@ class RefetchTest(unittest.TestCase):
         for body, reason in (
                 (dict(good, adjusted=True), "expected adjusted=false"),
                 (dict(good, results=[good["results"][0], dict(other, t=0)]), "expected 2026-03-10"),
-                (dict(good, results=[good["results"][0], dict(other, t=SYNTHETIC_VALUE)]), "invalid timestamp"),
+                (dict(good, results=[good["results"][0], dict(other, t=SYNTHETIC_VALUE)]), "timestamp t that is not an integer"),
                 (dict(good, results=[], resultsCount=0), "no bars"),
                 (dict(good, resultsCount=1), "invalid resultsCount"),
                 (403, "HTTP 403")):
@@ -219,6 +249,28 @@ class RefetchTest(unittest.TestCase):
                 manifest.write_text(json.dumps(dict(original, files=[entry])))
                 self.refused("not that file's name or a span", day)
 
+    def test_contradictory_manifest_stops_for_a_person_without_suggesting_a_rebuild(self):
+        ira, day = self.manifest_only()
+        manifest = ira.stream_dir() / "manifest.json"
+        contents = json.loads(manifest.read_text())
+        for name in ("trad-ira-2026-11-23.jsonl", "trad-ira-2026-11-31.jsonl"):
+            with self.subTest(name=name):
+                contents["files"][0]["name"] = name
+                manifest.write_text(json.dumps(contents))
+
+                err = self.refused("not that file's name or a span", day)
+                self.assertNotIn("--rebuild-manifest", err)
+                self.assertIn("for a person", err)
+                self.assertIn("bring it to the owner", err)
+
+    def test_unreadable_manifest_stops_for_a_person_without_suggesting_a_rebuild(self):
+        ira, day = self.manifest_only()
+        (ira.stream_dir() / "manifest.json").write_text("{not json")
+
+        err = self.refused("cannot be read", day)
+        self.assertNotIn("--rebuild-manifest", err)
+        self.assertIn("bring it to the owner", err)
+
     def test_missing_streams_folder_is_refused_for_a_person(self):
         self.job.streams.rmdir()
         self.refused("a person must check")
@@ -235,9 +287,15 @@ class RefetchTest(unittest.TestCase):
         self.assertIn("later", err)
 
     def test_an_unreadable_recording_name_is_refused(self):
-        self.data.mkdir(exist_ok=True)
-        (self.data / "grouped_2026-3-11.json").write_text("{}")
-        self.refused("grouped_2026-3-11.json")
+        for kind in ("grouped", "universe"):
+            with self.subTest(kind=kind):
+                self.data = self.job.data / kind
+                (self.data / "streams").mkdir(parents=True)
+                path = self.data / (kind + "_2026-3-11.json")
+                path.write_text("{}")
+                err = self.refused(path.name)
+                self.assertIn("is not a grouped or universe recording of this job's naming", err)
+                self.assertIn("every retraction_*.json", err)
 
     def test_retraction_under_another_file_name_is_refused(self):
         # The encoder reads every retraction_*.json by the session it records, not by its file name.

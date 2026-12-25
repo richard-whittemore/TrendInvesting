@@ -457,6 +457,13 @@ func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
 	case version < orderInstrumentsVersion && in != nil && in.OrdersUnknown:
 		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.orders_unknown; version %d states it", version, orderInstrumentsVersion)
 	}
+	if version < settlementScaleVersion && in != nil {
+		for i, settlement := range in.SaleSettlements {
+			if settlement.Retirement.QuantityScale != 0 {
+				return fmt.Errorf("a schema version %d approval cannot state incident_in_force.sale_settlements[%d].retirement.quantity_scale; version %d states it", version, i, settlementScaleVersion)
+			}
+		}
+	}
 	return p.Validate()
 }
 
@@ -530,6 +537,50 @@ var incidentKeys = []string{"incident_id", "state", "scope_instrument_ids", "sal
 // version 2.
 const incidentCashKey = "scope_cash_components"
 
+// laterIncidentKeys are the incident in force's keys an approval may state
+// only from the schema version given. A key present under an earlier version
+// is refused whatever its value, zero and null included, since a value is
+// never read as absence (ADR 0015; ADR 0019, amended 2026-09-24).
+var laterIncidentKeys = []struct {
+	key     string
+	version uint32
+}{
+	{"sale_retired_attempts", retiredAttemptsVersion},
+	{"sale_settlements", settlementsVersion},
+	{"scope_order_ids", orderScopeVersion},
+	{"scope_order_instruments", orderInstrumentsVersion},
+	{"orders_unknown", orderInstrumentsVersion},
+}
+
+// settlementScaleVersion is the first approval schema version whose
+// settlements' retirements may state a quantity scale: the IRA's
+// fractional shares brought the scale while version 6 was current (ADR
+// 0015; ADR 0026, D7-F amendment of 2026-10-30).
+const settlementScaleVersion = momentumVersion
+
+// checkSettlementScale refuses, under a version before
+// settlementScaleVersion, a settlement whose retirement states
+// quantity_scale at all, zero and null included: those versions could not
+// state quantity units (ADR 0015). Settlements that are not a list of
+// objects are refused here too.
+func checkSettlementScale(raw json.RawMessage, schemaVersion uint32) error {
+	if schemaVersion >= settlementScaleVersion || raw == nil {
+		return nil
+	}
+	var settlements []struct {
+		Retirement map[string]json.RawMessage `json:"retirement"`
+	}
+	if err := json.Unmarshal(raw, &settlements); err != nil {
+		return fmt.Errorf("decode the approval's incident_in_force.sale_settlements: it must be a list of settlements: %w", err)
+	}
+	for i, settlement := range settlements {
+		if _, ok := settlement.Retirement["quantity_scale"]; ok {
+			return fmt.Errorf("a schema version %d approval cannot state incident_in_force.sale_settlements[%d].retirement.quantity_scale, whatever its value; version %d states it (ADR 0015)", schemaVersion, i, settlementScaleVersion)
+		}
+	}
+	return nil
+}
+
 // checkMomentumKeys checks an approval's stated momentum key: only from
 // schema version 6, an object, stating its rebalance in progress, null when
 // none, and every key of a rebalance it states.
@@ -582,7 +633,10 @@ func DecodeOperatorRunApproved(raw []byte) (OperatorRunApprovedPayload, error) {
 // state an incident's sale_retired_attempts, versions 5 to 8 its
 // sale_settlements, versions 7 and 8 its scope_order_ids and version 8 its
 // scope_order_instruments and orders_unknown, each of which may be left out
-// as none (an order with no instrument stated freezes every instrument); only
+// as none (an order with no instrument stated freezes every instrument), and
+// refused when present under an earlier version whatever its value
+// (laterIncidentKeys); only versions 6 to 8 may state a settlement
+// retirement's quantity_scale (checkSettlementScale); only
 // versions 6 to 8 may state the momentum key, an IRA approval's, which must state its
 // rebalance_in_progress, null when none, and every key of a rebalance it
 // states (checkMomentumKeys; ValidateSchema); any other version is refused
@@ -657,6 +711,14 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		}
 		if len(missing) > 0 {
 			return OperatorRunApprovedPayload{}, fmt.Errorf("the approval states no %s; every key of an incident in force is required (ADR 0019, amended 2026-09-24)", strings.Join(missing, ", "))
+		}
+		for _, later := range laterIncidentKeys {
+			if _, ok := incident[later.key]; ok && schemaVersion < later.version {
+				return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s, whatever its value; version %d states it (ADR 0015)", schemaVersion, later.key, later.version)
+			}
+		}
+		if err := checkSettlementScale(incident["sale_settlements"], schemaVersion); err != nil {
+			return OperatorRunApprovedPayload{}, err
 		}
 	}
 	var p OperatorRunApprovedPayload

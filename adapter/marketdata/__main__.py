@@ -4,8 +4,10 @@
 --asof defaults to today's New York date. A session is refused (exit 1,
 nothing written) until its close plus the settle delay.
 
-Exit status 1 with a message on stderr when data is missing (nothing is
-written), for the caller to alert on. The Massive key comes from
+Failures exit 1 with a message on stderr. A failure before the hard link
+installs no new file at that name. Earlier files stay in place, as does
+the complete file if its directory sync fails after the link (ADR 0018).
+The Massive key comes from
 MASSIVE_API_KEY, --secrets-file, or the Mac Keychain, and is never printed;
 ``sectors`` and ``fx`` need no key, and ``encode`` reads only the recordings in DIR,
 never the network, and writes the engines' input stream to --stream.
@@ -53,6 +55,10 @@ def parse(argv, now=steps._now):
     ap.add_argument("--engine", choices=encode.ENGINES, default="momentum",
                     help="encode: the engine whose inputs are written (boost: one instrument's bars and closes)")
     args = ap.parse_args(argv)
+    if args.sessions <= 0:
+        ap.error("--sessions must be positive")
+    if args.lookback_days < 0:
+        ap.error("--lookback-days must not be negative")
     if args.settle_minutes < 0:
         ap.error("--settle-minutes must not be negative")
     if args.asof is None:
@@ -65,6 +71,7 @@ def main(argv):
     settle = dt.timedelta(minutes=args.settle_minutes)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     split = lambda text: [s for s in text.split(",") if s]   # noqa: E731
+    key = None
     try:
         if args.what == "encode":
             if not args.stream or not args.first:
@@ -77,10 +84,8 @@ def main(argv):
                 universe_members=args.universe_members, base=args.base, first_sequence=args.first_sequence,
                 engine=args.engine, excluded=excluded,
                 ranker=encode.go_ranker(shlex.split(args.ranker)) if args.ranker else None)
-            for ticker in sorted(excluded):
-                for run in excluded[ticker]:
-                    print("marketdata: excluded {} from {} to {} ({} sessions): {}".format(
-                        ticker, run.first, run.last, run.sessions, run.reason), file=sys.stderr)
+            for line in encode.exclusion_lines(excluded):
+                print("marketdata: " + line, file=sys.stderr)
             print(encode.write_stream(args.stream, envelopes))
             return 0
         if args.what == "verify":
@@ -104,9 +109,13 @@ def main(argv):
             day = nyse_calendar.on_or_before(args.asof)
             print("\n".join(sectors.record_sectors(args.out, day, settle=settle)))
             return 0
-        client = massive.Client(massive.load_key(secrets_file=args.secrets_file))
+        if args.what == "bars":
+            instruments = steps.bar_instruments(args.instruments.split(","))
+        key = massive.load_key(secrets_file=args.secrets_file)
+        client = massive.Client(key)
         if args.what == "backfill":
-            print(history.backfill(client, args.out, args.asof, args.sessions, settle=settle))
+            print(history.backfill(client, args.out, args.asof, args.sessions, settle=settle,
+                                   retracted=encode.load_retractions(args.out)))
             return 0
         if args.what == "actions":
             first = args.asof - dt.timedelta(days=args.lookback_days)
@@ -116,10 +125,11 @@ def main(argv):
         if args.what == "universe":
             path = steps.run_universe(client, session, args.out, grouped_body=body, settle=settle)
         else:
-            path = steps.run_bars(client, split(args.instruments), session,
+            path = steps.run_bars(client, instruments, session,
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
-        print("marketdata failed: {}: {}".format(type(e).__name__, e), file=sys.stderr)
+        message = "marketdata failed: {}: {}".format(type(e).__name__, e)
+        print(message.replace(key, "[MASSIVE_API_KEY]") if key else message, file=sys.stderr)
         return 1
     print(path)
     return 0

@@ -77,9 +77,10 @@
 //
 // Every envelope names as its source the adapter the configuration names, or
 // "marketdata", the data job whose envelopes that adapter forwards. Each
-// source may send only its own event types. Any other source or pairing is
-// refused without being recorded, and the run stops (ADR 0025, point 3;
-// adapter_identity.go).
+// source may send only its own event types (ADR 0025, point 3). The
+// configuration hash and full strategy version, build included (ADR 0016),
+// must match this run (docs/manual/engine.md, "What it is"). A foreign
+// source, type or run stops the engine without recording the input.
 //
 // The reducer's decisions are received over that socket and written to a
 // journal; that is the whole of this command's job. Four design decisions
@@ -163,6 +164,22 @@ const (
 	modePaper  = "paper"
 	modeLive   = "live"
 )
+
+// serverConfig serves the socket and its framing (ADR 0014), admits one
+// adapter connection at a time (ADR 0025, point 3, and its status note of
+// 2026-12-15) and lets the guard stop serving after a refusal (ADR 0025,
+// point 3).
+func (g *wireGuard) serverConfig(timeout time.Duration) transport.ServerConfig {
+	return transport.ServerConfig{
+		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
+		DecisionTimeout: timeout,
+		// Decision 4: at most one connection may be open at a time (see
+		// decider.go's newDecider for why this belongs here).
+		MaxConnections: 1,
+		BeforeRefusal:  g.beforeRefusal,
+		AfterReply:     g.afterReply,
+	}
+}
 
 // run performs one invocation: read and validate the configuration, compose
 // the reducer and its journal, deliver the configuration as the run's
@@ -443,17 +460,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	serveCtx, stopServing := context.WithCancelCause(ctx)
 	defer stopServing(nil)
 	guard := &wireGuard{stop: stopServing, ledger: ledger, identity: servingIdentity(comp)}
-	server, err := transport.Listen(opts.socketPath, newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox), transport.ServerConfig{
-		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
-		DecisionTimeout: opts.decisionTimeout,
-		// Decision 4: at most one connection may be open at a time (see
-		// decider.go's newDecider for why this belongs here and not inside
-		// the Decider).
-		MaxConnections: 1,
-		// A refusal that stops the run is written first, then the run
-		// stops (wireGuard.afterReply).
-		AfterReply: guard.afterReply,
-	})
+	decide := newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox)
+	server, err := transport.Listen(opts.socketPath, decide, guard.serverConfig(opts.decisionTimeout))
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
@@ -499,7 +507,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// gave up on: Server.decideWithTimeout races a Decider call against its
 	// own deadline in a goroutine Server.wg never tracks, so that goroutine
 	// can still be running, inside the reducer, after ServeContext returns
-	// control here. guard.awaitIdle(), immediately below, is this run's own
+	// control here. guard.close(), immediately below, is this run's own
 	// wait for that goroutine — see decider.go's wireGuard doc comment for
 	// why this is necessary and what it costs — so recorder.Header()/
 	// WriteJournal() cannot race a decision still writing to the recorder.
@@ -522,14 +530,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// ServeContext waits for every accepted CONNECTION's own goroutine, but
 	// not for a decision transport itself gave up waiting on
 	// (decider.go's wireGuard doc comment: Server.decideWithTimeout spawns
-	// that goroutine without ever tracking it). awaitIdle is this run's own
+	// that goroutine without ever tracking it). close is this run's own
 	// wait for that goroutine, whichever call currently holds guard's lock
 	// — so recorder.Header()/WriteJournal() below can never read the recorder
 	// while a decision it does not know has finished is still writing to
-	// it.
-	guard.awaitIdle()
-	// A decision that had not reached the guard by now is refused, so what
-	// is journalled and marked below is everything the run records.
+	// it. A decision that had not reached the guard by then is refused, so
+	// what is journalled and marked below is everything the run records.
 	guard.close()
 	if failure := guard.failure(); failure != nil {
 		serveErr = errors.Join(serveErr, failure)

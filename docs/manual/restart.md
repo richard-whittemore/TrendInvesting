@@ -50,6 +50,12 @@ shows the retirement was wrong ([momentum](momentum.md), "IBKR lists an
 order, and its retirement"). It stops the same way. Check and cancel that
 order at IBKR before anything else.
 
+From Momentum 1.48.0 this also applies when an open-order row repeats a
+field or the IRA snapshot lists a `tw-` ID without an earlier release in
+this run ([Momentum listing checks](momentum.md#ibkr-lists-an-order-and-its-retirement)).
+A received refusal ends delivery. A lost reply can cause one reconnect
+retry. A committed refusal still stops the run and cannot be applied twice.
+
 **Neither the engine nor the adapter will start on that log.** This blocks
 `-resume` and a fresh run even if the approval states a starting book.
 
@@ -83,6 +89,111 @@ IRA rebalance. Checking holdings, cash, executions and open orders at IBKR
 cannot establish all of that state. Approving another run against the same
 earlier log can also reuse the stopped run's approval ID and cause the
 adapter to retry its pending input.
+
+**A stale sequence can leave the engine running.** After a crash before
+the snapshot commits, the adapter retries the same input on a verified
+resume. If the sequence is unchanged, the usual listing checks apply.
+If an operator or Flex input committed ahead of it, the saved sequence
+is stale. The engine rejects it with `non-contiguous sequence` before the
+strategy sees it. The adapter stops but the engine can keep running.
+There is no durable snapshot refusal to block a fresh approval.
+
+While the engine is running, an identical redelivery of a committed input
+gets the saved answer.
+Changed content under the same ID also fails before the strategy, with
+no new log group. On either a stale sequence or conflicting content,
+**stop both programs and investigate**. Preserve the logs, outbox,
+pending input and its `.run` file unchanged. Check IBKR and open an issue.
+Do not resequence, discard the input with ended-run settlement or start
+a replacement run.
+
+## A listing that could name the sale
+
+A Boost incident's sale back to 98% is tried once. A released sale stays
+attempted unless it is retired as never sent (ADR 0019, amended
+2026-10-17, reading 4). A broker snapshot recorded after that release
+lists IBKR's open orders. If the listing cannot show which orders it
+holds, the sale may be on it, so no approval can say the sale was never
+sent.
+
+So `operator approve -log` refuses the log when a snapshot recorded after
+the release of the incident's sale, or of an order named in the
+`-never-sent` file it is given, has an open-order listing as below. The
+engine's own approval check repeats the refusal only for what the approval
+carries: the incident's sale and the settlements carried with it. A
+settlement of any other order (in a run with no incident, say) is checked
+by `operator approve` alone, so keep the settlement file and always supply
+it. The listing refuses when it:
+
+- is left out, `null`, or declared unreadable (`"unreadable"` lists
+  `open-orders`). An absent or `null` declaration is accepted; any other
+  must be a list of recognised component names in strictly ascending
+  order, or the listing refuses;
+- is in a snapshot at a schema version this engine does not read, even one
+  that looks clear;
+- does not decode (a number where an account, client order ID or
+  instrument belongs, or a list that is not a list), or has a row that is
+  not an object or does not decode as a broker order;
+- has no account, or a row without a client order ID or instrument, or one
+  that is empty, blank or has spaces around it;
+- states any field of the snapshot, or of a row, twice, even in another
+  case;
+- spells the account, the `unreadable` declaration, the list, or a row's
+  client order ID or instrument in another case (such as `Unreadable`),
+  which the engine would still read as that field; or
+- holds an account, client order ID or instrument that does not decode
+  exactly (invalid UTF-8, a lone surrogate escape, or the replacement
+  character itself).
+
+The refusal reads `engine: the sale attempt in <log> cannot be read back:
+broker snapshot <input> may list order(s) <ids>, released before it, but
+the open-order listing <why>`. The tool writes no approval file and the
+engine does not start. The first such listing decides. A later clear
+listing, a retirement, a `-never-sent` settlement, `-sale-attempted`, a
+stated book or `-clear-incident` does not change the refusal. A listing
+recorded before the sale's release does not refuse the log, and nor does
+one in a log with no incident and no `-never-sent` file. One exception:
+in a log that is checked, a snapshot that does not decode as a broker
+snapshot at all (a number where an account, client order ID or instrument
+belongs, or a list that is not a list) refuses the log even before the
+release, with the decode error as the reason.
+
+**Keep the adapter and engine stopped.** Leave the log, the adapter's
+pending input and any `.never-sent` file in place. Check IBKR's open
+orders, order history and executions by orderRef for each order named.
+Keep the log and what IBKR shows private, on the server: the code
+repository is public, so never paste a log, account data or IBKR's orders
+and executions into an issue there. Open an issue that only describes the
+refusal: the log's file name, the snapshot's input ID and the orders named,
+with any account number replaced by `<account>`. Anything more goes in the
+private alerts repository ([alerts](alerts-and-dashboard.md), "Two
+repositories"). Do not start from an
+older log, or leave out the settlement file, to get past the refusal.
+
+**What this costs.** A routine event can leave such a listing: a change in
+the connection to IBKR while the list is read, or an order placed by hand,
+which has no orderRef. After that, the only way on is a first run that the
+owner approves from the book read in IBKR (`operator approve -first-run`,
+[operator](operator.md)). A first run carries nothing over from the old
+run. It states the boost not latched and no incident, and it starts with
+the kill switch released, whatever the old log held.
+
+Before that first run:
+
+1. Check that the adapter holds no input awaiting a reply, and no unsent
+   or held report. If it does, keep it on the server, note in the issue
+   that it exists (not its content) and stay stopped.
+2. Check that IBKR shows no open order and no trade of today in the joint
+   account. The new run cannot explain them, and its adapter stops.
+3. If the kill switch was engaged, record it again in Boost's inbox
+   ([the kill switch](states-and-kill-switch.md#the-kill-switch)).
+4. Move each of Boost's logs, unchanged, into the quarantine folder
+   ([An unrecoverable log](../runbooks/durable-log.md#an-unrecoverable-log),
+   steps 1 and 2). A first run is refused while an earlier log is in the
+   folder.
+
+A running engine is unchanged: it reads each listing as before, and a
+crash resume replays the log as recorded. Only a new approval is refused.
 
 ## What the approval says
 
@@ -157,9 +268,9 @@ starting book. The pairing replaces the input ID's final `:account.snapshot`
 with `:account.reconciliation`; the paired input must not list `total-cash`
 in `unreadable`. A refused snapshot is still a recorded input and counts
 for this rule, even when it has no decisions. This applies to both Boost
-and momentum. The adapter would refuse that snapshot as the previous close,
-so a fresh run without a stated book would hold no book and halt on its
-first reading. First define
+and momentum. Without a stated book the adapter would refuse that
+snapshot at its first [basis selection](ibkr-adapter.md#the-book-basis).
+First define
 [`engine_account`](operator.md#reading-the-account) and replace `<instance>`
 with `boost` or `trad-ira`. Check the account in IBKR and approve the fresh
 run with the book you find there, typed right after reading it.
@@ -245,7 +356,12 @@ even after a refused input, but at restart the adapter still refuses a log
 with more than one approval input (see the [`holds more than one run approval`
 row](#starting-a-fresh-run)). If the log holds an approval, recovery stops
 when it records no acceptance or a second acceptance, even in the same
-input group (ADR 0027, note of 2026-10-28).
+input group (ADR 0027, note of 2026-10-28). An acceptance stops recovery
+unless the configuration identifies Momentum and the acceptance names an
+approval input in its own group. That approval must state the same account
+and the same rebalance in progress (or none) as the acceptance. A Boost
+latch cannot stand in for Momentum state. The cash check verifies this at
+the recorded schema versions even with a starting book (ADR 0015).
 
 **Boost checks the recorded approval.** Boost leaves no mark when it
 refuses an approval. Before using the log's latch, incident or sale attempt,
@@ -356,9 +472,35 @@ unknown, so it reads as naming none. If the log's `run-approved` row in
 names no `orders`, and an earlier run's approval carried the same incident,
 clear the incident rather than carry it.
 
+## A previous run of another account
+
+`operator approve -log` approves only the account's own run. Before it writes
+anything it checks the log's identity:
+
+- The log's first record is the engine's configuration input at input
+  sequence 1, and it is not an ambiguous record.
+- That configuration states `strategy_id` and `account_id` once each, spelt
+  exactly, and each is a non-empty text value. A key in another case counts
+  as missing.
+- The account is the one given with `-account`.
+- The configuration's strategy version names the same strategy, and the
+  log's header names the same configuration and strategy version. An empty
+  header fails this check.
+
+If any check fails, the tool writes no approval. It names the log and says
+what did not match. This check comes first, before the log's end state or
+any `-never-sent` file is read, so the refusal is this one, not a remedy
+for that other run's records. Nothing that log records is carried into the new run:
+not its latch, incident, sale attempt, pending cash or starting book. The
+check compares records inside one log only, so a run under another build or
+rules version than the one before it still passes.
+
+The engine's own `-approval` check does not yet make this identity check.
+Until it does, `operator approve -log` is the only place it is made.
+
 ## What can go wrong, and what the engine does then
 
-Every check below is made before the engine opens its socket, so a refused
+Every engine check below is made before the engine opens its socket, so a refused
 start decides nothing and sends nothing. Messages are quoted from what the
 engine prints (after `engine:`, or `restart:` where the row shows it); the rest names the files and values
 concerned. Read them with `journalctl -u ti-engine@<instance> -n 20`. A message
@@ -369,8 +511,53 @@ runbook"); the section is named where there is one.
 
 ### Starting a fresh run
 
+1. Before approving a Momentum fresh run, check IBKR for working `tw-`
+   orders. Cancel them or let them finish first. Confirm they have ended
+   and reconcile the account.
+2. Before installing a Momentum 1.48.0 build, with the old engine still
+   running, read the IRA's current log back with the 1.48.0 `operator`
+   tool. On a copy of the log off the server (as [shadow replay](shadow-replay.md)
+   step 2 copies one), run
+
+   ```
+   operator approve -log <copy> -account <the IRA's account ID> -by owner -out <scratch file>
+   ```
+
+   (the command of [operator, "An approval"](operator.md#an-approval),
+   with the copy as `-log` and a scratch file as `-out`, which you then
+   discard). This is the required check: it reads the log back as a fresh
+   run would. Install only if it reads back. Only two refusals let the
+   install go ahead, and only when no other refusal comes with them: the
+   two that ask you to state the book (`-positions`, `-cash` and
+   `-currency`) because the log may hold a sale its last close does not
+   show, or because its latest snapshot's total cash is not recorded. The
+   log read back, and you handle it as [operator, "An
+   approval"](operator.md#an-approval) says when you approve the real
+   fresh run. Every other refusal blocks the install, whether or not it is
+   named here. That includes a cash difference pending a reading of IBKR's
+   statement (`ends with a cash difference pending a reading of IBKR's
+   statement and not yet decided`), even though it also offers to state
+   the book: keep the old engine running until the difference is
+   explained or decided ([reconciliation](../runbooks/reconciliation.md)),
+   then run this check again. Other examples: `... cannot be read back
+   ...`, `this run has no release for <id>`, or a repeated field in an
+   open-order row (`open order <n>: key ... is stated more than once`). If you get one, do not
+   install and do not stop the old engine for the upgrade: leave the log
+   unchanged and open an issue
+   ([Momentum](momentum.md#ibkr-lists-an-order-and-its-retirement)).
+   You may also run the 1.48.0 `ti-engine shadow-replay -expected
+   cmd/engine/testdata/shadow-replay-declared/1.48.0.json <folder>` as an
+   additional check. It does not read the log back as a restart does, so
+   it does not replace `operator approve`; but a FAIL from it also means do
+   not install.
+3. For Momentum, use matching engine and operator builds with rules 1.48.0 or later.
+   Do not roll back for a fresh run. Version 1.47.0 still blocks a
+   committed observation refusal but can accept a clean predecessor
+   without enforcing the new listing check on the next run.
+
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) in the adapter journal | The adapter stops at basis selection before staging the batch. An approval without a book leaves the same problem. | Check the account and orders in IBKR. For unsent orders or an unanswered input follow the [relay settlement instructions](ibkr-adapter.md#the-settling-commands-at-a-glance). With the engine stopped, use `settle-ended-run` for orders never sent before approving, and pass the settlement file to `operator approve -never-sent`. [Approve a fresh run](#what-the-approval-says) with the checked holdings and USD TotalCashValue (`-positions`, `-cash`, `-currency USD`). [Never round fractional holdings](operator.md). Stop and ask for help if you see any. If the reason is `invalid unreadable list`, `ambiguous total_cash` or `not a number`, the earlier log's evidence itself is malformed: keep every file intact and ask the developer before approving anything, since `operator approve` may not read that log. Once the fresh engine is running, settle any earlier unanswered input with `resolve --run-ended` before starting the adapter, or it will stop on that input. |
 | `... already holds an earlier run's durable log, ..., so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded` | Refuses to start, naming the latest log. | Write the approval with `operator approve` and set `TI_RESTART_ARGS=-approval <file>` (durable log runbook, "Start a fresh run after an earlier one"). After a crash, resume instead; the message ends `that run was stopped cleanly, so it is not resumed` when the latest run did not crash. |
 | `... holds no earlier run, so this is the account's first run, and a first paper run decides nothing until the owner's approval states the starting book ...` (or `a first live run`) | Refuses: a paper or live account's first run needs an approval that states the book you checked in IBKR. | Write it with `operator approve -first-run` ([operator](operator.md), "An approval") and set `TI_RESTART_ARGS=-approval <file>`. |
 | `the approval in ... names an earlier run, "...", but ... holds no earlier run's durable log (*.log): this is a first run ...` | Refuses: the approval is a fresh run's, and the folder holds no run. | Check the folder first: if the account has run before, its logs are missing, so find them. For a true first run, write the approval with the command the message names: `operator approve -first-run`, with `-strategy momentum` for an IRA. |
@@ -378,17 +565,20 @@ runbook"); the section is named where there is one.
 | `another engine of this instance runs: it holds ..., the instance lock ...` | Refuses: one engine at a time for each account. | Stop the running engine first, or leave it running. |
 | `-approval and -resume cannot both be given` | Refuses: a crash resume needs no approval. The one exception is a cut-short start (below). | Pass one or the other. |
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
+| `operator: restart: <log> is refused as the previous run of account "...": ...` (for example `names account "..."`, `states no "account_id" as a non-empty string`, or `does not match its header`) | `operator approve -log` writes no approval: the log is another account's, or its identity cannot be read without doubt. This refusal comes before the log's end state or any `-never-sent` file is read; an empty or cut-short log is still answered first, as such. | Keep the log unchanged. Check which account and strategy wrote it. **If the reason is an ambiguous committed record** (`is ambiguous`, or a key stated `twice` or `more than once`), the identity cannot be told, so do not move the log: [keep the engine and adapter stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation), leave the log in place and do not quarantine it. **Only when you have confirmed the log is another account's or strategy's** (for example `names account "..."`) and it does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the account's own latest run. Any other reason (`states no "account_id" as a non-empty string`, `does not match its header`) is malformed evidence: keep the log and ask the developer before approving anything. See [A previous run of another account](#a-previous-run-of-another-account). |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
 | `the run stopped for a person at` a broker snapshot, reconciliation, invalid refusal mark or ambiguous record | The engine refuses both resume and a fresh run. The adapter also refuses the log. | [Keep both stopped for investigation](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Leave the log in place. Do not quarantine it. |
 | `the approval states ... twice; every key is stated once` or `the approval states ..., not ... as its schema names it; every key is spelt exactly` | Refuses: a key stated twice, or in another case, could carry a book, cash figure or latch the approval's checks never read. | Write the approval again with `operator approve`, which writes each key once, in lower case. |
+| `a schema version <n> approval cannot state incident_in_force.<key>, whatever its value; version <m> states it` | Refuses: an approval recorded in a log at an earlier schema version states an incident key only a later version has (its retired sale attempts, settlements, a settlement's `quantity_scale`, order scope, order instruments or `orders_unknown`). The key is refused even when it is zero, empty or null, since an empty value is never read as the key being absent. The engine never records such an approval, so the log was not written by an engine as it stands. It is read on `-resume`, when an incident or latch is restored, and by the reporter and `journal-query`; the approval file itself is always read at the current version. | Do not start the run, and keep the log unchanged as evidence. Have the record examined (`journal-query`). Writing a new approval does not help: it still names this log, so the same record is refused again. |
 | `the approval states no ...; every key is required, null where there is none`, or `the approval in ... is refused: ...` (for example `boost latched is required`, `incident in force: sale attempted is required`, `the approval states no momentum.rebalance_in_progress`, or a schema version this build does not read) | Refuses rather than guess: a forgotten latch can never quietly switch the boost off. | Write every key, `null` where there is none; `operator approve` writes them all. |
 | `the approval in ... is Boost-shaped: it states Boost's latch and no momentum state`, or `the approval in ... states an IRA's momentum state and no latch, but this configuration is a Boost run's` | Refuses before anything is created: an IRA is approved with the rebalance its last run left in progress (or none), Boost with its latch, so a Boost-shaped approval can never start an IRA as if nothing were working (ADR 0026, point 5). | Write the approval with `operator approve -log <the IRA's latest log>`, which reads the strategy from the log ([operator](operator.md), "An approval"). For an IRA's first run, which has no log, the message says so: use `operator approve -first-run -strategy momentum`. |
 | `... ends mid-rebalance (..., orders ... not terminal), but the approval states none in progress`, or `the approval names rebalance ... but ... ends with ...: the approval's is a rebalance it cannot find` | Refuses: the approval's rebalance in progress must be the one the IRA's previous log ends with, read from what that log records: the rebalance its run recorded carrying in when it accepted its own approval (a refused approval records nothing), and the orders it released and the venue's reports on them. A record it cannot read refuses (`cannot be read back`). | Write the approval again with `operator approve`; end each order at IBKR before the fresh run starts, and clear the rebalance once its engine is up, before starting the adapter (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance"). |
 | `... is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode paper run after it would start from a book nobody checked` | Refuses: a paper or live account's first start that crashed before its approval was recorded is resumed with that first run's approval, which states the book you checked. | Resume that log with `-resume` and the first run's approval, or state the starting book in this approval (`-positions`, `-cash`, `-currency`). |
-| `the rebalance in progress of ... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ...` | Refuses: the log retired order `<id>` as never sent, and a later IBKR snapshot in the same log lists it, marked as refused or (before rules 1.47.0) not, so the retirement was wrong and the rebalance in progress is not known. Read-back also never takes as retired an order an IBKR snapshot of the log listed earlier, even where a run before 1.47.0 retired it: that order is still in the rebalance in progress, so the approval must carry it (ADR 0026, point 2, note of 2026-12-24). A retirement in one log and a listing in the next run's log are not compared | Keep the run stopped. Settle order `<id>` at IBKR first (check it and cancel it there). No run starts from this log: leave it unchanged and open an issue ([momentum](momentum.md), "IBKR lists an order, and its retirement") |
+| `the rebalance in progress of ... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ...` | Refuses: the log retired order `<id>` as never sent, and a later IBKR snapshot in the same log lists it, marked as refused or (before rules 1.47.0) not, so the retirement was wrong and the rebalance in progress is not known. Read-back also never takes as retired an order an IBKR snapshot of the log listed earlier, even where a run before 1.47.0 retired it: that order is still in the rebalance in progress, so the approval must carry it (ADR 0026, point 2, note of 2026-12-24). From 1.48.0 an unexplained `tw-` ID in the next run stops it independently | Keep the run stopped. Settle order `<id>` at IBKR first (check it and cancel it there). No run starts from this log: leave it unchanged and open an issue ([momentum](momentum.md), "IBKR lists an order, and its retirement") |
 | `the rebalance in progress of ... cannot be read back: it ends with orders of two rebalances not terminal, ... because its run retired order <id> as never sent though a venue record earlier in the log names it, as rules before 1.47.0 did ...` | Refuses: a run of rules before 1.47.0 retired order `<id>` after an IBKR snapshot (or another venue record) had named it. Read back by the rule of 1.47.0 the order is still working, beside a later rebalance's orders, so the log ends with no single rebalance in progress, and it is refused rather than read as either | Keep the run stopped. Settle order `<id>` at IBKR (check it and cancel it there). No run starts from this log: leave it unchanged and open an issue ([momentum](momentum.md), "IBKR lists an order, and its retirement") |
-| `the rebalance in progress of ... cannot be read back: ...` | Refuses: a record the IRA's check reads cannot be read. That is the configuration input's account (only the account is read, so a configuration from another build reads back), the run's record of the approval it accepted, or a decision or order release that does not decode or is at a schema version this build does not read. It never reads as no rebalance in progress. When it says `its run refused its approval ... and accepted none`, the run was given an approval and accepted none, so it never carried the rebalance that approval named. | Do not start the run. If `-resume` already refused this log, "Resuming after a crash" comes first and the IRA stays stopped: set the log aside only once that investigation has shown, from the log's own records, that the run accepted no approval, released no order and recorded no incident. For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder); if it was the account's first run, start again as a first run with `operator approve -first-run -strategy momentum`. Otherwise keep the log as evidence and have the record examined (`journal-query`). |
+| `the rebalance in progress of ... cannot be read back: ...` | Refuses: a record the IRA's check reads cannot be read. That is the configuration input's account and strategy (only `account_id` and `strategy_id` are read, so a configuration from another build reads back), the run's record of the approval it accepted, or a decision or order release that does not decode or is at a schema version this build does not read. It never reads as no rebalance in progress. When it says `its run refused its approval ... and accepted none`, the run was given an approval and accepted none, so it never carried the rebalance that approval named. | Do not start the run. If `-resume` already refused this log, "Resuming after a crash" comes first and the IRA stays stopped: set the log aside only once that investigation has shown, from the log's own records, that the run accepted no approval, released no order and recorded no incident. For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder); if it was the account's first run, start again as a first run with `operator approve -first-run -strategy momentum`. Otherwise keep the log as evidence and have the record examined (`journal-query`). |
+| `engine: <log> cannot be read back: <id> records an approval acceptance but the configuration does not establish Momentum (ADR 0027)` | Refuses: the log records an approval acceptance, a decision only a Momentum run makes, but its configuration's `strategy_id` is not Momentum's (a Boost log, say), so the log contradicts itself. It never reads as no rebalance in progress. | Do not start the run. Keep the log unchanged as evidence and have the record examined (`journal-query`); open an issue. |
 | `... is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` | Refuses: the latest log in the IRA's folder reads, but its configuration names another strategy (a Boost log, say), so it is not this IRA's run. A log whose configuration does not read is refused as `cannot be read back` instead. | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log") and approve the IRA's own latest run. |
 | `...'s last decision, ..., has latched_after X, but the approval states latched Y`, or `... decided nothing, and the approval it started from, ..., states latched X` | Refuses, naming the latch the log ended with: the latch is restored, never changed by a restart. | State that latch. |
 | `<id> in ... states no boost latched_after; the latch in force is restored, never assumed` | Refuses: the last decision in the log read as Boost's leaves Boost's latch out, so it never reads as not latched. No build writes a Boost decision without it; a momentum run's decision states none. | If the log is another strategy's and does not belong in this folder, move it, unchanged, into the quarantine folder beside it and approve Boost's own latest run. Otherwise treat it as damaged. Both are in `docs/runbooks/durable-log.md`, "An unrecoverable log". |

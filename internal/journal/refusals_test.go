@@ -72,3 +72,74 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 		t.Errorf("a log with no mark reads %+v", got)
 	}
 }
+
+// TestRefusalsRefusesAMarkStatingAFieldTwice: a mark of either version whose
+// payload states a top-level field twice, in any case, is damaged whichever
+// copy reads: encoding/json keeps the last copy, so the reading would depend
+// on order (ADR 0015, fail closed). A processing failure's mark stays under
+// ErrProcessingFailed only when every copy of its input's identity names its
+// own group's input; a refusal's never is.
+func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
+	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
+	for name, c := range map[string]struct {
+		version uint32
+		payload string
+		counted bool // under ErrProcessingFailed: every copy names its own input
+	}{
+		"refused, reason malformed then valid":  {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"","reason":"already terminal"}`, false},
+		"refused, reason valid then malformed":  {1, `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal","reason":""}`, false},
+		"refused, input id another then own":    {1, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`, false},
+		"refused, reason under another case":    {1, `{"input_id":"fill:1","input_type":"execution.fill","Reason":"x","reason":"already terminal"}`, false},
+		"failed, reason malformed then valid":   {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"","reason":"no buys"}`, true},
+		"failed, reason valid then malformed":   {2, `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys","reason":""}`, true},
+		"failed, outcome under another case":    {2, `{"input_id":"fill:1","input_type":"execution.fill","OUTCOME":"x","outcome":"processing_failed","reason":"no buys"}`, true},
+		"failed, input id another then own":     {2, `{"input_id":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input id own then another":     {2, `{"input_id":"fill:1","input_id":"fill:2","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input id under another case":   {2, `{"INPUT_ID":"fill:2","input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, input type another then own":   {2, `{"input_id":"fill:1","input_type":"execution.order.lifecycle","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`, false},
+		"failed, another input, reason twice":   {2, `{"input_id":"fill:2","input_type":"execution.fill","outcome":"processing_failed","reason":"a","reason":"no buys"}`, false},
+		"failed, no input id, reason twice":     {2, `{"input_type":"execution.fill","outcome":"processing_failed","reason":"a","reason":"no buys"}`, false},
+		"failed, not an object":                 {2, `nope`, false},
+		"failed, cut off after a field":         {2, `{"input_id":"fill:1","input_id":"fill:1",`, false},
+		"failed, cut off before a value":        {2, `{"input_id":"fill:1","input_id":`, false},
+		"failed, cut off after both identities": {2, `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill"`, false},
+		"failed, data after the object":         {2, `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill"} {}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := journal.Refusals([]journal.Entry{fill, markOf(c.version, c.payload)})
+			r, ok := got[0]
+			if len(got) != 1 || !ok || r.Reason != "" {
+				t.Fatalf("read %+v, want one damaged refusal at 0", got)
+			}
+			if r.Damaged == nil || !strings.Contains(r.Damaged.Error(), "input-refused:x does not read as a mark stating each field once") {
+				t.Errorf("damaged: %v, want it to name the mark and say it does not state each field once", r.Damaged)
+			}
+			if failed := errors.Is(r.Damaged, journal.ErrProcessingFailed); failed != c.counted {
+				t.Errorf("damaged: %v, under ErrProcessingFailed %v, want %v", r.Damaged, failed, c.counted)
+			}
+		})
+	}
+}
+
+// TestRefusalsNeverCountsAMarkThatIsNotJSON: a processing failure's mark whose
+// payload is not one whole JSON value is plain damage, never counted, on either
+// encoding/json decoder, even when every copy it states before the cut names
+// its own input (ADR 0015; fail closed, AGENTS.md).
+func TestRefusalsNeverCountsAMarkThatIsNotJSON(t *testing.T) {
+	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
+	for name, payload := range map[string]string{
+		"input id twice, cut off after both identities":   `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill"`,
+		"input type twice, cut off after both identities": `{"input_id":"fill:1","input_type":"execution.fill","input_type":"execution.fill"`,
+		"cut off after both identities and a space":       `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill" `,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if json.Valid([]byte(payload)) {
+				t.Fatalf("payload %s is valid JSON; the case needs one that is not", payload)
+			}
+			got := journal.Refusals([]journal.Entry{fill, markOf(event.InputProcessingFailedVersion, payload)})
+			if r := got[0]; r.Damaged == nil || errors.Is(r.Damaged, journal.ErrProcessingFailed) {
+				t.Errorf("damaged: %v, want plain damage, not under ErrProcessingFailed", r.Damaged)
+			}
+		})
+	}
+}

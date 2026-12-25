@@ -1,34 +1,74 @@
 package main
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// stalledServer is a channel endpoint that takes each request and never
-// answers it, until the client gives up; it counts the requests.
-func stalledServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+const stallTimeout = 400 * time.Millisecond
+
+// stalledFiring checks one unanswered request per firing (alerts-and-dashboard.md,
+// "Where alerts go"). Only the request deadline advances the bubble's clock,
+// so unrelated work on a loaded runner cannot consume the send budget. The
+// relay stalls every request to the stalled host, so asking it again would
+// also cost a second timeout. It returns the title the stalled host was asked
+// for and the run's error.
+func stalledFiring(t *testing.T, args []string, firing int, r *delayedRelay) (string, error) {
 	t.Helper()
-	var asked atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	return server, &asked
+	at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
+	var err error
+	var took time.Duration
+	synctest.Test(t, func(t *testing.T) {
+		begun := time.Now()
+		err = run(args, withPushover, func() time.Time { return at }, io.Discard, &http.Client{Transport: r})
+		took = time.Since(begun)
+	})
+	if took != stallTimeout {
+		t.Errorf("firing %d with %s stalled took %s, want exactly one send timeout (%s)", firing, r.host, took, stallTimeout)
+	}
+	asked := phoneTitles(t, r.relay, r.host)
+	if len(asked) != 1 {
+		t.Errorf("firing %d: %s was asked %d times, want exactly once", firing, r.host, len(asked))
+		return "", err
+	}
+	return asked[0], err
+}
+
+// stallingRelay stalls every request to host, before the headers or, with
+// stallBody, after the first byte of a successful answer.
+func stallingRelay(host string, stallBody bool) *delayedRelay {
+	return &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: host, stallAt: 1, stallRest: true, stallBody: stallBody}
+}
+
+// controlTitles is what a channel is sent at the first firing when nothing
+// stalls: every due alert.
+func controlTitles(t *testing.T, channels, host string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", channels}
+	if err := run(args, withPushover, func() time.Time { return t0.Add(time.Hour) }, io.Discard, &http.Client{Transport: r}); err != nil {
+		t.Fatal(err)
+	}
+	titles := phoneTitles(t, r, host)
+	if len(titles) < 2 {
+		t.Fatalf("control firing sent %s %d alerts, want the journal's two or more", host, len(titles))
+	}
+	return titles
 }
 
 // TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring: a channel that
@@ -39,50 +79,37 @@ func stalledServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
 // at the next firing (alerts-and-dashboard.md, "Where alerts go";
 // ADR 0019, "Alerting": one channel's fault must not silence another).
 func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
-	const timeout = 400 * time.Millisecond
-	for _, stalled := range []string{"ntfy", "pushover"} {
-		t.Run("stalled "+stalled, func(t *testing.T) {
-			stall, asked := stalledServer(t)
-			po := &pushover{status: http.StatusOK, body: pushoverOK}
-			n := &ntfyRecorder{}
-			poURL := httptest.NewServer(http.HandlerFunc(po.handler))
-			defer poURL.Close()
-			ntfyURL := httptest.NewServer(http.HandlerFunc(n.handler))
-			defer ntfyURL.Close()
-			secrets := map[string]string{"TI_PUSHOVER_APP_TOKEN": "app-token-secret-3", "TI_PUSHOVER_USER_KEY": "user-key-secret-8", "TI_PUSHOVER_URL": poURL.URL, "TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": ntfyURL.URL}
-			if stalled == "ntfy" {
-				secrets["TI_NTFY_SERVER"] = stall.URL
-			} else {
-				secrets["TI_PUSHOVER_URL"] = stall.URL
-			}
+	for _, tc := range []struct{ channel, stalled, working string }{
+		{"ntfy", ntfyHost, poHost},
+		{"pushover", poHost, ntfyHost},
+	} {
+		t.Run("stalled "+tc.channel, func(t *testing.T) {
 			dir := t.TempDir()
-			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pushover", "-send-timeout", timeout.String()}
-			working := func() int {
-				if stalled == "ntfy" {
-					return len(po.received())
-				}
-				titles, _ := n.posted()
-				return len(titles)
-			}
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
+				"-channel", "ntfy,pushover", "-send-timeout", stallTimeout.String()}
+			everything := controlTitles(t, "ntfy,pushover", tc.working)
+			var first string
 			for firing := range 2 {
-				before := asked.Load()
-				at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
-				begun := time.Now()
-				err := run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
-				took := time.Since(begun)
-				if err == nil || !strings.Contains(err.Error(), stalled) {
-					t.Errorf("firing %d: err = %v, want the stalled %s channel named", firing, err, stalled)
+				r := stallingRelay(tc.stalled, false)
+				asked, err := stalledFiring(t, args, firing, r)
+				if err == nil || !strings.Contains(err.Error(), tc.channel) {
+					t.Errorf("firing %d: err = %v, want the stalled %s channel named", firing, err, tc.channel)
 				}
-				if got := asked.Load() - before; got != 1 {
-					t.Errorf("firing %d: the stalled %s channel was asked %d times; after one send timeout it must not be asked again in the firing", firing, stalled, got)
+				// The unanswered alert stays due: the next firing asks for
+				// the same one, not the next alert in the journal.
+				if firing == 0 {
+					first = asked
+				} else if asked != first {
+					t.Errorf("firing 1 asked %s for %q, want the unanswered %q again", tc.channel, asked, first)
 				}
-				// One send timeout, plus room for a slow machine, and well
-				// under two: a per-send bound alone spends one per alert.
-				if took > timeout+timeout/2 {
-					t.Errorf("firing %d took %s: the stalled %s channel spent more than one %s send timeout", firing, took, stalled, timeout)
+				// The working channel is sent every alert at the first firing
+				// and, having taken them, nothing again at the second.
+				want := everything
+				if firing == 1 {
+					want = nil
 				}
-				if firing == 0 && working() == 0 {
-					t.Errorf("the working channel took nothing while %s stalled", stalled)
+				if got := phoneTitles(t, r.relay, tc.working); !slices.Equal(got, want) {
+					t.Errorf("firing %d: the working channel was sent %q while %s stalled, want %q", firing, got, tc.channel, want)
 				}
 			}
 		})
@@ -91,13 +118,17 @@ func TestAStalledChannelSpendsAtMostOneSendTimeoutPerFiring(t *testing.T) {
 
 // delayedRelay delays one phone channel's answers while the other works.
 // A positive limit delays only the first few requests. At stallAt the
-// relay waits for the request's deadline without answering.
+// relay waits for the request deadline, either before the headers or,
+// with stallBody, after the first byte of a successful response; with
+// stallRest it does so for every later request to host as well.
 type delayedRelay struct {
 	*relay
 	host          string
 	delay         time.Duration
 	status, limit int
 	stallAt       int
+	stallRest     bool
+	stallBody     bool
 }
 
 func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -106,8 +137,13 @@ func (r *delayedRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	at := len(r.to(r.host))
-	if at == r.stallAt {
+	if at == r.stallAt || (r.stallRest && at > r.stallAt) {
 		_ = resp.Body.Close()
+		if r.stallBody {
+			resp.ContentLength = 100
+			resp.Body = io.NopCloser(io.MultiReader(strings.NewReader("{"), stalledTail{req.Context()}))
+			return resp, nil
+		}
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	}
@@ -129,13 +165,28 @@ const (
 // second firing in the same directory uses both delivery records.
 func phoneFiring(t *testing.T, dir string, at time.Time, transport http.RoundTripper) error {
 	t.Helper()
+	return loadedPhoneFiring(t, dir, at, transport, 0)
+}
+
+// loadedPhoneFiring is phoneFiring on a loaded machine: each unit check
+// takes at least loaded, as a busy test runner's process starts can.
+func loadedPhoneFiring(t *testing.T, dir string, at time.Time, transport http.RoundTripper, loaded time.Duration) error {
+	t.Helper()
 	systemd := newStandInSystemd(t)
 	systemd.fail(phoneUnit)
+	systemctl := systemd.systemctl()
+	if loaded > 0 {
+		systemctl = filepath.Join(filepath.Dir(systemctl), "slow-systemctl")
+		script := fmt.Sprintf("#!/bin/sh\nsleep %.3f || exit 1\nexec \"${0%%/*}/systemctl\" \"$@\"\n", loaded.Seconds())
+		if err := os.WriteFile(systemctl, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	path := filepath.Join(dir, "run.log")
 	writeEntriesLog(t, path, everyOrderAlertEntries(t))
 	args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "s.json"),
 		"-channel", "ntfy,pushover", "-send-timeout", phoneTimeout.String(),
-		"-units", phoneUnit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		"-units", phoneUnit, "-systemctl", systemctl, "-journalctl", systemd.journalctl()}
 	return run(args, withPushover, func() time.Time { return at }, io.Discard, &http.Client{Transport: transport})
 }
 
@@ -158,42 +209,57 @@ func phoneTitles(t *testing.T, r *relay, host string) []string {
 	return titles
 }
 
-// Two slow answers stop only that phone channel. The unit page must
+// Two slow or unsuccessful answers stop only that phone channel. The unit page must
 // still go out on the other one, and only untaken alerts stay due
 // (alerts-and-dashboard.md, "Where alerts go"; ADR 0019, "Alerting").
-func TestTwoSlowAnswersSetAsideOnlyThatChannelForOneFiring(t *testing.T) {
+func TestTwoSlowOrUnsuccessfulAnswersSetAsideOnlyThatChannelForOneFiring(t *testing.T) {
 	at := t0.Add(25 * time.Hour)
 	control := &relay{sent: map[string][]string{}}
 	if err := phoneFiring(t, t.TempDir(), at, control); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		channel, slow, healthy string
-		status                 int
+		channel, affected, healthy string
+		delay, loaded              time.Duration
+		status                     int
 	}{
-		{"ntfy", ntfyHost, poHost, http.StatusOK},
-		{"pushover", poHost, ntfyHost, http.StatusOK},
-		{"ntfy", ntfyHost, poHost, http.StatusBadGateway},
-		{"pushover", poHost, ntfyHost, http.StatusGatewayTimeout},
+		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, 0, http.StatusOK},
+		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, 0, http.StatusOK},
+		{"ntfy", ntfyHost, poHost, 200 * time.Millisecond, 0, http.StatusBadGateway},
+		{"pushover", poHost, ntfyHost, 200 * time.Millisecond, 0, http.StatusGatewayTimeout},
+		{"ntfy", ntfyHost, poHost, 100 * time.Millisecond, 0, http.StatusBadGateway},
+		{"pushover", poHost, ntfyHost, 100 * time.Millisecond, 0, http.StatusBadGateway},
+		// A loaded machine: the unit check is slow, so the firing's
+		// wall-clock time says nothing about this channel.
+		{"ntfy", ntfyHost, poHost, 100 * time.Millisecond, 800 * time.Millisecond, http.StatusBadGateway},
 	} {
-		t.Run(fmt.Sprintf("%s %d", tc.channel, tc.status), func(t *testing.T) {
-			want := phoneTitles(t, control, tc.slow)
+		t.Run(fmt.Sprintf("%s %d %s loaded %s", tc.channel, tc.status, tc.delay, tc.loaded), func(t *testing.T) {
+			want := phoneTitles(t, control, tc.affected)
 			healthy := phoneTitles(t, control, tc.healthy)
 			if len(want) < 5 || count(healthy, phoneUnit+" failed") != 1 {
 				t.Fatalf("need a backlog and a failed-unit page, got %v and %v", want, healthy)
 			}
 			dir := t.TempDir()
-			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.slow, delay: 200 * time.Millisecond, status: tc.status}
-			begun := time.Now()
-			err := phoneFiring(t, dir, at, r)
-			if took := time.Since(begun); took > 3*phoneTimeout {
-				t.Errorf("firing took %s, want two slow answers plus room for the unit check", took)
+			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: tc.affected, delay: tc.delay, status: tc.status}
+			// The firing runs in a synctest bubble, so its clock moves only
+			// for the reporter's own sleeps and timers and the relay's
+			// delays, never for the unit check's process starts: the
+			// bound is the same on a loaded machine.
+			var err error
+			var took time.Duration
+			synctest.Test(t, func(t *testing.T) {
+				begun := time.Now()
+				err = loadedPhoneFiring(t, dir, at, r, tc.loaded)
+				took = time.Since(begun)
+			})
+			if took != 2*tc.delay {
+				t.Errorf("firing took %s of its own time, want only the two slow answers (%s each)", took, tc.delay)
 			}
-			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly twice") {
+			if err == nil || !strings.Contains(err.Error(), "not tried: "+tc.channel+" answered slowly or unsuccessfully twice") {
 				t.Errorf("err = %v, want the reason later requests were not tried", err)
 			}
-			if got := phoneTitles(t, r.relay, tc.slow); !slices.Equal(got, want[:2]) {
-				t.Errorf("slow channel got %v, want only %v", got, want[:2])
+			if got := phoneTitles(t, r.relay, tc.affected); !slices.Equal(got, want[:2]) {
+				t.Errorf("affected channel got %v, want only %v", got, want[:2])
 			}
 			if got := phoneTitles(t, r.relay, tc.healthy); !slices.Equal(got, healthy) {
 				t.Errorf("healthy channel got %v, want %v", got, healthy)
@@ -207,7 +273,7 @@ func TestTwoSlowAnswersSetAsideOnlyThatChannelForOneFiring(t *testing.T) {
 			if err := phoneFiring(t, dir, at.Add(5*time.Minute), next); err != nil {
 				t.Fatal(err)
 			}
-			if got := phoneTitles(t, next, tc.slow); !slices.Equal(got, want) || len(next.to(tc.healthy)) != 0 {
+			if got := phoneTitles(t, next, tc.affected); !slices.Equal(got, want) || len(next.to(tc.healthy)) != 0 {
 				t.Errorf("next firing sent %v, want %v, and repeated %d healthy deliveries", got, want, len(next.to(tc.healthy)))
 			}
 		})
@@ -290,6 +356,63 @@ func TestAHealthyChannelTakesEveryAlertOfAFiring(t *testing.T) {
 	}
 }
 
+// Quick successes neither count nor clear a slow answer or a failure
+// (alerts-and-dashboard.md, "Where alerts go").
+func TestSlowAndUnsuccessfulAnswersCountTogether(t *testing.T) {
+	type answer struct {
+		delay  time.Duration
+		status int
+		want   error
+	}
+	fast := answer{0, http.StatusOK, nil}
+	slow := answer{200 * time.Millisecond, http.StatusOK, nil}
+	failure := answer{0, http.StatusBadGateway, httpStatus(http.StatusBadGateway)}
+	for name, answers := range map[string][]answer{
+		"failure first": {failure, fast, fast, fast, slow},
+		"slow first":    {slow, fast, fast, fast, failure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &delayedRelay{relay: &relay{sent: map[string][]string{}}, host: poHost}
+			p := &pushoverSender{url: defaultPushoverURL, down: newChannelDown("pushover"), client: &http.Client{Transport: r, Timeout: phoneTimeout}}
+			for i, a := range answers {
+				r.delay, r.status = a.delay, a.status
+				if err := p.send(report.Alert{Title: "incident"}, 0); !errors.Is(err, a.want) {
+					t.Fatalf("send %d = %v, want %v", i+1, err, a.want)
+				}
+			}
+			if err := p.cancel("receipt"); err == nil || !strings.Contains(err.Error(), "not tried: pushover answered slowly or unsuccessfully twice") {
+				t.Errorf("cancel = %v, want not tried", err)
+			}
+			if got := len(r.to(poHost)); got != len(answers) {
+				t.Errorf("got %d requests, want %d", got, len(answers))
+			}
+		})
+	}
+}
+
+// A missing receipt is already cancelled. A refusal and an unacknowledged
+// send count together (alerts-and-dashboard.md, "Where alerts go").
+func TestPushoverCountsTheFinalAnswer(t *testing.T) {
+	po := &pushover{status: http.StatusOK, body: `{"status":0}`}
+	server := httptest.NewServer(http.HandlerFunc(po.handler))
+	defer server.Close()
+	p := &pushoverSender{url: server.URL, down: newChannelDown("pushover"), client: server.Client()}
+	if err := p.send(report.Alert{Title: "incident"}, 0); err == nil || !strings.Contains(err.Error(), "did not acknowledge") {
+		t.Fatalf("send = %v, want failed acknowledgement", err)
+	}
+	po.answer(http.StatusBadRequest, `{"errors":["receipt not found"]}`)
+	if err := p.cancel("gone"); err != nil {
+		t.Fatal(err)
+	}
+	po.answer(http.StatusBadRequest, `{"token":"invalid"}`)
+	if err := p.cancel("open"); !errors.Is(err, httpStatus(http.StatusBadRequest)) {
+		t.Fatalf("cancel = %v, want HTTP 400", err)
+	}
+	if err := p.send(report.Alert{Title: "later"}, 0); err == nil || !strings.Contains(err.Error(), "not tried: pushover answered slowly or unsuccessfully twice") {
+		t.Errorf("later send = %v, want not tried", err)
+	}
+}
+
 // Sends and cancels count together, even with a fast answer between
 // the two slow ones (alerts-and-dashboard.md, "Where alerts go").
 func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
@@ -308,13 +431,21 @@ func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, err := range []error{p.cancel("second"), p.send(report.Alert{Title: "third"}, 0)} {
-		if err == nil || !strings.Contains(err.Error(), "not tried: pushover answered slowly twice") {
+		if err == nil || !strings.Contains(err.Error(), "not tried: pushover answered slowly or unsuccessfully twice") {
 			t.Errorf("err = %v, want no further requests", err)
 		}
 	}
 	if got := len(r.to(poHost)); got != 3 {
 		t.Errorf("Pushover got %d requests, want 3", got)
 	}
+}
+
+// stalledTail leaves a partial response unreadable until the send times out.
+type stalledTail struct{ ctx context.Context }
+
+func (s stalledTail) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
 }
 
 // TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer: an ntfy server that sends a 200
@@ -324,37 +455,21 @@ func TestPushoverSendsAndCancelsShareSlowAnswers(t *testing.T) {
 // most one send timeout, not one per alert (alerts-and-dashboard.md, "Where
 // alerts go"; ADR 0019, "Alerting").
 func TestAnNtfyAnswerWhoseBodyStallsIsNoAnswer(t *testing.T) {
-	const timeout = 400 * time.Millisecond
-	var asked atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("{"))
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	secrets := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL}
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-send-timeout", timeout.String()}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"),
+		"-channel", "ntfy", "-send-timeout", stallTimeout.String()}
+	var first string
 	for firing := range 2 {
-		before := asked.Load()
-		at := t0.Add(time.Hour + time.Duration(firing)*5*time.Minute)
-		begun := time.Now()
-		err := run(args, env(secrets), func() time.Time { return at }, &bytes.Buffer{}, http.DefaultClient)
-		took := time.Since(begun)
-		if err == nil || !strings.Contains(err.Error(), "ntfy") {
-			t.Errorf("firing %d: err = %v, want the ntfy channel named: a stalled body is no answer, not a delivery", firing, err)
+		r := stallingRelay(ntfyHost, true)
+		asked, err := stalledFiring(t, args, firing, r)
+		if err == nil || !strings.Contains(err.Error(), "ntfy") || !strings.Contains(err.Error(), "the answer could not be read in full") {
+			t.Errorf("firing %d: err = %v, want an incomplete ntfy answer", firing, err)
 		}
-		// Asked again at the second firing: the alert was not recorded as
-		// delivered and stays due.
-		if got := asked.Load() - before; got != 1 {
-			t.Errorf("firing %d: ntfy was asked %d times, want exactly 1: once its body stalls it must not be asked again in the firing, and the alert stays due for the next", firing, got)
-		}
-		if took > timeout+timeout/2 {
-			t.Errorf("firing %d took %s: a stalled ntfy body spent more than one %s send timeout", firing, took, timeout)
+		// A stalled body is no answer: the same alert is asked for again.
+		if firing == 0 {
+			first = asked
+		} else if asked != first {
+			t.Errorf("firing 1 asked ntfy for %q, want the unanswered %q again", asked, first)
 		}
 	}
 }

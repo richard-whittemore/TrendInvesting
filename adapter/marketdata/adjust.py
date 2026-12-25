@@ -36,7 +36,7 @@ and a dividend on one date (forward_factors lists its refusals).
 import datetime as dt
 import math
 
-from . import fx
+from . import fx, steps
 
 
 class CannotAdjust(Exception):
@@ -62,16 +62,21 @@ class SkippedDividend(CannotAdjust):
         self.reason = reason
 
 
-def _date(text):
+def _date(text, field="event date"):
     try:
         return dt.date.fromisoformat(text)
     except (TypeError, ValueError):
-        raise CannotAdjust("bad event date {!r}".format(text)) from None
+        raise CannotAdjust("{} is not an ISO date".format(field)) from None
 
 
 def finite(x):
-    """A real number (not a bool) that is neither NaN nor infinite."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    """Whether a non-boolean number fits a finite float (manual, Market data, Encoding)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except OverflowError:
+        return False
 
 
 def _cash_usd(row, ticker, day, rates):
@@ -79,17 +84,18 @@ def _cash_usd(row, ticker, day, rates):
     forbids substituting dollars or zero for an unavailable conversion."""
     cash = row.get("cash_amount")
     if not finite(cash) or cash <= 0:
-        raise CannotAdjust("{} dividend on {} has cash {!r}".format(ticker, day, cash), day)
+        raise CannotAdjust("{} dividend on {}: cash_amount is not a positive finite number".format(ticker, day), day)
     currency = row.get("currency")
     if currency != "USD" and fx.valid_currency(currency) and callable(rates):
         rates = rates()
     try:
         cash = fx.usd(cash, row.get("currency"), day, rates)
     except fx.Unavailable as e:
-        raise SkippedDividend("{} dividend on {} currency {!r}: adjustment skipped: {}".format(
-            ticker, day, row.get("currency"), e), day, row, str(e)) from None
+        label = " currency " + currency if fx.valid_currency(currency) else ""
+        raise SkippedDividend("{} dividend on {}{}: adjustment skipped: {}".format(
+            ticker, day, label, e), day, row, str(e)) from None
     if not finite(cash) or cash <= 0:
-        raise CannotAdjust("{} dividend on {} has converted cash {!r}".format(ticker, day, cash), day)
+        raise CannotAdjust("{} dividend on {}: converted cash is not a positive finite number".format(ticker, day), day)
     return cash
 
 
@@ -130,31 +136,33 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
     a non-positive or non-finite figure, or a dividend whose prior session
     has no close raises CannotAdjust.
     """
+    ticker = steps.ticker_label(ticker)
     if base not in sessions:
         raise CannotAdjust("{} base {} is not a loaded session".format(ticker, base))
     days = [s for s in sessions if s >= base]
     for day in days:
         if day in closes and not positive(closes[day]):
-            raise CannotAdjust("{} close on {} is {!r}".format(ticker, day, closes[day]), day)
+            raise CannotAdjust("{} on {}: close is not a positive finite number".format(ticker, day), day)
     seen = [d for d in days if d in closes]
     if not seen:
         return {}
     first, last = seen[0], days[-1]
     events, split_ratio = [], {}   # split date -> split_from / split_to
     for r in splits:
-        d = _date(r.get("execution_date"))
+        d = _date(r.get("execution_date"), ticker + " execution_date")
         if not first < d <= last:
             continue
         frm, to = r.get("split_from"), r.get("split_to")
-        if not positive(frm) or not positive(to):
-            raise CannotAdjust("{} split on {} has ratio {!r}:{!r}".format(ticker, d, frm, to), d)
+        for field, value in (("split_from", frm), ("split_to", to)):
+            if not positive(value):
+                raise CannotAdjust("{} split on {}: {} is not a positive finite number".format(ticker, d, field), d)
         if d in split_ratio:
             raise CannotAdjust("{} has two splits on {}".format(ticker, d), d)
         events.append((d, to / frm, to / frm))
         split_ratio[d] = frm / to
     cash_by_date = {}   # ex-date -> total cash; one factor per date, not one per row
     for r in dividends:
-        d = _date(r.get("ex_dividend_date"))
+        d = _date(r.get("ex_dividend_date"), ticker + " ex_dividend_date")
         if not first < d <= last:
             continue
         cash = _cash_usd(r, ticker, d, rates)
@@ -170,7 +178,7 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
             if prior < sd < d:
                 p *= f   # onto the ex-date share basis, as the backward form does
         if cash >= p:
-            raise CannotAdjust("{} dividend {} on {} is not below the prior close {}".format(ticker, cash, d, p), d)
+            raise CannotAdjust("{} dividend on {} is not below the prior close".format(ticker, d), d)
         events.append((d, 1.0, p / (p - cash)))
     events.sort(key=lambda e: e[0])
     out, split_m, total_m, i = {}, 1.0, 1.0, 0

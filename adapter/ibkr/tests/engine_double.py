@@ -3,7 +3,8 @@
 A new log begins, as cmd/engine's does, with the run's configuration
 committed as its first input (ID "configuration:" + the configuration hash,
 recorded at the run's as-of time, started_at); a log that exists already is
-a resumed run's copy, and the stand-in takes its next sequence from it.
+a resumed run's copy, and the stand-in takes its next sequence and its
+identity (the header's configuration hash and strategy version) from it.
 It commits each new input before it replies (ADR 0027 section 4): the input
 and the decisions scripted for its ID go to the log file as one group closed
 by a commit, in the layout relay.read_engine_log reads, each record's hash
@@ -91,8 +92,8 @@ class LoggedEngine:
     the reason.
     """
 
-    def __init__(self, log_path, decisions=None, configuration_hash=CONFIGURATION_HASH,
-                 strategy_version=STRATEGY_VERSION, started_at=STARTED_AT, configuration=None, snapshot_age=None,
+    def __init__(self, log_path, decisions=None, configuration_hash=None,
+                 strategy_version=None, started_at=STARTED_AT, configuration=None, snapshot_age=None,
                  approval=None, approval_version=3):
         self.path = Path(log_path)
         self.approval_version = approval_version
@@ -100,8 +101,6 @@ class LoggedEngine:
         self.snapshot_age = snapshot_age
         self.withheld = {}
         self._snapshot_as_of = None
-        self.configuration_hash = configuration_hash
-        self.strategy_version = strategy_version
         self.committed = {}
         # A resumed run's copy of the crashed run's committed inputs, each
         # answered from the log as the engine answers it (ADR 0027 section 4).
@@ -116,12 +115,27 @@ class LoggedEngine:
         if self.path.parent.is_dir():
             (self.path.parent / "engine.lock").touch(exist_ok=True)
         if self.path.exists():
-            lines = self.path.read_text(encoding="utf-8").splitlines()[1:]
-            self.records = sum(1 for line in lines if line.startswith('{"record"'))
-            self.next_sequence = sum(1 for line in lines if line.startswith('{"commit"')) + 1
-            records = [json.loads(line)["record"] for line in lines if line.startswith('{"record"')]
-            self._chain = bytes.fromhex(records[-1]["record_hash"][len("sha256:"):]) if records else None
+            # An engine continues only the run its log records, from that
+            # log's committed groups (ADR 0027 sections 5 and 6): the
+            # header names the run, and a log with bytes after its last
+            # commit is one no engine appends to (it resumes into a new log).
+            header, committed, groups, self._chain, _ = _recover(self.path)
+            if self.path.read_bytes() != committed:
+                raise EngineRefused("log {} holds a torn tail after its last commit; an engine resumes it into a "
+                                    "new log (LoggedEngine.resumed)".format(self.path))
+            for given, field in ((configuration_hash, "configuration_hash"), (strategy_version, "strategy_version")):
+                if given is not None and given != header[field]:
+                    raise EngineRefused("log {} was recorded by another run: its {} is {}, not {}".format(
+                        self.path, field, header[field], given))
+            self.configuration_hash = header["configuration_hash"]
+            self.strategy_version = header["strategy_version"]
+            self.records = sum(len(group) for group in groups)
+            self.next_sequence = groups[-1][0]["envelope"]["sequence"] + 1 if groups else 1
             return
+        configuration_hash = configuration_hash or CONFIGURATION_HASH
+        strategy_version = strategy_version or STRATEGY_VERSION
+        self.configuration_hash = configuration_hash
+        self.strategy_version = strategy_version
         header = {"log_version": 1, "chain_algorithm": LOG_CHAIN, "configuration_hash": configuration_hash,
                   "strategy_version": strategy_version}
         self._chain = log_chain_seed(header)
@@ -166,28 +180,33 @@ class LoggedEngine:
     def resumed(cls, crashed_log, log_path, decisions=None):
         """A crash resume of the run whose log is crashed_log, in a new log log_path (a new TI_RUN, engine -resume).
 
-        As cmd/engine's resume: the new log holds a copy of the crashed log's
-        records, so the run's identity carries over (relay.run_identity), its
-        next sequence follows them, and an input the crashed run committed is
-        answered from the copy, never committed again (ADR 0027 section 6).
+        As cmd/engine's resume (ADR 0027 sections 5 and 6): crashed_log is
+        recovered as internal/journal RecoverLog recovers it, and the new log
+        begins with its committed part byte for byte, under its header, so
+        the run's identity carries over (relay.run_identity) and its next
+        sequence follows the last committed input. A torn tail (records of a
+        group with no commit, a final line with no newline) is left out, and
+        its input is committed when the adapter sends it again. An input the
+        crashed run committed is answered from the copy, its decisions with
+        the schema versions they were recorded under, never committed again.
+        A damaged log, and a cleanly stopped one, is refused (EngineRefused)
+        before the new log is made, as cmd/engine refuses -resume of either.
         """
-        data = Path(crashed_log).read_bytes()
-        Path(log_path).write_bytes(data)
+        _, committed, groups, _, stopped = _recover(crashed_log)
+        if stopped:
+            raise EngineRefused("log {} ends in the mark of a clean stop: its run did not crash, so it is not resumed "
+                                "(ADR 0027, amended 2026-12-15)".format(crashed_log))
+        Path(log_path).write_bytes(committed)
         engine = cls(log_path, decisions)
-        lines = [json.loads(line) for line in data.decode("utf-8").splitlines()[1:]]
-        group = []
-        for line in lines:
-            if "record" in line:
-                group.append(line["record"])
-                continue
+        for group in groups:
             envelope = group[0]["envelope"]
-            decided = [{"type": r["envelope"]["type"], "payload": r["envelope"]["payload"]} for r in group[1:]]
+            decided = [{"type": r["envelope"]["type"], "schema_version": r["envelope"]["schema_version"],
+                        "payload": r["envelope"]["payload"]} for r in group[1:]]
             reply = {"id": "decisions:" + envelope["id"], "type": "engine.decisions", "envelope_version": 1,
                      "schema_version": 1, "causation_id": envelope["id"], "sequence": envelope["sequence"],
                      "configuration_hash": engine.configuration_hash, "strategy_version": engine.strategy_version,
                      "payload": {"decisions": decided}}
             engine.copied[envelope["id"]] = (envelope, reply)
-            group = []
         return engine
 
     def __call__(self):
@@ -215,6 +234,11 @@ class LoggedEngine:
         if hashlib.sha256(raw.encode()).hexdigest() != envelope.get("payload_hash"):
             raise EngineRefused("input {} payload does not match its hash".format(envelope["id"]))
         decisions = copy.deepcopy(self.decisions.get(envelope["id"], []))
+        # Every decision the engine replies with is an envelope stating its
+        # schema version (internal/event Envelope), so a reply copied from
+        # the log after a resume is the reply first sent.
+        for decision in decisions:
+            decision.setdefault("schema_version", 1)
         if decisions and self.snapshot_age is not None:
             stale = self._stale(envelope)
             if stale:
@@ -232,7 +256,7 @@ class LoggedEngine:
         for n, decision in enumerate(decisions, 1):
             draw = json.dumps(decision["payload"], separators=COMPACT, allow_nan=False)
             dhead = {"id": "{}:decision:{}".format(envelope["id"], n), "type": decision["type"], "envelope_version": 1,
-                     "schema_version": decision.get("schema_version", 1),
+                     "schema_version": decision["schema_version"],
                      "event_time": envelope["event_time"], "recorded_at": envelope["recorded_at"],
                      "sequence": envelope["sequence"], "source": "engine", "strategy_version": self.strategy_version,
                      "configuration_hash": self.configuration_hash, "causation_id": envelope["id"],
@@ -275,6 +299,110 @@ class LoggedEngine:
             if record and record["kind"] == "decision" and record["envelope"].get("causation_id") == input_id:
                 out.append((record["envelope"]["type"], record["envelope"]["payload"]))
         return out
+
+
+def _recover(path):
+    """(header, committed bytes, committed groups, chain, stopped) of the durable log at path, as RecoverLog reads it.
+
+    internal/journal RecoverLog's truncated-tail rule (ADR 0027 section 5):
+    a complete valid header, then committed groups whose every line is
+    complete and valid, the chain intact and the sequence contiguous from
+    1, then optionally a torn tail of complete valid records of one group
+    with no commit and at most one final fragment with no newline. Only a
+    newline ends a line. A final fragment that is exactly the mark of a
+    clean stop for the last commit, with no record after it, makes stopped
+    true; bytes after that mark are damage (ADR 0027, amended 2026-12-15).
+    Each record's envelope is checked as internal/event Envelope.Validate
+    checks the fields read here.
+    committed is the file's bytes up to and including its last commit; each
+    group is its records ({"sequence", "kind", "envelope", "record_hash"});
+    chain is the last commit's record hash as raw bytes (the header's seed
+    when nothing is committed). Anything else is damage, and EngineRefused:
+    trimming it could drop a committed group whose orders were sent.
+    """
+    data = Path(path).read_bytes()
+    lines = [line + b"\n" for line in data.split(b"\n")]
+    lines[-1] = lines[-1][:-1]
+    if not lines[-1]:
+        lines.pop()
+    if not lines or not lines[0].endswith(b"\n"):
+        raise EngineRefused("log {} has no complete header line".format(path))
+    header = _strict_json(path, 1, lines[0])
+    if (not isinstance(header, dict)
+            or sorted(header) != ["chain_algorithm", "configuration_hash", "log_version", "strategy_version"]
+            or header["log_version"] != 1 or header["chain_algorithm"] != LOG_CHAIN
+            or not header["configuration_hash"] or not header["strategy_version"]):
+        raise EngineRefused("log {} has no valid durable log header".format(path))
+    chain = committed_chain = log_chain_seed(header)
+    sequence, offset, committed_end = 0, len(lines[0]), len(lines[0])
+    groups, pending = [], []
+    stopped = False
+    for n, raw in enumerate(lines[1:], 2):
+        if not raw.endswith(b"\n"):
+            mark = '{{"stopped":{{"sequence":{},"record_hash":"{}"}}}}'.format(
+                sequence, groups[-1][-1]["record_hash"]).encode() if groups and not pending else None
+            if mark is not None and raw.startswith(mark):
+                if raw != mark:
+                    raise EngineRefused("log {} line {}: bytes follow the mark of a clean stop, which is the last "
+                                        "thing the engine writes".format(path, n))
+                stopped = True
+            break
+        offset += len(raw)
+        line = _strict_json(path, n, raw)
+        if isinstance(line, dict) and set(line) == {"record"} and isinstance(line["record"], dict):
+            record = line["record"]
+            if record.get("sequence") != sequence + 1:
+                raise EngineRefused("log {} line {}: the sequence does not follow {}".format(path, n, sequence))
+            if record.get("kind") != ("decision" if pending else "input"):
+                raise EngineRefused("log {} line {}: a group is one input followed by its decisions".format(path, n))
+            _check_envelope(path, n, record.get("envelope"))
+            digest = log_chain_next(chain, record["kind"], record.get("envelope"), _stored_payload(path, n, raw, record))
+            if digest is None or "sha256:" + digest.hex() != record.get("record_hash"):
+                raise EngineRefused("log {} line {}: the record hash chain is broken".format(path, n))
+            chain, sequence = digest, record["sequence"]
+            pending.append(record)
+        elif isinstance(line, dict) and set(line) == {"commit"}:
+            if not pending or line["commit"] != {"sequence": sequence, "record_hash": pending[-1]["record_hash"]}:
+                raise EngineRefused("log {} line {}: it is not the commit of the group before it".format(path, n))
+            groups.append(pending)
+            pending, committed_chain, committed_end = [], chain, offset
+        else:
+            raise EngineRefused("log {} line {}: a line is exactly one of a record and a commit".format(path, n))
+    return header, data[:committed_end], groups, committed_chain, stopped
+
+
+def _check_envelope(path, n, envelope):
+    """EngineRefused unless envelope has the fields internal/event Envelope.Validate requires that are read here."""
+    def positive(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    if (not isinstance(envelope, dict)
+            or not all(isinstance(envelope.get(k), str) and envelope[k] for k in (
+                "id", "type", "source", "strategy_version", "configuration_hash", "event_time", "recorded_at"))
+            or envelope.get("envelope_version") != 1
+            or not positive(envelope.get("schema_version")) or not positive(envelope.get("sequence"))):
+        raise EngineRefused("log {} line {}: the record's envelope is not a valid event envelope".format(path, n))
+
+
+def _strict_json(path, n, raw):
+    """Line n of the log at path, parsed; EngineRefused when it is not JSON (a complete line that does not parse)."""
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except ValueError as err:
+        raise EngineRefused("log {} line {} is not JSON: {}".format(path, n, err)) from None
+
+
+def _stored_payload(path, n, raw, record):
+    """A record line's payload bytes as stored, written last in its envelope; EngineRefused when its hash differs."""
+    envelope = record.get("envelope")
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("payload_hash"), str):
+        raise EngineRefused("log {} line {}: the record holds no event envelope".format(path, n))
+    marker = '"payload_hash":"{}","payload":'.format(envelope["payload_hash"]).encode()
+    suffix = '}},"record_hash":"{}"}}}}\n'.format(record.get("record_hash")).encode()
+    start = raw.find(marker)
+    payload = raw[start + len(marker):len(raw) - len(suffix)]
+    if start < 0 or not raw.endswith(suffix) or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]:
+        raise EngineRefused("log {} line {}: the payload does not match its payload hash".format(path, n))
+    return payload
 
 
 def _instant(text):

@@ -86,6 +86,8 @@ var whatToDo = []whatToDoEntry{
 		"Install a build whose calendar covers the year.", nil, nil},
 	{"%s: the reporter cannot deliver to %s",
 		"Fix that channel's line in secrets.env (alerts and dashboard, \"Where alerts go\", names each channel's), or the unit's -channel; the next firing delivers to it everything it missed.", nil, nil},
+	{"%s: the reporter's -channel names %s more than once",
+		"Remove the extra entry from the unit's -channel; the first entry is the one used.", nil, nil},
 	{"%s: the history of earlier runs is unavailable",
 		"Before any restart, restore the earlier log the full text names from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: a restored log looks newer than the current run",

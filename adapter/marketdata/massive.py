@@ -8,7 +8,9 @@ followed only to Massive itself over HTTPS: urllib copies the Authorization
 header onto a redirected request, so a redirect anywhere else would hand
 the key to that host.
 """
+import contextlib
 import datetime as dt
+import http.client
 import json
 import logging
 import math
@@ -146,6 +148,15 @@ def daily_path(ticker, first, last):
     return DAILY + "{}/range/1/day/{}/{}".format(ticker, first, last)
 
 
+def _endpoint(path):
+    """Use fixed names in diagnostics so request data stays out of logs (manual, Market data, Recording)."""
+    if path.startswith(GROUPED):
+        return "grouped bars"
+    if path.startswith(DAILY):
+        return "daily bars"
+    return {TICKERS: "tickers", DIVIDENDS: "dividends", SPLITS: "splits"}.get(path, "Massive")
+
+
 def _unique_fields(pairs):
     """Reject a duplicate JSON field before it can hide earlier results (manual, Market data, Recording)."""
     obj = dict(pairs)
@@ -156,7 +167,7 @@ def _unique_fields(pairs):
 
 def _cursor(path, url):
     """A continuation stays on this endpoint and names one cursor (manual, Market data, Recording)."""
-    invalid = MarketDataError("invalid next_url from {}".format(path))
+    invalid = MarketDataError("invalid next_url from {}".format(_endpoint(path)))
     if (not isinstance(url, str) or not url.isascii() or not url.isprintable()
             or " " in url or "#" in url or re.search(r"%(?![0-9a-fA-F]{2})", url)):
         raise invalid
@@ -174,28 +185,31 @@ def _cursor(path, url):
 
 def check_page(path, body):
     """Validate one Massive page before following or recording it (manual, Market data, Recording)."""
+    endpoint = _endpoint(path)
     if not isinstance(body, dict) or body.get("status") not in OK_STATUSES:
-        raise MarketDataError("unusable response from {}".format(path))
+        raise MarketDataError("unusable response from {}".format(endpoint))
     aggregate = path.startswith((GROUPED, DAILY))
     rows = body.get("results", [] if aggregate else None)
     if not isinstance(rows, list) or (not rows and body["status"] != "OK"):
-        raise MarketDataError("invalid results from {}".format(path))
+        raise MarketDataError("invalid results from {}".format(endpoint))
     if aggregate and "resultsCount" not in body:
-        raise MarketDataError("missing resultsCount from {}".format(path))
+        raise MarketDataError("missing resultsCount from {}".format(endpoint))
     for field in ("count", "resultsCount"):
         if field in body and (type(body[field]) is not int or body[field] != len(rows)):
-            raise MarketDataError("invalid {} from {}".format(field, path))
+            raise MarketDataError("invalid {} from {}".format(field, endpoint))
     if "queryCount" in body:
         count = body["queryCount"]
         if type(count) is not int or count < len(rows) or (not rows and count):
-            raise MarketDataError("invalid queryCount from {}".format(path))
+            raise MarketDataError("invalid queryCount from {}".format(endpoint))
 
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or not _row_shape(path, row):
-            raise MarketDataError("invalid result {} from {}".format(index, path))
+            if path.startswith(GROUPED) and isinstance(row, dict):
+                raise MarketDataError("grouped bars: bar {} requires a nonblank ticker T".format(index))
+            raise MarketDataError("invalid result {} from {}".format(index, endpoint))
     if "next_url" in body:
         if path.startswith(GROUPED) or not rows:
-            raise MarketDataError("unexpected next_url from {}".format(path))
+            raise MarketDataError("unexpected next_url from {}".format(endpoint))
         return _cursor(path, body["next_url"])
     return None
 
@@ -237,16 +251,17 @@ def invalid_action_field(kind, row):
 
 def page_rows(path, pages, adjusted=None):
     """Require a complete chain before using a client's rows (manual, Market data, Recording)."""
+    endpoint = _endpoint(path)
     if not isinstance(pages, list) or not pages:
-        raise MarketDataError("missing pages from {}".format(path))
+        raise MarketDataError("missing pages from {}".format(endpoint))
     rows, seen = [], set()
     for index, page in enumerate(pages):
         cursor = check_page(path, page)
         if (cursor is None) != (index == len(pages) - 1) or cursor in seen:
-            raise MarketDataError("invalid pagination from {}".format(path))
+            raise MarketDataError("invalid pagination from {}".format(endpoint))
         seen.add(cursor)
         if adjusted is not None and page.get("adjusted") is not adjusted:
-            raise MarketDataError("unexpected adjustment from {}".format(path))
+            raise MarketDataError("unexpected adjustment from {}".format(endpoint))
         rows.extend(page.get("results", []))
     return rows
 
@@ -271,28 +286,36 @@ class Client:
         self._last = self._clock()
 
     def get_url(self, url):
-        url = _strip_key(url)
-        parts = urllib.parse.urlsplit(url)
+        try:
+            url = _strip_key(url)
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            raise MarketDataError("invalid Massive URL") from None
         if not _is_massive(url):
-            raise MarketDataError("refusing a URL outside Massive: {}".format(parts.netloc))
+            raise MarketDataError("refusing a URL outside Massive")
+        endpoint = _endpoint(parts.path)
         for attempt in range(1, self.max_attempts + 1):
             self._pace()
-            log.debug("GET %s attempt %d", parts.path, attempt)
-            req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self._key})
-            req.massive_pace = self._pace
+            log.debug("GET %s attempt %d", endpoint, attempt)
             try:
+                req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self._key})
+                req.massive_pace = self._pace
                 with self._opener(req, timeout=60) as resp:
-                    raw = read_bounded(resp, "Massive", MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS)
+                    raw = read_bounded(resp, endpoint, MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS)
                     body = json.loads(raw.decode(), object_pairs_hook=_unique_fields)
                 break
             except urllib.error.HTTPError as e:
-                if e.code == 429 and attempt < self.max_attempts:
-                    log.warning("429 from %s; waiting %ss", parts.path, self.retry_wait)
+                status = e.code
+                # Implicit cleanup can expose the reason in a warning (manual, Market data, Recording).
+                with contextlib.suppress(Exception):
+                    e.close()
+                if status == 429 and attempt < self.max_attempts:
+                    log.warning("429 from %s; waiting %ss", endpoint, self.retry_wait)
                     self._sleep(self.retry_wait)
                     continue
-                raise MarketDataError("HTTP {} from {}".format(e.code, parts.path), status=e.code) from None
-            except (urllib.error.URLError, OSError, ValueError) as e:
-                raise MarketDataError("request to {} failed: {}".format(parts.path, type(e).__name__)) from None
+                raise MarketDataError("HTTP {} from {}".format(status, endpoint), status=status) from None
+            except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as e:
+                raise MarketDataError("request to {} failed: {}".format(endpoint, type(e).__name__)) from None
         if check_page(parts.path, body) is not None:
             body["next_url"] = _strip_key(body["next_url"])   # never keep a key the API echoes
         return body
@@ -301,14 +324,15 @@ class Client:
         return self.get_url(BASE + path + "?" + urllib.parse.urlencode(sorted(params.items())))
 
     def pages(self, path, params):
+        endpoint = _endpoint(path)
         out, seen = [self.get(path, params)], set()
         while "next_url" in out[-1]:
             if len(out) >= MAX_PAGES:
-                raise MarketDataError("pagination of {} exceeded {} pages".format(path, MAX_PAGES))
+                raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
             url = out[-1]["next_url"]
             cursor = _cursor(path, url)
             if cursor in seen:
-                raise MarketDataError("pagination of {} repeated a cursor".format(path))
+                raise MarketDataError("pagination of {} repeated a cursor".format(endpoint))
             seen.add(cursor)
             out.append(self.get_url(url))
         return out

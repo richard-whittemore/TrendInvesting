@@ -2,7 +2,12 @@
 one shared data step records each day's market data once, and each engine
 reads the recordings as its input stream).
 
-For both engines, every run first verifies the durable log's entire
+With ``--run-env``, a missing or blank run.env and no run log or run
+stream folder for this engine mean the first run has yet to start.
+The job prints a waiting line, writes nothing and exits 0 before reading
+the key (docs/manual/market-data.md, "The daily data job").
+
+For both engines, a firing that proceeds verifies the durable log's entire
 committed record hash chain (docs/manual/market-data.md, "A crash resume").
 For the Boost engine, each run then:
 
@@ -62,10 +67,11 @@ Fail closed (AGENTS.md rule 5): a missing key, an unsettled session, an
 unreadable engine log, a configuration the log does not hold, a missing
 recording, an empty answer on a trading day, a gap the encoder finds, a
 history too short, or an earlier stream that no longer re-encodes is refused
-with exit status 1 and a message, and no stream is written
-(encode.write_stream installs the file whole or not at all). Recordings
-already made are kept: they are immutable inputs (record.py) and the next
-run reuses them. The key and an unsettled session are checked before
+with exit status 1 and a message before installing a new stream. Recordings
+already made are kept and the next run reuses them. After a hard link
+installs a recording or stream, a directory sync failure also exits 1
+but leaves the complete file in place (NotDurable, ADR 0018).
+The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
 
@@ -334,6 +340,11 @@ def read_key(path):
     raise Refused("{} is not set in the secrets file {}".format(KEY_NAME, path))
 
 
+def _diagnostic(text, key):
+    """Keep the Massive key out of stderr (manual, Market data, Recording)."""
+    print(text.replace(key, KEY_MASK) if key else text, file=sys.stderr)
+
+
 def _log_error(path, n, why):
     return Refused("the engine's durable log {} cannot be read at line {}: {}".format(path, n, why))
 
@@ -404,11 +415,10 @@ def _positions(path, n, positions):
     if not isinstance(positions, list):
         raise _log_error(path, n, "cannot read holdings: its positions are not a list")
     out = set()
-    for p in positions:
+    for index, p in enumerate(positions):
         ticker = p.get("instrument_id") if isinstance(p, dict) else None
         if not isinstance(ticker, str) or not ticker:
-            raise _log_error(path, n, "cannot read holdings: its positions name a holding without an instrument: "
-                                      "{!r}".format(p))
+            raise _log_error(path, n, "cannot read holdings: invalid positions[{}].instrument_id".format(index))
         out.add(ticker)
     return out
 
@@ -1087,6 +1097,8 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             return
         except record.AlreadyRecorded:
             continue
+        except record.NotDurable:
+            raise
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return
@@ -1206,11 +1218,15 @@ def _manifest_entry(path, first, last, without):
 MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, rebuild it by hand with "
                    "--rebuild-manifest, which takes in every file only if it encodes again byte for byte "
                    "(docs/manual/market-data.md, \"A job for the IRAs\")")
+# A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
+# manifest that contradicts itself or its files is kept as it is and stops for a person.
+MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
+                            "server snapshot restore; docs/manual/market-data.md, \"A job for the IRAs\")")
 
 
-def _read_manifest(directory):
+def _read_manifest(directory, remedy=MANIFEST_REMEDY):
     """The run's manifest, every field checked; None when there is none; Refused, naming the field and the
-    remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
+    caller's remedy, for one that cannot be read (a hand edit, a later version, a disk fault). The manifest is the
     job's record of the inputs it published to the run (ADR 0027: an input the engine may have read is never
     rewritten), written whole or not at all (ADR 0018), so a manifest that does not read is never guessed at
     (AGENTS.md rule 5)."""
@@ -1249,7 +1265,7 @@ def _read_manifest(directory):
         return None
     except (OSError, ValueError, TypeError) as e:
         raise Refused("the run's manifest {} cannot be read: {}; this stops the job for a person: {}".format(
-            path, e, MANIFEST_REMEDY)) from None
+            path, e, remedy)) from None
     return manifest
 
 
@@ -1337,16 +1353,16 @@ def _write_manifest(directory, manifest):
     record._sync_dir(directory)
 
 
-def _manifest_span(directory, instance, entry):
+def _manifest_span(directory, instance, entry, remedy):
     """(first, last) of one manifest entry, refused unless the session in its file name
     (<instance>-<last>.jsonl, the name the adapter takes a file by) is its last and first <= last: an entry
     that contradicts its own name could understate what the run published (AGENTS.md rule 5)."""
     first, last = dt.date.fromisoformat(entry["first"]), dt.date.fromisoformat(entry["last"])
     named = re.fullmatch(re.escape(instance) + r"-(\d{4}-\d{2}-\d{2})\.jsonl", entry["name"])
-    if not named or dt.date.fromisoformat(named.group(1)) != last or first > last:
+    if not named or entry["name"] != "{}-{}.jsonl".format(instance, last.isoformat()) or first > last:
         raise Refused("the run's manifest lists {} for {}..{}, which is not that file's name or a span of "
                       "sessions; this stops the job for a person: {}".format(
-                          os.path.join(directory, entry["name"]), first, last, MANIFEST_REMEDY))
+                          os.path.join(directory, entry["name"]), first, last, remedy))
     return first, last
 
 
@@ -1389,7 +1405,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     listed = []
     for e in manifest["files"]:
         path = os.path.join(directory, e["name"])
-        first, last = _manifest_span(directory, instance, e)
+        first, last = _manifest_span(directory, instance, e, MANIFEST_READABLE_REMEDY)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
                           "is written for the run: this stops the job for a person (restore it from the backup, "
@@ -1400,17 +1416,17 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "unchanged)".format(path, e["bytes"], e["sha256"]))
         if _last_session_of(path) != last:
             raise Refused("{} ends at {}, not at the {} its manifest lists; this stops the job for a person: {}".format(
-                path, _last_session_of(path), last, MANIFEST_REMEDY))
+                path, _last_session_of(path), last, MANIFEST_READABLE_REMEDY))
         if e["without_universe"] != _stream_without_universe(path):
             raise Refused("{}: manifest without_universe does not match its sha256-checked stream; this stops "
-                          "the job for a person: {}".format(path, MANIFEST_REMEDY))
+                          "the job for a person: {}".format(path, MANIFEST_READABLE_REMEDY))
         listed.append((first, last, path))
     names = {os.path.basename(p) for _, _, p in listed}
     unlisted = [(last, path) for last, path in existing if os.path.basename(path) not in names]
     spans = _spans([(last, path) for _, last, path in listed], base)
     if [(a, b) for a, b, _ in spans] != [(a, b) for a, b, _ in listed]:
         raise Refused("the run's manifest {} does not list one unbroken chain of files from the base {}; this stops "
-                      "the job for a person: {}".format(os.path.join(directory, MANIFEST), base, MANIFEST_REMEDY))
+                      "the job for a person: {}".format(os.path.join(directory, MANIFEST), base, MANIFEST_READABLE_REMEDY))
     _check_chain(spans, retracted)
     newest = spans[-1][1] if spans else None
     if unlisted and not rebuild and (len(unlisted) > 1 or (newest is not None and unlisted[0][0] <= newest)):
@@ -1674,10 +1690,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     if not skipped:
         _write_skipped_dividends(os.path.dirname(directory), skipped, session, remove=True)
     # After the stream is written, so every exclusion its encoding found is named.
-    for ticker in sorted(excluded):
-        for left in excluded[ticker]:
-            print("ti-data: excluded {} from {} to {} ({} sessions): {}".format(
-                ticker, left.first, left.last, left.sessions, left.reason), file=sys.stderr)
+    for line in encode.exclusion_lines(excluded):
+        _diagnostic("ti-data: " + line, key)
     return path
 
 
@@ -1686,6 +1700,7 @@ REFETCH_PUBLISHED_REMEDY = (
     "bring it to the owner, whose path is a fresh run with its own warm-up (never a server snapshot restore; "
     "docs/manual/market-data.md, \"Re-fetching one grouped file\")")
 REFETCH_PERSON = "docs/manual/market-data.md, \"Re-fetching one grouped file\""
+REFETCH_MANIFEST_REMEDY = "leave the manifest unchanged and bring it to the owner ({})".format(REFETCH_PERSON)
 
 
 def _last_published(streams):
@@ -1731,9 +1746,10 @@ def _last_published(streams):
                     raise Refused("{} is not a stream file of this job's naming, so what its run published cannot "
                                   "be read (docs/manual/market-data.md, \"Re-fetching one grouped file\")"
                                   .format(path)) from None
-            manifest = _read_manifest(run_path)
+            manifest = _read_manifest(run_path, REFETCH_MANIFEST_REMEDY)
             for e in manifest["files"] if manifest else ():
-                out.append((_manifest_span(run_path, engine, e)[1], os.path.join(run_path, MANIFEST)))
+                _, last = _manifest_span(run_path, engine, e, REFETCH_MANIFEST_REMEDY)
+                out.append((last, os.path.join(run_path, MANIFEST)))
     return out
 
 
@@ -1770,11 +1786,11 @@ RECORDING_NAME = re.compile(r"(?:grouped|universe)_(\d{4}-\d{2}-\d{2})\.json")
 
 
 def _refuse_later_recording(data, day):
-    """Refused when any grouped recording in ``data`` is for a session later than ``day``, or has a name that
-    gives no session, or the folder cannot be listed. The re-fetch serves a bad recording of the newest
-    session, so a later one means a run may have gone past the day even if its stream file is gone; that
-    case stops for a person (AGENTS.md rule 5; ADR 0027: an input the engine may have read is never
-    rewritten)."""
+    """Refuse if ``data`` cannot be listed or a grouped or universe recording names a session later than
+    ``day`` or no valid date. Read every retraction_*.json by its recorded session and refuse if it
+    retracts ``day``. A later recording means a run may have passed the day even if its stream file is
+    gone. Stop for a person because an input the engine may have read is never rewritten (AGENTS.md
+    rule 5, ADR 0027)."""
     try:
         with os.scandir(data) as it:
             names = sorted(e.name for e in it)
@@ -1793,9 +1809,10 @@ def _refuse_later_recording(data, day):
         try:
             session = dt.date.fromisoformat(m.group(1))
         except (AttributeError, ValueError):
-            raise Refused("{} is not a grouped recording of this job's naming, so what it records cannot be "
-                          "read: a person must check it ({})".format(os.path.join(data, name), REFETCH_PERSON)) \
-                from None
+            raise Refused("{} is not a grouped or universe recording of this job's naming, so a person must "
+                          "check its session ({}). The job dates these recordings by name and reads every "
+                          "retraction_*.json by its recorded session.".format(
+                              os.path.join(data, name), REFETCH_PERSON)) from None
         if session > day:
             raise Refused("{} records a session later than {}, so a run may already have read {}: {}".format(
                 os.path.join(data, name), day, day, REFETCH_PUBLISHED_REMEDY))
@@ -1811,10 +1828,10 @@ def _refuse_unsafe(data, streams, day):
 def refetch_grouped(data, streams, day, client, now):
     """Record one missing past session without touching streams (manual, Market data, Re-fetching one grouped file).
 
-    Only for a day no run has published, not retracted, and with no later grouped recording: all are checked
-    before the request and again after it, just before the install, so a firing or a retraction recorded
-    meanwhile stops it (a firing or retraction between that last check and the install is a known limit; the
-    manual says to run it only between firings)."""
+    Refuse if any run has published the day, the day is retracted or a later grouped or universe recording
+    exists. Read every retraction_*.json by its recorded session. Check before the request and just before the
+    install. A firing or retraction between that last check and the install can go undetected, so run
+    only between firings and never while a retraction is being recorded."""
     if day >= steps.new_york_date(now):
         raise Refused("--refetch needs a session before today in New York")
     _refuse_unsafe(data, streams, day)
@@ -1830,8 +1847,9 @@ def refetch_grouped(data, streams, day, client, now):
 def parse(argv):
     ap = argparse.ArgumentParser(prog="ti-data", allow_abbrev=False, description=(
         "The daily data job: record SPY's settled session from Massive and write the Boost engine's stream "
-        "to STREAMS/boost/<run>/boost-<session>.jsonl. Exit 1, with nothing written for the session, on any "
-        "refusal."))
+        "to STREAMS/boost/<run>/boost-<session>.jsonl. Refusals exit 1. A failure before the hard link "
+        "leaves the final name unchanged. If the directory sync fails after the link, the complete file "
+        "is already installed. Verify that it reads and keep it in place."))
     ap.add_argument("--version", action="version", version="ti-data " + STAMP)
     ap.add_argument("--data", default=os.environ.get("TI_DATA_DIR"), help="the recordings folder (TI_DATA_DIR)")
     ap.add_argument("--streams", help="the streams folder (default DATA/streams); not with --refetch, which always "
@@ -1842,9 +1860,10 @@ def parse(argv):
                     help="record one missing grouped file for a past session without writing a stream")
     ap.add_argument("--refetch-kind", choices=("grouped", "universe"),
                     help="only grouped (the default) can be re-fetched")
-    ap.add_argument("--run-env", help="the engine's run.env: while it is missing or empty and the engine's folder holds no "
-                                      "run log, no run has been started, and the job prints one waiting line and exits "
-                                      "0, writing nothing; with a run log, a missing or unreadable run.env is refused")
+    ap.add_argument("--run-env", help="if run.env is missing or blank and this engine has neither a .log entry "
+                                      "beside run.env nor a run stream folder, the job prints a waiting line, "
+                                      "writes nothing and exits 0. Either sign of a run makes missing or blank "
+                                      "settings a refusal. Unreadable settings are always refused.")
     credentials = os.environ.get("CREDENTIALS_DIRECTORY")
     ap.add_argument("--secrets-file", default=os.path.join(credentials, "secrets") if credentials else None,
                     help="KEY=VALUE secrets holding MASSIVE_API_KEY (default $CREDENTIALS_DIRECTORY/secrets)")
@@ -1999,13 +2018,10 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
                        dt.timedelta(minutes=args.settle_minutes), session=args.session,
                        backfill_from=args.backfill_from, client_factory=client_factory)
     except (NotAvailableYet, Busy) as e:
-        print("ti-data: " + (str(e).replace(key, KEY_MASK) if key else str(e)), file=sys.stderr)
+        _diagnostic("ti-data: " + str(e), key)
         return 0
     except Exception as e:   # every refusal, including MissingData, Gap, NotSettled and NotDurable
-        text = "{}: {}".format(type(e).__name__, e)
-        if key:
-            text = text.replace(key, KEY_MASK)
-        print("ti-data refused: " + text, file=sys.stderr)
+        _diagnostic("ti-data refused: {}: {}".format(type(e).__name__, e), key)
         return 1
     print(path)
     return 0

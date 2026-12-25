@@ -21,11 +21,10 @@
 // reporter on the engine's own host cannot be the external dead-man's switch
 // ADR 0019 asks for, which is a separate service.
 //
-// While the host's maintenance window is open (-maintenance; internal/maintenance)
-// the reporter still runs and still pings the outside heartbeat, and records,
-// without delivering, a failed unit and a logged-out Gateway; the first
-// firing after it closes judges them afresh and pages what is still wrong. Capital-safety alerts are never held
-// (internal/report, maintenance.go).
+// Maintenance holds only operational unit failures and Gateway logouts; a
+// held failure alone does not withhold the outside heartbeat, and a trading
+// unit failure that is capital-safety is never held
+// (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 package main
 
 import (
@@ -104,7 +103,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	summary := flags.Bool("summary", false, "also deliver the daily summary")
 	sessions := flags.Int("heartbeat-sessions", 2, "NYSE sessions that may close with nothing written to the journal before a heartbeat alert fires (at least 2); weekends and holidays close none")
 	accountName := flags.String("account", "", "deployment instance (%i, e.g. trad-ira), required for IRA alert unit commands; also the alert label when the journal cannot name its account (default label: the journal file's name)")
-	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed; a phone channel stops for the firing after one unanswered request or two answers taking more than half this long each, and GitHub's requests in one firing may take at most this long together")
+	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed. A phone channel stops for the firing after one unanswered request or two slow or unsuccessful answers. Slow means more than half this long. GitHub's requests in one firing may take at most this long together")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "how often a Degraded, Halted or reconciliation alert that needs action is sent again until the journal records its acknowledgement (the owner's setting, ADR 0019); one for information is sent once")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets, read for any not set in the environment (under systemd: %d/secrets, the credential file)")
 	ackWithin := flags.Duration("ack-within", defaultAckWithin, "longest an order to be sent may go without the venue acknowledging it, from its commit, before an alert fires")
@@ -115,7 +114,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	gatewayState := flags.String("gateway-state", "", "the host's Gateway state (default: host-gateway.json beside -state)")
 	gatewayOwner := flags.String("gateway-owner", "", "the account whose reporter owns the Gateway check, which reads the ti-gateway and -gateway-adapters journals with -journalctl after the incident alerts: logged out for more than 10 minutes outside the Gateway's restart windows pages for the host under the paging policy (alerts-and-dashboard.md, \"Paging invariant\"), reminded no more than hourly, or per escalation period if longer while the policy allows, and a completed login resolves it; other instances check only their own provisioned Gateway via -gateway-instance-env")
 	cashLedger := flags.String("cash-ledger", "", "the Flex reader's ledger of the account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the daily summary's SPY shadow account mirrors, and beside which the reader's costs.jsonl gives the summary its costs line, accepted only from the flex/<instance> folder of the engine directory the journal is in; without it, or before the reader has written it, the summary says the comparison assumes none")
-	units := flags.String("units", "", "comma-separated trading units to check with systemctl show at the start of every firing (ti-engine@<instance>.service,ti-adapter-<instance>.service): a failed unit is paged once per failure episode if the OnFailure hook has not, a failed unit is named in the state-at-start page only while no maintenance hold is open and either a session is near or the paging policy pages at once outside a scheduled IBKR window, and the page of a unit no longer failed is resolved")
+	units := flags.String("units", "", "comma-separated trading units to check with systemctl show at the start of every firing (ti-engine@<instance>.service,ti-adapter-<instance>.service): a failed unit is paged once per failure episode if the OnFailure hook has not, the state-at-start page names each failure eligible for immediate paging, including capital-safety failures during maintenance, and the page of a unit no longer failed is resolved")
 	resolveUnits := flags.String("resolve-units", "", "comma-separated units (the data jobs, ti-data.service and ti-data@<account>.service, and the Flex readers, ti-flex@<account>.service) that systemctl show samples only to end their failure episode once a run has ended well: the reporter pages one once only when its OnFailure hook could not, never reminds or names it, and it never holds back the heartbeat; only a data job or a Flex reader is accepted, and not a unit also in -units")
 	selfUnit := flags.String("self-unit", "", "this reporter's own unit (ti-reporter@<instance>.service): its failure page is resolved by the next firing that finishes without a fault")
 	unitState := flags.String("unit-state", "", "the host's record of failed-unit pages, shared with the OnFailure hook (default: unit-failures.json beside -state)")
@@ -123,7 +122,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	runEnv := flags.String("run-env", "", "the engine's run.env (/var/lib/trend-investing/engines/<instance>/run.env): while it is missing or empty and nothing shows a run (no *.log in its folder, no <account>.ran marker beside -state; -account is required with it) the firing logs that it is waiting for the account's first run and skips only the journal step; every other check still runs, and the firing pings the outside heartbeat only when nothing else is wrong. With any sign of a run it is an urgent alert and a failed firing")
 	journalctl := flags.String("journalctl", "journalctl", "the journal reader that gives a failed unit's last line")
 	incompleteRead := flags.String("incomplete-read", "", "the account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: one urgent page once a start-up or reconnect read has stayed incomplete for 60 minutes and one at once for each delivery waiting behind it, each once per episode; no record is no episode, and one that cannot be read is said once (ADR 0025, amended 2026-12-14)")
-	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json, written by ti-maintenance): while a window is open, failed units and a logged-out Gateway are recorded and not paged, the heartbeat is still pinged, and the first firing after the window closes pages what is still wrong; capital-safety alerts are never held")
+	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json, written by ti-maintenance): while a window is open, operational unit failures and a logged-out Gateway are recorded and not paged, and the first firing after the window closes pages what is still wrong; a capital-safety failure is never held and, like any failed trading unit not held, stops the outside heartbeat")
 	err := flags.Parse(args)
 	if err != nil {
 		return err
@@ -200,13 +199,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 		runEnvEmpty = empty
 	}
-	senders, setAside, err := buildSenders(*channels, getenv, &bounded, out)
+	senders, faults, err := buildSenders(*channels, getenv, &bounded, out)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	for _, f := range setAside {
+	for _, f := range faults {
 		failures = append(failures, f.err)
 	}
+	setAside := unavailable(faults)
 	withRedaction(senders, secretValues(getenv, *secretsFile))
 	// systemd is asked once for the trading units, at the start of the firing,
 	// before anything is delivered (the data job is asked again, under the
@@ -258,7 +258,25 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	start := now()
-	if pruneReceipts(seen, sent, repeats, start) {
+	// Compare with both clock readings, so a clock that catches up, or steps
+	// back, during the unit checks cannot hide a baseline ahead of it. Each
+	// stored time carries no monotonic reading, so After compares wall
+	// clocks; comparing the two readings with each other would use their
+	// monotonic readings and miss a wall-clock step. Keep even an absent
+	// channel's entry so it cannot be mistaken for a new channel on return
+	// (server.md, "After a clock step").
+	corrected := false
+	for name, at := range baselines {
+		if at.After(sampledAt) || at.After(start) {
+			baselines[name] = time.Time{}
+			corrected = true
+		}
+	}
+	if corrected {
+		_, _ = fmt.Fprintln(out, "reporter: resetting channel baselines ahead of the clock to allow missed alerts through")
+	}
+	pruned := pruneReceipts(seen, sent, repeats, start)
+	if pruned && !corrected {
 		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
 			failures = append(failures, err)
 		}
@@ -266,11 +284,18 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// A new baseline is on disk before any delivery starts, so a run stopped
 	// midway (systemd stops one at its TimeoutStartSec) cannot leave the next
 	// run to take a later one and drop what the log recorded between the two.
-	// One that cannot be saved is dropped: the channel is then sent the whole
-	// log, which fails noisy, never silent (ADR 0019, "Alerting").
-	if added := baseline(baselines, seen, senders, setAside, channelBaseline(start)); len(added) > 0 {
+	// Save corrections with any pruning and additions in the first write.
+	// If that fails, a restart after the clock catches up could silently
+	// hide alerts again (server.md, "After a clock step").
+	// Without a correction, drop unsaved additions and send those channels
+	// the whole log (ADR 0019, "Alerting").
+	added := baseline(baselines, seen, senders, setAside, channelBaseline(start))
+	if corrected || len(added) > 0 {
 		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
 			failures = append(failures, err)
+			if corrected {
+				return errors.Join(failures...)
+			}
 			for _, name := range added {
 				delete(baselines, name)
 			}
@@ -366,8 +391,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	alerts = append(alerts, heartbeat...)
-	for _, f := range setAside {
-		alerts = append(alerts, report.ChannelRefusedAlert(label, f.channel, f.err, now()))
+	for _, f := range faults {
+		alerts = append(alerts, f.alert(label, now()))
 	}
 	// The adapter's episode record is read whatever became of the journal: a
 	// refused journal must not also silence the adapter's wait (ADR 0019,
@@ -402,17 +427,23 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// 0019, "Alerting": one channel's fault must not silence another).
 	paging, trackers := splitTrackers(senders)
 	// A failed trading unit is part of the standing told to a new channel,
-	// unless a window holds it: it is then paged at the window's close.
+	// unless the paging policy or maintenance holds that failure.
 	stateAtStartUnits := sortedUnits(tradingUnits, failedNow)
 	// Operational unit incidents have their own durable escalation clock;
 	// the capital-safety standing must not bypass it (alerts-and-dashboard.md,
-	// "Paging invariant").
-	if near, err := report.SessionNear(at); err == nil && !near && (policy.session || policy.after > 0 || !policy.schedule.WindowEnd(at).IsZero()) {
+	// "Paging invariant"). The firing is classified once, from its unit
+	// sample, and is near when the sample or this later reading is: a firing
+	// that samples a failed engine before 16:00 ET and delivers after it
+	// neither holds the failure nor routes it to fewer channels, and the one
+	// value serves every hold and the unit route (alerts-and-dashboard.md,
+	// "Maintenance windows": fail closed).
+	near := sessionNear(sampledAt) || sessionNear(at)
+	if !near && (policy.session || policy.after > 0 || !policy.schedule.WindowEnd(at).IsZero()) {
 		stateAtStartUnits = nil
 	}
-	if !windowNow().IsZero() {
-		stateAtStartUnits = nil
-	}
+	stateAtStartUnits = slices.DeleteFunc(stateAtStartUnits, func(unit string) bool {
+		return !holdFor(unitFailure(unit), near, windowNow).IsZero()
+	})
 	for _, group := range [][]sender{paging, trackers} {
 		if len(group) == 0 {
 			continue
@@ -426,8 +457,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			if a.Ended {
 				continue // over, so no page to any channel (report.Alert.Ended)
 			}
-			if heldDuring(a, windowNow) {
-				holdAlert(sent, windowNow(), at, a.Key)
+			if until := holdFor(a, near, windowNow); !until.IsZero() {
+				holdAlert(sent, until, at, a.Key)
 				continue
 			}
 			current, starting := sendersFor(group, a, baselines, seen)
@@ -465,7 +496,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the hook also waits on; unitsErr has already failed the firing, so the
 	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
-		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), *repeat, windowNow, func(unit string) (unitSample, error) {
+		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), now, near, *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
@@ -546,17 +577,20 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	// The outside heartbeat is last, and only for a firing that finished
-	// without a fault and found no trading unit failed: a ping means every
-	// step ran and the engine and the reporter are healthy (ADR 0019,
-	// "Alerting": the outside heartbeat). A ping that fails is logged by
-	// pingHeartbeat and never fails the run.
+	// without a fault and found no trading unit failed unless maintenance
+	// holds that failure: a ping means every step ran and the engine and the
+	// reporter are healthy (ADR 0019, "Alerting": the outside heartbeat;
+	// alerts-and-dashboard.md, "Maintenance windows"). The hold is judged
+	// with the firing's classification and the clock at the ping, so a
+	// failure the unit step paged after the session became near never counts
+	// as held here. A ping that fails is logged by pingHeartbeat and never
+	// fails the run.
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	// A window still pings: its failed units are recorded and page when it
-	// closes, and the outside check must not page the install's own noise.
-	for _, failed := range failedNow {
-		if failed && windowNow().IsZero() {
+	pingNear := near || sessionNear(now())
+	for unit, failed := range failedNow {
+		if failed && holdFor(unitFailure(unit), pingNear, windowNow).IsZero() {
 			return nil
 		}
 	}
@@ -608,11 +642,12 @@ func hasKeys(seen map[string]bool, channel string) bool {
 // is in force, not history, and is in starting, to be sent marked as the
 // state at reporter start until the channel has taken it, and in current
 // after that, so it repeats as usual (ADR 0019, "Alerting"). An alert with no
-// event time is current.
+// event time is current. A corrected (zero) baseline has no history
+// cutoff (server.md, "After a clock step").
 func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time, seen map[string]bool) (current, starting []sender) {
 	for _, s := range senders {
 		if _, echo := s.(echoOnly); !echo {
-			if b, ok := baselines[s.name()]; ok && !a.At.IsZero() && a.At.Before(b) {
+			if b, ok := baselines[s.name()]; ok && !b.IsZero() && !a.At.IsZero() && a.At.Before(b) {
 				switch {
 				case (!a.Repeat && !a.Standing) || a.Acknowledged:
 				case seen[channelKey(s.name(), a.Key)]:
@@ -629,12 +664,10 @@ func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time
 }
 
 // tellStateAtStart sends the account's standing (report.StateAtStartAlert)
-// once to every channel that has a baseline after the log's first event,
-// that is, one the log's earlier events are held back from as history, and
-// has not been told it: what is in force must reach the owner all the same
-// (ADR 0019, "Alerting"). A channel such an account has nothing in force for
-// is recorded as told, so an incident that begins later reaches it as itself
-// alone.
+// once to each channel whose baseline follows the log's first event or
+// was corrected to zero (ADR 0019, "Alerting"; server.md, "After a clock
+// step"). Record a quiet standing too, so a later incident reaches the
+// channel only as itself.
 func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error) error {
 	var first time.Time
 	for _, e := range envelopes {
@@ -654,7 +687,7 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 			continue
 		}
 		b, ok := baselines[s.name()]
-		if !ok || b.IsZero() || !first.Before(b) || seen[channelKey(s.name(), a.Key)] {
+		if !ok || (!b.IsZero() && !first.Before(b)) || seen[channelKey(s.name(), a.Key)] {
 			continue
 		}
 		due = append(due, s)

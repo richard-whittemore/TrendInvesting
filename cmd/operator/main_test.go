@@ -211,16 +211,37 @@ func TestAnInputTheToolCannotRecordIsRefused(t *testing.T) {
 	}
 }
 
-// previousLog writes a durable log at path with decisions, or only a
-// configuration when there are no decisions (docs/manual/restart.md).
+// previousLog writes a durable log of account joint at path with
+// decisions, or only a configuration when there are no decisions
+// (docs/manual/restart.md).
 func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
+	return previousLogOf(t, path, "joint", decisions...)
+}
+
+// previousLogOf is previousLog for a Boost run of account.
+func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
+	return previousLogFrom(t, path, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": account}, decisions...)
+}
+
+// previousLogFrom is previousLog with the opening configuration's payload
+// and the strategy version the header and every stamp name.
+func previousLogFrom(t *testing.T, path, strategyVersion string, configuration any, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
+	return previousLogThen(t, path, strategyVersion, configuration, nil, decisions...)
+}
+
+// previousLogThen is previousLogFrom with each of inputs recorded after the
+// decisions, each as its own input group with no decision.
+func previousLogThen(t *testing.T, path, strategyVersion string, configuration any, inputs []event.Envelope, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", strategyVersion))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,10 +252,10 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 		}
 		when := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
 		return event.Envelope{ID: id, Type: eventType, SchemaVersion: uint32(version), EnvelopeVersion: event.CurrentEnvelopeVersion,
-			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "test", StrategyVersion: "boost/1.6.0/test",
+			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "engine", StrategyVersion: strategyVersion,
 			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
 	}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, map[string]string{"x": "y"})}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, configuration)}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(decisions) > 0 {
@@ -243,6 +264,13 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 			group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: stamp(d.ID, d.Type, uint64(d.SchemaVersion), uint64(i+1), d.Payload)})
 		}
 		if err := log.Append(group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, in := range inputs {
+		env := stamp(in.ID, in.Type, uint64(in.SchemaVersion), uint64(4+i), nil)
+		env.Payload, env.PayloadHash = in.Payload, event.HashPayload(in.Payload)
+		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -399,7 +427,7 @@ func TestApprovalPreviousCloseCash(t *testing.T) {
 				if err == nil {
 					t.Error("approval succeeded with no total cash for the latest snapshot's reading")
 				} else {
-					for _, want := range []string{"run-1.log", "adapter would refuse", "previous close", "fresh run would hold no book", "halt on its first reading", "IBKR", "-positions SYM=shares,...", "empty when none", "-cash <TotalCashValue>", "-currency USD", "docs/manual/reconciliation.md"} {
+					for _, want := range []string{"run-1.log", "adapter would refuse", "previous close", "at its first basis selection", "IBKR", "-positions SYM=shares,...", "empty when none", "-cash <TotalCashValue>", "-currency USD", "docs/manual/reconciliation.md"} {
 						if !strings.Contains(err.Error(), want) {
 							t.Errorf("refusal %q does not contain %q", err, want)
 						}
@@ -530,7 +558,7 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,9 +566,11 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.6.0/test", "sha256:cfg")
+	cfg := r.Envelope(1, "boost/1.6.0+test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0/test", "sha256:cfg")} {
+	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
+	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0+test", "sha256:cfg")} {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
 			t.Fatal(err)
 		}
@@ -604,7 +634,7 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.12.0/test"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.12.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,11 +642,13 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.12.0/test", "sha256:cfg")
+	cfg := r.Envelope(1, "boost/1.12.0+test", "sha256:cfg")
 	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0/test", "sha256:cfg")}
+	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg.PayloadHash = event.HashPayload(cfg.Payload)
+	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0+test", "sha256:cfg")}
 	for i, m := range more {
-		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0/test", "sha256:cfg"))
+		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0+test", "sha256:cfg"))
 	}
 	for _, e := range inputs {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
@@ -1135,7 +1167,7 @@ func momentumLog(t *testing.T, path string) []string {
 	}
 	cfg.Mode, cfg.AccountID = event.TradingModePaper, "DUIRA"
 	asOf := time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC)
-	const version = "momentum/1.26.0/test"
+	const version = "momentum/1.26.0+test"
 	h, err := targetweight.New(version, cfg, targetweight.Options{DecideFrom: asOf})
 	if err != nil {
 		t.Fatal(err)
@@ -1354,4 +1386,186 @@ func testSource(eventType string) string {
 		return "engine"
 	}
 	return "test"
+}
+
+// TestAnotherAccountsLogIsNeverApproved: a previous log whose opening
+// configuration names another account is refused, and no approval is
+// written, so nothing it records reaches this account's next run
+// (docs/manual/restart.md, "A previous run of another account").
+func TestAnotherAccountsLogIsNeverApproved(t *testing.T) {
+	dir := t.TempDir()
+	halted := event.Envelope{ID: "engine-state:other:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
+	logPath := filepath.Join(dir, "run-1.log")
+	previousLogOf(t, logPath, "other", halted)
+	out := filepath.Join(dir, "a.json")
+	_, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil || !strings.Contains(err.Error(), "run-1.log") || !strings.Contains(err.Error(), `names account "other"`) {
+		t.Errorf("approve = %v, want a refusal naming run-1.log and its account", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("an approval was written for another account's log: %v", err)
+	}
+}
+
+// TestAForeignLogIsRefusedForItsIdentityFirst: another account's log is
+// refused for its identity before anything it records is read, so its own
+// end state, or the settlements file given for it, never answers in place
+// of the identity refusal (docs/manual/restart.md, "A previous run of
+// another account"; fail closed, AGENTS.md).
+func TestAForeignLogIsRefusedForItsIdentityFirst(t *testing.T) {
+	undecodable := event.Envelope{ID: "targets:other:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
+		Payload: json.RawMessage(`{"account_id":"other","strategy_id":"boost"}`)}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{name: "an end state its own reading refuses"},
+		{name: "a settlements file that cannot be read", extra: []string{"-never-sent", "missing-settlements.jsonl"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "a.json")
+			previousLogOf(t, logPath, "other", undecodable)
+			args := append([]string{"approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, tc.extra...)
+			for i, a := range args {
+				if a == "missing-settlements.jsonl" {
+					args[i] = filepath.Join(dir, a)
+				}
+			}
+			_, err := invoke(t, args...)
+			if err == nil || !strings.Contains(err.Error(), "run-1.log is refused as the previous run") || !strings.Contains(err.Error(), `names account "other"`) {
+				t.Errorf("approve = %v, want the identity refusal of run-1.log", err)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("an approval was written for another account's log: %v", err)
+			}
+		})
+	}
+}
+
+// TestAnUnreadableIdentityIsNeverApproved: a recovered log with committed
+// records past its configuration is approved only when its identity reads
+// without doubt; a configuration missing its account, with an empty
+// strategy, or stamped with another strategy's version is refused, naming
+// the log, and no approval is written (docs/manual/restart.md, "A previous
+// run of another account"; ADR 0017's identity rule).
+func TestAnUnreadableIdentityIsNeverApproved(t *testing.T) {
+	decided := event.Envelope{ID: "targets:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
+		Payload: encoded(t, boostDecision(false))}
+	for _, tc := range []struct {
+		name            string
+		strategyVersion string
+		configuration   any
+		refusal         string
+	}{
+		{name: "its own run", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}},
+		{name: "no account_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost"}, refusal: `"account_id"`},
+		{name: "an empty strategy_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "", "account_id": "joint"}, refusal: `"strategy_id"`},
+		{name: "a stamp naming another strategy", strategyVersion: "momentum/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}, refusal: "momentum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath, out := filepath.Join(dir, "run-7.log"), filepath.Join(dir, "a.json")
+			if recovery := previousLogFrom(t, logPath, tc.strategyVersion, tc.configuration, decided); len(recovery.Entries) < 2 {
+				t.Fatalf("the log holds %d committed entries, want at least two", len(recovery.Entries))
+			}
+			_, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("its own run's log is refused: %v", err)
+				}
+				if _, err := os.Stat(out); err != nil {
+					t.Errorf("no approval was written for its own run: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "run-7.log is refused as the previous run") || !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("approve = %v, want a refusal of run-7.log naming %s", err, tc.refusal)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Errorf("an approval was written for a log whose identity does not read: %v", err)
+			}
+		})
+	}
+}
+
+// TestApproveAmbiguousListing: the previous run ended Halted with the
+// incident's sale released, and a later broker listing names the sale's
+// client order ID with no instrument. That listing could name the sale, so
+// no approval is written from the log, with or without the adapter's
+// settlement, the owner's hand sale, a stated book or a clearance, and the
+// refusal names the listing and the log. A clear listing instead lets the
+// settlement through (ADR 0019, amended 2026-10-17, reading 4;
+// docs/manual/restart.md; fail closed, AGENTS.md).
+func TestApproveAmbiguousListing(t *testing.T) {
+	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
+	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
+		Payload: encoded(t, event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, NetLiquidation: 4000, HeldQuantity: 5, ReferencePrice: 90, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 5, WithinHolding: 5, NeverBelow: 5}})}
+	released := event.Envelope{ID: "order-released:joint-sale-1", Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion,
+		Payload: encoded(t, event.OrderReleasedPayload{AccountID: "joint", PlanID: "order-planned:joint-sale-1", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true,
+			Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1}})}
+	listing := func(id, raw string) event.Envelope {
+		return event.Envelope{ID: id, Type: event.BrokerSnapshotEventType, SchemaVersion: event.BrokerSnapshotSchemaVersion, Payload: json.RawMessage(raw)}
+	}
+	partial := listing("broker:partial", `{"account_id":"joint","open_orders":[{"broker_order_id":"7","client_order_id":"joint-sale-1"}]}`)
+	cleared := listing("broker:clear", `{"account_id":"joint","open_orders":[]}`)
+	settlement := event.NeverSentSettlement{
+		Log: "run-1.log", Run: "configuration@2026-10-16T20:00:00Z", InputID: "session:1", Evidence: event.NeverSentUnmarked,
+		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 5, LimitPrice: 90, Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended before the adapter sent it",
+			RetiredBy: "owner", RetiredAt: time.Date(2026, time.October, 16, 21, 0, 0, 0, time.UTC)},
+	}
+	for name, inputs := range map[string][]event.Envelope{"a partial listing": {partial}, "a partial listing, then a clear one": {partial, cleared}} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "run-1.log")
+			previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, inputs, halted, sale, released)
+			settled := filepath.Join(dir, "pending.json.never-sent")
+			if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for how, extra := range map[string][]string{
+				"plain":            nil,
+				"with -never-sent": {"-never-sent", settled},
+				"with a hand sale": {"-sale-attempted", "-positions", "SPY=9", "-cash", "100", "-currency", "USD"},
+				"with a book":      {"-positions", "SPY=9", "-cash", "100", "-currency", "USD"},
+				"with a clearance": {"-clear-incident", "engine-state:joint:1"},
+			} {
+				out := filepath.Join(dir, strings.ReplaceAll(how, " ", "-")+".json")
+				args := append([]string{"approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, extra...)
+				_, err := invoke(t, args...)
+				if err == nil || !strings.Contains(err.Error(), "broker:partial") || !strings.Contains(err.Error(), "run-1.log") {
+					t.Errorf("%s: run = %v, want a refusal naming broker:partial in run-1.log", how, err)
+				}
+				if _, err := os.Stat(out); !os.IsNotExist(err) {
+					t.Errorf("%s: the refused approval was written", how)
+				}
+			}
+		})
+	}
+	t.Run("a clear listing", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "run-1.log")
+		previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, []event.Envelope{cleared}, halted, sale, released)
+		settled := filepath.Join(dir, "pending.json.never-sent")
+		if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "settled.json")
+		if _, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-never-sent", settled, "-at", at); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := event.DecodeOperatorRunApproved(raw); err != nil || *p.IncidentInForce.SaleAttempted || len(p.IncidentInForce.SaleSettlements) != 1 {
+			t.Errorf("approval %+v, %v, want the settled sale not attempted", p, err)
+		}
+	})
 }

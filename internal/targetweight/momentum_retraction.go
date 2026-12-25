@@ -59,29 +59,44 @@ func (r *momentumRun) applyRetraction(in event.Envelope) ([]event.Envelope, erro
 	if next && at+1 == len(r.calendar) {
 		return nil, fmt.Errorf("targetweight: retraction %s would leave no session after the last closed, %s, so whether it is the last before a rebalance cannot be known", in.ID, r.last)
 	}
-	// Check whether skipping this session makes a new decision due, and
-	// rank its snapshot before changing the calendar. Invariant: a ranking
-	// refusal leaves the calendar and the retracted set as they were.
 	due := false
 	if next && !r.lastEnd.Before(r.h.decideFrom) {
 		was, _ := momentum.IsDecisionSession(r.last, p.Session)
 		decide, _ := momentum.IsDecisionSession(r.last, r.calendar[at+1])
 		due = !was && decide
 	}
+	// Both decided and withheld targets use the new rebalance session
+	// (docs/manual/glide-path.md, "How your age is counted"). A refusal
+	// must leave the calendar and the retracted set unchanged.
+	var out []event.Envelope
+	if due {
+		staged := *r
+		staged.calendar = slices.Concat(r.calendar[:at], r.calendar[at+1:])
+		out, err = staged.decideRetraction(in, prev)
+		if err != nil {
+			return nil, err
+		}
+		*r = staged
+	} else {
+		r.calendar = slices.Delete(r.calendar, at, at+1)
+	}
+	r.retracted[p.Session] = true
+	return out, nil
+}
+
+// decideRetraction handles a newly due decision on the staged calendar
+// (ADR 0026, points 1 and 5).
+func (r *momentumRun) decideRetraction(in event.Envelope, prev int) ([]event.Envelope, error) {
 	var u *event.UniverseSnapshotPayload
 	var ranked []string
 	var closes map[string]float64
-	if due && r.universe != nil && r.universe.Session == r.last {
+	if r.universe != nil && r.universe.Session == r.last {
 		u = r.universe
+		var err error
 		ranked, closes, err = rankedMembers(r.rule, *u)
 		if err != nil {
 			return nil, err
 		}
-	}
-	r.calendar = slices.Delete(r.calendar, at, at+1)
-	r.retracted[p.Session] = true
-	if !due {
-		return nil, nil
 	}
 	b := &emissions{h: r.h, in: in, at: r.lastEnd}
 	switch {

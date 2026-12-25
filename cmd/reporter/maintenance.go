@@ -13,13 +13,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// A maintenance window (internal/maintenance) holds back the alerts that
-// report.HeldDuringMaintenance names: the reporter and the OnFailure hook
-// RECORD each in their state files with the window noted, deliver nothing for
-// it, and judge it again at the first firing after the window closes, so
-// whatever is still wrong pages then through the normal paths and whatever
-// recovered resolves quietly (ADR 0019, "Alerting"; the heartbeat and the
-// daily summary are untouched).
+// A maintenance window holds operational unit failures and Gateway logouts.
+// The reporter and the OnFailure hook record each hold and recheck it on
+// later firings (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 
 // heldPrefix begins the channel part of a held record's key in a state
 // file's sent times: held:<window's end>|<alert key>, valued at when it was
@@ -85,21 +81,33 @@ func windowEnd(path string, at time.Time) time.Time {
 	return until
 }
 
-// holdFor is the end of the window that holds an alert of kind, asked of
-// window at this moment, or the zero time when the alert is not held. It is
-// the one place a hold is decided: only the kinds report.HeldDuringMaintenance
-// names are held, never a capital-safety kind, and only while the window is
-// open now.
-func holdFor(kind report.Kind, window func() time.Time) time.Time {
-	if window == nil || !report.HeldDuringMaintenance(report.Alert{Kind: kind}) {
+// sessionNear treats calendar errors as near, as pagingPolicy.route does,
+// so an unknown date cannot silence a page (alerts-and-dashboard.md,
+// "Paging invariant"). The route still reports the calendar error.
+func sessionNear(at time.Time) bool {
+	near, err := report.SessionNear(at)
+	return near || err != nil
+}
+
+// unitFailure identifies a unit for Alert.Class before an invocation is known
+// (alerts-and-dashboard.md, "Paging invariant").
+func unitFailure(unit string) report.Alert {
+	return report.Alert{Kind: report.KindUnitFailed, Key: report.UnitFailedKeyPrefix(unit)}
+}
+
+// gatewayHold checks a logout separately from a failed Gateway service
+// (alerts-and-dashboard.md, "Maintenance windows").
+func gatewayHold(at time.Time, window func() time.Time) time.Time {
+	return holdFor(report.Alert{Kind: report.KindGatewayLoggedOut}, sessionNear(at), window)
+}
+
+// holdFor returns the end of the window holding a at this decision, or zero
+// (alerts-and-dashboard.md, "Maintenance windows").
+func holdFor(a report.Alert, near bool, window func() time.Time) time.Time {
+	if window == nil || !report.HeldDuringMaintenance(a, near) {
 		return time.Time{}
 	}
 	return window()
-}
-
-// heldDuring reports whether the window holds alert a now.
-func heldDuring(a report.Alert, window func() time.Time) bool {
-	return !holdFor(a.Kind, window).IsZero()
 }
 
 // held is one held record: the alert key, when it was held and the end of the
@@ -150,8 +158,8 @@ const (
 
 func gatewayHeldKey(host string) string { return gatewayHeldPrefix + host }
 
-// A held condition ends in one of two ways at the first firing after the
-// window closes. If it is still wrong it is paged by the ordinary path (the
+// A hold ends when a failure becomes capital-safety or at the first firing
+// after the window closes. If it is still wrong it is paged by the ordinary path (the
 // page is never gated by any of this bookkeeping). If it recovered, its hold is
 // forgotten and the firing says so in one output line, which the owner reads in
 // the reporter's journal (docs/manual/alerts-and-dashboard.md, "Maintenance

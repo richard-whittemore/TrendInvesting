@@ -286,7 +286,8 @@ class _Scan:
                 continue
             commit = line["commit"]
             if (not isinstance(commit, dict) or tuple(sorted(commit)) != LOG_COMMIT_FIELDS or not group
-                    or commit["sequence"] != sequence or commit["record_hash"] != last_hash):
+                    or not is_count(commit["sequence"]) or commit["sequence"] != sequence
+                    or commit["record_hash"] != last_hash):
                 raise LogUnreadable(path, n, "it is not the commit of the group before it")
             why = _repeated_key(raw)
             if why is not None and not isinstance(group[-1][2], Repeated):

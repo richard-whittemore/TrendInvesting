@@ -79,17 +79,22 @@ func unitCommand(bin string, args ...string) (string, error) {
 // unitState is the record of the failed-unit pages, one file for the host
 // beside the reporters' state files, in the reporter's own state format: the
 // channels that took each page. The hook and every reporter instance share
-// it, so each failure pages once between them.
+// it, so each failure pages once between them. unsaved is whether a save
+// under this lock failed: a page sent after it says so, since it is never
+// withheld for it (ADR 0019, "Alerting": a duplicate is better than a missed
+// failure).
 type unitState struct {
 	path      string
 	seen      map[string]bool
 	sent      map[string]time.Time
 	repeats   map[string]int
 	baselines map[string]time.Time
+	unsaved   bool
 }
 
 func (u *unitState) record() error {
 	if err := saveState(u.path, u.seen, u.sent, u.repeats, u.baselines); err != nil {
+		u.unsaved = true
 		return persistError{err}
 	}
 	return nil
@@ -158,7 +163,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	systemctl := flags.String("systemctl", "systemctl", "the systemctl that names the failed run when systemd did not (MONITOR_INVOCATION_ID)")
 	sendTimeout := flags.Duration("send-timeout", 30*time.Second, "longest one send to one channel may take before it counts as failed")
 	repeat := flags.Duration("repeat-interval", defaultRepeatInterval, "unused by a page that does not repeat; kept so the hook and the reporter share one delivery code")
-	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json): while a window is open the failure is recorded and not paged, and the first reporter firing after it closes pages the unit if it is still failed")
+	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json): hold only operational failures until the window closes or the failure becomes capital-safety")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -169,17 +174,6 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		return errors.New("reporter: -send-timeout must be positive")
 	}
 	unit := flags.Arg(0)
-	// Inside a maintenance window the failure is recorded and not paged: the
-	// reporter's first firing after the window closes pages it if the unit is
-	// still failed, and forgets it if the unit recovered (maintenance.go).
-	if until := holdFor(report.KindUnitFailed, func() time.Time { return windowEnd(maintenancePath(*maintenanceFile), now()) }); !until.IsZero() {
-		at := now()
-		run := failedInvocation(getenv, *systemctl, unit, at)
-		return withUnitState(*statePath, at, func(u *unitState) error {
-			holdAlert(u.sent, until, at, report.UnitFailedKey(unit, run))
-			return u.record()
-		})
-	}
 	var failures []error
 	secrets := secretValues(getenv, *secretsFile)
 	if *secretsFile != "" {
@@ -194,33 +188,71 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	}
 	bounded := *client
 	bounded.Timeout = *sendTimeout
-	senders, setAside, err := buildSenders(*channels, getenv, &bounded, out)
-	if err != nil {
-		return errors.Join(append(failures, err)...)
+	// With no working channel the hook still makes its hold decision under
+	// the lock and records a hold, so a later firing knows the run; a failure
+	// that must be delivered still fails the hook (ADR 0019, "Alerting": fail
+	// closed; alerts-and-dashboard.md, "Maintenance windows").
+	senders, faults, sendersErr := buildSenders(*channels, getenv, &bounded, out)
+	if sendersErr != nil {
+		// Its error already names each channel's fault.
+		failures = append(failures, sendersErr)
+		faults = nil
 	}
-	for _, f := range setAside {
+	for _, f := range faults {
 		failures = append(failures, f.err)
 	}
+	setAside := unavailable(faults)
 	// An issue is public: it is given every secret the hook holds to remove,
 	// as the reporter's firing gives its own.
 	withRedaction(senders, secrets)
 	at := now()
 	run := failedInvocation(getenv, *systemctl, unit, at)
-	err = withUnitState(*statePath, at, func(u *unitState) error {
+	heldOnly := false
+	err := withUnitState(*statePath, at, func(u *unitState) error {
 		// A run the reporter already saw well (a held failure that recovered, or
 		// an episode resolved) is not paged by a delayed hook (ADR 0019,
 		// "Alerting": each incident once).
 		if handledRun(u, unit, run) {
 			return nil
 		}
-		// Preserve observation before lock contention; eligibility uses the clock
-		// under the lock (alerts-and-dashboard.md, "Paging invariant").
+		// The hold and the route share one classification, near when either
+		// the hook's own observation or the reading under the lock is near, as
+		// a firing's is (alerts-and-dashboard.md, "Maintenance windows" and
+		// "Paging invariant").
 		routedAt := now()
+		near := sessionNear(at) || sessionNear(routedAt)
+		window := func() time.Time { return windowEnd(maintenancePath(*maintenanceFile), routedAt) }
+		if until := holdFor(unitFailure(unit), near, window); !until.IsZero() {
+			heldOnly = true
+			holdAlert(u.sent, until, at, report.UnitFailedKey(unit, run))
+			return u.record()
+		}
+		if len(senders) == 0 {
+			// No channel works: buildSenders' error, already among
+			// failures, fails the hook, and the unit's held records are
+			// kept for a later firing.
+			return nil
+		}
+		// Released for delivery: every held record of the unit is dropped and
+		// none is marked handled, as a firing's release does, so a stale held
+		// record never marks this run handled. A drop that cannot be saved
+		// never withholds the page: the page says so, and the save's error
+		// fails the hook after it (alerts-and-dashboard.md, "Maintenance
+		// windows"; ADR 0019, "Alerting": delivery state is durable).
+		var dropErr error
+		if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
+			dropErr = u.record()
+		}
 		if !episodeOpen(u, unit) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
-		return failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy)
+		return errors.Join(dropErr, failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
 	})
+	if heldOnly {
+		// A held failure is delivered by a later reporter firing, which
+		// reports its own channel faults (maintenance.go).
+		return err
+	}
 	return errors.Join(append(failures, err)...)
 }
 
@@ -526,7 +558,7 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 				}
 			} else {
 				if err = s.send(a, 0); err == nil {
-					keepReceipt(s, a, u.seen, at)
+					keepReceipt(s, a, u.seen, at, policy.nearAt(at))
 				}
 			}
 			if err != nil {
@@ -555,6 +587,13 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	full := report.UnitFailedAlert(hostName(), unit, invocation, unitReason(journalctl, unit, invocation, secrets), at)
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
+	if u.unsaved {
+		const note = "\nThe unit-failure record could not be saved, so this page may repeat and no all-clear may follow; acknowledge it by hand."
+		a.Body += note
+		if a.PublicBody != "" {
+			a.PublicBody += note
+		}
+	}
 	// Each channel's taking is stamped with the page's time, which deliver
 	// keeps only for a repeating alert: a firing resolves no page stamped at
 	// or after its own sample of systemd. A channel that had taken it before
@@ -571,7 +610,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	}
 	// No paging policy here: it has already routed this page above, and its
 	// senders, text and interval are the ones passed on.
-	return errors.Join(policyErr, deliver(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil), u.record())
+	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at)), u.record())
 }
 
 // unitReason is the failed run's own last journal line
@@ -761,6 +800,9 @@ func splitUnits(list string) []string {
 // answers at the start of the firing, sampledAt their time: an episode whose
 // page or latest failed run was recorded since then has a run newer than the
 // sample, so it is never ended on the sample's word. Both reporters and the hook share the record under a lock.
+// clock is read under it at each failed unit's hold decision, so a step
+// that starts before the session becomes near never holds a failure decided
+// after (alerts-and-dashboard.md, "Maintenance windows").
 //
 // A resolve-only unit (the data job) is judged by run identity instead of a
 // clock: current asks systemd for its state under the lock, so no older
@@ -773,13 +815,16 @@ func splitUnits(list string) []string {
 // the next firing), and every other error, including any failure to persist
 // the record, is hard and fails the firing (ADR 0019: delivery state is
 // durable).
-func unitStep(path string, units, resolveOnly []string, samples map[string]unitSample, sampledAt time.Time, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, every time.Duration, window func() time.Time, current func(string) (unitSample, error), note func(string), policy *pagingPolicy) (soft, hard error) {
+func unitStep(path string, units, resolveOnly []string, samples map[string]unitSample, sampledAt time.Time, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, clock func() time.Time, near bool, every time.Duration, window func() time.Time, current func(string) (unitSample, error), note func(string), policy *pagingPolicy) (soft, hard error) {
 	var softErrs, hardErrs []error
+	// Every route of the step keeps the firing's classification, near, while
+	// each delivery keeps its own time (pagingPolicy.classified).
+	policy = policy.classified(near)
 	err := withUnitState(path, at, func(u *unitState) error {
 		// Held records are a window's. Whether one holds a failed unit is asked
 		// of window at that unit's decision, under this lock, never once for
-		// the step. A failed unit inside a window is recorded and not paged; with
-		// none open it pages (failedRun). A unit that recovered has its older held
+		// the step. Only operational failures wait (alerts-and-dashboard.md,
+		// "Maintenance windows"). A unit that recovered has its older held
 		// runs marked handled, so a stale redelivery of one never pages it, and,
 		// once the window has closed, the hold is forgotten and note is given one
 		// line saying it was held and recovered. A record newer than the sample,
@@ -821,22 +866,40 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if sample.invocation == "" {
 					sample.invocation = unnamedRun
 				}
-				if hold := holdFor(report.KindUnitFailed, window); !hold.IsZero() {
+				// The firing's classification only ever adds near: the step's
+				// start and the clock read at this unit's decision, under the
+				// lock as the window is, count too (alerts-and-dashboard.md,
+				// "Maintenance windows": a capital-safety unit failure is never
+				// held).
+				decided := near || sessionNear(at)
+				if clock != nil {
+					decided = decided || sessionNear(clock())
+				}
+				if hold := holdFor(unitFailure(unit), decided, window); !hold.IsZero() {
 					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
 					continue
 				}
-				// Still failed once the window is closed: the hold is forgotten and
-				// the ordinary page follows, gated by nothing else.
+				// The window closed or the failure became capital-safety: every
+				// held record of the unit is dropped and none is marked handled,
+				// so the failure pages through its episode as any other. A
+				// delayed hook for a held run may then page once more: a repeat,
+				// never a lost page (ADR 0019, "Alerting": a duplicate is better
+				// than a missed failure; alerts-and-dashboard.md, "Maintenance
+				// windows").
 				if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
 					changed = true
 				}
+				// The page is routed with the same decision as the hold, so a
+				// failure decided near reaches every near channel in this
+				// firing (alerts-and-dashboard.md, "Paging invariant").
+				routed := policy.classified(decided)
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				case resolves:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
 				default:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, policy))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
 				}
 				continue
 			}
@@ -852,7 +915,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				handleRuns(u, unit, h.alertKey, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)), at)
 				changed = true
 			}
-			if holdFor(report.KindUnitFailed, window).IsZero() {
+			if window == nil || window().IsZero() {
 				for _, h := range takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), cutoff) {
 					if note != nil {
 						note(recoveredLine(unit, h.until))
@@ -888,8 +951,12 @@ func handledKey(unit, invocation string) string { return channelKey("handled", u
 // again, however old the sample that names it (ADR 0019, "Alerting": each
 // incident once). The de-duplication is bounded, not permanent: a run evicted
 // by maxHandledRuns newer ones would page again if its hook were redelivered.
+//
+// The bare placeholder unnamedRun names no one run, so it is never recorded
+// or honoured as handled: a later failure systemd names no run for still
+// pages (ADR 0019, "Alerting": a duplicate is better than a missed failure).
 func handledRun(u *unitState, unit, invocation string) bool {
-	return !u.sent[handledKey(unit, invocation)].IsZero()
+	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
 // handleRuns records the failed runs of the episode keyed key (its first run
@@ -901,10 +968,15 @@ func handledRun(u *unitState, unit, invocation string) bool {
 // and the episode's removal together, so no stored state holds one without the
 // other (ADR 0019: delivery state is durable).
 func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
-	u.sent[handledKey(unit, episode)] = at
+	handle := func(invocation string) {
+		if invocation != unnamedRun {
+			u.sent[handledKey(unit, invocation)] = at
+		}
+	}
+	handle(episode)
 	for k := range u.sent {
 		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
-			u.sent[handledKey(unit, strings.TrimSuffix(run, channelKey("", key)))] = at
+			handle(strings.TrimSuffix(run, channelKey("", key)))
 		}
 	}
 	prefix := channelKey("handled", unit+"/")

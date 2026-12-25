@@ -76,6 +76,13 @@ orders are for the next session, the first of the new month (plan section
 records one decision, decided or withheld with a reason, so a month is
 never skipped silently (ADR 0026, point 1).
 
+If the exchange [cancels the last session](momentum-universe.md#a-session-the-exchange-cancels)
+after the previous session has closed, the decision moves to that earlier
+close. If the engine cannot make or withhold that decision and refuses the
+retraction, it keeps the original calendar. A new retraction for the same
+day can still trigger the decision. Resending the identical message returns
+the original refusal.
+
 **2. The universe.** Every US common stock (Massive's listing type `CS`)
 whose raw close that session is at least $5, ranked by that one session's
 dollar volume (close x volume, unadjusted); the top **500** are kept. Ties
@@ -294,7 +301,9 @@ What Degraded and Halted then stop is in
 to do are in `docs/runbooks/halted-account.md`.
 
 The adapter checks the limits again before it calls IBKR (ADR 0026,
-point 3; "how the adapter's check is built", 2026-12-12). It reads the very
+point 3; "how the adapter's check is built", 2026-12-12). Today that check
+mirrors the engine's: the independent hard limits decided in the ADR 0026
+amendment of 2026-12-24 are not built yet. It reads the very
 file the engine runs with (`--engine-config`, the engine's `-config`), and
 uses it only while the file's configuration hash equals the hash the run's
 log records. The file is checked when the adapter starts, once the engine
@@ -560,9 +569,24 @@ latest decision and any `missing-mark` refusal.
 | The sells finish but `journal-query orders` shows smaller buys than planned, or a buy recorded as skipped | The buys were scaled down to fit the cash; a buy left with no share is recorded as skipped | Nothing; the next month decides afresh |
 | `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, however late the adapter receives the cancel (after midnight, at a weekend, on a holiday): they are dated by the sell's own session and retired before the adapter's hard-limit check, so the adapter goes on, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
 | Any other refusal: `<account>: order refused (order-count)`, `(order-size)`, `(price-band)`, `(sell-exceeds-holding)`, `(broker-holding)`, `(stale-broker-snapshot)`, `(undecided-order)` or `(kill-switch)` | Refused; the state that follows (Degraded, Halted or none) is in the hard-limits table above. Explained in [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong" | `docs/runbooks/halted-account.md` |
-| A fresh run started while a rebalance was working | `operator approve` states the rebalance in progress in the approval, the engine checks it against the previous log, and the fresh run sends nothing for it and withholds every month as `rebalance-in-progress` until you clear it (ADR 0026, point 5) | `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance" |
+| A fresh run started while a rebalance was working | `operator approve` states the rebalance in progress in the approval, the engine checks it against the previous log, and the fresh run sends nothing for it and withholds every month as `rebalance-in-progress` until you clear it (ADR 0026, point 5). From Momentum 1.48.0 a broker snapshot that still lists one of the carried `tw-` orders stops the run for a person, as this run never released it | Before you start the run, have every carried `tw-` order finished or cancelled at IBKR ([IBKR lists an order, and its retirement](#ibkr-lists-an-order-and-its-retirement)); then `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance" |
 
 ### IBKR lists an order, and its retirement
+
+**Before a Momentum fresh run**, check the IRA's open orders in IBKR for
+client order IDs starting with `tw-`. Cancel those orders or let them finish
+first. Confirm none is still working or awaiting cancellation, then check
+the resulting holdings and cash before approving the run.
+
+From Momentum 1.48.0, each new broker snapshot that reaches the strategy
+for this account must pass two more checks (ADR 0026, points 2 and 5,
+2026-12-24). A repeated field in an open-order row makes the evidence
+ambiguous. Every literal lowercase `tw-` ID must appear in an earlier
+release in **this run**. The first snapshot and later snapshots count
+alike. A plan, a refused order or a rebalance carried over from another
+run supplies no release, even after you clear the rebalance. A legitimate
+working order from the last run or a hand order using that prefix can
+therefore stop the run. The prefix alone says nothing about who placed it.
 
 From rules version 1.47.0, an IBKR broker snapshot that the engine accepted
 shows that a released order reached IBKR when one of its open-order rows has
@@ -573,22 +597,46 @@ even if no fill or status report arrives and later snapshots leave it out.
 It refuses the retirement and marks the refusal in the log; the order stays
 working and holds the rebalance until IBKR reports it finished or you clear
 it. Other orders of the same rebalance still retire. A row on another
-instrument or account, or under another client order ID, names nothing: such
-an order still retires, as under 1.46.0 (Boost reads the listing the same way).
+instrument or account, or under another client order ID, supplies no
+evidence against retiring this order.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `this run has no release for <id>` or a duplicate key in an open-order row | The engine refuses the whole snapshot before counting any row, records the refusal and stops. Approval checks even older logs in order and can refuse an unmarked snapshot for the same reason. | Keep the engine and adapter stopped. Check the order at IBKR. Preserve the logs and pending files and [investigate](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Open an issue. |
 | A retirement refused with `... which a venue record names, so it was sent or may have been` | The order is not retired; it is still working and holds the next rebalance as `rebalance-in-progress` | Check the order at IBKR. Once IBKR has filled or cancelled it, its report ends it; if it is gone at IBKR with no report, clear the rebalance (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance") |
 | A broker snapshot refused with `lists order <id>, which was retired as never sent` | The snapshot is refused and counts for nothing, the refusal is marked, and the run stops for a person: `-resume` and `-approval` both refuse the log ([restart](restart.md), "When the engine refuses a broker snapshot or reconciliation") | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. There is no built way to restart from this log yet: open an issue and leave the log unchanged |
 | A fresh run's approval refused with `... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ... No run starts from this log` | `operator approve` and the engine read the log back by the same check and refuse it, so no fresh run starts from it ([restart](restart.md), "Starting a fresh run") | As the row above: keep the run stopped, settle order `<id>` at IBKR, leave the log unchanged and open an issue |
 | A fresh run's approval refused with `... it ends with orders of two rebalances not terminal, ... because its run retired order <id> as never sent though a venue record earlier in the log names it, as rules before 1.47.0 did ...` | The log was recorded under rules before 1.47.0, whose run retired order `<id>` after an IBKR snapshot had listed it. Read back by the rule of 1.47.0 the order is still working, beside a later rebalance's orders, so the log reads as no single rebalance in progress and is refused rather than guessed | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. Leave the log unchanged and open an issue: no run starts from this log yet |
 
-The check compares only those three fields, not the snapshot's time or the
-retirement's: a listing before the order was released names nothing, and the
-next listing after its retirement is refused as above. A retirement in one
-log and a listing in the next run's log are not compared (as before 1.47.0):
-this is a known limit, and the rule holds within one run's log only (ADR
-0026, note of 2026-12-24).
+The exact retirement check takes precedence over an unexplained ID in
+another row. A local ID on another instrument does not show that order as
+sent, so it never bars the order's retirement as never sent. A `tw-` ID this run never released stops it on **any**
+instrument. Neither check uses the snapshot's time to infer order
+identity. The engine cannot distinguish an old order if it has already
+released that ID again. Missing or altered references, missing snapshots
+and [delivery failures](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation)
+can also leave an order undetected.
+
+For [shadow replay](shadow-replay.md), the declaration in
+`cmd/engine/testdata/shadow-replay-declared/1.48.0.json` covers only
+new Momentum refusal records matching
+`input-refused:ibkr:account.broker.snapshot:*`. Use it with `-expected`
+to examine copied logs from earlier rules. Check each reason against the
+listing checks above. The pattern can also match unrelated snapshot
+refusals, and the refusal of a reconciliation the adapter derives from a
+snapshot (its ID extends the snapshot's), so a declared mark is not by
+itself a listing refusal. Replay compares
+the stopping group and nothing later. A stopped replay under the newest
+recorded rules still fails even if every record matches or is declared.
+Boost remains on 1.47.0.
+
+The committed 1.48.0 shadow-replay logs
+(`cmd/engine/testdata/shadow-replay/momentum-1.48.0.log` and
+`momentum-1.48.0-held.log`) hold no broker snapshot, so they do not cover
+the listing rule: replaying them proves only that the rest of a run is
+unchanged. The listing rule is covered by the unit tests
+(`internal/targetweight`, `internal/restart`) and the engine tests
+(`cmd/engine`).
 
 ## Starting the Traditional IRA's engine in dry-run
 

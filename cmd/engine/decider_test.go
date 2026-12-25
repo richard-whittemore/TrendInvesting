@@ -1,17 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // stubEnvelope is a minimal, individually-valid event.Envelope for a test
@@ -355,15 +361,15 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 		t.Fatal("the second call succeeded; want it poisoned by the first call's abandonment")
 	}
 
-	// awaitIdle must return promptly now that both calls are done — proving
+	// close must return promptly now that both calls are done — proving
 	// it is not itself what was blocking, only what waits for a call
 	// already in flight.
 	idleDone := make(chan struct{})
-	go func() { guard.awaitIdle(); close(idleDone) }()
+	go func() { guard.close(); close(idleDone) }()
 	select {
 	case <-idleDone:
 	case <-time.After(testWaitBound(t)):
-		t.Fatal("awaitIdle did not return once every call had finished")
+		t.Fatal("close did not return once every call had finished")
 	}
 
 	// The abandoned call's own input still reached the recorder: no data
@@ -380,12 +386,200 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	}
 }
 
-// TestWireGuardAwaitIdleWaitsForAnInFlightCall is awaitIdle's own contract,
+// A repeated key stops serving (ADR 0025, point 3) without hiding why the
+// guard was already refusing decisions, even before a stop was armed.
+func TestDuplicateKeyKeepsEarlierFailure(t *testing.T) {
+	for _, abandoned := range []bool{false, true} {
+		name := "stop already armed"
+		if abandoned {
+			name = "abandoned decision"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				cancel()
+				return nil, nil
+			}))
+			serving, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			guard.stop, guard.stopGrace = stop, time.Hour
+			decide := newDecider(guard, engine, recorder, "test", "sha256:stub", nil)
+			earlier := errors.New("delivery failed")
+			if abandoned {
+				_, earlier = decide(ctx, stubInput(t, "first"))
+				if !errors.Is(earlier, context.Canceled) || guard.failure() != nil {
+					t.Fatalf("want an abandoned decision without a stop, got %v, stop %v", earlier, guard.failure())
+				}
+			} else {
+				_ = guard.stopWith(earlier)
+			}
+
+			guard.afterReply(errors.New("duplicate top-level JSON key"))
+			_, later := decide(t.Context(), stubInputAt(t, "later", 2))
+			for what, got := range map[string]error{"failure": guard.failure(), "cancellation": context.Cause(serving), "later decision": later} {
+				if !errors.Is(got, earlier) {
+					t.Errorf("%s = %v, want earlier cause %v", what, got, earlier)
+				}
+			}
+		})
+	}
+}
+
+func TestDuplicateKeyRefusesDecisionsBeforeReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			t.Fatal("decision reached the handler after the stop was recorded")
+			return nil, nil
+		}))
+		serving, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		guard.stop = stop
+		cfg := guard.serverConfig(0)
+		if cfg.BeforeRefusal == nil {
+			t.Fatal("no stop armed before writing a duplicate-key refusal")
+		}
+		refusal := errors.New("duplicate top-level JSON key")
+		cfg.BeforeRefusal(refusal)
+		if !errors.Is(guard.failure(), refusal) || serving.Err() != nil {
+			t.Fatalf("before write: failure %v, cancellation %v", guard.failure(), context.Cause(serving))
+		}
+		decide := newDecider(guard, engine, recorder, "test", "sha256:stub", nil)
+		if _, err := decide(t.Context(), stubInput(t, "later")); !errors.Is(err, refusal) {
+			t.Fatalf("later decision = %v, want %v", err, refusal)
+		}
+		select {
+		case <-serving.Done():
+			if !errors.Is(context.Cause(serving), refusal) {
+				t.Fatalf("stop cause = %v, want %v", context.Cause(serving), refusal)
+			}
+		case <-time.After(2 * defaultStopGrace):
+			t.Fatal("the run did not stop when the reply stayed blocked")
+		}
+	})
+}
+
+// ADR 0014 allows the next frame while a timed-out decision still holds mu.
+func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		close(entered)
+		<-release
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	decide := newDecider(guard, engine, recorder, "test", "sha256:stub", nil)
+	input := stubInput(t, "first")
+	done := make(chan error, 1)
+	go func() {
+		_, err := decide(ctx, input)
+		done <- err
+	}()
+	<-entered
+	cancel()
+	refusal := errors.New("duplicate top-level JSON key")
+	go guard.afterReply(refusal)
+	select {
+	case <-serving.Done():
+		cause := context.Cause(serving)
+		if !errors.Is(cause, refusal) {
+			t.Errorf("stop cause = %v, want %v", cause, refusal)
+		}
+		// The decision still running may yet fail to record, so the cause
+		// must send the operator to a fresh run, never a resume (ADR 0027).
+		if !errors.Is(cause, errRefusedDuringDecision) {
+			t.Errorf("stop cause = %v, want it to name the decision still running", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("duplicate-key stop waited for the abandoned decision")
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("abandoned decision = %v, want cancellation", err)
+	}
+}
+
+// TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal checks that with no
+// decision running, a repeated key stops the run with the refusal alone, and
+// that the transport's AfterReply hook cancels serving before it returns
+// rather than leaving the stop to the grace timer (ADR 0025, point 3).
+func TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal(t *testing.T) {
+	guard, _, _ := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	refusal := errors.New("duplicate top-level JSON key")
+	guard.serverConfig(0).AfterReply(refusal)
+	if serving.Err() == nil {
+		t.Fatal("AfterReply returned without cancelling serving")
+	}
+	if cause := context.Cause(serving); !errors.Is(cause, refusal) || errors.Is(cause, errRefusedDuringDecision) {
+		t.Errorf("stop cause = %v, want the plain refusal", cause)
+	}
+}
+
+// TestDuplicateKeyExchangeStopsServingBeforeTheGrace drives a repeated key
+// through the transport's own refusal sequence (BeforeRefusal, the reply,
+// then AfterReply) over a real socket, with a grace far longer than the
+// test's bound, so only the AfterReply stop can end serving in time
+// (ADR 0025, point 3).
+func TestDuplicateKeyExchangeStopsServingBeforeTheGrace(t *testing.T) {
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		t.Error("a repeated key reached the handler")
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	socket := filepath.Join(shortSocketDir(t), "e.sock")
+	server, err := transport.Listen(socket, newDecider(guard, engine, recorder, "test", "sha256:stub", nil), guard.serverConfig(0))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.ServeContext(serving) }()
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte(`{"id":"a","id":"b"}` + "\n")); err != nil {
+		t.Fatalf("write the frame: %v", err)
+	}
+	reply, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(reply, "duplicate top-level JSON key") {
+		t.Fatalf("reply = %q (%v), want the duplicate-key refusal", reply, err)
+	}
+	select {
+	case <-serving.Done():
+		if cause := context.Cause(serving); cause == nil || cause.Error() != "duplicate top-level JSON key" {
+			t.Errorf("stop cause = %v, want the plain refusal", cause)
+		}
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("serving was not cancelled before the grace: the exchange left the stop to the timer")
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("serve = %v, want a clean shutdown", err)
+		}
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the server did not return once serving was cancelled")
+	}
+}
+
+// TestWireGuardCloseWaitsForAnInFlightCall is close's own contract,
 // isolated from poisoning: called while a decision is still running (not
 // necessarily an abandoned one), it must not return until that call is
 // done — the property run relies on before it ever reads recorder.Entries()
 // or recorder.Header().
-func TestWireGuardAwaitIdleWaitsForAnInFlightCall(t *testing.T) {
+func TestWireGuardCloseWaitsForAnInFlightCall(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	handler := replay.HandlerFunc(func(_ context.Context, _ event.Envelope) ([]event.Envelope, error) {
@@ -405,11 +599,11 @@ func TestWireGuardAwaitIdleWaitsForAnInFlightCall(t *testing.T) {
 	}
 
 	idleDone := make(chan struct{})
-	go func() { guard.awaitIdle(); close(idleDone) }()
+	go func() { guard.close(); close(idleDone) }()
 
 	select {
 	case <-idleDone:
-		t.Fatal("awaitIdle returned while a call was still in flight")
+		t.Fatal("close returned while a call was still in flight")
 	case <-time.After(50 * time.Millisecond):
 		// expected: still blocked.
 	}
@@ -418,7 +612,7 @@ func TestWireGuardAwaitIdleWaitsForAnInFlightCall(t *testing.T) {
 	select {
 	case <-idleDone:
 	case <-time.After(testWaitBound(t)):
-		t.Fatal("awaitIdle did not return once the in-flight call finished")
+		t.Fatal("close did not return once the in-flight call finished")
 	}
 }
 
@@ -445,5 +639,62 @@ func TestDeciderRefusesABarBeforeConfiguration(t *testing.T) {
 	}
 	if reply.ID != "" || reply.Type != "" || reply.Payload != nil {
 		t.Fatalf("decide returned a non-empty envelope alongside an error: %+v", reply)
+	}
+}
+
+// A duplicate key can stop serving while a decision has taken mu but not
+// yet reached the reducer (the identity check and the committed lookup run
+// first). The run's shutdown wait must still hold for that decision, since
+// mu is the barrier answer holds for its whole call, and the stop cause
+// still sends the operator to a fresh run they approve (ADR 0027).
+func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T) {
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		t.Error("a decision reached the handler after the run closed")
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+
+	guard.mu.Lock() // a decision admitted, before the reducer
+	var unlock sync.Once
+	release := func() { unlock.Do(guard.mu.Unlock) }
+	defer release()
+	refusal := errors.New("duplicate top-level JSON key")
+	// The refusal hook must not wait for mu; run it apart so a regression
+	// fails within the bound instead of hanging the package.
+	replied := make(chan struct{})
+	go func() {
+		guard.serverConfig(0).AfterReply(refusal)
+		close(replied)
+	}()
+	select {
+	case <-replied:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("AfterReply waited for the decision holding the lock")
+	}
+	if cause := context.Cause(serving); !errors.Is(cause, refusal) || !errors.Is(cause, errRefusedDuringDecision) {
+		t.Fatalf("stop cause = %v, want the refusal naming the decision still running", cause)
+	}
+
+	idle := make(chan struct{})
+	go func() {
+		guard.close()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+		t.Fatal("close returned while a decision still held the lock")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-idle:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("close did not return once the decision released the lock")
+	}
+	decide := newDecider(guard, engine, recorder, "test", "sha256:stub", nil)
+	if _, err := decide(t.Context(), stubInput(t, "later")); !errors.Is(err, errRefusedDuringDecision) {
+		t.Fatalf("later decision = %v, want the run's stop cause", err)
 	}
 }

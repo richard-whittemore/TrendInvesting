@@ -32,6 +32,7 @@ from types import SimpleNamespace
 
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
+from test_relay import saved_evidence
 from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged, ConnectFailed, MaintenanceExpired, StopRequested
 import engine_client
@@ -285,7 +286,7 @@ class LoopTests(unittest.TestCase):
         fake.summary = list(SUMMARY)
         return fake
 
-    def loop(self, fake=None, engine=None, engine_log=None, today=None, **overrides):
+    def loop(self, fake=None, engine=None, engine_log=None, today=None, streams=None, **overrides):
         values = dict(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT)
         values.update(overrides)
         clock = self.clock = Clock()
@@ -295,12 +296,51 @@ class LoopTests(unittest.TestCase):
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
                            now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,
-                           monotonic=clock, poll=0, new_id=Ids(), engine_config=UNCHECKED)
+                           monotonic=clock, poll=0, new_id=Ids(), streams=streams, engine_config=UNCHECKED)
         # IBKR answers the clock check on the adapter's own wall clock,
         # following any move of it (sender.send_clock_problem).
         (fake or self.fake).server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
+
+    def restart_after_bad_close(self, book):
+        from engine_double import final_hash, run_approval
+        from test_delivery import FRIDAY, commit, session_envelopes, write_stream
+        commit(self.engine, "bad:account.snapshot", kind="account.snapshot", version=3,
+               payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
+        root = Path(self.dir.name)
+        approval = run_approval(ACCOUNT, "engine.log", final_hash(self.engine_log), book)
+        approval["approved_at"] = "2027-01-14T14:00:00Z"
+        fresh = LoggedEngine(str(root / "fresh.log"), approval=approval)
+        self.received = datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc)
+        self.fake.summary[1] = (ACCOUNT, "TotalCashValue", "0.00", "USD")
+        write_stream(root / "streams" / "fresh", FRIDAY, session_envelopes([FRIDAY], run="fresh"))
+        return fresh
+
+    def start_fresh(self, engine):
+        loop = self.loop(engine=engine, engine_log=str(engine.path), streams=str(engine.path.parent / "streams"))
+        loop.start()
+        return loop
+
+    def test_empty_approval_still_blocked(self):
+        engine = self.restart_after_bad_close(None)
+        for _ in range(2):
+            loop = self.start_fresh(engine)
+            with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]snapshot "
+                                                        "has no readable total_cash [(]unpaired[)]"):
+                loop.step()
+            self.assertEqual(engine.inputs(), [])
+            loop.close()
+
+    def test_reapprove_zero(self):
+        from book_basis import previous_close
+        engine = self.restart_after_bad_close(({}, 0))
+        loop = self.start_fresh(engine)
+        for basis in previous_close(str(engine.path)):
+            self.assertEqual((basis.cash, basis.as_of), (Decimal(0), datetime(2027, 1, 14, 14, tzinfo=timezone.utc)))
+        for _ in range(20):
+            loop.step()
+        self.assertIn("account.snapshot", [item["type"] for item in engine.inputs()])
 
     # -- an incomplete start-up or reconnect read waits when no order is due --
     # (ADR 0019 and ADR 0025, amended 2026-12-14.)
@@ -446,6 +486,126 @@ class LoopTests(unittest.TestCase):
         none_open = SimpleNamespace(open_orders=[], executions=[])
         self.assertIn("tw-paper-1", loop._order_due(clean, none_open),
                       "acknowledged, IBKR shows it nowhere and no terminal report is recorded: due")
+
+    def repeat_in_outbox(self, loop):
+        """Write a saved outbox whose one entry states client_order_id twice in an open-order row; its bytes."""
+        entry = {"id": "daily", "event_type": "broker.snapshot", "schema_version": 3, "event_time": SESSION_CLOSED,
+                 "payload": {"open_orders": [{"client_order_id": "tw-B"}]}}
+        text = json.dumps([entry]).replace('"client_order_id": "tw-B"',
+                                           '"client_order_id": "tw-A", "client_order_id": "tw-B"')
+        Path(loop.outbox.path).write_text(text, encoding="utf-8")
+        return Path(loop.outbox.path).read_bytes()
+
+    def test_saved_evidence_stating_a_name_twice_counts_as_an_order_due(self):
+        # Anything the adapter cannot tell counts as due (ADR 0025
+        # clarification 1): a repeat in the outbox or a settlement is
+        # unreadable, never read as its last value.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="reject")
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertEqual(loop._order_due(clean, none_open), "")
+        before = self.repeat_in_outbox(loop)
+        self.assertIn("could not be read (OutboxInvalid)", loop._order_due(clean, none_open))
+        self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+        os.remove(loop.outbox.path)
+        settled = {"input": {"id": "session:9"}, "refused": "run ended", "reason": "a fresh run", "run": "run-0",
+                   "unsent": [], "outbox": [], "at": SESSION_CLOSED, "session_date": "2026-10-16"}
+        line = json.dumps(settled).replace('"id": "session:9"', '"id": "session:8", "id": "session:9"')
+        Path(loop.pending.run_ended_path).write_text(line + "\n", encoding="utf-8")
+        self.assertIn("could not be read (HandoverRecordInvalid)", loop._order_due(clean, none_open))
+
+    def test_the_waiting_page_names_an_outbox_stating_a_name_twice_as_unreadable(self):
+        loop = self.loop()
+        before = self.repeat_in_outbox(loop)
+        self.assertEqual(loop._waiting_deliveries()[-1:], ["the outbox (unreadable)"])
+        self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+
+    def test_recording_an_input_behind_an_outbox_stating_a_name_twice_stops_and_keeps_it(self):
+        # The outbox is read under the lock before it is written, so the
+        # evidence is never rewritten from collapsed values (fail closed).
+        loop = self.loop()
+        before = self.repeat_in_outbox(loop)
+        with self.assertRaises(OutboxInvalid) as caught:
+            self.session_closed(loop)
+        self.assertIn('states the field "client_order_id" twice in one object', str(caught.exception))
+        self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+
+    def test_a_repeat_written_mid_run_ends_the_run_at_the_next_send_and_sends_nothing(self):
+        loop = self.loop()
+        loop.start()
+        before = self.repeat_in_outbox(loop)
+        received = list(self.engine.inputs())
+        with self.assertRaises(OutboxInvalid):
+            self.settle(loop)
+        self.assertEqual(self.engine.inputs(), received)
+        self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+
+    def repeat_saved_id(self, path):
+        file = Path(path)
+        original = file.read_bytes()
+        self.assertIn(b'"id":', original)
+        edited = original.replace(b'"id":', b'"id":"other","id":', 1)
+        file.write_bytes(edited)
+        return edited
+
+    def assert_repeat_blocks_replay(self, loop, edited):
+        self.assertEqual(Path(loop.outbox.path).read_bytes(), edited)
+        self.assertEqual(loop.pending.load(), self.engine.received[-1])
+        self.assertEqual(loop.pending.load()["id"], "session:1")
+        loop.close()
+        before = saved_evidence(loop.pending, loop.outbox)
+        received, placed = list(self.engine.received), list(self.fake.placed)
+        restarted = self.loop()
+        with self.assertRaisesRegex(OutboxInvalid, "developer intervention required") as stopped:
+            restarted.start()
+        self.assertIn("tw-paper-1", str(stopped.exception))
+        self.assertEqual(self.engine.received, received)
+        self.assertEqual(self.fake.placed, placed)
+        self.assertEqual(saved_evidence(loop.pending, loop.outbox), before)
+
+    def test_a_repeat_at_hand_over_keeps_sent_and_pending_when_the_strike_fails(self):
+        loop = self.loop()
+        loop.start()
+        self.session_closed(loop)
+        edited = []
+        self.fake.on_place = lambda *_: edited.append(self.repeat_saved_id(loop.outbox.path))
+        with self.assertRaisesRegex(OutboxInvalid, 'states the field "id" twice'):
+            loop.step()
+        self.assertEqual(len(self.fake.placed), 1)
+        self.assertEqual(loop.pending.handovers(), {"tw-paper-1": relay_module.SENT})
+        self.assertEqual(loop.pending.decisions(), [])
+        self.assert_repeat_blocks_replay(loop, edited[0])
+
+    def repeat_before_retirement_read(self, found):
+        loop = self.loop()
+        loop.start()
+        self.session_closed(loop)
+        if found:
+            loop.pending.mark("tw-paper-1", relay_module.NEVER_SENT)
+        edited = []
+
+        def broker_orders():
+            edited.append(self.repeat_saved_id(loop.outbox.path))
+            orders = [SimpleNamespace(client_order_id="tw-paper-1")] if found else []
+            return SimpleNamespace(open_orders=orders, executions=[])
+
+        with mock.patch.object(loop.relay, "_broker_orders", broker_orders):
+            with self.assertRaisesRegex(OutboxInvalid, 'states the field "id" twice'):
+                loop.step()
+        self.assertEqual(self.fake.placed, [])
+        self.assert_repeat_blocks_replay(loop, edited[0])
+        return loop.pending
+
+    def test_a_repeat_while_finishing_retirement_stops_before_a_mark_or_send(self):
+        pending = self.repeat_before_retirement_read(found=False)
+        self.assertEqual(pending.handovers(), {})
+        self.assertEqual(pending.decisions(), [])
+
+    def test_a_repeat_before_striking_retirements_keeps_the_broker_evidence(self):
+        pending = self.repeat_before_retirement_read(found=True)
+        self.assertEqual(pending.handovers(), {"tw-paper-1": relay_module.AT_BROKER})
+        self.assertEqual([(d["client_order_id"], d["decision"], d["input_id"]) for d in pending.decisions()],
+                         [("tw-paper-1", relay_module.DECIDE_AT_BROKER, "session:1")])
 
     def test_an_order_ibkr_acknowledged_that_it_no_longer_shows_with_no_terminal_report_is_an_order_due(self):
         # An acknowledged order gone from IBKR's open-order list and account
@@ -3088,6 +3248,63 @@ class LoopTests(unittest.TestCase):
         """The owner's resolve --run-ended --set-aside-malformed of the first run's input, against the fresh run."""
         return ["resolve", "--run-ended", self.pending, "session:1", "--journal", str(second.path), "--reason",
                 "a fresh run after a reboot", "--set-aside-malformed"]
+
+    def assert_command_refuses_repeat(self, args, path, cause='states the field "id" twice'):
+        pending, outbox = PendingInput(self.pending), Outbox(self.pending + OUTBOX_SUFFIX)
+        before = saved_evidence(pending, outbox)
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(relay_main(args), 1)
+        self.assertIn("refused: " + path, error.getvalue())
+        self.assertIn(cause, error.getvalue())
+        self.assertEqual(saved_evidence(pending, outbox), before)
+
+    def test_ended_run_commands_refuse_a_repeat_in_the_active_outbox_before_any_write(self):
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        path = self.pending + OUTBOX_SUFFIX
+        self.repeat_saved_id(path)
+        self.assert_command_refuses_repeat(["resolve", "--run-ended", self.pending, "session:1", "--journal",
+                                            str(second.path), "--reason", "a fresh run"], path)
+        self.assert_command_refuses_repeat(["settle-ended-run", self.pending, "--journal", self.engine_log,
+                                            "--by", "owner", "--reason", "run ended"], path)
+
+    def test_resolve_run_ended_refuses_a_repeat_in_the_existing_set_aside_file(self):
+        second, damaged = self.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        path = self.pending + OUTBOX_SUFFIX + ".set-aside"
+        Path(path).write_text(json.dumps([damaged]), encoding="utf-8")
+        self.repeat_saved_id(path)
+        self.assert_command_refuses_repeat(self.set_aside_args(second), path)
+
+    def test_resolve_run_ended_refuses_a_repeat_in_set_aside_text_after_clearance(self):
+        second, _ = self.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        args = self.set_aside_args(second)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(relay_main(args), 0)
+        pending = PendingInput(self.pending)
+        self.assertIsNone(pending.load())
+        [line] = pending.run_ended()
+        [text] = line["set_aside"]
+        line["set_aside"] = [text.replace('"id":', '"id":"other","id":', 1)]
+        Path(pending.run_ended_path).write_text(json.dumps(line) + "\n", encoding="utf-8")
+        self.assert_command_refuses_repeat(args, pending.run_ended_path, "line 1 is not a settled input")
+
+    def test_resolve_run_ended_keeps_the_settlement_if_a_repeat_prevents_the_final_strike(self):
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending, outbox = PendingInput(self.pending), Outbox(self.pending + OUTBOX_SUFFIX)
+        strike = Outbox.strike_all
+        before = {}
+
+        def damage_then_strike(queue, ids):
+            self.repeat_saved_id(queue.path)
+            before.update(saved_evidence(pending, outbox))
+            return strike(queue, ids)
+
+        error = io.StringIO()
+        with mock.patch.object(Outbox, "strike_all", damage_then_strike), contextlib.redirect_stderr(error):
+            self.assertEqual(relay_main(self.set_aside_args(second)), 1)
+        self.assertIn(f'refused: {outbox.path} states the field "id" twice', error.getvalue())
+        self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
+        self.assertEqual(pending.load()["id"], "session:1")
+        self.assertEqual(saved_evidence(pending, outbox), before)
 
     def test_set_aside_malformed_keeps_each_entry_byte_for_byte_even_with_numbers_no_writer_writes(self):
         # The set-aside file and the settlement keep each malformed entry as

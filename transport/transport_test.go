@@ -1,15 +1,18 @@
 package transport_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -534,7 +537,7 @@ func TestAfterReplyRunsOnceTheReplyIsWritten(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	path := socketPath(t)
-	server, err := transport.Listen(path, failing, transport.ServerConfig{AfterReply: stop})
+	server, err := transport.Listen(path, failing, transport.ServerConfig{AfterReply: func(error) { stop() }})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -570,7 +573,7 @@ func TestAfterReplyRunsWhenTheReplyCannotBeWritten(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	path := socketPath(t)
-	server, err := transport.Listen(path, gated, transport.ServerConfig{AfterReply: stop})
+	server, err := transport.Listen(path, gated, transport.ServerConfig{AfterReply: func(error) { stop() }})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -813,4 +816,299 @@ func TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap(t *testing
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Like TestSocketRejectsNonCompactPayloadBeforeDecider, splice members after
+// marshaling so the wire retains duplicate names and exact payload bytes (ADR 0017).
+func barFrame(t *testing.T, payload string) string {
+	t.Helper()
+	bar := newBar(t, "bar-1", 1)
+	bar.Payload = nil
+	bar.PayloadHash = event.HashPayload([]byte(payload))
+	raw, err := json.Marshal(bar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(string(raw), `"payload":null`, `"payload":`+payload, 1)
+}
+
+// A frame probe echoes precisely what reached the decider (ADR 0014).
+type frameProbe struct {
+	conn   net.Conn
+	reader *bufio.Reader
+	calls  atomic.Int32
+	last   string
+}
+
+func newFrameProbe(t *testing.T) *frameProbe {
+	t.Helper()
+	return newFrameProbeConfig(t, transport.ServerConfig{})
+}
+
+func newFrameProbeConfig(t *testing.T, cfg transport.ServerConfig) *frameProbe {
+	t.Helper()
+	p := new(frameProbe)
+	server, path := startServer(t, func(_ context.Context, in event.Envelope) (event.Envelope, error) {
+		p.calls.Add(1)
+		return in, nil
+	}, cfg)
+	t.Cleanup(func() {
+		done := make(chan error, 1)
+		go func() { done <- server.Close() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(testTimeout):
+			t.Error("shutdown blocked on frame check")
+		}
+	})
+	conn, err := net.DialTimeout("unix", path, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	p.conn, p.reader = conn, bufio.NewReader(conn)
+	return p
+}
+
+func (p *frameProbe) exchange(t *testing.T, frame, code, id string) *event.Envelope {
+	t.Helper()
+	before := p.calls.Load()
+	if err := p.conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(p.conn, frame+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := p.reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.last = strings.TrimSuffix(string(line), "\n")
+	var r transport.Response
+	if err := json.Unmarshal(line, &r); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.calls.Load() - before
+	if code == "" {
+		if calls != 1 || r.Error != nil || r.Envelope == nil || r.Envelope.ID != id {
+			t.Fatalf("want one decision for %q, got %d calls and %.300s", id, calls, line)
+		}
+		return r.Envelope
+	}
+	if calls != 0 || r.Envelope != nil || r.Error == nil || r.Error.Code != code || r.Error.CausationID != id {
+		t.Fatalf("want %s, id %q and no decision, got %d calls and %.300s", code, id, calls, line)
+	}
+	if id == "" && (strings.Contains(string(line), `"causation_id":`) || strings.Contains(string(line), `"sequence":`)) {
+		t.Fatalf("unexpected identity or sequence: %s", line)
+	}
+	return nil
+}
+
+func (p *frameProbe) duplicate(t *testing.T, frame, clean string) {
+	t.Helper()
+	p.exchange(t, frame, transport.CodeInvalidFrame, "")
+	const want = `{"error":{"code":"invalid_frame","message":"duplicate top-level JSON key"}}`
+	if p.last != want {
+		t.Fatalf("want only the fixed duplicate refusal, got %.300s", p.last)
+	}
+	p.exchange(t, clean, "", "bar-1")
+}
+
+// Each subtest dials its own server, so a reply left unread by one failed
+// subtest can never be taken as the next subtest's answer.
+func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
+	payload := string(newBar(t, "bar-1", 1).Payload)
+	clean := barFrame(t, payload)
+	first := func(m string) string { return "{" + m + "," + clean[1:] }
+	last := func(m string) string { return clean[:len(clean)-1] + "," + m + "}" }
+	duplicate := func(name, frame string) {
+		t.Run(name, func(t *testing.T) { newFrameProbe(t).duplicate(t, frame, clean) })
+	}
+	for _, tc := range []struct{ name, key, alias, value string }{
+		{"ExactHash", "configuration_hash", "configuration_hash", "cfg-abc"},
+		{"ExactVersion", "strategy_version", "strategy_version", testStrategyVersion},
+		{"FoldedHash", "configuration_hash", "Configuration_Hash", "cfg-abc"},
+		{"FoldedVersion", "strategy_version", "STRATEGY_VERSION", testStrategyVersion},
+		{"Unicode", "strategy_version", "ſtrategy_version", testStrategyVersion},
+		{"Escaped", "configuration_hash", `\u0063onfiguration_hash`, "cfg-abc"},
+	} {
+		key, alias := `"`+tc.key+`":`, `"`+tc.alias+`":`
+		match := `"` + tc.value + `"`
+		checkOrder := func(order, left, right string) {
+			pair := func(a, b string) string {
+				return strings.Replace(clean, key+match, left+a+","+right+b, 1)
+			}
+			duplicate(tc.name+"ForeignFirst/"+order, pair(`"foreign"`, match))
+			duplicate(tc.name+"ForeignLast/"+order, pair(match, `"foreign"`))
+			duplicate("EqualStamps/"+tc.name+"/"+order, pair(match, match))
+		}
+		checkOrder("canonical", key, alias)
+		if key == alias {
+			duplicate("MissingFirst/"+tc.name+"/empty", first(key+`""`))
+			duplicate("MissingFirst/"+tc.name+"/null", first(key+"null"))
+			duplicate("NullLast/"+tc.name, last(key+"null"))
+			duplicate("EmptyLast/"+tc.name, last(key+`""`))
+			duplicate("WrongType/"+tc.name+"/first", first(key+"42"))
+			duplicate("WrongType/"+tc.name+"/last", last(key+"42"))
+			continue
+		}
+		checkOrder("alias", alias, key)
+		t.Run("SingleAlias/"+tc.name, func(t *testing.T) {
+			got := newFrameProbe(t).exchange(t, strings.Replace(clean, key, alias, 1), "", "bar-1")
+			if got.ConfigurationHash != "cfg-abc" || got.StrategyVersion != testStrategyVersion {
+				t.Fatalf("alias lost: %+v", got)
+			}
+		})
+	}
+	for _, member := range []string{`"id":"old"`, `"sequence":2`, `"source":"old"`, `"sequence":"wrong"`} {
+		duplicate("OtherEnvelopeField/"+member, first(member))
+	}
+	duplicate("OtherEnvelopeField/forbiddenSource", last(`"source":"engine"`))
+	duplicate("OtherEnvelopeField/forbiddenType", last(`"type":"operator"`))
+	duplicate("RepeatedPayload", first(`"payload":{"old":true}`))
+	duplicate("UnknownRepeat/exact", last(`"extra":1,"extra":2`))
+	duplicate("UnknownRepeat/empty", last(`"":0,"":0`))
+	duplicate("UnknownRepeat/whitespace", " \t\r "+last(`"extra":1e400,"EXTRA":null`))
+	duplicate("UnknownRepeat/deep", last(`"deep":`+strings.Repeat("[", 9998)+"0"+strings.Repeat("]", 9998)+`,"DEEP":0`))
+	for _, pair := range []string{`"a\"b":0,"A\u0022b":0`, `"😀":0,"\ud83d\ude00":1`, `"�":0,"\ud800":0`, "\"\xff\":0,\"�\":0"} {
+		duplicate("DecodedUnknownRepeat", last(pair))
+	}
+	// Two names filling the configured frame limit. The radix comparison is
+	// linear but visits each symbol once per bit, so the full default limit
+	// costs seconds under the race detector with atomic coverage and would
+	// race this exchange's deadline on a slow runner. The scan's work bound
+	// at default-limit name lengths is checked without a clock in
+	// TestFrameKeyComparisonMatchesEqualFold (ADR 0014, point 6).
+	t.Run("LongRepeat", func(t *testing.T) {
+		const limit = 64 << 10
+		name := strings.Repeat(`\"\\`, (limit-len(clean)-12)/8)
+		frame := last(`"` + name + `":0,"` + name + `":1`)
+		if len(frame)+1 > limit || len(frame)+1 < limit-16 {
+			t.Fatalf("frame of %d bytes does not fill the %d-byte limit", len(frame)+1, limit)
+		}
+		newFrameProbeConfig(t, transport.ServerConfig{MaxFrameBytes: limit}).duplicate(t, frame, clean)
+	})
+	for _, nested := range []string{`{"a":0,"A":1}`, `[{"a":1,"a":2}]`} {
+		t.Run("NestedRepeat", func(t *testing.T) {
+			got := newFrameProbe(t).exchange(t, barFrame(t, nested), "", "bar-1")
+			if string(got.Payload) != nested {
+				t.Fatalf("payload changed to %s", got.Payload)
+			}
+		})
+	}
+	t.Run("SeparateScopes", func(t *testing.T) {
+		newFrameProbe(t).exchange(t, last(`"symbol":{"id":"a\",\\},[\"id\":0","sequence":[1,2]},"ß":1,"ss":2,"extra":1e400,"extrb":0`), "", "bar-1")
+	})
+	for _, bad := range []string{
+		strings.Replace(clean, `"configuration_hash":"cfg-abc",`, "", 1),
+		strings.Replace(clean, `"cfg-abc"`, "null", 1),
+		strings.Replace(clean, `"cfg-abc"`, `""`, 1),
+		strings.Replace(clean, "AAPL", "MSFT", 1),
+		barFrame(t, `{"a": 1}`),
+	} {
+		t.Run("InvalidEnvelope", func(t *testing.T) { newFrameProbe(t).exchange(t, bad, transport.CodeInvalidEnvelope, "bar-1") })
+	}
+	for _, bad := range []string{"", "{", `{"\q":0}`, `{"\u12zz":1}`, `{"a":"\`, clean[:len(clean)-1], clean + "junk", clean + " {}", "{" + strings.Repeat(`"",`, 300000) + "}"} {
+		t.Run("Malformed", func(t *testing.T) { newFrameProbe(t).exchange(t, bad, transport.CodeInvalidFrame, "") })
+	}
+	for _, root := range []string{"[]", `"a"`, "false", "12"} {
+		t.Run("NonObject", func(t *testing.T) { newFrameProbe(t).exchange(t, root, transport.CodeInvalidFrame, "") })
+	}
+	t.Run("NullRoot", func(t *testing.T) { newFrameProbe(t).exchange(t, "null", transport.CodeInvalidEnvelope, "") })
+	t.Run("Oversized", func(t *testing.T) {
+		p := newFrameProbe(t)
+		frame := first(`"id":"old"`)
+		p.exchange(t, frame+strings.Repeat(" ", transport.DefaultMaxFrameBytes-len(frame)), transport.CodeOversized, "")
+		p.exchange(t, clean, "", "bar-1")
+	})
+	for _, body := range []string{clean, clean + strings.Repeat(" ", transport.DefaultMaxFrameBytes+65536)} {
+		t.Run("BrokenStream", func(t *testing.T) {
+			probe := newFrameProbe(t)
+			conn := probe.conn.(*net.UnixConn)
+			if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, body); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := probe.reader.ReadByte(); !errors.Is(err, io.EOF) || probe.calls.Load() != 0 {
+				t.Fatalf("want EOF without decision, got %v and %d calls", err, probe.calls.Load())
+			}
+		})
+	}
+}
+
+// The repeated-name check reads the first string after a top-level comma as a
+// field name without checking the syntax before it. A malformed frame it reads
+// as repeating a name is refused as a repeat and supplies the stop cause; a
+// valid frame whose value equals a field name is decided as usual
+// (ADR 0025, point 3; docs/manual/engine.md).
+func TestSocketRepeatedKeyScanIsStructural(t *testing.T) {
+	clean := barFrame(t, string(newBar(t, "bar-1", 1).Payload))
+	probe := func(t *testing.T) (*frameProbe, <-chan error) {
+		causes := make(chan error, 2)
+		cfg := transport.ServerConfig{BeforeRefusal: func(cause error) { causes <- cause }}
+		return newFrameProbeConfig(t, cfg), causes
+	}
+	for name, frame := range map[string]string{
+		"Short":    `{"source":"ibkr",id:"source"}`,
+		"Envelope": clean[:len(clean)-1] + `,id:"source"}`,
+	} {
+		t.Run("UnquotedKey/"+name, func(t *testing.T) {
+			p, causes := probe(t)
+			p.duplicate(t, frame, clean)
+			if len(causes) != 1 {
+				t.Fatalf("want one stop cause, got %d", len(causes))
+			}
+		})
+	}
+	t.Run("ValueEqualsName", func(t *testing.T) {
+		p, causes := probe(t)
+		frame := strings.Replace(clean, `"id":"bar-1"`, `"id":"source"`, 1)
+		if frame == clean {
+			t.Fatalf("no id to replace in %s", clean)
+		}
+		p.exchange(t, frame, "", "source")
+		p.exchange(t, `{"source":"ibkr","id":"source"}`, transport.CodeInvalidEnvelope, "source")
+		if len(causes) != 0 {
+			t.Fatalf("want no stop cause, got %d", len(causes))
+		}
+	})
+}
+
+// The socket test checks the end-to-end path at a configured limit filled
+// with distinct names. The scan's linear work bound at the default limit's
+// key count is checked without a clock in TestFrameKeyComparisonMatchesEqualFold
+// (its ManyDistinct, LateRepeat and MaximumMembers subtests), so this test
+// does not race a deadline (ADR 0014, point 6).
+func TestSocketChecksManyTopLevelKeysWithinFrameLimit(t *testing.T) {
+	const limit = 64 << 10
+	clean := barFrame(t, `{"a":1}`)
+	// Each added member, `,"00000":0`, takes ten bytes; one byte of the limit
+	// is left for the newline.
+	keys := (limit - len(clean) - 1) / 10
+	var members strings.Builder
+	members.WriteString(clean[:len(clean)-1])
+	for i := range keys {
+		fmt.Fprintf(&members, `,"%05d":0`, i)
+	}
+	members.WriteByte('}')
+	if n := members.Len() + 1; n > limit || n < limit-16 {
+		t.Fatalf("frame of %d bytes does not fill the %d-byte limit", n, limit)
+	}
+	frame := members.String() + strings.Repeat(" ", limit-1-members.Len())
+	cfg := transport.ServerConfig{MaxFrameBytes: limit}
+	// Each subtest dials its own server, so a reply left unread by one failed
+	// subtest can never be taken as the next subtest's answer.
+	t.Run("ManyDistinct", func(t *testing.T) { newFrameProbeConfig(t, cfg).exchange(t, frame, "", "bar-1") })
+	t.Run("LateRepeat", func(t *testing.T) {
+		repeat := strings.Replace(frame, fmt.Sprintf(`"%05d"`, keys-1), `"00000"`, 1)
+		newFrameProbeConfig(t, cfg).duplicate(t, repeat, clean)
+	})
 }

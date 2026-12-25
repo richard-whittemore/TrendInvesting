@@ -69,6 +69,11 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	refuses("CheckApprovedLatch", restart.CheckApprovedLatch(entries, stated, "run-1.log"))
 	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
+	refuses("CheckPendingCash", restart.CheckPendingCash(entries, stated, "run-1.log"))
+	checkCashOutcomes(t, entries, stated, want, "operator-run-approved:first", "operator-run-approved:refused")
+
+	entries[1].Envelope.Payload = json.RawMessage(`{}`)
+	checkCashOutcomes(t, entries, stated, "operator-run-approved:first", "every key is required")
 }
 
 const boostVersion = "boost/" + targetweight.RulesVersion + "+test"
@@ -105,7 +110,7 @@ func TestRecoveryRefusesAnApprovalTheBoostHandlerRefused(t *testing.T) {
 		version              uint32
 		handler, recovery    string
 	}{
-		{"configuration", boostApprovalPayload(true, true), true, true, event.OperatorRunApprovedSchemaVersion, "another configuration", "configuration hash"},
+		{"configuration", boostApprovalPayload(true, true), true, true, event.OperatorRunApprovedSchemaVersion, "another configuration", "different configuration hash from its configuration input configuration:x"},
 		{"account", other, false, true, event.OperatorRunApprovedSchemaVersion, "another account", "another account"},
 		{"IRA", ira, false, false, event.OperatorRunApprovedSchemaVersion, "momentum state", "momentum state"},
 		{"IRA other account", otherIRA, false, false, event.OperatorRunApprovedSchemaVersion, "another account", "another account"},
@@ -137,11 +142,13 @@ func checkApprovalRefusal(t *testing.T, entries []journal.Entry, proposal event.
 		"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, proposal, log),
 		"CheckIncidentInForce": restart.CheckIncidentInForce(entries, proposal, log),
 		"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, proposal, log),
+		"CheckPendingCash":     restart.CheckPendingCash(entries, proposal, log),
 	} {
 		if err == nil || !strings.Contains(err.Error(), log) || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s = %v, want a refusal naming %s, %s and %q", reader, err, log, id, want)
 		}
 	}
+	checkCashOutcomes(t, entries, proposal, id, want)
 }
 
 // Only the current Boost rules can establish what the approval restored
@@ -219,6 +226,7 @@ func TestConfigurationDecisionsDoNotMoveTheApproval(t *testing.T) {
 	if err != nil || !end.Latched || !end.SaleAttempted {
 		t.Errorf("ReadEndState = %+v, %v, want the second input's latch and sale attempt", end, err)
 	}
+	checkCashOutcomes(t, entries, boostApprovalPayload(true, true))
 }
 
 // An approval after another input cannot establish Boost's inherited state
@@ -247,12 +255,15 @@ func TestAnApprovalAfterTheRunBeganRefusesEveryReading(t *testing.T) {
 	refuses("CheckApprovedLatch", restart.CheckApprovedLatch(entries, stated, "run-1.log"))
 	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
 	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
+	refuses("CheckPendingCash", restart.CheckPendingCash(entries, stated, "run-1.log"))
+	checkCashOutcomes(t, entries, stated, want, "ADR 0027")
 
 	// The approval in its place stays readable.
 	started := []journal.Entry{configuration, boostApproval(t, "operator-run-approved:start", true, true)}
 	if err := restart.CheckApprovedLatch(started, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
 		t.Errorf("an approval straight after the configuration: %v", err)
 	}
+	checkCashOutcomes(t, started, boostApprovalPayload(true, true))
 }
 
 // TestTwoApprovalsRefuseTheSaleCheckWithNoIncident: the sale check refuses a
@@ -291,17 +302,22 @@ func configurationEntry() journal.Entry {
 func TestAnApprovalInALogOfNoKnownStrategyRefuses(t *testing.T) {
 	approval := boostApproval(t, "operator-run-approved:unplaced", false, false)
 	approval.Envelope.Source, approval.Envelope.Sequence = "engine", 2
-	for name, payload := range map[string]string{
-		"unknown strategy": `{"strategy_id":"other"}`,
-		"no strategy":      `{}`,
-		"undecodable":      `{`,
+	for _, c := range []struct {
+		name, payload, reason, detail string
+	}{
+		{"unknown strategy", `{"strategy_id":"other"}`, "no approval rule applies", `strategy "other"`},
+		{"no strategy", `{}`, "strategy cannot be read", "names no strategy"},
+		{"unreadable strategy", `{"strategy_id":1}`, "strategy cannot be read", "decode its configuration input configuration"},
+		{"undecodable", `{`, "strategy cannot be read", "unexpected end of JSON input"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			config := configurationEntry()
-			config.Envelope.Payload = []byte(payload)
-			if _, err := restart.ReadEndState([]journal.Entry{config, approval}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:unplaced") {
-				t.Fatalf("ReadEndState = %v for a log whose configuration is %s, want a refusal naming the approval", err, payload)
+			config.Envelope.Payload = []byte(c.payload)
+			entries := []journal.Entry{config, approval}
+			if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:unplaced") {
+				t.Fatalf("ReadEndState = %v for a log whose configuration is %s, want a refusal naming the approval", err, c.payload)
 			}
+			checkCashOutcomes(t, entries, boostApprovalPayload(false, false), approval.Envelope.ID, "ADR 0027", c.reason, c.detail)
 		})
 	}
 }
@@ -314,24 +330,35 @@ func TestAnApprovalInALogOfNoKnownStrategyRefuses(t *testing.T) {
 // the adapter's, never the engine's: ADR 0025, point 3) is not the run's
 // own, so every reading refuses it (fail closed, AGENTS.md).
 func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
-	approval := func(change func(*journal.Entry)) journal.Entry {
-		entry := boostApproval(t, "operator-run-approved:misplaced", false, false)
-		change(&entry)
-		return entry
-	}
+	approval := boostApproval(t, "operator-run-approved:misplaced", false, false)
+	late, decision, adapter := approval, approval, approval
+	late.Envelope.Sequence = 3
+	decision.Kind = journal.KindDecision
+	adapter.Envelope.Source = "adapter"
 	snapshot := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "snapshot", Type: event.AccountSnapshotEventType, Source: "adapter"}}
 	wrongConfig := configurationEntry()
 	wrongConfig.Envelope.Sequence = 2
-	for name, entries := range map[string][]journal.Entry{
-		"wrong configuration sequence": {wrongConfig, approval(func(*journal.Entry) {})},
-		"wrong approval sequence":      {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Sequence = 3 })},
-		"intervening input":            {configurationEntry(), snapshot, approval(func(*journal.Entry) {})},
-		"first in the log":             {approval(func(*journal.Entry) {})},
-		"after another input":          {snapshot, approval(func(*journal.Entry) {})},
-		"recorded as a decision":       {configurationEntry(), approval(func(e *journal.Entry) { e.Kind = journal.KindDecision })},
-		"delivered by the adapter":     {configurationEntry(), approval(func(e *journal.Entry) { e.Envelope.Source = "adapter" })},
+	adapterConfig := configurationEntry()
+	adapterConfig.Envelope.Source = "adapter"
+	const misplaced = "at input sequence 2"
+	const missing = "strategy cannot be read"
+	for _, c := range []struct {
+		name    string
+		entries []journal.Entry
+		reason  string
+	}{
+		{"adapter configuration", []journal.Entry{adapterConfig, approval}, misplaced},
+		{"configuration not first", []journal.Entry{decidedEntry(t, false), configurationEntry(), approval}, misplaced},
+		{"wrong configuration sequence", []journal.Entry{wrongConfig, approval}, misplaced},
+		{"wrong approval sequence", started(late), "at input sequence 3"},
+		{"intervening input", started(snapshot, approval), misplaced},
+		{"first in the log", []journal.Entry{approval}, missing},
+		{"after another input", []journal.Entry{snapshot, approval}, missing},
+		{"recorded as a decision", started(decision), misplaced},
+		{"delivered by the adapter", started(adapter), misplaced},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
+			entries := c.entries
 			stated := event.OperatorRunApprovedPayload{
 				AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)},
 				IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
@@ -340,6 +367,7 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 				"CheckApprovedLatch":   restart.CheckApprovedLatch(entries, stated, "run-1.log"),
 				"CheckIncidentInForce": restart.CheckIncidentInForce(entries, stated, "run-1.log"),
 				"CheckSaleAttempt":     restart.CheckSaleAttempt(entries, stated, "run-1.log"),
+				"CheckPendingCash":     restart.CheckPendingCash(entries, stated, "run-1.log"),
 			} {
 				if err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") || !strings.Contains(err.Error(), "ADR 0027") {
 					t.Errorf("%s = %v, want a refusal naming the approval and citing ADR 0027", what, err)
@@ -348,6 +376,11 @@ func TestAnApprovalOutOfItsStartupPlaceRefusesEveryReading(t *testing.T) {
 			if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "operator-run-approved:misplaced") {
 				t.Errorf("ReadEndState = %v, want a refusal naming the approval", err)
 			}
+			want := []string{approval.Envelope.ID, "ADR 0027", c.reason}
+			if c.reason == missing {
+				want = append(want, "no target-weight configuration input")
+			}
+			checkCashOutcomes(t, entries, stated, want...)
 		})
 	}
 }

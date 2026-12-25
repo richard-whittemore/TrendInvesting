@@ -193,7 +193,9 @@ dist() {
   printf 'test-build\n' >"$1/BUILD"
   local b
   for b in ti-engine ti-reporter ti-dashboard operator journal-query; do elf "$1/$b" "$2"; done
-  printf 'test-build\n' >>"$1/ti-engine"
+  # Go records the -X ldflag in the engine's build info; services compares
+  # that one stamp with BUILD (docs/manual/server.md, Installing a build).
+  printf '\000buildinfo.Version=test-build\000' >>"$1/ti-engine"
   # The reporter knows the host watch units its unit file names.
   printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$1/ti-reporter"
   seal "$1"

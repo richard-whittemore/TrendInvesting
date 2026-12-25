@@ -1,6 +1,7 @@
 package restart
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -99,8 +101,11 @@ type PendingCashRead struct {
 // refused leaves the sale attempted (ADR 0027, note of 2026-12-17, "a
 // refused venue report is marked in the log"). A damaged mark beside or
 // naming evidence for the incident's sales or a settlement,
-// undecodable evidence or a settlement the log does not bear out refuses
-// the reading, naming logName, even if the owner will clear the incident.
+// undecodable evidence, a settlement the log does not bear out, or an
+// open-order listing after the release of an incident sale or a settled
+// order that does not identify every row refuses the reading, naming
+// logName, even if the owner will clear the incident (ADR 0019, amended
+// 2026-10-17, reading 4).
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
@@ -254,6 +259,11 @@ type saleAttempt struct {
 // reply released the order. A settlement the log does not bear out refuses
 // the reading by name. The owner's statement is never silently dropped.
 //
+// An open-order listing recorded after the release of an incident sale or a
+// settled order that does not identify every row it lists could name that
+// order, so it refuses the reading by name, whatever follows it (ADR 0019,
+// amended 2026-10-17, reading 4; fail closed, AGENTS.md).
+//
 // The result includes the attempt's client order ID when sent, the settlements
 // that retired incident sales and the retirement count. This counts retirements
 // carried by the log's approval and those under earlier rules (countPassed)
@@ -261,7 +271,7 @@ type saleAttempt struct {
 // identity"). A Normal log has no incident or attempt. Its settlements are
 // still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
-	approval, err := approvalIndex(entries, logName)
+	approval, inherited, err := approvalIndex(entries, logName)
 	if err != nil {
 		return saleAttempt{}, err
 	}
@@ -305,10 +315,6 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		switch {
 		case i == approval:
-			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
-			if err != nil {
-				return saleAttempt{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
-			}
 			if in := inherited.IncidentInForce; in != nil && incident != "" && in.IncidentID == incident {
 				a.attempted, a.clientOrderID, a.retired = *in.SaleAttempted, in.SaleClientOrderID, in.SaleRetiredAttempts
 			}
@@ -369,7 +375,31 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				a.retireSale(id)
 			}
 		default:
-			if err := r.observe(entry, input, logName, decode); err != nil {
+			err := r.observe(entry, input, logName, decode)
+			if ambiguous := (*ambiguousListing)(nil); errors.As(err, &ambiguous) {
+				// Only a listing after a release of the incident's sale, or
+				// of an order being settled, refuses the reading. It may
+				// name either, so neither is retired as never sent from
+				// this log (ADR 0019, amended 2026-10-17, reading 4).
+				var could []string
+				for id := range r.released {
+					if sales[id] || settling[id] {
+						could = append(could, id)
+					}
+				}
+				if len(could) == 0 {
+					// The log is still refused over a listing that does
+					// not decode.
+					if ambiguous.undecodable != nil {
+						return saleAttempt{}, ambiguous.undecodable
+					}
+					continue
+				}
+				slices.Sort(could)
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: broker snapshot %s may list order(s) %s, released before it, but %w, so no approval can state them never sent; keep the adapter and engine stopped and check IBKR's open orders and executions by orderRef (ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, \"A listing that could name the sale\")",
+					logName, env.ID, strings.Join(could, ", "), ambiguous)
+			}
+			if err != nil {
 				return saleAttempt{}, err
 			}
 		}
@@ -565,9 +595,13 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 // engine reads it: a venue's lifecycle report or execution, whether the
 // engine read it or refused it, names its order, or every order released
 // before it when it names none of them (event.VenueReportNames); and a broker
-// snapshot of its account names each order it lists under its instrument. A
-// record that cannot be decoded refuses, through decode, and so does a
-// release that does not read at its schema version (readDecision).
+// snapshot of its account names each order it lists under its instrument,
+// and every order released before it when its listing does not identify
+// each row (listingAmbiguity), which observe returns as an ambiguousListing.
+// A snapshot that does not decode, or is at a version the engine does not
+// know, is returned as an ambiguousListing too, carrying the decode error.
+// Any other record that cannot be decoded refuses, through decode, and so
+// does a release that does not read at its schema version (readDecision).
 //
 // Invariant: none of the three is validated beyond the above. One that does
 // not validate, at any version, still names its order: it is evidence that
@@ -610,8 +644,26 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 				InstrumentID  string `json:"instrument_id"`
 			} `json:"open_orders"`
 		}
-		if err := decode(env, &p); err != nil {
-			return err
+		err := decode(env, &p)
+		var reason string
+		switch {
+		case err != nil:
+			reason = "does not decode: " + err.Error()
+		case !slices.Contains(event.BrokerSnapshotVersions(), env.SchemaVersion):
+			// A schema this build does not read cannot show an order
+			// absent (ADR 0019, amended 2026-10-17, reading 4; fail
+			// closed, AGENTS.md).
+			reason = fmt.Sprintf("is at snapshot version %d, which this engine does not read", env.SchemaVersion)
+		default:
+			reason = listingAmbiguity(env.Payload)
+		}
+		if reason != "" {
+			// A listing not read in full may list any order released
+			// before it.
+			for id := range r.released {
+				r.named[id] = true
+			}
+			return &ambiguousListing{reason: reason, undecodable: err}
 		}
 		for _, l := range p.OpenOrders {
 			if o, ok := r.released[l.ClientOrderID]; ok && p.AccountID == r.account && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
@@ -620,6 +672,137 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		}
 	}
 	return nil
+}
+
+// ambiguousListing is a broker snapshot whose open-order listing could name
+// an order released before it without identifying every row it lists,
+// including one that does not decode or is at an unknown version.
+// undecodable, when set, is the decode error that refuses the listing
+// even where it could name no relevant order.
+type ambiguousListing struct {
+	reason      string
+	undecodable error
+}
+
+func (a *ambiguousListing) Error() string { return "the open-order listing " + a.reason }
+
+// listingAmbiguity says why the open-order listing of broker snapshot
+// payload raw, which decodes, could list an order without identifying it,
+// or returns "" when every row is identified. An order is identified by the
+// snapshot's account and the row's client order ID and instrument, each
+// stated once as a nonempty, unpadded string that decodes losslessly. The
+// listing must be stated as a list and not declared unreadable, under a
+// declaration of recognised components in strictly ascending order, each
+// row must decode as a broker order, and no field the reading relies on may
+// be stated in another case. Anything less may hide the order
+// it lists (ADR 0019, amended 2026-10-17, reading 4; fail closed,
+// AGENTS.md).
+//
+// Invariant: an identity is never trimmed or repaired to match.
+func listingAmbiguity(raw json.RawMessage) string {
+	if err := event.RefuseDuplicateKeys(raw, "the snapshot"); err != nil {
+		return "is ambiguous: " + err.Error()
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil || top == nil {
+		return "is in no snapshot object"
+	}
+	if reason := aliasedKey("the snapshot", top, "account_id", "unreadable", "open_orders"); reason != "" {
+		return "is ambiguous: " + reason
+	}
+	if reason := identityAmbiguity("the snapshot's account_id", top["account_id"]); reason != "" {
+		return "has no identified account: " + reason
+	}
+	if declared := bytes.TrimSpace(top["unreadable"]); declared != nil && string(declared) != "null" {
+		var components []json.RawMessage
+		if json.Unmarshal(declared, &components) != nil {
+			return "is under an unreadable declaration that is not a list"
+		}
+		previous := ""
+		for i, c := range components {
+			var name string
+			if c = bytes.TrimSpace(c); len(c) == 0 || c[0] != '"' || json.Unmarshal(c, &name) != nil {
+				return fmt.Sprintf("is under an unreadable declaration whose component %d is not a name", i+1)
+			}
+			switch name {
+			case event.BrokerComponentExcessLiquidity, event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders, event.BrokerComponentPositions:
+			default:
+				return fmt.Sprintf("is under an unreadable declaration naming unrecognised component %q", name)
+			}
+			if i > 0 && name <= previous {
+				return "is under an unreadable declaration not in strictly ascending order"
+			}
+			if name == event.BrokerComponentOpenOrders {
+				return "is declared unreadable"
+			}
+			previous = name
+		}
+	}
+	list := bytes.TrimSpace(top["open_orders"])
+	var rows []json.RawMessage
+	if list == nil || string(list) == "null" || json.Unmarshal(list, &rows) != nil {
+		return "is not stated as a list"
+	}
+	for i, row := range rows {
+		if err := event.RefuseDuplicateKeys(row, fmt.Sprintf("row %d", i+1)); err != nil {
+			return "is ambiguous: " + err.Error()
+		}
+		var fields map[string]json.RawMessage
+		var order event.BrokerOrder
+		switch {
+		case json.Unmarshal(row, &fields) != nil || fields == nil:
+			return fmt.Sprintf("has a row %d that is no object", i+1)
+		case json.Unmarshal(row, &order) != nil:
+			return fmt.Sprintf("has a row %d that does not decode as a broker order", i+1)
+		}
+		if reason := aliasedKey(fmt.Sprintf("row %d", i+1), fields, "client_order_id", "instrument_id"); reason != "" {
+			return "is ambiguous: " + reason
+		}
+		for _, field := range []string{"client_order_id", "instrument_id"} {
+			if reason := identityAmbiguity(field, fields[field]); reason != "" {
+				return fmt.Sprintf("has a row %d with no identified order: %s", i+1, reason)
+			}
+		}
+	}
+	return ""
+}
+
+// aliasedKey says why object, named where, states one of names under
+// another case, or returns "" when it states none. encoding/json matches a
+// field name case-insensitively, so the engine reads such a key as the
+// field while an exact lookup misses it; an unreadable declaration missed
+// this way would leave the listing read as clear (ADR 0019, amended
+// 2026-10-17, reading 4; fail closed, AGENTS.md).
+func aliasedKey(where string, object map[string]json.RawMessage, names ...string) string {
+	keys := slices.Sorted(maps.Keys(object))
+	for _, key := range keys {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return fmt.Sprintf("%s: key %q states %s in another case", where, key, name)
+			}
+		}
+	}
+	return ""
+}
+
+// identityAmbiguity says why raw, the value of identity field name, does not
+// identify, or returns "" when it is a nonempty, unpadded string that
+// decodes losslessly. encoding/json replaces invalid UTF-8 and an unpaired
+// surrogate escape with U+FFFD without an error, so a value holding U+FFFD
+// is refused, even one stated as such (fail closed, AGENTS.md).
+func identityAmbiguity(name string, raw json.RawMessage) string {
+	var v string
+	switch {
+	case raw == nil:
+		return name + " is missing"
+	case json.Unmarshal(raw, &v) != nil || v == "":
+		return name + " is not a nonempty string"
+	case strings.TrimSpace(v) != v:
+		return name + " is blank or padded"
+	case !utf8.Valid(raw) || strings.ContainsRune(v, utf8.RuneError):
+		return name + " does not decode losslessly"
+	}
+	return ""
 }
 
 // retire applies retirement p, journalled as input inputID, when the engine
@@ -653,8 +836,11 @@ func NewSaleRetirements(account string) SaleRetirements {
 }
 
 // Observe records what env says of an order a retirement may name
-// (retirements.observe). One that does not decode says nothing here; the
-// approval's own reading refuses the log over it.
+// (retirements.observe). A listing that does not decode, is at a snapshot
+// version this build does not read, or could name an order without
+// identifying it, may name every order released before it,
+// so none of their retirements is applied (ADR 0019, amended 2026-10-17,
+// reading 4); the approval's own reading refuses the log over it.
 func (s SaleRetirements) Observe(env event.Envelope) {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
@@ -682,7 +868,10 @@ func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) boo
 // refuses the approval (fail closed, AGENTS.md). The owner may state a hand
 // sale the log does not record. Even then, or when clearing the incident,
 // the attempt must be readable, including its refusal marks (ADR 0027,
-// note of 2026-12-17, "a refused venue report is marked in the log").
+// note of 2026-12-17, "a refused venue report is marked in the log"), and
+// no open-order listing after the release of an incident sale or a settled
+// order may leave a row unidentified (ADR 0019, amended 2026-10-17,
+// reading 4).
 // logName names the approved log in a refusal.
 func CheckSaleAttempt(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	in := approval.IncidentInForce
@@ -841,8 +1030,14 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // approved log leaves a pending cash difference undecided: a fresh run starts
 // with none pending, so the difference would be forgotten; the starting book
 // the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
+// Before any cash reading, and whether or not a starting book is stated,
+// the log's own approval must be identifiable and readable at its recorded
+// schema (ADR 0027, ADR 0015).
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
+	if _, _, err := approvalIndex(entries, logName); err != nil {
+		return err
+	}
 	pending, err := pendingCashAtEnd(entries, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
 		return err
