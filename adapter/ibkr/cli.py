@@ -88,10 +88,11 @@ except Refused as refusal:
 
 from maintenance import DEFAULT_PATH, MaintenanceSchedule  # noqa: E402
 from connection import MaintenanceExpired  # noqa: E402
-from config import AdapterConfig, ConfigError  # noqa: E402
+from config import CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS, AdapterConfig, ConfigError  # noqa: E402
 from ibapi_pin import IbapiNotPinned, check_installed  # noqa: E402
 from loop import AdapterLoop  # noqa: E402
 from masking import mask_accounts  # noqa: E402
+from wire import kinds  # noqa: E402
 
 
 def _parser():
@@ -183,7 +184,8 @@ def _parser():
     probe.add_argument("--engine-log", required=True, metavar="FILE", help="the engine's durable log")
     probe.add_argument("--client-id", required=True, type=int, metavar="N",
                        help="the instance's client ID (TI_ADAPTER_CLIENT_ID): 12 for trad-ira")
-    probe.add_argument("--snapshot-version", type=int, choices=(3, 4, 6), default=4,
+    probe.add_argument("--snapshot-version", type=int, choices=CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS,
+                       default=kinds.ACCOUNT_SNAPSHOT_CASH[1],
                        help="the account snapshot version: 6 for D7-F IRA, 4 for whole-share IRA (default), 3 for Boost")
     probe.add_argument("--mode", required=True, choices=("dry-run", "paper", "live"),
                        help="the mode you expect the adapter to have started in")

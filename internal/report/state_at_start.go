@@ -28,7 +28,8 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // owner (ADR 0019, "Alerting": an alert is a safety requirement). It names
 // the engine state in force when it is Degraded or Halted, with its scope
 // (from the latest engine-state record, or the incident a fresh run's
-// approval carried in force), Boost's buys when two venue rejections in a
+// approval carried in force, taken only from the approval the engine applies,
+// appliedApproval), Boost's buys when two venue rejections in a
 // row stop them, with the latch it holds (from the latest Boost decision),
 // the kill switch when engaged, a pending cash
 // read the latest reconciliation left undecided, the margin-cushion alarm
@@ -51,12 +52,20 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
 	var lastFigures event.BoostFigures
-	for _, e := range envelopes {
+	for i, e := range envelopes {
 		switch e.Type {
 		case event.OperatorRunApprovedEventType:
+			// An approval that does not read may carry Halted, so the journal
+			// is refused; one the engine refused (appliedApproval) leaves the
+			// standing as it is.
 			p, err := readApproval(e)
 			if err != nil {
 				return Alert{}, false, err
+			}
+			if applied, err := appliedApproval(envelopes, i); err != nil {
+				return Alert{}, false, err
+			} else if !applied {
+				continue
 			}
 			// A fresh run ends Boost's stop (ADR 0026, point 2, "Boost",
 			// amended 2026-10-18).
@@ -408,13 +417,18 @@ func (r *boostRejections) listed(e event.Envelope) {
 }
 
 // observe keeps the count as the log's records move it, in recording order
-// (kind is the record's journal kind): a fresh run's approval ends it, a Boost
+// (kind is the record's journal kind; applied is appliedApproval's answer for
+// e): the fresh run's approval the engine applies ends it, and any other
+// approval leaves it as it is, so a misplaced one never erases an order still
+// outstanding (ADR 0027, amended 2026-10-17); a Boost
 // decision recovers it, a release adds to it elsewhere, and a venue's report
 // or fill moves it. A clearance is judged by judgeClearance.
-func (r *boostRejections) observe(e event.Envelope, kind string) {
+func (r *boostRejections) observe(e event.Envelope, kind string, applied bool) {
 	switch {
 	case e.Type == event.OperatorRunApprovedEventType:
-		r.freshRun()
+		if applied {
+			r.freshRun()
+		}
 	case e.Type == event.TargetsDecidedEventType:
 		var p event.TargetsDecidedPayload
 		if read(e, decidedVersions, &p) == nil && isBoost(p.StrategyID) {
@@ -430,8 +444,9 @@ func (r *boostRejections) observe(e event.Envelope, kind string) {
 // readsFill keeps what judging a fill needs as the log's records move it, in
 // recording order, and reports whether e is a fill the engine reads: one the
 // gate's fill rule applied, a redelivery included, on an order a venue can
-// have received (boostFills). Call it once for every record of the log.
-func (r *boostRejections) readsFill(e event.Envelope) bool {
+// have received (boostFills). Call it once for every record of the log;
+// applied is appliedApproval's answer for e.
+func (r *boostRejections) readsFill(e event.Envelope, applied bool) bool {
 	switch e.Type {
 	case event.OrderReleasedEventType:
 		var p event.OrderReleasedPayload
@@ -447,7 +462,7 @@ func (r *boostRejections) readsFill(e event.Envelope) bool {
 		var p event.TargetWeightFillPayload
 		return read(e, targetWeightFillVersions, &p) == nil && r.fills.holds(p)
 	default:
-		r.observe(e, journal.KindInput)
+		r.observe(e, journal.KindInput, applied)
 	}
 	return false
 }

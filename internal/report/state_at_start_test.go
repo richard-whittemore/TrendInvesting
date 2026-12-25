@@ -576,8 +576,9 @@ func TestAClearanceAfterAFreshRunsApprovalIsJudgedBeforeItsFirstDecision(t *test
 				AccountID: "joint", AsOf: day(2), DecisionID: "targets:1", ClientOrderIDs: []string{"tw-7"}, Operator: "owner", Detail: "never sent"})
 		},
 	} {
+		// The fresh run's log opens with its configuration, then its
+		// approval; tw-7 was the last run's.
 		l := newBoostLog(t)
-		l.decide(0, "tw-7")
 		l.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approved:2", day(2), *approvalOf("", ""))
 		clearance(l)
 		a, ok := stateAtStart(t, l.stream)

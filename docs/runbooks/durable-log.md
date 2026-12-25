@@ -31,8 +31,10 @@ procedure. An upgrade is always a new run.
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
    **If the build changes Boost's rules version**, read
-   [restart](../manual/restart.md), "Before installing a build that changes
-   Boost's rules version". The new build refuses every Boost log whose
+   [restart](../manual/restart.md), "The recoverable list" and "Before
+   installing a build that changes Boost's rules version". Unless the
+   rules-bump change listed the old version in `BoostRecoverableRules`
+   (no build lists one today), the new build refuses every Boost log whose
    approval was recorded under the old rules, so `operator approve -log`
    (step 7) writes nothing for Boost, and an approval the old build wrote
    before the install is refused by the new engine's own start check. Boost
@@ -62,8 +64,26 @@ procedure. An upgrade is always a new run.
    prints.
 
    3a. **For Boost after a rules version change, check before installing.**
-   With the old build still installed, hold the install unless every one
-   of these holds. Holding means: start a fresh run on the old build with an
+   If the new build lists the old rules version as recoverable (none does
+   today), the restart readers (the end state, the latch, the incident, the
+   sale attempt and the pending cash check) read the old log as if it had
+   been recorded under the new rules, so the new build carries its latch
+   and incident forward. No build carries the kill switch: a fresh run
+   starts with it released, whatever the old log recorded. Then skip the first-run steps (the
+   first-run approval and the quarantine move of step 7) and the hold on a
+   latch or incident in the "end state is unlatched with no incident"
+   bullet below; step 7 approves the latest log as for any fresh run. Still
+   run that bullet's `operator approve -log` command: it must still exit 0
+   and its file must name the log you stopped, and only its `boost.latched`
+   and `incident_in_force` values are set aside. It prints the kill switch
+   line only when it writes the approval, so a refusal holds the install
+   and never counts as "not engaged". Every other check below still applies.
+   If the new build does not list the old version (every version today),
+   every reader refuses the old log with `does not establish the current
+   Boost rules`, so nothing it recorded carries forward and every check
+   below applies, the latch and incident hold included. In both cases, with
+   the old build still installed, hold the install unless every check that
+   applies holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
    - **Still no undecided pending cash difference.** Run the same check as
@@ -103,7 +123,8 @@ procedure. An upgrade is always a new run.
    If the command says the kill switch was engaged when the log ended,
    record it again in Boost's inbox before the new run starts, with the
    full command in [the kill switch](../manual/states-and-kill-switch.md#the-kill-switch),
-   and check that it was recorded: a first run starts with it released.
+   and check that it was recorded: a fresh run or a first run starts with
+   it released.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -114,8 +135,8 @@ procedure. An upgrade is always a new run.
    trading decision.
 7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
    `-resume`. The new log begins with its own configuration input. For
-   Boost after a rules version change (checked at step 3a), approve a first
-   run instead: a first run's approval is refused while the state directory
+   Boost after a change to a rules version the new build does not list as
+   recoverable (checked at step 3a), approve a first run instead: a first run's approval is refused while the state directory
    holds an earlier run, so first move each of Boost's logs, unchanged, into
    the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
    new run's adapter follows the Run approvals back only to the first run,

@@ -326,7 +326,13 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 		if durability := new(journal.DurabilityError); errors.As(err, &durability) {
 			// It may or may not be in the log (ADR 0027 §§4-5), so no
 			// delivery is promised.
-			return next, fmt.Errorf("engine: operator record %s could not be recorded: %w", name, err)
+			return next, &namedRecording{what: "operator record " + name, err: err}
+		}
+		if ceiling := new(journal.EmissionLimitError); errors.As(err, &ceiling) {
+			// The record is not recorded and the run stops; no future
+			// delivery is promised (ADR 0017; docs/manual/operator.md,
+			// troubleshooting).
+			return next, fmt.Errorf("engine: operator record %s was not delivered, so it stays in the inbox and the run stops; it caused more decisions than one input may (the emission ceiling), so a later run may stop on it again: %w", name, err)
 		}
 		return next, fmt.Errorf("engine: operator record %s was not delivered, so it stays in the inbox and is delivered at the next start: %w", name, err)
 	}

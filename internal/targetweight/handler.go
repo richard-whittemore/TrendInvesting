@@ -434,7 +434,24 @@ import (
 //     before every sizing check, and the withhold's detail is reworded
 //     (ADR 0019, note of 2026-12-25). Momentum is unchanged; 1.48.0 is
 //     skipped because it is Momentum's.
+//
+// A Boost rules bump also states whether recovery may read the previous
+// version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
+// note of 2026-12-25).
 const RulesVersion = "1.49.0"
+
+// BoostRecoverableRules lists the earlier Boost rules versions whose recorded
+// latch, incident and sale attempt a restart may read as if recorded under
+// RulesVersion (ADR 0016, note of 2026-12-25). None is listed. A version
+// joins only by its own reviewed change carrying the written statement that
+// the four restart readers (ReadEndState, CheckApprovedLatch,
+// CheckIncidentInForce, CheckSaleAttempt) give the same result under the new
+// rules, and only once the note's listing prerequisites are met. That
+// statement must also cover CheckPendingCash and ReadEndState's pending
+// cash, whether the latest snapshot is missing cash and the kill switch, which the same check gates. Unknown,
+// newer and unlisted versions refuse. It is a function so that only a source
+// edit can list a version.
+func BoostRecoverableRules() []string { return nil }
 
 // MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
 // From 1.48.0 a broker snapshot with an ambiguous open order or a tw- ID

@@ -149,7 +149,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   batch if any part remains to queue. A zero in a readable margin balance,
   an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
   snapshot's net liquidation, settled cash or total cash included) or a
-  reading it cannot judge stops the adapter with the files intact.
+  reading it cannot judge stops the adapter with the files intact. Every
+  turn while running checks the pending input and the outbox as saved
+  before that turn the same way, except that a zero is not refused, before
+  any cleanup or send; what the turn itself records is checked at the top
+  of the next turn. With a pending input waiting, that stop says to check
+  IBKR for orders it may already have released.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
@@ -222,7 +227,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach Pushover only when a session is near by default.
   The exception is a failed-unit page the reporter cannot record because it
-  cannot lock `unit-failures.json`: that page goes to every channel, routed
+  cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a quiet period ends early, the delay
@@ -390,7 +395,9 @@ deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two con
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal
-itself. Neither CI nor `make check` runs it.
+itself. Neither CI nor `make check` runs it. If the synthetic IRA month
+stops before connecting, see [Momentum dry-run step 5](docs/manual/momentum.md#starting-the-traditional-iras-engine-in-dry-run)
+for the configuration and log checks.
 
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.

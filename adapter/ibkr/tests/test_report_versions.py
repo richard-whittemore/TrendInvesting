@@ -193,6 +193,19 @@ class ReadersTests(Logs):
             relay.run_logs(approved, today=TODAY)
         self.assertIn("breaks its record hash chain", str(raised.exception))
 
+    def test_read_engine_log_refuses_a_broken_chain_only_when_asked(self):
+        path = Path(self.log(FILL, 5, payload_of(FILL)))
+        whole = path.read_text(encoding="utf-8")
+        first, changed = ('{"session":"2026-10-16"}', '{"session":"2026-10-15"}')
+        tampered = whole.replace(first, changed).replace(hashlib.sha256(first.encode()).hexdigest(),
+                                                         hashlib.sha256(changed.encode()).hexdigest())
+        self.assertNotEqual(tampered, whole)
+        path.write_text(tampered, encoding="utf-8")
+        self.assertTrue(relay.read_engine_log(str(path)).inputs, "the default read is unchanged")
+        with self.assertRaises(relay.ResolveRefused) as raised:
+            relay.read_engine_log(str(path), verify_chain=True)
+        self.assertIn("{} breaks its record hash chain at sequence".format(path), str(raised.exception))
+
     def test_the_report_journal_seeds_every_version_listed_and_no_other(self):
         def seed(event_type, version, payload):
             inputs = []

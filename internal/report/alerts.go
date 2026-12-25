@@ -392,7 +392,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				engine.refusedReport(e)
 				engineReads = false
 			} else {
-				engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+				applied, err := appliedApproval(envelopes, i)
+				if err != nil {
+					return nil, err
+				}
+				engineReads = engine.readsFill(e, applied) || e.Type == event.OrderLifecycleEventType
 			}
 		}
 		switch e.Type {
@@ -427,6 +431,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			p, err := readApproval(e)
 			if err != nil {
 				return nil, err
+			}
+			// Only the approval the engine applies (appliedApproval) sets
+			// the state a page's advice names; any other leaves it as it is.
+			if applied, err := appliedApproval(envelopes, i); err != nil {
+				return nil, err
+			} else if !applied {
+				continue
 			}
 			// An approval with no incident in force starts the run clear.
 			inForce, ordersUnknown = nil, false

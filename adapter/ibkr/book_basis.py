@@ -89,6 +89,7 @@ import report_versions
 from outbox_guard import CannotJudge, _amount
 from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
+from wire import kinds
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, CASH, POSITIONS, RECONCILIATION_TYPE
 
@@ -101,7 +102,7 @@ CENT = Decimal("0.01")
 CACHE_VERSION = 6
 # The account.snapshot versions that state no cash (internal/event
 # AccountPositionsSnapshotVersions).
-CASHLESS_SNAPSHOTS = (3, 5)
+CASHLESS_SNAPSHOTS = (kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS[1])
 
 log = logging.getLogger("ibkr")
 

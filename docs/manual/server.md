@@ -2703,7 +2703,16 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-within a minute of the stop (up to 10 seconds more if it waits on a held record lock), not after two sessions of silence.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 2.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+
+The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
+minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
+up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
+record's lock, two journal reads of up to 15 seconds each for the reason, then
+up to 30 seconds on each of the three channels in turn. The longer timeout
+means a slow journal or a held lock never costs a channel its attempt. It is a
+change to the unit file, so it reaches the server when the release is
+installed in the usual window (`provision.sh services`), not by itself.
 
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
@@ -2790,7 +2799,15 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   many firings fail after it (with the hourly reminder), and resolved by the
   next firing that finishes without a fault.
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
-  no channel took the page; the reporter's next firing tries again.
+  no channel may have taken the page. systemd does not run that failed hook
+  invocation again. The reporter's next firing pages the failure only if the
+  unit is still failed when it asks systemd: an engine, adapter or Gateway
+  (paged, then reminded) or a data job, Flex reader or other job that pages
+  once (paged once). A job that ran again and ended well before that firing
+  is not paged. The reporter's own failure is paged again only by the hook of
+  a later firing that fails too. The hook can also fail after delivering an
+  unrecorded page, when the record's lock was not got or the record could not
+  be read.
 
 ## What can go wrong, and what happens then
 
