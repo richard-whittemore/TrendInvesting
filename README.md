@@ -390,7 +390,9 @@ deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two con
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal
-itself. Neither CI nor `make check` runs it.
+itself. Neither CI nor `make check` runs it. If the synthetic IRA month
+stops before connecting, see [Momentum dry-run step 5](docs/manual/momentum.md#starting-the-traditional-iras-engine-in-dry-run)
+for the configuration and log checks.
 
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.
