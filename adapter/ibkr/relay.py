@@ -2998,13 +2998,15 @@ def journalled_reports(path):
                              _records_refusals(header["strategy_version"]))
 
 
-def _mark(path, group):
+def _mark(path, group, conflict_stops=False):
     """Read a committed group's mark as CommittedInput's (refused, damaged).
 
     Check every mark against its own input before discarding decisions.
     Any invalid mark, marked observation or record whose line repeats a key
     stops the reader immediately (docs/manual/restart.md). For other reports, keep a processing failure
-    or conflicting marks as damage (docs/manual/engine.md).
+    or conflicting marks as damage (docs/manual/engine.md); conflict_stops
+    raises the conflicting marks' damage as ResolveRefused instead, for a
+    walk that would otherwise count the report as if unmarked (run_chain).
     """
     source = group[0][2]
     marks = []
@@ -3037,9 +3039,12 @@ def _mark(path, group):
     if not marks:
         return None, None
     if len(marks) > 1:
-        return None, str(_unreadable(path, marks[1][0], "its group's input carries more than one {} mark, and the engine "
+        damage = str(_unreadable(path, marks[1][0], "its group's input carries more than one {} mark, and the engine "
                                      "records at most one, so whether it counted the report is unknown (docs/manual/"
                                      'engine.md, "A report marked more than once")'.format(REFUSED_TYPE)))
+        if conflict_stops:
+            raise ResolveRefused(damage)
+        return None, damage
     at, failed, reason = marks[0]
     if failed:
         return None, str(_unreadable(path, at, "its state needs investigation: the engine counted {} {} and then "
@@ -3187,8 +3192,12 @@ def run_chain(path):
     current, groups = path, read(path).groups
     while True:
         # Check before run_logs can drop an older run (docs/manual/restart.md).
+        # Conflicting marks stop here too: the book basis counts every fill
+        # the walk passes, and whether the engine counted this one is
+        # unknown (docs/manual/engine.md, "A report marked more than once";
+        # AGENTS.md: fail closed). A single processing failure stays counted.
         for group in groups:
-            _mark(current, group)
+            _mark(current, group, conflict_stops=True)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:

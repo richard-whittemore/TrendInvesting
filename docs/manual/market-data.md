@@ -930,7 +930,12 @@ number of resumes:
   recorded (it is in the copied log) is struck off and never sent again,
   the input it was waiting on is asked for again and answered from the
   copied log, and the rest of the batch goes to the resumed run, behind the
-  snapshot already taken, once.
+  snapshot already taken, once. One exception: if the copied log holds the
+  batch's account snapshot but its paired reconciliation is still queued
+  (the crash fell between the two), the adapter does not carry on. Its
+  start stops with `... has no readable total_cash (unpaired)` before it
+  sends anything; follow [the IBKR adapter](ibkr-adapter.md), "The book
+  basis", for that stop.
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it

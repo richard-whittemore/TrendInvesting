@@ -346,6 +346,207 @@ class LoopTests(unittest.TestCase):
                 loop.start()
         self.assertEqual(engine.inputs(), [])
 
+    def test_L6d_conflicting_marks_on_a_deep_ancestors_fill_stop_the_start(self):
+        # Two individually valid refusal marks on one fill in an ancestor
+        # beyond the session-bounded walk: whether the engine counted it is
+        # unknown, so the start stops naming the log, the second mark's line
+        # and "more than one", before any resume (docs/manual/engine.md, "A
+        # report marked more than once"; ADR 0027). One mark is the control.
+        from engine_double import run_approval
+        from test_book_basis import FILL
+        from test_delivery import commit
+        for marks in (1, 2):
+            with self.subTest(marks=marks):
+                self.setUp()
+                ancient = LoggedEngine(str(Path(self.dir.name) / "ancient.log"),
+                                       approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                ancient.decisions["fill"] = [{"type": "strategy.input.refused", "schema_version": 1, "payload": {
+                    "input_id": "fill", "input_type": "execution.fill", "reason": "no buys " + str(n)}}
+                    for n in range(marks)]
+                commit(ancient, "fill", kind="execution.fill", version=5, payload=FILL)
+                self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+                second_mark = len(Path(ancient.path).read_text(encoding="utf-8").splitlines()) - 1
+                loop = self.loop()
+                if marks == 1:
+                    loop.start()
+                    continue
+                with self.assertRaises(ResolveRefused) as caught:
+                    loop.start()
+                said = str(caught.exception)
+                for part in ("ancient.log", "line {}".format(second_mark), "more than one"):
+                    self.assertIn(part, said)
+                self.assertFalse(os.path.exists(self.pending + ".basis"), "no cache is published")
+
+    def test_L_rows_a_deep_ancestors_fault_stops_the_start_before_resume(self):
+        # ancient.log (the first run, its starting book) -> old.log (an
+        # earlier day, nothing open) -> engine.log: only the start's walk of
+        # the book basis reaches ancient.log, beyond the session-bounded
+        # walk, and each fault there stops the start before anything is
+        # handed to the engine (ADR 0027, amended 2026-10-18; docs/manual/
+        # ibkr-adapter.md, "The book basis"; docs/manual/restart.md).
+        from engine_double import run_approval
+        from test_book_basis import FILL, snapshot
+        from test_delivery import commit
+        refused, failed = ({"input_id": "b:account.reconciliation", "input_type": "account.reconciliation",
+                            "reason": "bad"},
+                           {"input_id": "b:account.reconciliation", "input_type": "account.reconciliation",
+                            "outcome": "processing_failed", "reason": "bad"})
+
+        def marked(engine, version, payload, kind="account.reconciliation", ident="b:account.reconciliation"):
+            engine.decisions[ident] = [{"type": "strategy.input.refused", "schema_version": version,
+                                        "payload": payload}]
+            if kind == "account.reconciliation":
+                snapshot(engine, "b", {}, 100000.0)
+            else:
+                commit(engine, ident, kind=kind, version=5, payload=FILL)
+
+        def unreadable(path):
+            path.chmod(0)
+            self.addCleanup(path.chmod, 0o644)
+
+        cases = (
+            # row, what is done to ancient.log while building, after, words
+            ("L1 missing", None, lambda e: Path(e.path).unlink(), ("ancient.log", "cannot be read", "put it back")),
+            ("L2b unreadable", None, lambda e: unreadable(Path(e.path)), ("ancient.log", "cannot be read")),
+            ("L3 chain broken", None, lambda e: self.break_record_chain(Path(e.path)), ("ancient.log", "breaks its record hash chain")),
+            ("L4 hash differs", None, lambda e: commit(e, "late"),
+             ("ancient.log", "not the log the owner approved")),
+            ("L6a refusal mark", lambda e: marked(e, 1, refused), None,
+             ("ancient.log", "the engine refused account.reconciliation", "Do not quarantine")),
+            ("L6b processing failure", lambda e: marked(e, 2, failed), None,
+             ("ancient.log", "counted account.reconciliation b:account.reconciliation and then failed", "Do not quarantine")),
+            ("L6c invalid mark", lambda e: marked(e, 1, dict(refused, input_id="fill", input_type="execution.fill",
+                                                            reason=" "), kind="execution.fill", ident="fill"), None,
+             ("ancient.log", "invalid strategy.input.refused mark", "Do not quarantine")),
+        )
+        for row, build, after, words in cases:
+            with self.subTest(row):
+                self.setUp()
+                ancient = LoggedEngine(str(Path(self.dir.name) / "ancient.log"),
+                                       approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                if build:
+                    build(ancient)
+                self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+                if after:
+                    after(ancient)
+                given, calls = self.engine.inputs(), len(self.fake.calls)
+                loop = self.loop()
+                with self.assertRaises(ResolveRefused) as caught:
+                    loop.start()
+                for part in words:
+                    self.assertIn(part, str(caught.exception))
+                self.assertEqual(self.engine.inputs(), given, "nothing is resumed")
+                self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [],
+                                 "the Gateway is not used")
+                self.assertFalse(os.path.exists(self.pending + ".basis"), "no cache is published")
+
+    def test_L5_a_chain_the_start_cannot_follow_stops_it_before_resume(self):
+        # The approvals' chain itself: a cycle, a run with two approvals, a
+        # named predecessor with no commit; each stops the start's walk of
+        # the book basis (ADR 0027; docs/manual/restart.md).
+        from engine_double import run_approval
+        from test_delivery import commit
+        for row in ("L5b cycle", "L5c duplicate approvals", "L5d no commit"):
+            with self.subTest(row):
+                self.setUp()
+                root = Path(self.dir.name)
+                if row == "L5b cycle":
+                    # old.log names engine.log, which names old.log.
+                    self.fresh_run("engine.log", "old.log", at="2026-10-09T14:00:00Z")
+                    words = ("name engine.log twice",)
+                elif row == "L5c duplicate approvals":
+                    ancient = LoggedEngine(str(root / "ancient.log"),
+                                           approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                    commit(ancient, "operator-run-approved:again", kind="operator.run.approved",
+                           payload=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                    self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                    words = ("ancient.log", "holds 2 Run approvals")
+                else:
+                    # The named log's header is all that is left of it.
+                    LoggedEngine(str(root / "ancient.log"),
+                                 approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                    self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                    header = (root / "ancient.log").read_text(encoding="utf-8").splitlines()[0]
+                    (root / "ancient.log").write_text(header + "\n", encoding="utf-8")
+                    words = ("ancient.log", "it holds no commit")
+                self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+                given, calls = self.engine.inputs(), len(self.fake.calls)
+                loop = self.loop()
+                with self.assertRaises(ResolveRefused) as caught:
+                    loop.start()
+                for part in words:
+                    self.assertIn(part, str(caught.exception))
+                self.assertEqual(self.engine.inputs(), given, "nothing is resumed")
+                self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [],
+                                 "the Gateway is not used")
+
+    def test_D_rows_a_selected_pairs_unreadable_cash_stops_the_start(self):
+        # The daily pair the start's walk selects in a deep ancestor holds no
+        # cash the comparison can read: the start stops naming the log and
+        # the input, never using the snapshot's cash or zero (ADR 0019,
+        # "Explained means"; docs/manual/ibkr-adapter.md, "The book basis").
+        from engine_double import run_approval
+        from test_delivery import commit
+        cases = (("D2b null cash", {"total_cash": None, "unreadable": []}),
+                 ("D5 cash listed unreadable", {"total_cash": 0, "unreadable": ["total_cash"]}),
+                 ("D6a no readability list", {"total_cash": 5.0}),
+                 ("D6b malformed list", {"total_cash": 5.0, "unreadable": "total_cash"}),
+                 ("D7a numeric text", {"total_cash": "5.00", "unreadable": []}))
+        for row, reading in cases:
+            with self.subTest(row):
+                self.setUp()
+                ancient = LoggedEngine(str(Path(self.dir.name) / "ancient.log"),
+                                       approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                commit(ancient, "b:account.reconciliation", kind="account.reconciliation",
+                       payload=dict(reading, as_of="2027-01-13T21:00:00Z"))
+                commit(ancient, "b:account.snapshot", kind="account.snapshot", version=3,
+                       payload={"as_of": "2027-01-13T21:00:00Z", "positions": []})
+                self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+                given, calls = self.engine.inputs(), len(self.fake.calls)
+                loop = self.loop()
+                with self.assertRaises(ResolveRefused) as caught:
+                    loop.start()
+                for part in ("ancient.log", "b:account."):
+                    self.assertIn(part, str(caught.exception))
+                self.assertEqual(self.engine.inputs(), given, "nothing is resumed")
+                self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [],
+                                 "the Gateway is not used")
+
+    def test_F4_a_committed_fill_that_is_not_one_stops_the_start(self):
+        # A fill at a version the adapter wrote whose payload is not a fill
+        # as the adapter records one: its shares and cash are never counted
+        # towards a book (ADR 0015; docs/manual/redelivery.md; AGENTS.md:
+        # fail closed).
+        from engine_double import run_approval
+        from test_book_basis import FILL
+        from test_delivery import commit
+        for row, payload in (("no commission", {k: v for k, v in FILL.items() if k != "commission"}),
+                             ("side", dict(FILL, side="sideways"))):
+            with self.subTest(row):
+                self.setUp()
+                ancient = LoggedEngine(str(Path(self.dir.name) / "ancient.log"),
+                                       approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+                commit(ancient, "fill", kind="execution.fill", version=5, payload=payload)
+                self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
+                self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+                given, calls = self.engine.inputs(), len(self.fake.calls)
+                loop = self.loop()
+                with self.assertRaises(ResolveRefused) as caught:
+                    loop.start()
+                self.assertIn("ancient.log", str(caught.exception))
+                self.assertEqual(self.engine.inputs(), given, "nothing is resumed")
+                self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [],
+                                 "the Gateway is not used")
+
+    def break_record_chain(self, path):
+        """Change the last record hash of the log at path, so its records break their hash chain."""
+        data = path.read_text(encoding="utf-8")
+        hashes = [json.loads(line)["record"]["record_hash"] for line in data.splitlines() if '"record"' in line[:10]]
+        path.write_text(data.replace(hashes[-1], "sha256:" + "a" * 64), encoding="utf-8")
+
     def test_F3a_F6_an_outbox_fill_the_walk_cannot_read_stops_the_start_naming_the_outbox(self):
         from reports import FILL_VERSION
         fill = {"account_id": ACCOUNT, "client_order_id": "tw-q", "fill_id": "0001f4e8.queued.01.01", "instrument_id": "SPY",

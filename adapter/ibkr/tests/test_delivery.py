@@ -185,10 +185,14 @@ class DeliveryTests(unittest.TestCase):
         files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX)]
         before = [f.read_bytes() if f.exists() else None for f in files]
         received, sequence = len(engine.received), read_engine_log(str(engine.path)).next_sequence
+        calls = len(self.fake.calls)
         with self.assertRaisesRegex(ResolveRefused, "daily book in [^ ]+[.]log, input [^ ]+:account[.]snapshot "
                                                     "has no readable total_cash [(]unpaired[)]"):
             loop.start()
         loop.close()
+        # No Gateway connect, read, subscription or placement; a cleanup
+        # disconnect is allowed (docs/manual/ibkr-adapter.md, "The book basis").
+        self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [], "the Gateway is not used")
         self.assertEqual(len(engine.received), received, "nothing replayed or sent")
         self.assertEqual(read_engine_log(str(engine.path)).next_sequence, sequence)
         self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before)

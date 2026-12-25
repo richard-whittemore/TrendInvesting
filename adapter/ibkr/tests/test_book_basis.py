@@ -430,8 +430,10 @@ class BookCashTests(unittest.TestCase):
 
     def test_daily_cash_that_is_not_a_finite_number_is_refused(self):
         # Decimal would read "NaN" and "Infinity", and a bool or other text
-        # would raise outside the documented stop (fail closed, AGENTS.md).
-        for value in ("NaN", "Infinity", True, "abc", [1]):
+        # would raise outside the documented stop; numeric text is not a
+        # stated JSON number, nor is IBKR's unset marker cash (fail closed,
+        # AGENTS.md; ADR 0019, "An unavailable balance is not zero").
+        for value in ("NaN", "Infinity", True, "abc", [1], "5.00", 1.7976931348623157e308):
             with self.subTest(value=value):
                 self.setUp()
                 self.reading(self.first, "b1:account.reconciliation", value)
@@ -947,6 +949,35 @@ class StartupWalkTests(unittest.TestCase):
                 self.assertIn(str(cache), str(caught.exception))
                 self.assertIsInstance(caught.exception.__cause__, OSError)
                 self.assertEqual(cache.read_bytes(), before)
+        real_open = open
+
+        class FlushFails:
+            """The temporary file as written, whose flush fails as a full or failing disk's would."""
+
+            def __init__(self, *args, **kwargs):
+                self.f = real_open(*args, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.f.close()
+
+            def write(self, data):
+                return self.f.write(data)
+
+            def fileno(self):
+                return self.f.fileno()
+
+            def flush(self):
+                raise OSError(28, "No space left on device")
+
+        with self.subTest("flush"), mock.patch("book_basis.open", FlushFails, create=True):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            self.assertIn(str(cache), str(caught.exception))
+            self.assertIn("No space left on device", str(caught.exception))
+            self.assertEqual(cache.read_bytes(), before)
 
     def test_D1_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))

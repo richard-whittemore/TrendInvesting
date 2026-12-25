@@ -83,6 +83,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import report_versions
+from outbox_guard import CannotJudge, _amount
 from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
@@ -199,17 +200,6 @@ def fills_since(fills, after, before=None):
     return kept
 
 
-def _finite(value):
-    """The Decimal of a JSON number or numeric text, or None for a bool, other text or "NaN"/"Infinity" (fail closed)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        cash = Decimal(str(value))
-    except ArithmeticError:
-        return None
-    return cash if cash.is_finite() else None
-
-
 def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
@@ -233,10 +223,17 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
         elif CASH in unreadable:
             reason = "listed unreadable"
         else:
-            cash = _finite(reading["total_cash"])
-            if cash is not None:
-                return cash
-            reason = "not a number"
+            # The same amount check as a saved figure's: a stated JSON
+            # number, finite, not IBKR's unset marker and sendable exactly;
+            # numeric text is not a number (ADR 0019, "An unavailable
+            # balance is not zero"; outbox_guard._amount; AGENTS.md: fail
+            # closed). The Decimal is the decoded value's own.
+            try:
+                _amount(reading, "total_cash")
+            except CannotJudge:
+                reason = "not a number"
+            else:
+                return Decimal(str(reading["total_cash"]))
     raise ResolveRefused(
         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
@@ -301,7 +298,8 @@ def _released(group):
 def _fill_of(name, group):
     """The fill payload group, of the log called name, commits as its input, or None.
 
-    A fill at a version the adapter never wrote raises ResolveRefused: its
+    A fill at a version the adapter never wrote, or one that is not a fill
+    as the adapter records one (relay.is_fill), raises ResolveRefused: its
     shares and cash are never counted towards a book (ADR 0015; fail
     closed, AGENTS.md).
     """
@@ -311,6 +309,13 @@ def _fill_of(name, group):
     unread = report_versions.problem(envelope["id"], FILL_TYPE, envelope["schema_version"], envelope["payload"])
     if unread:
         raise ResolveRefused("the engine's durable log {} cannot be read at line {}: {}".format(name, at, unread))
+    if not is_fill(envelope["payload"]):
+        # The same check as a queued fill's (relay.is_fill): a known version
+        # is not yet a fill whose shares and cash can be counted.
+        raise ResolveRefused("the engine's durable log {} cannot be read at line {}: the fill {} is not a fill as "
+                             "the adapter records one, so its shares and cash are never counted towards a book; "
+                             "check it against IBKR before starting (docs/manual/redelivery.md)"
+                             .format(name, at, envelope["id"]))
     return envelope["payload"]
 
 
