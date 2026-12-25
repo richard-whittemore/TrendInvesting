@@ -764,9 +764,12 @@ session):
   makes the one direct `os.kill` call outside a `Popen` handle in this
   repository's non-test Python (a test driver may record or forward it), and a
   source test pins it as run.py's only kill call site: no other use of the
-  `kill` name, `getattr` of a signalling name, `terminate` or `kill` on any
-  object but the two `Popen` handles of its ending, `killpg`, `send_signal`,
-  `os.wait` or `os.waitpid`. It
+  `kill` name (the one `os.kill` mention must be the module-level
+  `kill = os.kill`, and the name is never otherwise bound by a def, argument,
+  import, `global` or store), `getattr` of a signalling name, `terminate` or
+  `kill` on any object but the two `Popen` handles of its ending, `killpg`,
+  `send_signal`, `pidfd_send_signal`, `pidfd_open`, `os.wait`, `os.waitpid`,
+  and any string that runs `kill`, `pkill` or `killall`. It
   records the first signal, then sends TERM, by its exact pid, to each child
   it started whose "may be reaped" flag is clear, and only when the pid is an
   exact `int` with 1 < pid <= 2^31 - 1, so never -1, 0, 1 or a pid kill(2)

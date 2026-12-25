@@ -98,9 +98,14 @@ def signal_sites(source):
             elif node.id == "kill":
                 self.rebound.append("bound kill")
 
+        def visit_Expr(self, node):
+            if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                self.generic_visit(node)  # a bare string statement (a docstring) runs nothing
+
         def visit_Constant(self, node):
             if isinstance(node.value, str) and (node.value in names + ("wait", "waitpid") or any(
-                    word in node.value for word in ("pkill", "killall"))):
+                    word in node.value for word in ("pkill", "killall")) or re.search(
+                        r"(^|[\s/;&|(])kill(\s|$)", node.value)):
                 self.forbidden.append(repr(node.value))
 
         def visit_Attribute(self, node):
@@ -934,6 +939,10 @@ class RunTest(unittest.TestCase):
             "kill imported": "import os\nkill = os.kill\nfrom x import y as kill\n",
             "pidfd_send_signal": "import signal\ndef f(fd): signal.pidfd_send_signal(fd, 15)\n",
             "pidfd_open": "import os\ndef f(p): return os.pidfd_open(p)\n",
+            "kill in a shell string": "import os\ndef f(): os.system('kill -TERM 0')\n",
+            "kill in a shell=True string": "import subprocess\ndef f(): subprocess.run('kill -9 -1', shell=True)\n",
+            "kill by path in a list": "import subprocess\ndef f(): subprocess.run(['/bin/kill', '0'])\n",
+            "kill after a separator": "import os\ndef f(): os.system('true; kill 0')\n",
             "pkill shell-out": "import subprocess\ndef f(): subprocess.run(['pkill', 'x'])\n",
             "killall in a shell string": "import os\ndef f(): os.system('killall x')\n",
         }
