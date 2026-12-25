@@ -56,7 +56,9 @@ var durableRecordLimit = journal.DefaultMaxRecords
 // file for writing: the log stays the evidence it is, torn tail included.
 // A log whose content cannot be recovered (ADR 0027 §5) is reported as an
 // *unrecoverableLogError; a failure to open or read the file is not, since
-// the file may be intact.
+// the file may be intact, and neither is a log that repeats a key, which
+// stops for a person and is never set aside (docs/runbooks/durable-log.md,
+// "A log that repeats a key").
 func recoverLogFile(path string) (journal.Recovery, error) {
 	file, err := openDurableLog(path)
 	if err != nil {
@@ -66,11 +68,21 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
 	var readErr *journal.LogReadError
+	var repeated *journal.RepeatedKeyError
 	switch {
 	case err == nil:
 		return recovery, nil
 	case reader.fault != nil || errors.As(err, &readErr):
 		return journal.Recovery{}, fmt.Errorf("engine: resume from %s: %w", path, err)
+	case errors.As(err, &repeated):
+		// A log that repeats a key, or states one outside ASCII, is
+		// evidence a person decides on, never an unrecoverable log to set
+		// aside (ADR 0027, "How it is read").
+		what := "repeats a key"
+		if repeated.NonASCII {
+			what = "states a key outside ASCII"
+		}
+		return journal.Recovery{}, fmt.Errorf("engine: %s %s: %w", path, what, err)
 	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}
 }

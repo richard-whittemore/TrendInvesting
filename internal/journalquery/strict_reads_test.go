@@ -2,6 +2,7 @@ package journalquery_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -103,12 +104,7 @@ func TestAFillStatingAFieldTwiceIsRefused(t *testing.T) {
 			"journal": build(t, wireInput(), fill),
 			"log":     buildLogVersion(t, "s", false, wireInput(), fill),
 		} {
-			js := []journalquery.Journal{load(t, format, raw)}
-			for view, query := range allViews {
-				if _, err := query(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
-					t.Errorf("%s/%s/%s: %v, want the fill refused for stating a field twice", name, format, view, err)
-				}
-			}
+			loadRefused(t, name+"/"+format, raw, 0)
 		}
 	}
 }
@@ -188,12 +184,7 @@ func TestEveryPayloadStatingAKeyTwiceIsRefused(t *testing.T) {
 		"positions":        snap(d),
 		"turtle lifecycle": {journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleSchemaVersion, d, event.OrderLifecyclePayload{InstrumentID: "AAA", OrderID: "o1", Status: "submitted", Tag: "t", Quantity: 1, StopPrice: 2, OccurredAt: d}},
 	} {
-		js := []journalquery.Journal{load(t, "j", build(t, wireInput(), firstKeyTwice(t, r)))}
-		for view, query := range allViews {
-			if _, err := query(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
-				t.Errorf("%s/%s: %v, want the payload refused for stating a key twice", name, view, err)
-			}
-		}
+		loadRefused(t, name, build(t, wireInput(), firstKeyTwice(t, r)), 3)
 	}
 }
 
@@ -239,15 +230,7 @@ func TestALineStatingAKeyTwiceIsRefused(t *testing.T) {
 			if !found {
 				t.Fatalf("%s: no fill line in %s", format, raw)
 			}
-			j, err := journalquery.Load(format, []byte(strings.Join(lines, "\n")))
-			if err != nil {
-				t.Fatalf("%s/%s: %v, want the file loaded and the record refused when read", name, format, err)
-			}
-			for view, query := range allViews {
-				if _, err := query([]journalquery.Journal{j}, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
-					t.Errorf("%s/%s/%s: %v, want the line refused as ambiguous", name, format, view, err)
-				}
-			}
+			loadRefused(t, name+"/"+format, []byte(strings.Join(lines, "\n")), 0)
 		}
 	}
 }
@@ -261,12 +244,7 @@ func TestARepeatedQuantityScaleIsRefused(t *testing.T) {
 		"another case": `{"account_id":"I","Quantity_Scale":7,"quantity_scale":10000}`,
 	} {
 		unknown := rec{journal.KindInput, "test.unknown", 1, wireAt, json.RawMessage(payload)}
-		js := []journalquery.Journal{load(t, "j", build(t, wireInput(), unknown))}
-		for view, query := range aggregationViews {
-			if _, err := query(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "quantity_scale") {
-				t.Errorf("%s/%s: %v, want the repeated scale refused", name, view, err)
-			}
-		}
+		loadRefused(t, name, build(t, wireInput(), unknown), 3)
 	}
 }
 
@@ -349,12 +327,7 @@ func TestANestedKeyStatedTwiceIsRefused(t *testing.T) {
 		"in an array":  {journal.KindInput, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, d, json.RawMessage(positions)},
 		"in an object": dec(event.OrderReleasedEventType, released.SchemaVersion(), d, json.RawMessage(figures)),
 	} {
-		js := []journalquery.Journal{load(t, "j", build(t, wireInput(), r))}
-		for view, query := range allViews {
-			if _, err := query(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "record 2") || !strings.Contains(err.Error(), "more than once") {
-				t.Errorf("%s/%s: %v, want the nested repetition refused", name, view, err)
-			}
-		}
+		loadRefused(t, name, build(t, wireInput(), r), 3)
 	}
 }
 
@@ -507,29 +480,18 @@ func TestAHeaderStatingAKeyTwiceIsRefused(t *testing.T) {
 
 // TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine: a file with a refusal mark
 // withholds what it records (docs/manual/journal-query.md, "Refused reports"),
-// so each repetition gives only its line and a fixed explanation.
+// so each repetition, refused by the shared reader at load, gives only its
+// line and a fixed explanation.
 func TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine(t *testing.T) {
 	marked := []rec{limitFill("refused", "buy", 1, 0, wireAt), markOf("e1", event.FillEventType)}
 	scale := rec{journal.KindInput, "test.unknown", 1, wireAt, json.RawMessage(`{"account_id":"I","quantity_scale":0,"quantity_scale":0}`)}
 	field := firstKeyTwice(t, limitFill("two", "buy", 3, 0, wireAt))
-	for name, c := range map[string]struct {
-		recs []rec
-		want string
-	}{
-		"scale": {append(marked, scale), "journal: line 4: invalid quantity metadata (withheld)"},
-		"field": {append(marked, field), "journal: line 4: invalid record payload (withheld)"},
-	} {
-		js := []journalquery.Journal{load(t, "journal", buildVersion(t, markVersion, c.recs...))}
-		if _, err := journalquery.Totals(js, journalquery.Filter{}); err == nil || err.Error() != c.want {
-			t.Errorf("%s: %v, want %q", name, err, c.want)
-		}
+	for name, recs := range map[string][]rec{"scale": append(marked, scale), "field": append(marked, field)} {
+		t.Run(name, func(t *testing.T) { loadRefused(t, "journal", buildVersion(t, markVersion, recs...), 4) })
 	}
 	raw := string(buildVersion(t, markVersion, append(marked, limitFill("three", "buy", 3, 0, wireAt))...))
 	raw = strings.Replace(raw, `"envelope":{`, `"envelope":{"payload":{},`, 1)
-	js := []journalquery.Journal{load(t, "journal", []byte(raw))}
-	if _, err := journalquery.Orders(js, journalquery.Filter{}); err == nil || err.Error() != "journal: line 2: ambiguous record (withheld)" {
-		t.Errorf("line: %v, want the ambiguous record withheld", err)
-	}
+	loadRefused(t, "journal", []byte(raw), 2)
 }
 
 // TestARawBackslashBeforeAnAccountNumberIsMasked: text an error prints
@@ -538,7 +500,7 @@ func TestRepeatedKeysInAMarkedFileGiveOnlyTheirLine(t *testing.T) {
 // (docs/live-trading/lessons-2026-10.md L12).
 func TestARawBackslashBeforeAnAccountNumberIsMasked(t *testing.T) {
 	d := at(time.March, 2)
-	twice := json.RawMessage(`{"account_id":"I","quantity_scale":0,"quantity_scale":0}`)
+	twice := json.RawMessage(`{"account_id":"I","quantity_scale":"x"}`)
 	book := rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, event.OperatorRunApprovedPayload{
 		AccountID: "I", ApprovedBy: "owner", ApprovedAt: d, Boost: event.BoostStateInForce{Latched: new(true)},
 		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{{InstrumentID: `\U12345678`, Quantity: 0}}, TotalCash: 1, Currency: "USD"},
@@ -581,5 +543,38 @@ func TestAHeaderLineLongerThanALineMayBeIsRefused(t *testing.T) {
 	}
 	if _, err := journalquery.LoadFrom("log", strings.NewReader(raw)); err == nil || err.Error() != want {
 		t.Errorf("LoadFrom: %v, want %q", err, want)
+	}
+}
+
+// TestLoadRefusesANestedRepeatInAJournal: a key repeated deep in a record's
+// payload refuses the whole file at load, through Load and LoadFrom, in both
+// formats, naming only its line (ADR 0027, "How it is read").
+func TestLoadRefusesANestedRepeatInAJournal(t *testing.T) {
+	nested := rec{journal.KindInput, "test.unknown", 1, wireAt, json.RawMessage(`{"account_id":"I","rows":[{"a":{"q":1}},{"a":{"q":1,"q":2}}]}`)}
+	loadRefused(t, "journal", build(t, wireInput(), nested), 3)
+	loadRefused(t, "log", buildLogVersion(t, "s", false, wireInput(), nested), 0)
+}
+
+// TestAKeyOutsideASCIIIsWordedSo: the shared reader refuses a single key
+// outside ASCII, which encoding/json can match to another key, and the
+// refusal says so rather than that a key is stated twice (ADR 0027, "How it
+// is read"; docs/manual/journal-query.md, "Refused reports").
+func TestAKeyOutsideASCIIIsWordedSo(t *testing.T) {
+	for format, raw := range map[string][]byte{
+		"journal": build(t, wireInput(), limitFill("one", "buy", 3, 0, wireAt)),
+		"log":     buildLogVersion(t, "s", false, wireInput(), limitFill("one", "buy", 3, 0, wireAt)),
+	} {
+		mutated := strings.Replace(string(raw), `"fill_id":"one"`, "\"fill_id\":\"one\",\"\u212A\":1", 1)
+		if mutated == string(raw) {
+			t.Fatalf("%s: no fill to change", format)
+		}
+		_, err := journalquery.Load(format, []byte(mutated))
+		var repeated *journal.RepeatedKeyError
+		if !errors.As(err, &repeated) || !repeated.NonASCII {
+			t.Fatalf("%s: %v, want a key outside ASCII refused", format, err)
+		}
+		if want := fmt.Sprintf("%s: refused, line %d states a key outside ASCII (withheld)", format, repeated.Line); err.Error() != want {
+			t.Errorf("%s: %q, want %q", format, err, want)
+		}
 	}
 }
