@@ -575,22 +575,38 @@ class OutboxInvalid(ValueError):
 
 
 class _StatedTwice(ValueError):
-    """An object in saved outbox evidence states one name twice; name is the name, masked, escaped and cut."""
+    """An object in saved evidence states one name twice; name is the name, masked, escaped and cut."""
 
     def __init__(self, name):
         super().__init__(name)
         self.name = name
 
 
-# A run of digits four or more long, with the capitals and digits joined to it: masked inside a longer word too, so
-# a name such as "U1234567x" never prints its digits (ADR 0028). Stricter than masking.mask_account_numbers, which
-# masks only whole tokens; a repeated name is never needed in full to find the repeat.
-_EMBEDDED_NUMBER = re.compile(r"[A-Z]*[0-9]{4,}[0-9A-Z]*")
+# Scan each maximal token once, even in a very long damaged name. Unlike
+# masking.mask_account_numbers, mask inside longer words too (ADR 0028).
+_NAME_TOKEN = re.compile(r"[A-Z0-9]+")
+
+
+def _mask_name_token(match):
+    """Hide four consecutive digits or a DU/DF suffix of five or more characters containing a digit."""
+    token = match.group()
+    digits = 0
+    paper = False
+    for i, char in enumerate(token):
+        if "0" <= char <= "9":
+            digits += 1
+            if paper or digits >= 4:
+                return "<account>"
+        else:
+            digits = 0
+            if len(token) - i >= 7 and token.startswith(("DU", "DF"), i):
+                paper = True
+    return token
 
 
 def _shown_name(name):
     """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64."""
-    shown = json.dumps(_EMBEDDED_NUMBER.sub("<account>", mask_account_numbers(name)))
+    shown = json.dumps(_NAME_TOKEN.sub(_mask_name_token, name))
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 
 
@@ -621,6 +637,16 @@ def _strict_loads(text):
 
 def _stated_twice(path, err):
     return "{} states the field {} twice in one object".format(path, err.name)
+
+
+def _handover_json(text, location):
+    """A mark record, decision or settlement must be unambiguous (docs/manual/redelivery.md)."""
+    try:
+        return _strict_loads(text)
+    except _StatedTwice as err:
+        raise HandoverRecordInvalid(_stated_twice(location, err)) from None
+    except ValueError as err:
+        raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
 
 
 class Outbox:
@@ -843,11 +869,12 @@ class PendingInput:
         """
         try:
             with open(self.handover_path, encoding="utf-8") as f:
-                marks = json.load(f)
+                text = f.read()
         except FileNotFoundError:
             return {}
-        except ValueError as err:
+        except UnicodeDecodeError as err:
             raise HandoverRecordInvalid("{} is not JSON: {}".format(self.handover_path, err)) from None
+        marks = _handover_json(text, self.handover_path)
         if not isinstance(marks, dict):
             raise HandoverRecordInvalid("{} holds {}, not an object of marks".format(
                 self.handover_path, type(marks).__name__))
@@ -889,10 +916,7 @@ class PendingInput:
             return []
         decisions = []
         for n, line in lines:
-            try:
-                decision = json.loads(line)
-            except ValueError as err:
-                raise HandoverRecordInvalid("{} line {} is not JSON: {}".format(self.decisions_path, n, err)) from None
+            decision = _handover_json(line, "{} line {}".format(self.decisions_path, n))
             if (not isinstance(decision, dict) or not _is_text(decision.get("client_order_id"))
                     or decision.get("decision") not in RECORDED_DECISIONS):
                 raise HandoverRecordInvalid("{} line {} is not a decision as relay.py resolve writes one".format(
@@ -1057,13 +1081,7 @@ class PendingInput:
             return []
         entries = []
         for n, line in lines:
-            try:
-                entry = _strict_loads(line)
-            except _StatedTwice as err:
-                raise HandoverRecordInvalid("{} line {} states the field {} twice in one object".format(
-                    self.run_ended_path, n, err.name)) from None
-            except ValueError as err:
-                raise HandoverRecordInvalid("{} line {} is not JSON: {}".format(self.run_ended_path, n, err)) from None
+            entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n))
             if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))

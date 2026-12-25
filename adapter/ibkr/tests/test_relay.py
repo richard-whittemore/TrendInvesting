@@ -3232,6 +3232,17 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(self.retired_entries(), [])
         self.assertEqual(self.pending.handovers(), {})
 
+    def test_retire_refuses_a_repeat_before_recording_a_decision_or_mark(self):
+        self.stuck_on_unsendable({}, {"session:0": [released("tw-1")]})
+        raw = json.dumps([_row_entry()]).replace('"id":', '"id": "other", "id":', 1)
+        Path(self.outbox.path).write_text(raw, encoding="utf-8")
+        before = saved_evidence(self.pending, self.outbox)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertEqual(main(["retire", self.pending.path, "tw-1", "--by", "owner", "--reason",
+                                   "no contract for SPY"], today=date(2026, 10, 17)), 1)
+        self.assertIn(f'refused: {self.outbox.path} states the field "id" twice', error.getvalue())
+        self.assertEqual(saved_evidence(self.pending, self.outbox), before)
+
     def test_the_retire_command_line(self):
         log = {}
         decisions = {"session:0": [released("tw-1")]}
@@ -3859,6 +3870,16 @@ REPEATS = {
 OutboxInvalid = relay_module.OutboxInvalid
 
 
+def saved_evidence(pending, outbox, delivery=None):
+    """Compare existence as well as raw bytes across a refusal (docs/manual/redelivery.md)."""
+    paths = [pending.path, outbox.path, outbox.set_aside_path, pending.handover_path, pending.decisions_path,
+             pending.run_ended_path, pending.run_path, pending.never_sent_path, pending.refused_path,
+             pending.not_handed_over_path]
+    if delivery is not None:
+        paths.extend((delivery.record.path, delivery.staged.path))
+    return {p: Path(p).read_bytes() for p in paths if Path(p).exists()}
+
+
 class RepeatedNameTests(unittest.TestCase):
     """No read of the saved outbox evidence acts on an object that states one name twice (fail closed, AGENTS.md)."""
 
@@ -3933,6 +3954,23 @@ class RepeatedNameTests(unittest.TestCase):
                  "session_date": "2026-10-16"}
         entry.update(extra)
         return entry
+
+    def test_resolve_sent_keeps_the_broker_finding_before_refusing_a_repeat(self):
+        outbox = self.outbox("the entry's id")
+        pending = PendingInput(outbox.path.removesuffix(OUTBOX_SUFFIX))
+        pending.save(envelope(0))
+        pending.mark("tw-1", relay_module.NEVER_SENT)
+        before = saved_evidence(pending, outbox)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+            self.assertEqual(main(["resolve", pending.path, "tw-1", "--sent", "--reason", "IBKR shows it"]), 1)
+        self.assertIn(f'refused: {outbox.path} states the field "id" twice', error.getvalue())
+        self.assertEqual(pending.handovers(), {"tw-1": relay_module.AT_BROKER})
+        self.assertEqual([(d["client_order_id"], d["decision"], d["input_id"]) for d in pending.decisions()],
+                         [("tw-1", relay_module.DECIDE_SENT, "session:0")])
+        after = saved_evidence(pending, outbox)
+        for path in (pending.handover_path, pending.decisions_path):
+            before[path] = after[path]
+        self.assertEqual(after, before)
 
     def test_a_settlement_with_a_repeat_in_its_outbox_or_set_aside_text_is_refused(self):
         repeated_text = json.dumps(_row_entry()).replace('"status": "Submitted"',

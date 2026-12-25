@@ -184,6 +184,11 @@ def start_refusals(pending, outbox, delivery):
     if delivery is not None:
         delivery.scan_staged_at_start(
             lambda entry, path, line: judge(entry, "staged", f"staged {path} line {line}"))
+    # Validate before delivery.resume can strike entries (docs/manual/redelivery.md).
+    # On a margin refusal _handover reports damaged records alongside the refusal.
+    if not refusals:
+        pending.handovers()
+        pending.decisions()
     return refusals, locations
 
 
@@ -376,7 +381,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     risk = _handover(pending, engine_log_path, current, unread)
     if risk:
         lines.append(risk)
-    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path]
+    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
     if delivery is not None:
         files.extend((delivery.record.path, delivery.staged.path))
     lines.append("developer intervention required; do not edit the files: " + ", ".join(files))
