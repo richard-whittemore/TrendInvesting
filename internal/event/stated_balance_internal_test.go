@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -68,8 +69,38 @@ func TestFoldedKeyMatchesEqualFoldForEveryRune(t *testing.T) {
 	}
 }
 
+// The refusal covers every alias encoding/json would merge only if json sets
+// a field exactly when strings.EqualFold matches the key to its name. Every
+// one-rune key below U+20000 (all cased scripts) is decoded against the field
+// names i, k and s, whose orbits hold the dotted and dotless i, the Kelvin
+// sign and the long s; a toolchain whose json folds differently fails here.
+func TestJSONFieldMatchIsEqualFold(t *testing.T) {
+	for r := rune(0); r < 0x20000; r++ {
+		if 0xD800 <= r && r <= 0xDFFF {
+			continue
+		}
+		key, err := json.Marshal(string(r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields struct {
+			I *int `json:"i"`
+			K *int `json:"k"`
+			S *int `json:"s"`
+		}
+		if err := json.Unmarshal([]byte("{"+string(key)+":1}"), &fields); err != nil {
+			t.Fatalf("decoding key %q: %v", r, err)
+		}
+		for name, set := range map[string]bool{"i": fields.I != nil, "k": fields.K != nil, "s": fields.S != nil} {
+			if want := strings.EqualFold(string(r), name); set != want {
+				t.Fatalf("json sets field %q from key %q: %v; strings.EqualFold says %v", name, r, set, want)
+			}
+		}
+	}
+}
+
 // The diagnostic names the repeated spelling and the first earlier spelling
-// that folds to it, as before.
+// that folds to it.
 func TestRefuseDuplicateKeysNamesTheFirstSpelling(t *testing.T) {
 	err := refuseDuplicateKeys([]byte(`{"total_cash":1,"b":2,"TOTAL_CASH":3,"total_caſh":4}`), "test")
 	want := `test: key "TOTAL_CASH" is stated more than once (first as "total_cash"); a duplicated key is ambiguous evidence`
