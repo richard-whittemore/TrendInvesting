@@ -45,7 +45,7 @@ from test_loop import COMMISSION_WAIT, SUMMARY, Ids
 import flex
 from delivery import nyse_calendar
 from loop import UNCHECKED, AdapterLoop
-from reports import FILL_TYPE
+from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 
 ACCOUNT_SNAPSHOT = "account.snapshot"
@@ -274,7 +274,7 @@ class MorningTests(unittest.TestCase):
         payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.late.01.01",
                    "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 401.25, "commission": 1.0,
                    "filled_at": "2027-01-14T21:30:00Z"}
-        loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+        loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
         # The account holds the share and paid for it, so only the fill's time withholds.
         self.fake.positions = [(ACCOUNT, contract(), Decimal("148"), 312.5)]
         self.fake.summary = [(a, t, "99597.75" if t == "TotalCashValue" else v, c) for a, t, v, c in SUMMARY]
@@ -1169,7 +1169,7 @@ class MorningTests(unittest.TestCase):
         payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.fast.01.01",
                    "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 401.25, "commission": 1.0,
                    "filled_at": "2027-01-14T21:30:00Z"}
-        loop.outbox.append({"id": "fill:fast", "event_type": FILL_TYPE, "schema_version": 1,
+        loop.outbox.append({"id": "fill:fast", "event_type": FILL_TYPE, "schema_version": FILL_VERSION,
                             "event_time": "2027-01-14T21:30:00Z", "payload": payload})
         # The reading shows the fill: one more share, and the cash it cost.
         self.fake.positions = [(ACCOUNT, contract(), Decimal("148"), 312.5)]
