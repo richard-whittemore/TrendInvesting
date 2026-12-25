@@ -190,6 +190,8 @@ var whatToDo = []whatToDoEntry{
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
+	{"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
+		"Do not restart the Gateway or start its adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service) for diagnosis only, then stop and tell the developer (give them the healer's row, if any).", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find

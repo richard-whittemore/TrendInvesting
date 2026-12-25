@@ -510,7 +510,8 @@ class _Holdings:
             log = engine_log.read(previous, keep=before.keep)
         except engine_log.LogUnreadable as err:
             raise Refused("cannot read holdings: the run of {} takes the book of the previous run, whose log cannot "
-                          "be read: {}".format(self.path, err)) from None
+                          "be read: {}; {}".format(self.path, err, _owner_stop("keep the logs as the engine wrote them")),
+                          owner_stop=True) from None
         if log.chain_break is not None or log.final_hash != final_hash:
             raise Refused("cannot read holdings: the previous log {} is not the one the Run approval in {} names "
                           "(its final record hash {}, the approval's {}{}): {}".format(
@@ -627,12 +628,13 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, {}, and the owner "
-            "finds its first run's log as the engine wrote it; only if a log is an old run's, once its run has "
-            "ended, {}".format(
+            "and no warm-up is to be run for this run's name; {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
-                _owner_stop("keep the logs and folders as they are", section=CRASH),
-                _move_aside(engine_streams, logs)))
+                _owner_stop("keep the logs and folders as they are",
+                            ", who decides what is done with them: if this run is a crash resume, the owner finds "
+                            "its first run's log as the engine wrote it; only if a log is an old run's and its run "
+                            "has ended does the owner {}".format(_move_aside(engine_streams, logs)),
+                            section=CRASH)))
     if found == [log.run_id]:
         return log.run_id
     if not found:
@@ -1278,8 +1280,9 @@ def _owner_stop(keep, then="", section="A job for the IRAs"):
 
 MANIFEST_REMEDY = _owner_stop("keep manifest.json, if there is one, and the run's files as they are",
                               ", who rebuilds it by hand with --rebuild-manifest (it takes in every file only if it "
-                              "encodes again byte for byte) only once the newest stream file ends at or after the "
-                              "last session the engine's log holds")
+                              "encodes again byte for byte, and refuses unless the newest stream file ends at or "
+                              "after the last session the engine's log has read and every input it has read is in "
+                              "a file left)")
 # A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
 # manifest that contradicts itself or its files is kept as it is and stops for a person.
 MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
@@ -1515,8 +1518,93 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "the files were not all checked against them; nothing is written: run --rebuild-manifest "
                           "again")
         manifest["actions"] = checked_actions
+        _require_read_through(engine_log, spans)
         _write_manifest(directory, manifest)
     return manifest, spans
+
+
+# The input IDs the data job writes (encode.py) that end in the session they belong to; a calendar's ends in the
+# day its rules run through and a retraction's in the day it retracts, neither a session the engine has read.
+_SESSION_DATED = ("bar", "universe", "history", "session-closed")
+_NOT_SESSION_DATED = ("calendar", "retracted")
+
+
+def _logged_marketdata(engine_log):
+    """The IDs of the market-data inputs the engine's durable log has committed ("marketdata:...", encode.py), read
+    strictly again (read_engine_log), so a log that cannot be read is Refused."""
+    return [ident for ident in read_engine_log(engine_log, MOMENTUM).inputs
+            if isinstance(ident, str) and ident.startswith("marketdata:")]
+
+
+def _last_read_session(engine_log, logged):
+    """The last session the engine's durable log (``logged`` its market-data input IDs) has read: the newest
+    session of its committed session-dated inputs, each under the ID the data job gives it
+    ("marketdata:<kind>:...:<session>", encode.py), so a session whose bars are committed but whose close is not
+    still counts; None when it has read none. A marketdata ID whose session cannot be read or whose kind is not
+    one the data job writes is Refused (fail closed)."""
+    days = []
+    for ident in logged:
+        kind = ident.split(":", 2)[1]
+        if kind in _NOT_SESSION_DATED:
+            continue
+        if kind not in _SESSION_DATED:
+            raise Refused("the engine's durable log {} holds the input {}, of a kind this job does not write, so "
+                          "the session it belongs to is not known".format(engine_log, ident))
+        try:
+            days.append(dt.date.fromisoformat(ident.rsplit(":", 1)[1]))
+        except ValueError:
+            raise Refused("the engine's durable log {} holds the input {}, whose session cannot be read".format(
+                engine_log, ident)) from None
+    return max(days, default=None)
+
+
+def _held_by_none(logged, spans):
+    """The logged market-data input IDs that no file of ``spans`` holds, each file read a line at a time keeping
+    only IDs the log names (docs/live-trading/lessons-2026-10.md L1)."""
+    missing = set(logged)
+    for _, _, path in spans:
+        with open(path, "rb") as f:
+            for line in f:
+                quick = _LINE_ID.match(line)
+                missing.discard(quick.group(1).decode("utf-8") if quick else json.loads(line).get("id"))
+    return sorted(missing)
+
+
+def _require_read_through(engine_log, spans, refused="--rebuild-manifest refused"):
+    """Refuses unless the run's files still hold everything the engine's log has read: a rebuilt manifest
+    (``spans`` its files), and a run with no stream file at all (``spans`` empty, ``refused`` naming what is
+    refused). Without a readable manifest only the log shows what was published: a newest file lost with the
+    manifest leaves an unbroken chain one file short, and a manifest rebuilt from it would let the next firing
+    write again inputs the engine has already read; with every file lost, a warm-up would write again the whole
+    history the engine has read (ADR 0027: an input the engine may have read is never rewritten). So the newest
+    file must end at or after the last session the log has read, and every market-data input the log has
+    committed must be in a file left, a calendar or retraction the engine read first from a lost file included.
+    The adapter may not have delivered the newest files yet, so a file the log has not read is taken in. A
+    refusal that already names its owner-stop remedy keeps it, given once."""
+    remedy = _owner_stop("keep the run's files as they are")
+    try:
+        logged = _logged_marketdata(engine_log)
+        read = _last_read_session(engine_log, logged)
+    except Refused as e:
+        raise Refused("{}: the engine's log cannot be read to check the run's files against it: {}".format(
+            refused, e if e.owner_stop else "{}; {}".format(e, remedy)), owner_stop=True) from None
+    if not logged:
+        return
+    if not spans:
+        what = "sessions through {}".format(read) if read is not None else "the input {}".format(min(logged))
+        raise Refused("{}: the run has no stream file, but the engine's log {} has read {}, so the files the job "
+                      "published are gone and no warm-up is to be run for the run; {}".format(
+                          refused, engine_log, what,
+                          _owner_stop("keep the run's folder and the engine's log as they are")), owner_stop=True)
+    if read is not None and spans[-1][1] < read:
+        raise Refused("{}: the run's newest stream file {} ends at {}, before {}, the last session the engine's log "
+                      "{} has read, so a file the job published is gone; {}".format(
+                          refused, spans[-1][2], spans[-1][1], read, engine_log, remedy), owner_stop=True)
+    missing = _held_by_none(logged, spans)
+    if missing:
+        raise Refused("{}: the engine's log {} has read the input {}, which no stream file of the run holds, so a "
+                      "file the job published is gone; {}".format(refused, engine_log, missing[0], remedy),
+                      owner_stop=True)
 
 
 # The start of a line as encode.write_stream writes it, whose ID needs no escape.
@@ -1636,6 +1724,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
     existing = _streams(directory, instance)
+    # ADR 0027: with no file left, only the engine's log shows whether the run's files were published.
+    if not existing:
+        _require_read_through(engine_log, [], "--rebuild-manifest refused" if rebuild_manifest
+                              else "nothing is written for the run {}".format(run_id))
     base = _stream_base(existing[0][1]) if existing else backfill_from
     if existing and backfill_from is not None and backfill_from != base:
         raise Refused("--backfill-from {} is not the run's base {}, where its first file starts: the base is fixed "

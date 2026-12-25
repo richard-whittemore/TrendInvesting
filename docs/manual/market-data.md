@@ -1012,14 +1012,16 @@ warning) naming its folder, and both stop, naming the skipped folders
 ("cannot be matched to any run"), whether or not a folder of the running
 run's own name exists: the skipped log may be this resumed run's own first
 log with a damaged head, and a warm-up for the new name would deliver the
-whole warm-up again to a run whose log already holds it. If this run is a
-crash resume, the first run's log, as the engine wrote it, is the one to
-find: the job writes nothing and stops for the owner (stop every data timer,
-keep the logs and folders as they are; never restore a server snapshot for
-it); if the log is an old run's, once that run has ended move its
-folder out of `streams/boost/` and its log out of the engine's log folder
+whole warm-up again to a run whose log already holds it. Whatever the
+logs turn out to be, the job writes nothing and stops: stop every data
+timer, keep the logs and folders as they are and bring it to the owner;
+never restore a server snapshot for it. What is then done with them is the
+owner's decision. If this run is a crash resume, the owner finds the first
+run's log, as the engine wrote it. Only if a log is an old run's and that
+run has ended does the owner move its folder out of `streams/boost/` and
+its log out of the engine's log folder
 (`/var/lib/trend-investing/engines/<instance>/`, beside the running log),
-and keep both as evidence in a folder outside both: a durable log is never
+keeping both as evidence in a folder outside both: a durable log is never
 edited or deleted. A log whose first records name this run is read
 whole: if it cannot be read, both stop, naming it ("names this run in its
 first records but cannot be read"); keep that log as the engine wrote it and
@@ -1520,20 +1522,53 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   whole-server snapshot, which rolls back both accounts); the message
   says so too. Write nothing and stop the data timers as the
   "... is missing: the job published it" entry above says, and bring it
-  to the owner. Without a readable manifest nothing checks the files on
-  disk against what the engine's log has already read: if the newest file
-  was lost with the manifest, a rebuild writes a manifest that ends one
-  file early, and the next firing writes that session again. So the owner
-  rebuilds only after checking that the newest stream file ends at or
-  after the last session the engine's log holds (the adapter may not have
-  delivered the newest files yet), and starts the timers again only once
-  the rebuild succeeds. The rebuild is the warm-up command above with
-  `--rebuild-manifest` in place of `--backfill-from ...`. It takes in every
-  file in chain order, each only if it encodes again byte for byte and the
-  adapter would not refuse it, and
+  to the owner. The owner rebuilds the manifest and starts the timers
+  again only once the rebuild succeeds. The rebuild is the warm-up command
+  above with `--rebuild-manifest` in place of `--backfill-from ...`. It
+  takes in every file in chain order, each only if it encodes again byte
+  for byte and the adapter would not refuse it, and
   refuses, writing no manifest, if any differs (then the run's history no
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
+  Before it writes the manifest it reads the engine's log again and checks
+  the files against it: if the newest file was lost with the manifest, the
+  files left still form an unbroken chain, and a manifest rebuilt from them
+  would end one file early and let the next firing write that session
+  again. So it refuses, writing no manifest, unless the newest stream file
+  ends at or after the last session the engine's log has read (the newest
+  session of any bar, universe, history or session close it has committed,
+  so a session whose bars it read but whose close it did not still counts;
+  the adapter may not have delivered the newest files yet, so a file the log has not
+  read is taken in): "--rebuild-manifest refused: the run's newest stream
+  file ... ends at ..., before ..., the last session the engine's log ...
+  has read, so a file the job published is gone; write nothing, stop every
+  data timer, keep the run's files as they are and bring it to the owner;
+  never restore a server snapshot for it". It also refuses unless every
+  market-data input the log has committed is in a file left: a file opens
+  with its calendar, and a retraction may be the first thing the engine
+  reads from it, so an engine that committed only those from the newest
+  file before it was lost has read no session past the files left
+  ("--rebuild-manifest refused: the engine's log ... has read the input
+  ..., which no stream file of the run holds, so a file the job published
+  is gone", with the same remedy). A log it cannot read refuses
+  the same way ("--rebuild-manifest refused: the engine's log cannot be
+  read to check the run's files against it: ..."), and so does a log
+  holding a market-data input whose session cannot be read ("... whose
+  session cannot be read") or one of a kind this job does not write ("...
+  of a kind this job does not write, so the session it belongs to is not
+  known": an input kind from a newer build, say, which may belong to a
+  session it cannot see). If every stream file was lost with the manifest,
+  the run's folder is empty but its log has read sessions, or only a
+  calendar or retraction: both the rebuild
+  and the warm-up refuse, writing nothing ("--rebuild-manifest refused: the
+  run has no stream file, but the engine's log ... has read sessions
+  through ... (or "has read the input ..."), so the files the job
+  published are gone and no warm-up is
+  to be run for the run", or the same after "nothing is written for the run
+  ..." for the warm-up), since a warm-up would write again the history the
+  engine has read; keep the run's folder and the engine's log as they are.
+  Either way the timers stay stopped and the owner decides; usually the run
+  is replaced by a fresh run with its own warm-up.
   It refuses while the manifest can be read ("--rebuild-manifest refused:
   the run's manifest ... can be read"): a file the manifest lists that
   is gone is never forgotten by a rebuild: write nothing, stop the data
@@ -1589,12 +1624,16 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   retraction is moved to `/var/lib/trend-investing/data/quarantine/` as for
   a wrong action recording.
 - "cannot read holdings: ... previous log ...": the fresh run took the
-  previous run's book, and that log is missing or not the one its approval
-  names. If the log is there but is not the one the approval names, keep it
-  as it is, stop every data timer and bring it to the owner; never restore a
-  server snapshot for it. If it is missing and you did not move it, keep
-  everything as it is, write nothing, stop every data timer and bring it to
-  the owner; never restore a server snapshot for it. Only a log you moved
+  previous run's book, and that log is missing, present but unreadable, or
+  not the one its approval names. If the log is there but is not the one
+  the approval names ("the previous log ... is not the one the Run approval
+  in ... names"), keep it as it is, stop every data timer and bring it to
+  the owner; never restore a server snapshot for it. If it is missing or
+  cannot be read ("cannot read holdings: the run of ... takes the book of
+  the previous run, whose log cannot be read: ...; write nothing, stop
+  every data timer, keep the logs as the engine wrote them and bring it to
+  the owner; never restore a server snapshot for it"), never edit it: keep
+  everything as it is and bring it to the owner. Only a log you moved
   aside unchanged may be put back beside the run's log.
 - "the ranker refused" or "did not answer within 60 s": `universe-rank` is
   missing, from another build, or given another configuration
@@ -2754,14 +2793,18 @@ for the recording and encoding steps.
 | `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker> at reference rows N and M (expected one type per ticker)`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
+| `ti-data refused:` "the run has no stream file, but the engine's log ... has read sessions through ..." (an IRA) | No file is written | Do not run the warm-up: the run's files are gone and the engine has read them. Stop every data timer, keep the run's folder and the engine's log as they are and bring it to the owner (never restore a server snapshot) ("A job for the IRAs") |
 | `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and keep a log that cannot be read as the engine wrote it, stop every data timer and bring it to the owner (never restore a server snapshot for it); never edit it |
 | `ti-data refused:` "it is not a Boost configuration", "warm_up_start ... is not an NYSE session", "--backfill-from ... is not the configuration's warm_up_start", "session ... precedes the warm-up start", or "the Boost configuration ... is not the one the engine's durable log ... holds" | No file is written | Correct the date or put the configuration back as the engine started with it; an edited configuration is a new run |
 | `ti-data refused:` "the history ... holds N sessions; the indicators need M", or Massive returns nothing for a trading day | No new stream is published. Recordings already made stay. | For a history that is too short, choose an earlier `warm_up_start` (more sessions) inside Massive's two-year window; once the engine has started, a changed `warm_up_start` changes the recorded configuration, so it needs a new run. For an empty answer, follow the Massive grouped response row above. |
 | `ti-data refused:` "... differs from the stream its recordings and the engine log ... give now", or "cannot be encoded again from their recordings" (Boost) or "from its recordings" (the IRA) | No stream file is written at this firing, and the old file is not rewritten: the engine may already have read it. Boost checks every file at every firing, so its refusal repeats. The IRA checks a published file again only at some firings: the refusal repeats after a changed split or dividend recording or during manifest recovery, but if the file was checked only because it was requested, a later firing may go on publishing, so stop the IRA's job yourself until this is settled | For a failed grouped bar check, see [Re-fetching one grouped file](#re-fetching-one-grouped-file). For `Malformed: universe <date> has fetch time ...` or `Malformed: universe <date> has conflicting reference types ...`, follow the matching row above. For a moved or replaced retraction, [stop for a person](#a-recorded-retraction-with-a-bad-fetch-time). If the bracketed reason is `Conflict: dividends <id> differs between recordings` (or `splits`), copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Quarantine the wrong recordings ("Two recordings give different figures for one dividend"). Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Otherwise "A file already written differs" under "The daily data job": usually a new run with its own warm-up |
 | `ti-data refused: Conflict: dividends <id> differs between recordings` (or `ti-data refused: Conflict: splits <id> differs between recordings`) | No file is written when copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Boost checks SPY. Momentum checks required and optional instruments and every listed universe member with a bar during the stream's sessions, including later joiners. | Check the figure against the issuer's notice and quarantine the recordings that hold the wrong one ("Two recordings give different figures for one dividend") |
 | `ti-data refused: Conflict: dividends row without an id in the window <from> to <to> (ticker <ticker>)` (or `splits row without an id ...`) | No file is written when a recorded split or dividend has no usable Massive id, unless a ticker filter is given and the row's ticker is a non-blank string outside that set. A usable id is a string containing at least one non-whitespace character. Without one, the row cannot be told from a second copy of the same action, and a dividend counted twice would give a wrong adjusted history. The message names the kind, ticker and recorded window the row came from. Massive's feed has not done this so far | Look at the named recording (`ti-data` keeps one file per kind and window). Do not edit it: quarantine it as for a wrong figure ("Two recordings give different figures for one dividend") and record the window again once Massive gives ids; if Massive's feed has changed for good, tell the orchestrator |
-| `ti-data refused:` "cannot be matched to any run", "names this run in its first records but cannot be read", or "does not follow its record hash chain" | No file is written | Write nothing, stop every data timer, keep the logs and folders as they are and bring it to the owner (never restore a server snapshot); only for an old run's log, once its run has ended, move its folder and log aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
-| `ti-data refused:` "has more than one stream folder", or "a second start of a first run" | No file is written | As "A crash resume" and the message say: for more than one stream folder, move the folder made by a warm-up for the new name out of `streams/boost/` (keep it, it is evidence) and start the jobs again; for a second start of a first run, stop it and start a fresh run with its approval and its own warm-up. Never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "cannot be matched to any run", "names this run in its first records but cannot be read", or "does not follow its record hash chain" | No file is written | Write nothing, stop every data timer, keep the logs and folders as they are and bring it to the owner (never restore a server snapshot), who decides what is done with them: only for an old run's log, once its run has ended, does the owner move its folder and log aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "has more than one stream folder" | No file is written | As "A crash resume" and the message say: move the folder made by a warm-up for the new name out of `streams/boost/` (keep it, it is evidence) and start the jobs again. Never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a second start of a first run without a Run approval" | No file is written | Stop it and start a fresh run with its approval and its own warm-up ("A crash resume") |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a resume of a first run that committed only its configuration" | No file is written | Nothing of that run is kept: start a fresh run with its approval and its own warm-up ("A crash resume") |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a log that is not a copy of that run's records" | No file is written | It is not the crashed run's resume: resume the crashed run's own log with `engine -resume`; while the engine is still copying, run the job again once it listens. Never run a warm-up for a resumed run's new name ("A crash resume") |
 | The adapter stops: "the stream file ... is refused", "the run's stream folder ... does not exist", the same folder and log messages as the row above, or "the delivery record ... cannot be read" | Nothing from any file is sent | "What happens to the file", "What can go wrong, and what the adapter does" |
 | The adapter stops: "could not be read in full for the broker snapshot", or "the reconciliation owed ... could not be read" (this one only with an order due; with none, or during the Gateway's nightly restart, it waits: "What it sends, in order", step 2) | Nothing is written down or sent; the file stays | Check IB Gateway's link and the account's currency, then start the adapter again |
 | `<account>: reading after the close could not stand for the close`, urgent, for the Traditional IRA only | Both snapshots are stamped at the read time with the reason. No decision was due, so nothing is withheld or ordered. If it lasts to the month's last session, that month's rebalance is withheld | Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session. The reasons are in "The reading cannot stand for the close" under "What happens to the file". No message says it has ended: the dashboard stops listing it once a reading stands |

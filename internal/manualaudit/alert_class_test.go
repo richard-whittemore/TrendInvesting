@@ -119,6 +119,14 @@ var rewrittenTitleKinds = map[string]rewrittenTitle{
 			"target.present(a)",
 		},
 	},
+	"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)": {
+		map[string]report.Kind{"GatewayLoggedOutAlert": report.KindGatewayLoggedOut, "GatewayResetWaitAlert": report.KindGatewayResetWait},
+		[]string{
+			"report.GatewayLoggedOutAlert(host, *h.Since, now, said)",
+			"report.GatewayResetWaitAlert(host, now, said)",
+			"target.present(a)",
+		},
+	},
 }
 
 // keptTitles are the only titles the audit need not read: each is another
