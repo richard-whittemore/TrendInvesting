@@ -74,10 +74,17 @@ func lockCase(t *testing.T, kind string) (path string, before []byte) {
 // is unchanged.
 func checkUnrecordedPage(t *testing.T, r *relay, err error, path string, before []byte) {
 	t.Helper()
+	checkUnrecordedPageFor(t, r, err, path, before, "lock", "could not be recorded")
+}
+
+// checkUnrecordedPageFor is checkUnrecordedPage for a cause the error names
+// (cause) and the page's full text says (note).
+func checkUnrecordedPageFor(t *testing.T, r *relay, err error, path string, before []byte, cause, note string) {
+	t.Helper()
 	if err == nil {
-		t.Error("the lock failed and the call returned no error")
-	} else if !strings.Contains(err.Error(), "lock") {
-		t.Errorf("the error does not name the lock: %v", err)
+		t.Errorf("the record failed (%s) and the call returned no error", cause)
+	} else if !strings.Contains(err.Error(), cause) {
+		t.Errorf("the error does not name the cause %q: %v", cause, err)
 	}
 	for _, host := range []string{ntfyHost, "api.pushover.net"} {
 		var pages []string
@@ -94,8 +101,8 @@ func checkUnrecordedPage(t *testing.T, r *relay, err error, path string, before 
 		}
 		// Pushover carries a short form that names the other channels for
 		// the full text, so the note is checked where the full text is.
-		if host == ntfyHost && count(pages, "could not be recorded") != 1 {
-			t.Errorf("the page on %s does not say it could not be recorded:\n%s", host, strings.Join(pages, "\n"))
+		if host == ntfyHost && count(pages, note) != 1 {
+			t.Errorf("the page on %s does not say %q:\n%s", host, note, strings.Join(pages, "\n"))
 		}
 	}
 	after, readErr := os.ReadFile(path)
@@ -236,9 +243,12 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 }
 
 // The unit-failure page's lock bound leaves the page's own delivery inside the
-// hook's TimeoutStartSec: the wait, one journal read and a 30-second attempt
-// on each of the three channels, one after another, all fit, so a held lock
-// never costs a channel its attempt. The Gateway's bound is its own.
+// hook's TimeoutStartSec, counted at its worst: a systemctl call naming the
+// failed run when systemd did not, the lock's wait, the two journal reads of
+// the page's reason (the run's own line, then systemd's), each command's
+// second to end after its timeout, and a full send attempt on each of the
+// three channels, one after another. So a held lock or a slow journal never
+// costs a channel its attempt. The Gateway's bound is its own.
 func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	values := directive(t, hookUnitPath, "[Service]", "TimeoutStartSec")
 	if len(values) != 1 {
@@ -248,11 +258,193 @@ func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
 	}
-	if budget := unitLockWait + unitCommandTimeout + 3*30*time.Second; budget >= timeout {
-		t.Errorf("unitLockWait %s + journal %s + three 30 s sends = %s, not inside %s TimeoutStartSec %s",
-			unitLockWait, unitCommandTimeout, budget, hookUnitPath, timeout)
+	const commands = 3 // systemctl show, then two journal reads
+	budget := unitLockWait + commands*(unitCommandTimeout+time.Second) + 3*unitSendTimeout
+	if budget >= timeout {
+		t.Errorf("worst case: unitLockWait %s + %d commands of %s (and a second each to end) + three %s sends = %s, not inside %s TimeoutStartSec %s",
+			unitLockWait, commands, unitCommandTimeout, unitSendTimeout, budget, hookUnitPath, timeout)
 	}
 	if gatewayBookkeepingWait != 10*time.Second {
 		t.Errorf("the Gateway's bound changed to %s", gatewayBookkeepingWait)
+	}
+}
+
+// unreadableRecord writes a unit-failure record that cannot be read (not the
+// record's format) and returns its path and bytes.
+func unreadableRecord(t *testing.T) (path string, before []byte) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "unit-failures.json")
+	before = []byte("{not the record")
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, before
+}
+
+// A record the hook cannot read never withholds its page: the page goes to
+// every channel unrecorded, says the record could not be read, and the hook
+// fails with the read's error, leaving the file for the owner to move aside
+// (ADR 0019, "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestTheHookPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path, before := unreadableRecord(t)
+	dir := t.TempDir()
+	settings := map[string]string{"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+	get := func(k string) string {
+		if v := settings[k]; v != "" {
+			return v
+		}
+		if v := monitored(lockUnit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	r := &relay{sent: map[string][]string{}}
+	err := notifyUnitFailed([]string{"-state", path, "-channel", "ntfy,pushover", "-maintenance", filepath.Join(dir, "maintenance.json"), "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), lockUnit}, get, func() time.Time { return lockSaturday }, io.Discard, &http.Client{Transport: r})
+	checkUnrecordedPageFor(t, r, err, path, before, "unreadable", "could not be read")
+}
+
+// The firing's unit check pages a failed trading unit unrecorded when the
+// record cannot be read, as it does when the lock cannot be got, and fails.
+func TestTheFiringPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path, before := unreadableRecord(t)
+	r := &relay{sent: map[string][]string{}}
+	senders, setAside, err := buildSenders("ntfy,pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+	soft, hard := unitStep(path, []string{lockUnit}, nil, samples, lockSaturday, systemd.journalctl(), nil, senders, setAside, lockSaturday, func() time.Time { return lockSaturday }, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil {
+		t.Errorf("soft error: %v", soft)
+	}
+	checkUnrecordedPageFor(t, r, hard, path, before, "unreadable", "could not be read")
+}
+
+// heldLock holds the lock of the unit-failure record at path on a separately
+// opened descriptor and returns the function that releases it.
+func heldLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// selfResolveRecord saves a record with one paged failure of unit and returns
+// its path, the failure's key and the record's bytes.
+func selfResolveRecord(t *testing.T, unit string) (path, key string, before []byte) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "unit-failures.json")
+	key = "ntfy|unit-failed:" + unit + "/" + firstRun
+	if err := saveState(path, map[string]bool{key: true}, map[string]time.Time{key: lockSaturday.Add(-time.Hour)}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, key, before
+}
+
+// A self-resolve that cannot get the lock within its bound fails the firing,
+// within the bound, and leaves the record as it was: a firing that succeeded
+// without recording its recovery would leave the episode open, so the unit's
+// next failure would be taken for the same episode and not paged. The failed
+// firing is paged by its own failure hook, and a later firing with the lock
+// free resolves (ADR 0019, "Alerting"; manual, "Alerts, the daily summary and
+// the dashboard").
+func TestTheSelfResolveFailsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
+	shortUnitLockWait(t)
+	const unit = "ti-adapter-boost.service"
+	path, key, before := selfResolveRecord(t, unit)
+	release := heldLock(t, path)
+	done := make(chan error, 1)
+	go func() { done <- clearUnit(path, unit, "", nil, nil, lockSaturday) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a self-resolve that did not get the lock let the firing succeed; want it failed")
+		} else if !strings.Contains(err.Error(), "lock") {
+			t.Errorf("the error does not name the lock: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the self-resolve waited on the lock past its bound")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the record changed (%v):\nbefore %s\nafter  %s", err, before, after)
+	}
+	release()
+	if err := clearUnit(path, unit, "", nil, nil, lockSaturday.Add(5*time.Minute)); err != nil {
+		t.Fatalf("the later self-resolve failed: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
+		t.Errorf("the later firing left the failure unresolved (%v): %s", err, after)
+	}
+}
+
+// A lock released within the bound is got by the same self-resolve, which
+// resolves and succeeds: only a holder past unitLockWait fails the firing.
+func TestTheSelfResolveGetsALockReleasedWithinItsBound(t *testing.T) {
+	was := unitLockWait
+	unitLockWait = 5 * time.Second
+	t.Cleanup(func() { unitLockWait = was })
+	const unit = "ti-adapter-boost.service"
+	path, key, _ := selfResolveRecord(t, unit)
+	release := heldLock(t, path)
+	// The holder releases from its own goroutine, and the test waits for it
+	// before the cleanup closes the lock, so the release happens before it.
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(200 * time.Millisecond)
+		release()
+	}()
+	err := clearUnit(path, unit, "", nil, nil, lockSaturday)
+	<-released
+	if err != nil {
+		t.Fatalf("a lock released within the bound failed the self-resolve: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
+		t.Errorf("the self-resolve left the failure unresolved (%v): %s", err, after)
+	}
+}
+
+// TestTheSelfResolveFailsWhenTheLockCannotBeOpened: a lock that cannot be
+// opened at all fails the firing (fail closed; alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
+	shortUnitLockWait(t)
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
+		t.Fatal("a lock that cannot be opened let the firing succeed; want it failed")
+	}
+}
+
+// TestTheSelfResolveFailsOnAnUnreadableRecord: a record that cannot be read
+// under the lock fails the firing (fail closed; alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
+	shortUnitLockWait(t)
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := os.WriteFile(path, []byte("{not the record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
+		t.Fatal("an unreadable record let the firing succeed; want it failed")
 	}
 }
