@@ -577,6 +577,65 @@ func TestDuplicateKeyExchangeStopsServingBeforeTheGrace(t *testing.T) {
 	}
 }
 
+// TestAStoppedRunReadsNoInputAfterItsStoppingReply checks that once the
+// reply stating a stop is written, the connection ends before another
+// request is read, however late the server's shutdown follows the stop:
+// the cancelled context closes the server on another goroutine, so a
+// request sent straight after the reply would otherwise be read and
+// answered by the stopped run (ADR 0025, point 3; docs/manual/engine.md,
+// "An input that repeats a key": the run applies no later input). Here the
+// stop never reaches the server at all, the slowest such shutdown.
+func TestAStoppedRunReadsNoInputAfterItsStoppingReply(t *testing.T) {
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		t.Error("an input reached the handler")
+		return nil, nil
+	}))
+	stopped := make(chan struct{})
+	var once sync.Once
+	guard.stop = func(error) { once.Do(func() { close(stopped) }) }
+	guard.stopGrace = time.Hour
+	socket := filepath.Join(shortSocketDir(t), "e.sock")
+	server, err := transport.Listen(socket, newDecider(guard, engine, recorder, "test", "sha256:stub", nil), guard.serverConfig(0))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serving, endServing := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- server.ServeContext(serving) }()
+	defer func() {
+		endServing()
+		if err := <-served; err != nil {
+			t.Errorf("serve = %v, want a clean shutdown", err)
+		}
+	}()
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(testWaitBound(t))); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	if _, err := conn.Write([]byte(`{"id":"a","id":"b"}` + "\n")); err != nil {
+		t.Fatalf("write the frame: %v", err)
+	}
+	replies := bufio.NewReader(conn)
+	if reply, err := replies.ReadString('\n'); err != nil || !strings.Contains(reply, "duplicate top-level JSON key") {
+		t.Fatalf("reply = %q (%v), want the duplicate-key refusal", reply, err)
+	}
+	<-stopped
+	later, err := json.Marshal(stubInputAt(t, "later", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The write may fail once the connection has ended; only a reply would
+	// prove the stopped run read the input.
+	_, _ = conn.Write(append(later, '\n'))
+	if reply, err := replies.ReadString('\n'); err == nil || reply != "" {
+		t.Fatalf("the input after the stop was answered %q (%v), want the connection ended unread", reply, err)
+	}
+}
+
 // TestWireGuardCloseWaitsForAnInFlightCall is close's own contract,
 // isolated from poisoning: called while a decision is still running (not
 // necessarily an abandoned one), it must not return until that call is

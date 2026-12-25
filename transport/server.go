@@ -72,6 +72,15 @@ type ServerConfig struct {
 	// Only a repeated top-level key supplies a stop cause (ADR 0025,
 	// point 3). It is a fixed reason, independent of the sender's text.
 	AfterReply func(cause error)
+	// Stopped, when set, reports whether serving has been stopped. It is
+	// asked after each reply's AfterReply, and when it reports true the
+	// connection ends before another request is read. Stopping a server
+	// through ServeContext's context closes it on another goroutine, so
+	// without this a request sent straight after the stopping reply could
+	// be read and answered by a stopped engine; with it, that request is
+	// never read and the client sees the engine unavailable (ADR 0025,
+	// point 3). It must not block on the server.
+	Stopped func() bool
 }
 
 func (c ServerConfig) maxFrameBytes() int {
@@ -385,6 +394,9 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		if s.cfg.AfterReply != nil {
 			s.cfg.AfterReply(cause)
+		}
+		if s.cfg.Stopped != nil && s.cfg.Stopped() {
+			return
 		}
 	}
 }

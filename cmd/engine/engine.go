@@ -179,6 +179,10 @@ func (g *wireGuard) serverConfig(timeout time.Duration) transport.ServerConfig {
 		MaxConnections: 1,
 		BeforeRefusal:  g.beforeRefusal,
 		AfterReply:     g.afterReply,
+		// A stopped run reads no request after the reply stating its stop,
+		// however late the server's shutdown follows (docs/manual/engine.md,
+		// "An input that repeats a key": it applies no later input).
+		Stopped: g.isStopped,
 	}
 }
 

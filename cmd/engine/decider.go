@@ -315,6 +315,11 @@ func (g *wireGuard) afterReply(refusal error) {
 	}
 }
 
+// isStopped reports whether the run has a stop cause (stopWith), so the
+// transport ends the connection once the reply stating it is written,
+// rather than reading another input (ADR 0025, point 3).
+func (g *wireGuard) isStopped() bool { return g.failure() != nil }
+
 // deliveredThrough is cause for an exchange that recorded operator records
 // up to the sequence before at and then did not record the adapter's input
 // inputID; it states that sequence (transport.ProtocolError.Sequence).
