@@ -2076,7 +2076,18 @@ Choose between them only with help.
   session the file's name gives. Something other than the data job wrote or
   changed it. Every waiting file is checked before anything is written down,
   so a refused file leaves nothing behind in the outbox.
-  One case of this: "line <n> closes session <date>, which is not after the
+  The reader refuses the file and names the line if any JSON object states
+  a field more than once, even with a matching checksum. This applies to
+  every input, including objects inside arrays such as universe rows. The
+  engine treats `close`, `CLOSE` and `cloſe` (long s) as the same field.
+  It also treats the Kelvin sign (`K`) as `K`. With both `close` and `CLOSE`
+  in a bar's `raw` object, the adapter could mark one price while the engine
+  reads another. It also refuses a field name holding a broken escape (a
+  lone surrogate, which the engine reads as a replacement character) or a
+  character too new for the adapter's Python to know: the engine could
+  match either onto another field. Keep the file unchanged and ask the
+  developer.
+  A different refusal is "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
   or close one session twice: the data job wrote it wrongly or someone
   edited it. Keep the file as it is (it is evidence) and ask the developer;

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from marketdata import engine_log, kinds
+from marketdata import encode, engine_log, kinds
 from marketdata import nyse_calendar
 
 AT = "2026-10-17T13:30:00Z"
@@ -386,6 +386,75 @@ class ReadStreamCloseInstantTests(ReadStreamOrderTests):
             self.assertEqual(str(read.session), "2027-01-14")
         with open(path, "rb") as f:
             self.assertIn(b"\\ud83d\\ude00", f.read())
+
+
+class ReadStreamKeyTests(unittest.TestCase):
+    """Every payload object must give the engine and adapter the same fields (ADR 0015, fail closed)."""
+
+    END = "2027-01-14T21:00:00Z"
+
+    def read(self, kind, payload, repeat_close=False):
+        identity = encode.Identity("sha256:" + "1" * 64, "test/1.0.0", "run-1")
+        stream = encode._Stream(identity, 1)
+        stream.add(kinds.CALENDAR, "calendar", self.END, AT, {"source": "test", "sessions": ["2027-01-14"]})
+        stream.add(kind, "input", self.END, AT, payload)
+        stream.add(kinds.SESSION_CLOSED, "close", self.END, AT, {"period_end": self.END, "instrument_ids": ["AAA"]})
+        data = "".join(json.dumps(e) + "\n" for e in stream.out)
+        if repeat_close:
+            # The last copy still matches the hash after json.loads discards the first.
+            data = data.replace('"close": 1', '"close": 2, "close": 1')
+        name = "momentum-2027-01-14.jsonl"
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(data)
+            return engine_log.read_stream(path, name, identity.run_id, identity.configuration_hash,
+                                          identity.strategy_version, kinds, nyse_calendar, lambda envelope: None)
+
+    def test_a_bar_cannot_name_a_second_instrument_by_case_or_long_s(self):
+        for key in ("INSTRUMENT_ID", "in\u017ftrument_id"):
+            with self.subTest(key=key), self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+                self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END, "raw": {"close": 1},
+                                      key: "BBB"})
+
+    def test_a_bar_cannot_state_its_raw_close_twice_by_case(self):
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END, "raw": {"close": 1, "CLOSE": 2}})
+
+    def test_a_repeated_raw_close_is_refused_even_when_the_last_copy_matches_the_hash(self):
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END, "raw": {"close": 1}},
+                      repeat_close=True)
+
+    def test_a_universe_row_cannot_state_its_close_twice(self):
+        rows = [{"instrument_id": "AAA", "close": 1}, {"instrument_id": "BBB", "close": 2, "Clo\u017fe": 3}]
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+            self.read(kinds.UNIVERSE, {"session": "2027-01-14", "rows": rows})
+
+    def test_a_kelvin_sign_folds_onto_k(self):
+        # Go's simple folding maps the Kelvin sign (U+212A) onto k, as it maps long s onto s.
+        self.assertEqual(engine_log._duplicate_key([("k", 0), ("\u212a", 0)], fold=True), "\u212a")
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*more than once"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                  "raw": {"close": 1, "kind": 1, "\u212aind": 2}})
+
+    def test_a_lone_surrogate_field_name_is_refused(self):
+        # Go's decoder reads each lone surrogate escape as U+FFFD, so two names distinct here are one there.
+        for second in ("\ud801", "\ufffd"):
+            with self.subTest(second=second), self.assertRaisesRegex(engine_log.StreamFault,
+                                                                     "line 2 .*not valid UTF-8"):
+                self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                      "raw": {"close": 1, "\ud800": 1, second: 2}})
+
+    def test_a_field_name_this_reader_cannot_fold_is_refused(self):
+        # A newer Unicode version in the engine's Go could fold a character this Python does not know.
+        with self.assertRaisesRegex(engine_log.StreamFault, "line 2 .*Unicode tables do not know"):
+            self.read(kinds.BAR, {"instrument_id": "AAA", "period_end": self.END,
+                                  "raw": {"close": 1, "\u0378": 2}})
+
+    def test_simple_folding_does_not_expand_one_character_to_two(self):
+        self.read(kinds.BAR, {"instrument_id": "AAA", "in\ufb05rument_id": "BBB", "period_end": self.END,
+                              "raw": {"close": 1}, "adjusted": {"close": 2}})
 
 
 class LastClosesTests(unittest.TestCase):
