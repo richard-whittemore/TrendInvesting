@@ -17,7 +17,8 @@ It feeds only a dry-run (AGENTS.md rule 5): invented prices and cash
 recorded in a paper or live run would become that account's facts, so it
 refuses, before it connects, a configuration whose mode is not dry-run, a
 log whose own configuration input is not dry-run or names another account,
-and a configuration or log line that repeats a key (ADR 0027).
+and a configuration, or a log line up to its configuration input, that
+repeats a key (ADR 0027).
 It never connects to IBKR, and it prints no account number: only each decision's
 type and outcome (ADR 0028; docs/live-trading/lessons-2026-10.md L12). It stops at the first input the
 engine refuses, naming it.
