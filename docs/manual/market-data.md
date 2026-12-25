@@ -2188,9 +2188,11 @@ Choose between them only with help.
   anything, even a part already in the outbox. Check IBKR first for any
   orders named in the stop. Leave the adapter stopped and involve the
   developer to restore both files together from backup. Never edit either.
-- **Saved market-data inputs refused at start**: at startup, before it
+- **Saved inputs refused at start**: at startup, before it
   resumes a batch or asks for a pending input again, the adapter holds every
-  saved bar, session close and other data-job input to the same field-name
+  saved input's own field names and its envelope's, whatever its type, and
+  the nested fields of every saved bar, session close and other data-job
+  input, to the same field-name
   rule as a stream line (above: no field stated twice, whether spelled
   exactly alike, written with an escape such as `\u0063lose`, or matched
   only by the engine's case-insensitive match; no broken escape; no

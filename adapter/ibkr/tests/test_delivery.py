@@ -2003,6 +2003,22 @@ class DeliveryTests(unittest.TestCase):
                 shown = lines[1].split(" states ", 1)[1].rsplit(" more than once", 1)[0]
                 self.assertLessEqual(len(shown), 64)
 
+    def test_a_saved_input_refusal_is_headed_for_saved_inputs_not_only_market_data(self):
+        # The own and envelope field names of any saved input are held to the
+        # rule (ADR 0015, fail closed), so a pending reconciliation with a
+        # folded envelope field stops under a heading that does not call it
+        # market data; a bar's heading is the same.
+        folded = ('{{"id":"rec-1","type":"{}","envelope":{{"id":"rec-1","source":"a","Source":"b"}}}}'
+                  .format(RECONCILIATION_TYPE))
+        bar = '{{"id":"bar-1","type":"{}","payload":{{"raw":{{"close":1,"CLOSE":2}}}}}}'.format(BAR)
+        for pending in (folded, bar):
+            with self.subTest(pending=pending[:20]):
+                self.setUp()
+                message = self.saved_keys_refusal(pending=pending)
+                self.assertTrue(message.startswith("Saved inputs refused at start: "), message)
+                self.assertNotIn("Saved market-data", message)
+                self.assertRegex(message, 'pending [^\n]*"(rec|bar)-1" states "[^"]*" more than once')
+
     def test_a_saved_input_refusal_with_a_pending_input_waiting_says_to_check_ibkr_before_the_file_list(self):
         # The last line, the one a failed-unit page shows, carries the
         # margin stops' released-orders warning before their do-not-edit list

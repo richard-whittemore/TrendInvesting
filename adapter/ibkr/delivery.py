@@ -570,7 +570,7 @@ def check_saved_keys(pending, outbox, delivery):
     if refusals:
         check = outbox_guard._CHECK_PENDING + " " if outbox_guard._pending_there(pending) else ""
         raise OutboxInvalid("\n".join(
-            ["Saved market-data inputs refused at start: the engine could read a field other than the adapter "
+            ["Saved inputs refused at start: the engine could read a field other than the adapter "
              "marks (docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
              "Nothing is resumed or sent: " + check + outbox_guard._do_not_edit(pending, outbox, delivery)]))
 
