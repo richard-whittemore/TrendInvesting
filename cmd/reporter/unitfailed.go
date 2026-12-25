@@ -210,15 +210,26 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if handledRun(u, unit, run) {
 			return nil
 		}
-		// Preserve observation before lock contention; the hold and the route
-		// share one classification under the lock (alerts-and-dashboard.md,
-		// "Maintenance windows" and "Paging invariant").
+		// The hold and the route share one classification, near when either
+		// the hook's own observation or the reading under the lock is near, as
+		// a firing's is (alerts-and-dashboard.md, "Maintenance windows" and
+		// "Paging invariant").
 		routedAt := now()
+		near := sessionNear(at) || sessionNear(routedAt)
 		window := func() time.Time { return windowEnd(maintenancePath(*maintenanceFile), routedAt) }
-		if until := holdFor(unitFailure(unit), sessionNear(routedAt), window); !until.IsZero() {
+		if until := holdFor(unitFailure(unit), near, window); !until.IsZero() {
 			heldOnly = true
 			holdAlert(u.sent, until, at, report.UnitFailedKey(unit, run))
 			return u.record()
+		}
+		// Released for delivery: every held record of the unit is dropped and
+		// none is marked handled, as a firing's release does, so a stale held
+		// record never marks this run handled (alerts-and-dashboard.md,
+		// "Maintenance windows").
+		if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
+			if err := u.record(); err != nil {
+				return err
+			}
 		}
 		if len(senders) == 0 {
 			// No channel works: buildSenders' error, already among
@@ -228,7 +239,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if !episodeOpen(u, unit) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
-		return failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy)
+		return failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near))
 	})
 	if heldOnly {
 		// A held failure is delivered by a later reporter firing, which
@@ -838,7 +849,11 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if sample.invocation == "" {
 					sample.invocation = unnamedRun
 				}
-				if hold := holdFor(unitFailure(unit), near, window); !hold.IsZero() {
+				// The firing's classification only ever adds near: the step's
+				// own clock, read for the decision as the window is, counts too
+				// (alerts-and-dashboard.md, "Maintenance windows": a
+				// capital-safety unit failure is never held).
+				if hold := holdFor(unitFailure(unit), near || sessionNear(at), window); !hold.IsZero() {
 					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
 					continue
@@ -910,8 +925,12 @@ func handledKey(unit, invocation string) string { return channelKey("handled", u
 // again, however old the sample that names it (ADR 0019, "Alerting": each
 // incident once). The de-duplication is bounded, not permanent: a run evicted
 // by maxHandledRuns newer ones would page again if its hook were redelivered.
+//
+// The bare placeholder unnamedRun names no one run, so it is never recorded
+// or honoured as handled: a later failure systemd names no run for still
+// pages (ADR 0019, "Alerting": a duplicate is better than a missed failure).
 func handledRun(u *unitState, unit, invocation string) bool {
-	return !u.sent[handledKey(unit, invocation)].IsZero()
+	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
 // handleRuns records the failed runs of the episode keyed key (its first run
@@ -923,10 +942,15 @@ func handledRun(u *unitState, unit, invocation string) bool {
 // and the episode's removal together, so no stored state holds one without the
 // other (ADR 0019: delivery state is durable).
 func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
-	u.sent[handledKey(unit, episode)] = at
+	handle := func(invocation string) {
+		if invocation != unnamedRun {
+			u.sent[handledKey(unit, invocation)] = at
+		}
+	}
+	handle(episode)
 	for k := range u.sent {
 		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
-			u.sent[handledKey(unit, strings.TrimSuffix(run, channelKey("", key)))] = at
+			handle(strings.TrimSuffix(run, channelKey("", key)))
 		}
 	}
 	prefix := channelKey("handled", unit+"/")

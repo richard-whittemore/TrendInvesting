@@ -704,7 +704,9 @@ state-at-start page names the failed unit. If a session becomes near during
 the window, the first check that still finds the unit failed releases the hold
 and pages. A release drops every hold the window recorded for that unit and
 marks none of their runs as handled, so the failure pages and is reminded like
-any other. A late hook for a run the window held may then page once more after
+any other; a failure hook that pages drops the unit's holds the same way. A
+held failure systemd named no run for never marks a later unnamed failure
+handled when it recovers, so that failure still pages. A late hook for a run the window held may then page once more after
 the unit recovers: a repeated page, never one silently dropped.
 
 **The outside heartbeat.** With or without a window, a firing that finished
@@ -718,8 +720,10 @@ state-at-start page, every hold, the unit check's routes (Pushover included)
 and its Pushover receipts, and the ping, so a firing that runs across 05:30
 or 16:00 New York time never pages a failure and also pings, or holds it and
 stops the ping, and a failure it classified capital-safety still reaches
-Pushover if the delivery comes after 16:00. The failure hook likewise
-decides the hold and the route at one moment, under the unit-state lock. A
+Pushover if the delivery comes after 16:00. The unit check also counts as
+near when the clock is near at its own decision. The failure hook likewise
+decides the hold and the route once, under the unit-state lock, and counts as
+near when either its first reading or the reading under the lock is near. A
 broader rule, no ping while any capital-safety incident is open on any
 account, is not built yet: today another open capital-safety alert (a Halted
 account, say) does not by itself stop the ping.
