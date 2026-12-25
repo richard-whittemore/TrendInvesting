@@ -310,7 +310,8 @@ func TestAStopAfterTheHandOverSavePagesAtTheNextFiring(t *testing.T) {
 }
 
 // stepGateway runs gatewayStep at a firing of the given clock, with the
-// unit sample and senders the test sets, under the schedule sched.
+// unit sample, senders and paging policy the test sets, under the schedule
+// sched. With sendFaults set a firing's error (a failed send) is expected.
 type stepGateway struct {
 	t       *testing.T
 	g       standInGateway
@@ -318,6 +319,9 @@ type stepGateway struct {
 	sched   gatewaySchedule
 	unit    gatewayUnitSample
 	senders []sender
+	policy  *pagingPolicy
+
+	sendFaults bool
 }
 
 func newStepGateway(t *testing.T, getenv func(string) string, senders ...sender) *stepGateway {
@@ -335,7 +339,7 @@ func (s *stepGateway) at(at time.Time) {
 	s.t.Helper()
 	unit := s.unit
 	if err := gatewayStep(s.path, gatewayJournalChecker(s.g.path(), nil), func() (gatewayUnitSample, error) { return unit, nil },
-		"synthetic", s.sched, nil, "", nil, s.senders, nil, func() time.Time { return at }, nil); err != nil {
+		"synthetic", s.sched, nil, "", nil, s.senders, nil, func() time.Time { return at }, s.policy); err != nil && !s.sendFaults {
 		s.t.Fatal(err)
 	}
 }
@@ -419,6 +423,83 @@ func TestAHandOverDoesNotWaiveTheGraceAfterAResetNight(t *testing.T) {
 	}
 	if logoutAlerts(p) < 2 {
 		t.Fatalf("no logout page after the reset night's grace: %+v", p.alerts)
+	}
+}
+
+// failingOnce stands in for a channel whose first send fails.
+type failingOnce struct {
+	policyRecorder
+	failed bool
+}
+
+func (f *failingOnce) send(a report.Alert, repeat int) error {
+	if !f.failed {
+		f.failed = true
+		return fmt.Errorf("synthetic %s outage", f.channel)
+	}
+	return f.policyRecorder.send(a, repeat)
+}
+
+// The hand-over's own first page skips the escalation delay, and so does
+// its retry after a failed send: Pushover goes at once, not thirty minutes
+// after the hand-over (docs/manual/server.md, "The Gateway is logged out";
+// alerts-and-dashboard.md, "Paging invariant").
+func TestAHandOverPageAndItsRetrySkipTheEscalationDelay(t *testing.T) {
+	t.Run("first page", func(t *testing.T) {
+		n, p := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+		s := newStepGateway(t, func(string) string { return "" }, n, p)
+		s.policy = &pagingPolicy{after: 30 * time.Minute}
+		s.handOverAt(tuesday(18, 0))
+		if logoutAlerts(p) != 1 || logoutAlerts(n) != 1 {
+			t.Fatalf("want the hand-over's page on both channels at once, got ntfy %+v pushover %+v", n.alerts, p.alerts)
+		}
+	})
+	t.Run("retry", func(t *testing.T) {
+		n := &policyRecorder{channel: "ntfy"}
+		p := &failingOnce{policyRecorder: policyRecorder{channel: "pushover"}}
+		s := newStepGateway(t, func(string) string { return "" }, n, p)
+		s.policy, s.sendFaults = &pagingPolicy{after: 30 * time.Minute}, true
+		// The start loop stays under the delay, so Pushover's first send is
+		// the hand-over's page, and it fails.
+		s.handOverAt(tuesday(18, 0))
+		if !p.failed || logoutAlerts(&p.policyRecorder) != 0 {
+			t.Fatalf("want the hand-over's Pushover send to fail, got %+v", p.alerts)
+		}
+		s.at(tuesday(18, 5))
+		if logoutAlerts(&p.policyRecorder) != 1 {
+			t.Fatalf("want the retry on Pushover at 18:05, without the delay, got %+v", p.alerts)
+		}
+	})
+}
+
+// A scheduled IBKR window that moves the escalation clock past the
+// hand-over's start brings the escalation delay back: Pushover waits the
+// delay from the window's end, as for any other outage, whether the window
+// opens after the hand-over or the hand-over falls inside it
+// (docs/manual/server.md, "The Gateway is logged out"; alerts-and-dashboard.md,
+// "Paging invariant").
+func TestAHandOverDoesNotWaiveTheDelayAfterAScheduledWindow(t *testing.T) {
+	windows, err := report.ParseIBKRSchedule([]byte(`{"windows":[{"days":["daily"],"start":"19:00","end":"20:00","zone":"America/New_York"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handOver := range []time.Time{tuesday(18, 0), tuesday(19, 30)} {
+		t.Run(handOver.Format("15:04"), func(t *testing.T) {
+			p := &policyRecorder{channel: "pushover"}
+			s := newStepGateway(t, func(string) string { return "" }, &policyRecorder{channel: "ntfy"}, p)
+			s.policy = &pagingPolicy{after: 30 * time.Minute, schedule: windows}
+			s.handOverAt(handOver)
+			for at := handOver.Add(5 * time.Minute); !at.After(tuesday(20, 45)); at = at.Add(5 * time.Minute) {
+				before := logoutAlerts(p)
+				s.at(at)
+				if logoutAlerts(p) > before && !at.Before(tuesday(19, 0)) && at.Before(tuesday(20, 30)) {
+					t.Fatalf("a Pushover page at %s, before the delay after the window's end (20:30)", at.Format("15:04"))
+				}
+			}
+			if logoutAlerts(p) == 0 {
+				t.Fatalf("no Pushover page after the window's delay: %+v", p.alerts)
+			}
+		})
 	}
 }
 

@@ -530,11 +530,22 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// page: the saved observed clock, older than the moved start, keeps the
 	// waiver at later firings. It waives only the grace and delay counted
 	// from the moved start: once a reset night's end or a restart window's
-	// end moves the grace past it, the page waits as any other
-	// (docs/manual/server.md, "The Gateway is logged out").
+	// end moves the grace past it, or a scheduled IBKR window's end moves
+	// the escalation clock past it, that wait applies as for any other
+	// outage (docs/manual/server.md, "The Gateway is logged out";
+	// alerts-and-dashboard.md, "Paging invariant").
 	if first := sent[channelKey("observed", key)]; !first.IsZero() && first.Before(*h.Since) && !grace.After(*h.Since) {
 		handedOver = true
 	}
+	// The escalation clock as the paging policy will read it: a scheduled
+	// window that closed since the saved clock moves it to the window's end.
+	escalatesFrom := sent[escalationKey]
+	if policy != nil {
+		if end := policy.schedule.ClosedSince(escalatesFrom, now); end.After(escalatesFrom) {
+			escalatesFrom = end
+		}
+	}
+	delayWaived := handedOver && !escalatesFrom.After(*h.Since)
 	waitForGrace := !handedOver && savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
 	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {
@@ -567,7 +578,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		h.Resolving = false
 	}
 	every := gatewayRemindEvery
-	delayPassed := handedOver || !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
+	delayPassed := delayWaived || !savedStart || slices.Contains(movedDeliveries, channelKey("pushover", key))
 	if delayPassed && policy != nil && policy.after > 0 {
 		// Waive only the initial delay. Preserve the reminder interval,
 		// quiet windows and other incidents' routing (alerts-and-dashboard.md,

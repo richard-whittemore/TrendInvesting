@@ -242,8 +242,12 @@ the logged-out remedy; after the loop has ended that is a new outage, its
 start moved to that observation, and its own first page skips the ten-minute
 grace and the escalation delay, as does its retry at the next firing if a send
 fails (restart windows, maintenance holds and the paging policy's quiet routing
-still hold it). Later graces (after a reset night's end or a later restart
-window) and later escalation delays are not waived. Adapter process sampling and sampling
+still hold it). Only the grace and delay counted from the hand-over itself are
+waived: a restart window open at the hand-over or opening before the page goes,
+or a reset night's end, brings the ten minutes back from its end (a hand-over
+at 23:50 inside the nightly restart window pages at 00:40), and a scheduled
+IBKR window open at the hand-over or opening later brings the escalation delay
+back from its end. Adapter process sampling and sampling
 incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.
