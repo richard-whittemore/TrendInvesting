@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -346,4 +350,163 @@ func forgetAlert(key string, keep, seen map[string]bool, sent map[string]time.Ti
 			delete(repeats, k)
 		}
 	}
+}
+
+// The clock gate at the heartbeat ping. A ping says the firing finished well
+// (ADR 0019, "Alerting": the outside heartbeat), and a firing on a wrong or
+// unchecked clock has not: the clock drifting behind IBKR's withholds every
+// sell (ADR 0019, the 2026-10-17 amendment, readings 1 and 10; ADR 0026,
+// point 6; docs/manual/server.md, "The clock";
+// docs/manual/alerts-and-dashboard.md, "The clock at the ping"). So the ping
+// waits on the host clock record, read under the same lock clockStep takes,
+// and goes only when the record is one the reporter writes and holds a fresh
+// passing check with no failure counted.
+//
+// clockLockWait bounds how late the lock can still be taken: one routine
+// holder's worst case, a check of at most 45 seconds (clockCheckTimeout plus
+// clockCheckWaitDelay) and one durable write. It bounds acceptance, not the
+// firing's wall time, which stays the unit's TimeoutStartSec. Tests shorten
+// it.
+var clockLockWait = 50 * time.Second
+
+// clockLockBusy runs after each busy attempt at the lock. It does nothing in
+// production; tests replace it to act only once the gate was seen waiting.
+var clockLockBusy = func() {}
+
+// clockLockAttempt runs just before each attempt at the lock. It does nothing
+// in production; tests replace it to let the budget pass between the check
+// before an attempt and a successful one.
+var clockLockAttempt = func() {}
+
+// clockLockPoll is the step between attempts at a busy lock.
+const clockLockPoll = 50 * time.Millisecond
+
+// maxHostClock is the most of the host clock record the gate reads.
+const maxHostClock = 64 << 10
+
+// hostClockPath is the host clock state: -clock-state, or host-clock.json
+// beside the reporter's own state.
+func hostClockPath(clockState, statePath string) string {
+	if clockState != "" {
+		return clockState
+	}
+	return filepath.Join(filepath.Dir(statePath), "host-clock.json")
+}
+
+// clockRecordAtPing is the gate's strict view of the host clock record: the
+// members the deployed writer emits (hostClock), each required where the
+// writer always writes it, and the delivery members accepted by name but not
+// interpreted.
+type clockRecordAtPing struct {
+	Last *struct {
+		At     *time.Time `json:"At"`
+		Passed *bool      `json:"Passed"`
+		Output *string    `json:"Output"`
+	} `json:"last"`
+	Failures  *int           `json:"consecutive_failures"`
+	Keys      jsontext.Value `json:"keys"`
+	Sent      jsontext.Value `json:"sent"`
+	Repeats   jsontext.Value `json:"repeats"`
+	Baselines jsontext.Value `json:"baselines"`
+}
+
+// clockAtPing judges the host clock record for the heartbeat ping. It returns
+// "" for a record that lets the ping go, or one fixed reason why not, never
+// built from the record, the path or the check's output, since the reason is
+// logged (alerts-and-dashboard.md, "The clock at the ping"). It never writes the
+// record, and the lock is released before it returns, so before any request.
+func clockAtPing(command, path string, clock func() time.Time) string {
+	if command == "" {
+		return "no clock check is configured"
+	}
+	// The budget is on the monotonic clock, never the injected one, and
+	// starts before the open, so a slow open spends it too.
+	deadline := time.Now().Add(clockLockWait)
+	busy := "the host clock lock stayed busy past " + clockLockWait.String()
+	const lockFault = "the host clock lock could not be taken"
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return lockFault
+	}
+	defer func() { _ = lock.Close() }()
+	for {
+		// No attempt once the budget is spent, and a success that came
+		// after it is not taken: a late lock is not this firing's.
+		if !time.Now().Before(deadline) {
+			return busy
+		}
+		clockLockAttempt()
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			if !time.Now().Before(deadline) {
+				return busy
+			}
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return lockFault
+		}
+		clockLockBusy()
+		time.Sleep(min(clockLockPoll, time.Until(deadline)))
+	}
+	// The lock taken must still be the file at the lock's path: one removed
+	// and made again during the wait is a lock no other reporter takes, so
+	// holding it orders nothing.
+	held, err := lock.Stat()
+	if err != nil {
+		return lockFault
+	}
+	if current, err := os.Stat(path + ".lock"); err != nil || !os.SameFile(held, current) {
+		return lockFault
+	}
+	// The record is opened without blocking and its descriptor checked, as
+	// runEnvIsEmpty does, so a FIFO or device in its place cannot hold the
+	// firing.
+	const unreadable = "the clock record cannot be read"
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "no clock check is recorded"
+	}
+	if err != nil {
+		return unreadable
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxHostClock {
+		return unreadable
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxHostClock+1))
+	if err != nil || len(raw) > maxHostClock {
+		return unreadable
+	}
+	// Strict: members match by exact name, unknown or duplicate members,
+	// invalid UTF-8, trailing data and a null where a value is decoded are
+	// all refused, and nothing defaults (the delivery state's rule,
+	// decodeDeliveryState).
+	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+		if dec.PeekKind() == jsontext.KindNull {
+			return errors.New("unexpected null in the host clock record")
+		}
+		return errors.ErrUnsupported
+	})
+	var r clockRecordAtPing
+	if err := jsonv2.Unmarshal(raw, &r, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(rejectNull)); err != nil ||
+		r.Last == nil || r.Last.At == nil || r.Last.Passed == nil || r.Last.Output == nil || r.Failures == nil {
+		return "the clock record is not one the reporter writes"
+	}
+	// The time is read now, after the wait and the read, so a check that
+	// aged past fresh while the gate waited is stale.
+	now := clock()
+	age := now.Sub(*r.Last.At)
+	switch {
+	case !*r.Last.Passed:
+		return "the last clock check failed"
+	case *r.Failures != 0:
+		return "the clock record counts failures"
+	case age < 0:
+		return "the last clock check is dated in the future"
+	case age >= clockCheckFresh:
+		return "the last clock check is stale"
+	}
+	return ""
 }

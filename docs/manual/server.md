@@ -1005,6 +1005,19 @@ unit left failed for 20 minutes also takes the check down. Another open
 capital-safety alert, such as a Halted account, does not by itself stop the
 ping yet.
 
+The ping also needs a fresh, passing clock check: the firing reads the host's
+clock record (`host-clock.json`) under its lock, waiting up to 50 seconds for
+another reporter's check to finish, and sends no ping when the last check
+failed, is 150 seconds old or more, is dated ahead of now, counts failures, or
+the record is missing, unreadable or not in the reporter's layout. Such a
+firing logs `reporter: heartbeat withheld: <reason> (the next firing tries
+again)` and still succeeds, unless the firing's own clock step already failed
+it (a record it cannot parse or write, a lock it cannot open, a failed resolve
+of the clock alert), which fails the firing before the ping as it always has;
+a fault that persists takes the check down
+([alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping",
+under "Maintenance windows", has the reasons and the known limits).
+
 Only `ti-reporter@boost` pings this check. The reporter reads
 `TI_HEARTBEAT_URL` from the private credential file (`%d/secrets`), never
 prints it, and needs no Boost drop-in. Provisioning writes both
@@ -1038,19 +1051,23 @@ still pages even while the IRA reporter is healthy.
 
 How to tell it from an engine alert: a heartbeat page comes from
 Healthchecks, names your check, and says nothing about an account or an
-engine. It means the reporter has not finished a clean firing for 20 minutes,
-for one of four reasons: the server is down or unreachable, the timer is
-stopped, every firing is failing, or the engine or the adapter has been failed
-for 20 minutes (a firing that finds a trading unit failed sends no ping, even
-when it delivered everything, unless a maintenance window holds that
-operational failure). The last is the likeliest: one stopped engine
+engine. It means Healthchecks received no ping for 20 minutes, for one of
+five reasons: the server is down or unreachable, the timer is stopped, every
+firing is failing, the engine or the adapter has been failed for 20 minutes (a
+firing that finds a trading unit failed sends no ping, even when it delivered
+everything, unless a maintenance window holds that operational failure), or
+every firing withheld the ping for its clock evidence. The last two leave the
+firings succeeding. A failed unit is the likeliest: one stopped engine
 gives you two pages for one fault, first `<host>: <unit> failed` from the
 reporter, then, 20 minutes later, this one from Healthchecks. Act on the unit
 page ("A failed unit" below); the Healthchecks page clears by itself at the
 first clean firing after the unit is running again. If you have no unit page,
 check the server, the timer and the reporter's firings (`journalctl -u
-ti-reporter@boost`). Every page the reporter itself sends names an account or a
-unit.
+ti-reporter@boost`). A journal with `reporter: heartbeat withheld: <reason>`
+at each firing is the clock gate: the reason says what the clock record lacked
+(alerts-and-dashboard.md, "The clock at the ping"), and "The clock" below
+has the check and how to run it by hand. Every page the reporter itself sends
+names an account or a unit.
 
 ## Where the records live
 
@@ -2686,7 +2703,16 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-within a minute of the stop (up to 10 seconds more if it waits on a held record lock), not after two sessions of silence.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 2.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+
+The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
+minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
+up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
+record's lock, two journal reads of up to 15 seconds each for the reason, then
+up to 30 seconds on each of the three channels in turn. The longer timeout
+means a slow journal or a held lock never costs a channel its attempt. It is a
+change to the unit file, so it reaches the server when the release is
+installed in the usual window (`provision.sh services`), not by itself.
 
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
@@ -2773,7 +2799,15 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   many firings fail after it (with the hourly reminder), and resolved by the
   next firing that finishes without a fault.
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
-  no channel took the page; the reporter's next firing tries again.
+  no channel may have taken the page. systemd does not run that failed hook
+  invocation again. The reporter's next firing pages the failure only if the
+  unit is still failed when it asks systemd: an engine, adapter or Gateway
+  (paged, then reminded) or a data job, Flex reader or other job that pages
+  once (paged once). A job that ran again and ended well before that firing
+  is not paged. The reporter's own failure is paged again only by the hook of
+  a later firing that fails too. The hook can also fail after delivering an
+  unrecorded page, when the record's lock was not got or the record could not
+  be read.
 
 ## What can go wrong, and what happens then
 
@@ -2804,7 +2838,7 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 | `provision.sh ntfy` printed "SKIPPED the ntfy server's configuration: Tailscale is not signed in yet" | The program is installed; the server is not configured or started | `sudo tailscale up --ssh`, then `sudo deploy/provision.sh ntfy` again |
 | `provision.sh ntfy` stopped with "is not a Tailscale address" | The address it was given is outside `100.64.0.0/10`; it configures nothing, so the server cannot be exposed | Do not set `TI_NTFY_ADDRESS` by hand on the server; sign in to Tailscale and run it again |
 | The reporter fails every firing | Nothing reaches your phone; the error is in `journalctl -u ti-reporter@boost` | [alerts and dashboard](alerts-and-dashboard.md), "What can go wrong" |
-| A page from Healthchecks (through Pushover) that your check `trend-investing-reporter` is down | The reporter has not finished a clean firing for 20 minutes (period 5 minutes plus 15 minutes' grace). Nothing on the server sent this page; it works even when the server is dead | Check the server is up and reachable over Tailscale (the dashboard, or `ssh`). If it is: `systemctl list-timers ti-reporter@boost.timer`, then `journalctl -u ti-reporter@boost -n 50` for the run's error. If the server is dead, start it from the Lightsail console, then read "After a reboot" |
+| A page from Healthchecks (through Pushover) that your check `trend-investing-reporter` is down | Healthchecks received no ping for 20 minutes (period 5 minutes plus 15 minutes' grace): the server is down, the timer stopped, the firings fail, a trading unit is failed, or every firing withheld the ping for its clock evidence ("How to tell it from an engine alert", above). Nothing on the server sent this page; it works even when the server is dead | Check the server is up and reachable over Tailscale (the dashboard, or `ssh`). If it is: `systemctl list-timers ti-reporter@boost.timer`, then `journalctl -u ti-reporter@boost -n 50` for the run's error or a `heartbeat withheld` line; for the latter read its reason in [alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping", and "The clock" above. If the server is dead, start it from the Lightsail console, then read "After a reboot" |
 | The reporter's journal says "the heartbeat ping was not sent: ..." | The reporter's run is unaffected; it will ping again at the next firing. The reason is the kind of failure only (an address that is not an absolute URL, the service not reached or not answering in time, or the status it answered), never the address | If the pages from Healthchecks come anyway, check `TI_HEARTBEAT_URL` in `secrets.env` is the check's full ping address and that the server can reach the internet. A single line during a Healthchecks outage needs nothing |
 | No page from Healthchecks when you stop the timer (the test above) | The check is not wired: the address is missing or wrong, the period or grace is wrong, or the Pushover integration is not ticked on the check | Healthchecks' page for the check shows the last ping; fix the address, the 5-minute period, the 15-minute grace, or the integration |
 | A page from the server, titled with the unit's name and ending "failed", that a trading unit failed | The engine, the adapter or the reporter stopped; only the adapter's exit-3 Gateway remedy may trigger the bounded healer. Otherwise systemd does not restart them; or the data job failed, which its timer runs again at the next firing; or the Gateway port guard (`ti-gateway-guard.service`) failed to load. See "A failed unit" above | Read the manual row the page names, then `journalctl -u <unit>`. To veto adapter healing, `sudo systemctl reset-failed <adapter>` (row `owner-stopped`); stopping an already failed adapter alone is not a veto |

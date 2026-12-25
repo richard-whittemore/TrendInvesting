@@ -54,3 +54,20 @@ func postPing(address string, client *http.Client) error {
 	}
 	return nil
 }
+
+// heartbeatClockGate says whether the ping may go on the host clock evidence
+// (clockAtPing, called as evidence). Without TI_HEARTBEAT_URL nothing is
+// sent, so the evidence is not consulted and nothing is said. A refusal is
+// one fixed line and never fails the run: the next firing tries again, and
+// the outside service pages only when the pings stop
+// (docs/manual/alerts-and-dashboard.md, "The clock at the ping").
+func heartbeatClockGate(getenv func(string) string, out io.Writer, evidence func() string) bool {
+	if getenv("TI_HEARTBEAT_URL") == "" {
+		return false
+	}
+	if reason := evidence(); reason != "" {
+		_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", reason)
+		return false
+	}
+	return true
+}

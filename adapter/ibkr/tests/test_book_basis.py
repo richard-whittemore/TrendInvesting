@@ -31,7 +31,7 @@ FILL = {"account_id": ACCOUNT, "client_order_id": "tw-1", "fill_id": "f1", "inst
 def snapshot(engine, ident, positions, cash, version=3):
     """A batch's account snapshot and the reconciliation of the same reading, as the adapter derives their IDs."""
     commit(engine, ident + ":account.reconciliation", kind="account.reconciliation", payload={
-        "as_of": "2027-01-13T21:00:00Z", "total_cash": cash, "unreadable": []})
+        "as_of": "2027-01-13T21:00:00Z", "total_cash": cash, "currency": "USD", "unreadable": []})
     commit(engine, ident + ":account.snapshot", kind="account.snapshot", version=version, payload={
         "as_of": "2027-01-13T21:00:00Z", "positions": [{"instrument_id": s, "quantity": q}
                                                         for s, q in sorted(positions.items())]})
@@ -93,7 +93,7 @@ class BookBasisTests(unittest.TestCase):
         engine.decisions[ident] = [{"type": "risk.reconciliation.result", "payload": {
             "classification": classification, "cash_compared": compared, "input_id": ident}}]
         commit(engine, ident, kind="account.reconciliation", payload={
-            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "unreadable": []})
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "currency": "USD", "unreadable": []})
 
     def book_at(self, engine, ident, version):
         snapshot(engine, ident, {}, 90, version)
@@ -182,9 +182,9 @@ class BookBasisTests(unittest.TestCase):
         commit(engine, "flex-status:a", kind="account.flex-status", payload={
             "account_id": ACCOUNT, "state": "read", "checked_at": "2027-01-13T02:30:00Z", "covered_to": "20270111"})
         commit(engine, "r1", kind="account.reconciliation", payload={
-            "as_of": "2027-01-13T15:00:00Z", "total_cash": 80.0, "unreadable": []})
+            "as_of": "2027-01-13T15:00:00Z", "total_cash": 80.0, "currency": "USD", "unreadable": []})
         commit(engine, "r2", kind="account.reconciliation", payload={
-            "as_of": "2027-01-14T15:00:00Z", "total_cash": 95.0, "unreadable": []})
+            "as_of": "2027-01-14T15:00:00Z", "total_cash": 95.0, "currency": "USD", "unreadable": []})
         return previous_close(str(self.root / "a.log"), account_id=ACCOUNT)[1]
 
     def test_a_pending_cash_read_does_not_reset_the_unexplained_cash(self):
@@ -425,7 +425,10 @@ class BookCashTests(unittest.TestCase):
 
     def reading(self, engine, ident, cash, *results, listed=False, at="2027-01-13T21:00:00Z"):
         engine.decisions[ident] = list(results)
-        payload = {"as_of": at, "unreadable": ["total-cash"] if listed else []}
+        # Cash listed unreadable carries no currency, as the adapter journals
+        # it (internal/event ReconciliationPayload: "an unreadable total cash
+        # carries no value"), so it is refused as listed, never as a currency.
+        payload = {"as_of": at, "currency": "" if listed else "USD", "unreadable": ["total-cash"] if listed else []}
         if cash != "missing":
             payload["total_cash"] = cash
         commit(engine, ident, kind="account.reconciliation", payload=payload)
@@ -475,7 +478,7 @@ class BookCashTests(unittest.TestCase):
     def test_conflicting_cash_spellings_are_refused(self):
         ident = "b1:account.reconciliation"
         commit(self.first, ident, kind="account.reconciliation", payload={
-            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "Total_Cash": None, "unreadable": []})
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "Total_Cash": None, "currency": "USD", "unreadable": []})
         self.close(self.first)
         self.refused(self.first, "daily", "a.log", ident, "ambiguous total_cash")
 
@@ -489,6 +492,39 @@ class BookCashTests(unittest.TestCase):
                 commit(self.first, ident, kind="account.reconciliation", payload={
                     "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "currency": "USD", **fields})
                 self.refused(self.first, "cumulative", "a.log", ident, "invalid unreadable list")
+
+    def test_reconciliation_cash_requires_usd_for_each_basis(self):
+        cases = (({}, "missing currency"),
+                 ({"currency": ""}, "empty currency"),
+                 ({"currency": None}, "currency not text"),
+                 ({"currency": "CAD"}, "currency 'CAD'"),
+                 ({"currency": "USD", "Currency": "CAD"}, "ambiguous currency"))
+        ident = "b1:account.reconciliation"
+        for slot in ("daily", "cumulative"):
+            for n, (fields, reason) in enumerate(cases):
+                with self.subTest(slot=slot, fields=fields):
+                    engine = self.fresh(f"{slot}-{n}.log")
+                    if slot == "cumulative":
+                        engine.decisions[ident] = [self.result(ident, "explained")]
+                    commit(engine, ident, kind="account.reconciliation", payload={
+                        "as_of": "2027-01-13T21:00:00Z", "total_cash": 0, "unreadable": [], **fields})
+                    if slot == "daily":
+                        self.close(engine)
+                    self.refused(engine, slot, engine.path.name, ident, reason)
+
+    def test_usd_reconciliation_supplies_both_bases(self):
+        ident = "b1:account.reconciliation"
+        self.reading(self.first, ident, 90, self.result(ident, "explained"))
+        self.close(self.first)
+        daily, cumulative = self.bases(self.first)
+        self.assertEqual((daily.cash, cumulative.cash), (Decimal(90), Decimal(90)))
+
+    def test_starting_book_with_ambiguous_currency_is_refused(self):
+        digest = final_hash(self.first.path)
+        approval = run_approval(ACCOUNT, "a.log", digest, ({}, 100))
+        approval["starting_book"]["Currency"] = "CAD"
+        engine = LoggedEngine(str(self.root / "b.log"), approval=approval)
+        self.refused(engine, "daily", "b.log", "operator-run-approved:" + digest, "ambiguous currency")
 
     def test_unpaired_snapshot(self):
         for ident in ("b1:account.snapshot", "no-suffix"):
