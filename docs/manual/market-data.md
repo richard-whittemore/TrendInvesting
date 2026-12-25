@@ -2062,11 +2062,30 @@ it strictly and stops on anything it did not write.
 
 **What can go wrong, and what the adapter does.** In every case below it
 sends nothing from the file (or from any file after it), and stops for you
-with a message naming the file. To settle a refused file of **Boost's**: with
-the adapter stopped, move the file out of the run's folder (keep it, it is
-evidence; never edit it), run the data job again (`sudo systemctl start
-ti-data`), which writes the sessions again from its recordings, and start the
-adapter (`sudo systemctl start ti-adapter-boost`).
+with a message naming the file. To settle a refused file of **Boost's**, leave
+the adapter stopped and follow these steps in order. Boost's job keeps no list
+and writes the sessions of a moved file again, but a run of it already going
+listed the run's files when it started: a file moved out under it leaves the
+next file it writes starting after the moved one's sessions, and the adapter,
+which checks only that a file starts after the last session it delivered,
+would send it, so the engine would never read those sessions. Hence the timer
+is stopped and a running job waited for first, as for an IRA below. Do not
+run `provision.sh` or restart the server until you have finished: either one
+starts the timer again.
+
+1. `sudo systemctl stop ti-data.timer`. Do not stop the job itself.
+2. `systemctl is-active ti-data.service`. Repeat it until it says `inactive`
+   or `failed`: both mean the job is not running. `activating` means it still
+   is; it can take up to an hour.
+3. Move the file out of the run's folder (keep it, it is evidence; never edit
+   it).
+4. Run the data job again (`sudo systemctl start ti-data.service`, which
+   returns when the job has ended). It writes the sessions again from its
+   recordings.
+5. **Always:** `sudo systemctl start ti-data.timer`, and check that
+   `systemctl is-active ti-data.timer` says `active`. Until it runs again,
+   Boost gets no new prices.
+6. Start the adapter (`sudo systemctl start ti-adapter-boost`).
 
 **For an IRA, do not move the file yet.** Its job keeps a list of
 the files it published (`manifest.json`) and never writes one again: with a
