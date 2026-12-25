@@ -4,9 +4,17 @@
 // per ranked member), through a fresh momentum run each, under the
 // configuration given with its universe input declared to fit each stream
 // (bars for the full one, compact for the compact one), and fails unless
-// both runs emit the same records, byte for byte. On success it prints the
-// compact run's strategy.targets.decided payloads, one per line, for the
-// Python test to read.
+// both runs emit the same records: the same id, type and schema version,
+// and a payload equal byte for byte (so the payload hash too). The other
+// envelope fields are not compared. The configuration hash differs by
+// design, as the two configurations differ in their universe input; the
+// strategy version and source are constants of the run. Sequence, causation
+// and correlation stay empty, as the engine sets them and this calls the
+// handler directly. Event time and recorded-at are copied from the input
+// that caused each record (its session's close, its recorded-at), so they
+// come from the streams' records and are left unchecked here. On success it
+// prints the compact run's strategy.targets.decided payloads, one per line,
+// for the Python test to read.
 //
 // Usage: go run decision_equivalence.go CONFIG FULL COMPACT
 package main
@@ -44,8 +52,10 @@ func main() {
 		fail(fmt.Errorf("the full stream emitted %d records, the compact one %d", len(full), len(compact)))
 	}
 	for i := range full {
-		if full[i].ID != compact[i].ID || !bytes.Equal(full[i].Payload, compact[i].Payload) {
-			fail(fmt.Errorf("record %d differs:\nfull    %s %s\ncompact %s %s", i, full[i].ID, full[i].Payload, compact[i].ID, compact[i].Payload))
+		f, c := full[i], compact[i]
+		if f.ID != c.ID || f.Type != c.Type || f.SchemaVersion != c.SchemaVersion || !bytes.Equal(f.Payload, c.Payload) {
+			fail(fmt.Errorf("record %d differs:\nfull    %s %s/%d %s\ncompact %s %s/%d %s",
+				i, f.ID, f.Type, f.SchemaVersion, f.Payload, c.ID, c.Type, c.SchemaVersion, c.Payload))
 		}
 	}
 	for _, e := range compact {

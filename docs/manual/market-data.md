@@ -2968,7 +2968,8 @@ including a file whose directory sync failed after the hard link.
   every month, each adding under 1 MiB), and with the real Go ranker the Go validators and
   `tests/testdata/decision_equivalence.go`, which feeds the full and the
   compact stream of the same recordings through two fresh momentum engines
-  and requires identical decisions. The engine side is in the momentum
+  and requires identical records: each record's id, type, schema version
+  and payload. The engine side is in the momentum
   universe chapter, [momentum-universe](momentum-universe.md).
 - The IRAs' data job: `test_tidata_momentum.py` (the job's warm-up and its
   next morning's file byte for byte what `encode --ranker` writes, the
