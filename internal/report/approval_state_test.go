@@ -51,10 +51,16 @@ func approvedStream(t *testing.T, strategy, state string) *stream {
 // opening configuration is a momentum run's: the Boost engine records none.
 func (s *stream) acceptIfMomentum(at time.Time) {
 	s.t.Helper()
-	var cfg event.TargetWeightConfigurationPayload
-	if len(s.out) > 0 && s.out[0].Type == event.TargetWeightConfigurationEventType && json.Unmarshal(s.out[0].Payload, &cfg) == nil && cfg.StrategyID == event.TargetWeightStrategyMomentum {
+	if s.momentum() {
 		s.acceptApproval(at)
 	}
+}
+
+// momentum reports whether the stream's opening configuration is a
+// momentum run's.
+func (s *stream) momentum() bool {
+	var cfg event.TargetWeightConfigurationPayload
+	return len(s.out) > 0 && s.out[0].Type == event.TargetWeightConfigurationEventType && json.Unmarshal(s.out[0].Payload, &cfg) == nil && cfg.StrategyID == event.TargetWeightStrategyMomentum
 }
 
 // acceptApproval records, at at, the momentum run's decision that it
@@ -143,6 +149,43 @@ func TestAMomentumAcceptanceThatDoesNotReadRefusesTheJournal(t *testing.T) {
 	}
 	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyBoost); !refused(err) {
 		t.Errorf("orders read as Boost's: %v; want the journal refused for the acceptance", err)
+	}
+}
+
+// TestAMomentumAcceptanceOfAnApprovalItDoesNotFitRefusesTheJournal: the
+// engine refuses an acceptance naming an approval for another account, or
+// one with no momentum state, as a log it cannot read back (ADR 0027, note
+// of 2026-10-28), so every reader refuses the journal rather than take that
+// approval's state.
+func TestAMomentumAcceptanceOfAnApprovalItDoesNotFitRefusesTheJournal(t *testing.T) {
+	misfits := map[string]func(*event.OperatorRunApprovedPayload){
+		"another account's approval": func(p *event.OperatorRunApprovedPayload) { p.AccountID = "joint" },
+		"a Boost-shaped approval": func(p *event.OperatorRunApprovedPayload) {
+			p.Momentum, p.Boost = nil, event.BoostStateInForce{Latched: new(false)}
+		},
+	}
+	for name, misfit := range misfits {
+		s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		p := approvalCarrying(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		misfit(&p)
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.out[1].Payload = raw
+		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil {
+			t.Errorf("%s: summary %q, nil; want the journal refused", name, got.EngineState)
+		}
+		if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
+			t.Errorf("%s: standing %q, %v, nil; want the journal refused", name, a.Title, ok)
+		}
+	}
+	// An accepted approval that does not read is refused by the alerts'
+	// own reading of Boost's count, before the approval's own case reads it.
+	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+	s.out[1].SchemaVersion = 99
+	if _, err := report.Alerts(s.out, "ira"); err == nil || !strings.Contains(err.Error(), event.OperatorRunApprovedEventType) {
+		t.Errorf("alerts with an accepted approval that does not read: %v; want the journal refused", err)
 	}
 }
 

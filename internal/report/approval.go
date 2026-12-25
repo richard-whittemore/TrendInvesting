@@ -61,6 +61,17 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 			return false, fmt.Errorf("report: %s %q: %w", e.Type, e.ID, err)
 		}
 		if p.ApprovalID == approval.ID && p.ApprovalSequence == approval.Sequence && p.AccountID == cfg.AccountID {
+			// The engine refuses, as a log it cannot read back, an
+			// acceptance of an approval for another account or one with no
+			// momentum state (ADR 0027, note of 2026-10-28).
+			a, err := readApproval(approval)
+			if err != nil {
+				return false, err
+			}
+			if a.AccountID != cfg.AccountID || a.Momentum == nil {
+				return false, fmt.Errorf("report: %s %q accepts approval %q for account %q, momentum state %t, in %q's log",
+					e.Type, e.ID, approval.ID, a.AccountID, a.Momentum != nil, cfg.AccountID)
+			}
 			return true, nil
 		}
 	}

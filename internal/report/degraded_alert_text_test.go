@@ -281,14 +281,20 @@ func (s *stream) approveIncident(n int, id, state string, instruments, cash []st
 // the incident's scope too (from version 7); on an IRA's log the momentum
 // run records its acceptance after it (acceptIfMomentum).
 func (s *stream) approveIncidentAt(n int, version uint32, id, state string, instruments, orders, cash []string) {
-	s.add(event.OperatorRunApprovedEventType, version, id, day(n), event.OperatorRunApprovedPayload{
+	p := event.OperatorRunApprovedPayload{
 		AccountID: s.accountID(), PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Boost: event.BoostStateInForce{Latched: new(false)},
 		IncidentInForce: &event.IncidentInForce{
 			IncidentID: "engine-state:" + s.accountID() + ":0", State: state,
 			ScopeInstrumentIDs: instruments, ScopeOrderIDs: orders, ScopeCashComponents: cash, SaleAttempted: new(true),
 		},
-	})
+	}
+	if s.momentum() {
+		// An IRA makes no sale back to 98% (ADR 0026, point 4).
+		p.Boost, p.Momentum = event.BoostStateInForce{}, &event.MomentumStateInForce{}
+		p.IncidentInForce.SaleAttempted = new(false)
+	}
+	s.add(event.OperatorRunApprovedEventType, version, id, day(n), p)
 	s.acceptIfMomentum(day(n))
 }
 
