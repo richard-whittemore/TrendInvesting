@@ -85,6 +85,8 @@ It cannot tell you whether IBKR received it. Check even if no alert arrived.
 
 ## An urgent alarm
 
+If a page says approval from this history is blocked, the steps below are not for it: follow the page alone. It gives no sale by hand, and gives a stop only where the program will not make the sale ([restart](../manual/restart.md), "A listing that could name the sale").
+
 1. **Read whether the sale waits.** The phone page from Pushover does not
    say: it carries only the title, a short instruction, where the full text
    is and the alert key
