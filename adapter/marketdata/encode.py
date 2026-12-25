@@ -1336,13 +1336,31 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
                     max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
 
 
-def write_stream(path, envelopes, check=None):
+def sync_stream(path, *, streams=None, removal=None):
+    """Sync the stream's directory and, for a job stream under
+    <streams>/<instance>/<run>, each parent through the parent of
+    <streams> (ADR 0018). An earlier firing may have left any of these
+    names unsynced. A sync failure takes precedence over a cleanup error."""
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        record._sync_dir(directory)
+        if streams is not None:
+            root = os.path.abspath(streams)
+            record._sync_dir(os.path.dirname(directory))
+            record._sync_dir(root)
+            record._sync_dir(os.path.dirname(root))
+    except OSError as e:
+        raise record.NotDurable(path, e) from removal
+
+
+def write_stream(path, envelopes, check=None, *, streams=None):
     """Writes the envelopes one per line to a new file, never overwritten,
-    in full or not at all (see above). Raises FileExistsError if ``path``
-    exists, and record.NotDurable if the folder sync fails after the file is
-    installed. If removing the temporary file fails after the link, the
-    folder is still synced and record.NotCleanedUp is then raised, naming
-    the installed stream (record.remove_temporary). ``check``, if given, is
+    in full or not at all (see above). Pass the job's streams root to
+    sync the full directory chain (sync_stream, ADR 0018). Raises FileExistsError if
+    ``path`` exists and record.NotDurable if any directory sync fails after
+    installation. A failed temporary file removal raises record.NotCleanedUp
+    only after all syncs succeed, naming the installed stream
+    (record.remove_temporary). ``check``, if given, is
     called with the whole, synced temporary file before it is installed as
     ``path``; if it raises, nothing is installed and its exception is the
     one raised."""
@@ -1361,10 +1379,7 @@ def write_stream(path, envelopes, check=None):
         record.remove_temporary(tmp, failure)
         raise
     removal = record.remove_temporary(tmp)
-    try:
-        record._sync_dir(directory)
-    except OSError as e:
-        raise record.NotDurable(path, e) from removal
+    sync_stream(path, streams=streams, removal=removal)
     if removal is not None:
         raise record.NotCleanedUp(path, tmp, removal) from removal
     return path
