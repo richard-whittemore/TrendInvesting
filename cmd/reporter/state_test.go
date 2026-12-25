@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // An unreadable delivery record must stop the firing before a new baseline
@@ -114,40 +117,93 @@ func TestLoadStateStillRefusesAnOutOfRangeCount(t *testing.T) {
 	}
 }
 
-// A negative count would turn a due repeat into a first delivery, leaving
-// the open issue without its reminder (ADR 0019, "Alerting"). The count is
-// refused and not trusted, so the reminder is still posted on the open issue,
-// and the refusal is returned after delivery.
-func TestInvalidCountStopsDueGitHubRepeat(t *testing.T) {
-	b, dir := newAsideBench(t), t.TempDir()
-	path := filepath.Join(dir, "boost.reporter.json")
-	args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", issuesChannel}
-	fire := func(at time.Time) error {
-		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
-	}
-	if err := fire(t0); err != nil {
-		t.Fatal(err)
-	}
-	b.want(t, "first delivery", "engine halted", true)
-	before := len(b.issues("engine halted")[0].comments)
-	seen, sent, counts, starts, err := loadState(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for key := range seen {
-		if strings.HasPrefix(key, channelKey(issuesChannel, "engine-state:")) {
-			counts[key] = -1
+// A refused count under the issue tracker's records cannot be told from no
+// record: a repeat would be posted as the first again, which the tracker
+// takes as already delivered, a close-retry count would close or retry
+// without bound, and an unclosed record would let the abandoned issue absorb
+// the next incident. So the tracker is set aside for the firing: nothing is
+// written to it or recorded as delivered on it, the other channels page that
+// it cannot be delivered to (once, as one incident), and the refusal is
+// returned at every firing
+// while the count stays (ADR 0019, "Alerting": fail closed, a page is never
+// withheld; alerts-and-dashboard.md, "The delivery rules").
+func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
+	haltRepeat := func(seen map[string]bool) string {
+		for key := range seen {
+			if strings.HasPrefix(key, channelKey(issuesChannel, "engine-state:")) {
+				return key
+			}
 		}
+		return ""
 	}
-	if err := saveState(path, seen, sent, counts, starts); err != nil {
-		t.Fatal(err)
-	}
-	if err := fire(t0.Add(defaultRepeatInterval)); err == nil || !strings.Contains(err.Error(), "repeat count out of range") {
-		t.Fatalf("want the out-of-range count refused at repeat time, got %v", err)
-	}
-	b.want(t, "repeat", "engine halted", true)
-	if after := len(b.issues("engine halted")[0].comments); after <= before {
-		t.Fatalf("%d comments after the repeat, %d before: the reminder was not posted", after, before)
+	for name, record := range map[string]func(seen map[string]bool) string{
+		"alert repeat": haltRepeat,
+		"close retry": func(seen map[string]bool) string {
+			key := report.HistoryUnavailableKeyPrefix("joint") + "7"
+			seen[channelKey(issuesChannel, key)] = true
+			return closeTriesKey(key)
+		},
+		"unclosed issue": func(seen map[string]bool) string {
+			_, alert, _ := strings.Cut(haltRepeat(seen), "|")
+			return unclosedKey(alert, 1)
+		},
+	} {
+		for _, count := range []int{-1, math.MaxInt} {
+			t.Run(fmt.Sprintf("%s/%d", name, count), func(t *testing.T) {
+				b, dir := newAsideBench(t), t.TempDir()
+				path := filepath.Join(dir, "boost.reporter.json")
+				args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", "ntfy," + issuesChannel}
+				fire := func(at time.Time) error {
+					return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+				}
+				if err := fire(t0); err != nil {
+					t.Fatal(err)
+				}
+				seen, sent, counts, starts, err := loadState(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := record(seen)
+				counts[key] = count
+				if err := saveState(path, seen, sent, counts, starts); err != nil {
+					t.Fatal(err)
+				}
+				before := b.gh.snapshot()
+				for n := 1; n <= 3; n++ {
+					pages := len(b.relay.to("ntfy.private.test"))
+					err := fire(t0.Add(time.Duration(n) * defaultRepeatInterval))
+					if err == nil || !strings.Contains(err.Error(), "repeat count out of range") || strings.Contains(err.Error(), "joint") {
+						t.Fatalf("firing %d: want the refused count reported without its key, got %v", n, err)
+					}
+					if got := b.gh.snapshot(); !reflect.DeepEqual(got, before) {
+						t.Fatalf("firing %d: the tracker was written to under a refused count", n)
+					}
+					// The set-aside page is one incident, told once.
+					if n == 1 && !slices.ContainsFunc(b.relay.to("ntfy.private.test")[pages:], func(m string) bool { return strings.Contains(m, "cannot deliver to "+issuesChannel) }) {
+						t.Fatalf("firing %d: ntfy was not told the tracker is set aside", n)
+					}
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var d delivered
+					if err := json.Unmarshal(raw, &d); err != nil {
+						t.Fatal(err)
+					}
+					if d.Repeats[key] != count {
+						t.Fatalf("firing %d: saved count %d, want the refused %d kept", n, d.Repeats[key], count)
+					}
+					for k, at := range d.Sent {
+						if deliveryChannel(k) == issuesChannel && !at.Equal(sent[k]) {
+							t.Fatalf("firing %d: %s recorded a tracker delivery at %v", n, k, at)
+						}
+					}
+					if !slices.Contains(d.Keys, channelKey(issuesChannel, strings.SplitN(haltRepeat(seen), "|", 2)[1])) {
+						t.Fatalf("firing %d: the tracker's delivery record was dropped", n)
+					}
+				}
+			})
+		}
 	}
 }
 

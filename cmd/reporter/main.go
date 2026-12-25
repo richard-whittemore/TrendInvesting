@@ -234,6 +234,20 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if len(refusedCounts) > 0 {
 		failures = append(failures, fmt.Errorf("reporter: %d repeat counts in the state file are refused, kept and not used (%s): %w", len(refusedCounts), *statePath, errCountOutOfRange))
 	}
+	// The issue tracker's records (a repeat's comment, a close retry, an
+	// abandoned issue) cannot be read as absent: a repeat counted as the first
+	// is taken as already posted, a close retry would close or retry without
+	// bound, and an unclosed record's absence lets the abandoned issue absorb
+	// the next incident. So a refused count under the tracker sets it aside
+	// for the firing, and the other channels page that it is (ADR 0019,
+	// "Alerting": fail closed).
+	if slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel }) &&
+		slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
+		fault := channelFault{channel: issuesChannel, err: fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are removed", errCountOutOfRange)}
+		faults = append(faults, fault)
+		setAside = append(setAside, fault)
+	}
 	record := func() error { return saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines) }
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
