@@ -8,11 +8,11 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import fx, record, steps, tidata
-from marketdata.tests.test_encode import build, LAST, IDENTITY
+from marketdata.tests.test_encode import build, FIRST, LAST, IDENTITY
 from marketdata.tests.test_fx import archive, synthetic_history
 from marketdata.tests.test_fx_encode import set_currency, ranker
 from marketdata.tests.test_tidata import after_settle
-from marketdata.tests.test_tidata_momentum import MomentumJob, sector_pages
+from marketdata.tests.test_tidata_momentum import MomentumJob, encoded_bytes, sector_pages
 
 
 class FXJobTest(unittest.TestCase):
@@ -225,21 +225,33 @@ class FXJobTest(unittest.TestCase):
     def test_missing_fx_evidence_advises_restoring_it_before_any_replacement(self):
         # Absent ECB recordings do not establish a pre-conversion run (docs/manual/market-data.md, "What can go
         # wrong, and what the step does"): the refusal stands, and its advice puts restoring the recordings first,
-        # with the timer stopped, since a later firing's fresh ECB recording breaks the restored chain.
+        # with all data timers stopped, since a later firing's fresh ECB recording breaks the restored chain.
         with tempfile.TemporaryDirectory() as d:
             job = MomentumJob(d, ranker=ranker)
             build(job.data)
             set_currency(job.data, 'EUR')
-            with mock.patch.object(fx, 'usd', side_effect=lambda cash, currency, day, rates: cash):
-                code, err = self.invoke(job, lambda url: (archive(synthetic_history('Date,USD\n2026-11-27,2\n')), url))
+            text = synthetic_history('Date,USD\n2026-11-26,2\n2026-11-27,3\n')
+            code, err = self.invoke(job, lambda url: (archive(text), url))
             self.assertEqual(code, 0, err)
-            for path in job.data.glob(fx.KIND + '_*.json'):
-                path.unlink()
-            with self.assertRaises(tidata.Refused) as caught:
-                tidata._verify_momentum([(LAST, LAST, str(job.path(LAST)))], str(job.data),
-                                        mock.Mock(required=['SPY', 'IEF']),
-                                        dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
-            message = str(caught.exception)
+            published = job.path(LAST).read_bytes()
+            # CCC's EUR 1 dividend converts at the prior fixing of USD 2 per EUR
+            # (docs/manual/market-data.md, "Dividend currencies" and "Adjusting").
+            history = next(e['payload'] for e in job.envelopes(LAST) if e['type'] == 'market.close.history'
+                           and e['payload']['instrument_id'] == 'CCC')
+            closes = {row['session']: row['close'] for row in history['closes']}
+            self.assertAlmostEqual(closes['2026-11-27'], 49 * 50 / (50 - 2))
+            [path] = job.data.glob(fx.KIND + '_*.json')
+            recording = path.read_bytes()
+            path.unlink()
+            job.fx_get = mock.Mock(side_effect=fx.MarketDataError('ECB outage'))
+            code, out, message = job.main(after_settle(LAST))
+            job.fx_get.assert_called_once_with(fx.URL)
+            self.assertEqual((code, out), (1, ''), message)
+            self.assertIn('ECB outage', message)
+            self.assertIn('ti-data refused: Refused:', message)
+            self.assertIn('needs ECB conversion input', message)
+            self.assertFalse(path.exists())
+            self.assertEqual(job.path(LAST).read_bytes(), published)
             self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them first only from a '
                                       r'separate, unchanged copy of those recording files')
             self.assertRegex(message, r'never roll the server back to a snapshot for this')
@@ -250,6 +262,13 @@ class FXJobTest(unittest.TestCase):
             self.assertRegex(message, r'only if .*written before dividend currency conversion.*fresh run')
             self.assertNotRegex(message, r'needs ECB conversion input \([^)]*\); replace the run')
 
+            path.write_bytes(recording)
+            code, out, err = job.main(after_settle(LAST))
+            self.assertEqual(code, 0, err)
+            self.assertIn('ECB outage', err)
+            self.assertEqual(out.strip(), str(job.path(LAST)))
+            self.assertEqual(job.path(LAST).read_bytes(), published)
+            self.assertEqual(encoded_bytes(job.data, FIRST, LAST, FIRST, [], ranker), published)
 
     def test_fetch_outage_uses_existing_coverage_and_preserves_bytes(self):
         from marketdata.tests.test_fx_encode import rates_record
