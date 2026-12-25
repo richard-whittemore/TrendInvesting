@@ -635,11 +635,15 @@ entries naming its log before those naming none, each in file order. So a
 broader entry never takes the one difference an exact entry names, whether
 either names a log, and an entry naming no log never takes a difference
 another entry of its kind is bound to, whatever order the entries are
-listed in. When an exact entry naming no log takes the difference a broader
-entry naming the log would have covered, the broader entry is listed as
-"declared but not seen": the exact entry is spent where it matched first,
-so an identical difference in another log stays undeclared and fails the
-replay rather than passing unseen. A `log` is matched by base name, so when an entry names a log
+listed in. An exact entry naming no log covers the first matching
+difference in the order the logs are given, and is then spent. When it
+takes the difference a broader entry naming the log would have covered,
+the broader entry is listed as "declared but not seen" if it covered no
+other difference, and an identical difference in a log given later stays
+undeclared and fails the replay rather than passing unseen. Given in the
+other order, the exact entry takes the later log's difference first and
+the broader entry covers its own log's, so both pass: to hold an exact
+entry to one log, name the log in it. A `log` is matched by base name, so when an entry names a log
 and two of the logs given have that file name (copies from two folders, or
 the same log named twice, as a file and in its folder), the replay is
 refused before any result: name each log once, and replay copies
