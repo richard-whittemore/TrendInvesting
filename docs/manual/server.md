@@ -1057,12 +1057,15 @@ of the clock alert), which fails the firing before the ping as it always has;
 a fault that persists takes the check down
 ([alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping",
 under "Maintenance windows", has the reasons and the known limits). Just
-before the ping, a firing with trading units also makes one non-blocking try
+before the ping, a firing with trading units also makes up to 10
+non-blocking tries, 500 milliseconds apart and holding nothing between them,
 at the unit-failure record's lock and withholds the ping, with one such
-line, when the lock is busy, replaced or cannot be taken, the record cannot
-be read, or a unit it sampled healthy has a failure recorded during the
-firing ([alerts and dashboard](alerts-and-dashboard.md), "The unit record at
-the ping").
+line, when the lock is busy at all 10 tries, replaced or cannot be taken, the
+record cannot be read or went missing during the firing, a unit it sampled
+healthy has a failure recorded during the firing, or a failed trading unit's
+maintenance hold did not stand at the ping
+([alerts and dashboard](alerts-and-dashboard.md), "The unit record at the
+ping" and "The outside heartbeat").
 
 Only `ti-reporter@boost` pings this check. The reporter reads
 `TI_HEARTBEAT_URL` from the private credential file (`%d/secrets`), never
@@ -2910,7 +2913,7 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 | `provision.sh ntfy` printed "SKIPPED the ntfy server's configuration: Tailscale is not signed in yet" | The program is installed; the server is not configured or started | `sudo tailscale up --ssh`, then `sudo deploy/provision.sh ntfy` again |
 | `provision.sh ntfy` stopped with "is not a Tailscale address" | The address it was given is outside `100.64.0.0/10`; it configures nothing, so the server cannot be exposed | Do not set `TI_NTFY_ADDRESS` by hand on the server; sign in to Tailscale and run it again |
 | The reporter fails every firing | Nothing reaches your phone; the error is in `journalctl -u ti-reporter@boost` | [alerts and dashboard](alerts-and-dashboard.md), "What can go wrong" |
-| A page from Healthchecks (through Pushover) that your check `trend-investing-reporter` is down | Healthchecks received no ping for 20 minutes (period 5 minutes plus 15 minutes' grace): the server is down, the timer stopped, the firings fail, a trading unit is failed, every firing withheld the ping for its clock evidence, or every firing withheld the ping for the unit record ("How to tell it from an engine alert", above). Nothing on the server sent this page; it works even when the server is dead | Check the server is up and reachable over Tailscale (the dashboard, or `ssh`). If it is: `systemctl list-timers ti-reporter@boost.timer`, then `journalctl -u ti-reporter@boost -n 50` for the run's error or a `heartbeat withheld` line; for the latter read its reason in [alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping" or "The unit record at the ping", and "The clock" above. If the server is dead, start it from the Lightsail console, then read "After a reboot" |
+| A page from Healthchecks (through Pushover) that your check `trend-investing-reporter` is down | Healthchecks received no ping for 20 minutes (period 5 minutes plus 15 minutes' grace): the server is down, the timer stopped, the firings fail, a trading unit is failed, every firing withheld the ping for its clock evidence, or every firing withheld the ping for the unit record, or a window was replaced, extended or followed by another while a trading unit was failed ("How to tell it from an engine alert", above). Nothing on the server sent this page; it works even when the server is dead | Check the server is up and reachable over Tailscale (the dashboard, or `ssh`). If it is: `systemctl list-timers ti-reporter@boost.timer`, then `journalctl -u ti-reporter@boost -n 50` for the run's error or a `heartbeat withheld` line; for the latter read its reason in [alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping", "The unit record at the ping" or "The outside heartbeat", and "The clock" above. If the server is dead, start it from the Lightsail console, then read "After a reboot" |
 | The reporter's journal says "the heartbeat ping was not sent: ..." | The reporter's run is unaffected; it will ping again at the next firing. The reason is the kind of failure only (an address that is not an absolute URL, the service not reached or not answering in time, or the status it answered), never the address | If the pages from Healthchecks come anyway, check `TI_HEARTBEAT_URL` in `secrets.env` is the check's full ping address and that the server can reach the internet. A single line during a Healthchecks outage needs nothing |
 | No page from Healthchecks when you stop the timer (the test above) | The check is not wired: the address is missing or wrong, the period or grace is wrong, or the Pushover integration is not ticked on the check | Healthchecks' page for the check shows the last ping; fix the address, the 5-minute period, the 15-minute grace, or the integration |
 | A page from the server, titled with the unit's name and ending "failed", that a trading unit failed | The engine, the adapter or the reporter stopped; only the adapter's exit-3 Gateway remedy may trigger the bounded healer. Otherwise systemd does not restart them; or the data job failed, which its timer runs again at the next firing; or the Gateway port guard (`ti-gateway-guard.service`) failed to load. See "A failed unit" above | Read the manual row the page names, then `journalctl -u <unit>`. To veto adapter healing, `sudo systemctl reset-failed <adapter>` (row `owner-stopped`); stopping an already failed adapter alone is not a veto |
