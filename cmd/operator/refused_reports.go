@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -274,40 +275,49 @@ func readLateStatus(entries []journal.Entry, notRead map[string]bool, o report.O
 	return late
 }
 
-// refusedObservation refuses a fresh run's approval from a log that holds a
-// refused broker snapshot or reconciliation (event.RefusalStopsRun): that
-// refusal stopped the run for a person, and the log cannot say what the
-// refused reading showed, so no approval from the log can state the account
-// as it stands. The only way on is a first run's approval from the book read
-// in IBKR (docs/manual/restart.md, "When the engine refuses a broker
-// snapshot or reconciliation"). Any strategy.input.refused record counts,
-// whatever its version or validity, in the group of such an observation or
-// naming one as its input type (fail closed, AGENTS.md).
+// refusedObservation refuses a fresh run's approval from a log the engine
+// would not start from past a refusal mark (strategy.input.refused), by the
+// engine's own rule (docs/manual/restart.md, "Any refusal mark that cannot
+// be fully validated also stops both starts for a person"): a mark that
+// event.RefusalMarkReason cannot validate against its own group's input, or
+// that is recorded as an input, wherever it stands and whatever it names, and
+// a valid mark of a broker snapshot or reconciliation (event.RefusalStopsRun).
+// Either stopped the run for a person, and the log cannot say what the
+// reading showed, so no approval from the log can state the account as it
+// stands (docs/manual/restart.md, "When the engine refuses a broker snapshot
+// or reconciliation"; fail closed, AGENTS.md). The engine's rule lives in
+// its own command, so this applies it here through the same validation. The
+// refusal says which it found: a refusal, a processing failure (the engine
+// counted the reading, then failed), or a mark it cannot verify.
 func refusedObservation(name string, entries []journal.Entry) error {
+	const remedy = "Check the account in IBKR (holdings, cash, open orders and executions), then approve a first run from the book read there, `operator approve -first-run` (with -strategy momentum for an IRA), which starts a new chain of runs; first runs are the owner's to approve each time (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")"
 	var input event.Envelope
 	for _, entry := range entries {
-		if entry.Kind == journal.KindInput {
-			input = entry.Envelope
+		mark := entry.Envelope
+		if entry.Kind == journal.KindInput && mark.Type != event.InputRefusedEventType {
+			input = mark
 			continue
 		}
-		mark := entry.Envelope
 		if mark.Type != event.InputRefusedEventType {
 			continue
 		}
-		var named struct {
-			InputID   string `json:"input_id"`
-			InputType string `json:"input_type"`
-		}
-		_ = json.Unmarshal(mark.Payload, &named) // an unreadable mark falls back to its group's input
-		observed := input
-		if !event.RefusalStopsRun(observed.Type) {
-			if !event.RefusalStopsRun(named.InputType) {
-				continue
+		_, err := event.RefusalMarkReason(input, mark)
+		switch {
+		case entry.Kind != journal.KindDecision || err != nil:
+			if err == nil {
+				err = errors.New("it is recorded as an input, not a decision")
 			}
-			observed = event.Envelope{ID: named.InputID, Type: named.InputType}
+			return fmt.Errorf("operator: no approval is written from %s: it holds %s record %s, which cannot be verified against its own group's input, %s %s (%w), so whether the engine refused that input or counted it is unknown, and the engine stops both starts on it for a person. %s",
+				name, mark.Type, mark.ID, input.Type, input.ID, err, remedy)
+		case !event.RefusalStopsRun(input.Type):
+			continue
+		case mark.SchemaVersion == event.InputProcessingFailedVersion:
+			return fmt.Errorf("operator: no approval is written from %s: its engine counted %s %s and then failed (record %s), which stopped that run for a person, and the log cannot say what state that failure left, so a fresh run approved from it could start blind to the account. %s",
+				name, input.Type, input.ID, mark.ID, remedy)
+		default:
+			return fmt.Errorf("operator: no approval is written from %s: its engine refused %s %s (record %s), which stopped that run for a person, and the log cannot say what that reading showed, so a fresh run approved from it could start blind to the account. %s",
+				name, input.Type, input.ID, mark.ID, remedy)
 		}
-		return fmt.Errorf("operator: no approval is written from %s: its engine refused %s %s (record %s), which stopped that run for a person, and the log cannot say what that reading showed, so a fresh run approved from it could start blind to the account. Check the account in IBKR (holdings, cash, open orders and executions), then approve a first run from the book read there, `operator approve -first-run` (with -strategy momentum for an IRA), which starts a new chain of runs; first runs are the owner's to approve each time (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")",
-			name, observed.Type, observed.ID, mark.ID)
 	}
 	return nil
 }

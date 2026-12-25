@@ -17,7 +17,8 @@ import (
 
 // TestAnIRAFreshRunIsRefusedPastARefusedObservation: an IRA's log that holds
 // a refused broker snapshot or reconciliation refuses a fresh run's approval
-// naming it, even the approval proposed from its end state, as Boost's does
+// naming it, even the approval proposed from its end state, with or without
+// a valid starting book stated, as Boost's does
 // (docs/manual/restart.md, "When the engine refuses a broker snapshot or
 // reconciliation"). The refusal names the log and the observation and
 // leaves no log behind (fail closed, AGENTS.md).
@@ -36,8 +37,18 @@ func TestAnIRAFreshRunIsRefusedPastARefusedObservation(t *testing.T) {
 			lastDecision = e.Envelope
 		}
 	}
-	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
-		t.Run(kind, func(t *testing.T) {
+	for _, c := range []struct {
+		kind string
+		book bool
+	}{
+		{event.BrokerSnapshotEventType, false}, {event.BrokerSnapshotEventType, true},
+		{event.ReconciliationEventType, false}, {event.ReconciliationEventType, true},
+	} {
+		kind, name := c.kind, c.kind
+		if c.book {
+			name += "/stated-book"
+		}
+		t.Run(name, func(t *testing.T) {
 			in := lastInput
 			in.ID, in.Type, in.SchemaVersion, in.Sequence = "a:"+kind, kind, 1, lastInput.Sequence+1
 			in.Payload = json.RawMessage(`{}`)
@@ -56,10 +67,16 @@ func TestAnIRAFreshRunIsRefusedPastARefusedObservation(t *testing.T) {
 			dir := filepath.Dir(written)
 			proposed, err := restart.ProposeApproval(end, restart.ApprovalRequest{
 				AccountID: cfg.AccountID, PreviousLog: "run.log", PreviousLogFinalHash: recoverFile(t, written).FinalRecordHash,
-				ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC),
+				ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC), StartingBook: c.book,
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if c.book {
+				proposed.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+				if err := proposed.Validate(); err != nil {
+					t.Fatalf("the approval stating a book is not valid: %v", err)
+				}
 			}
 			opts := momentumOptions(t, dir)
 			opts.mode, opts.configPath, opts.asOf = modePaper, path, "2025-02-03T21:00:00Z"
@@ -75,6 +92,10 @@ func TestAnIRAFreshRunIsRefusedPastARefusedObservation(t *testing.T) {
 			}
 			if _, statErr := os.Stat(opts.logPath); !os.IsNotExist(statErr) {
 				t.Error("the refused run left a durable log behind")
+			}
+			logs, globErr := filepath.Glob(filepath.Join(dir, "*.log"))
+			if globErr != nil || len(logs) != 1 || filepath.Base(logs[0]) != "run.log" {
+				t.Errorf("the folder holds logs %v (%v), want only run.log", logs, globErr)
 			}
 		})
 	}
