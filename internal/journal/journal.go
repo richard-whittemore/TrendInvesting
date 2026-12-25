@@ -319,6 +319,12 @@ func Read(r io.Reader) (Header, []Record, error) {
 		}
 		return Header{}, nil, errors.New("journal: the file is empty; a journal begins with a header line")
 	}
+	// A repeated key at any depth refuses the journal before anything is
+	// decoded (ADR 0027, "How it is read").
+	if err := readLineRepeats(scanner, scanner.Bytes(), 1, 0, "header"); err != nil {
+		return Header{}, nil, err
+	}
+	offset := int64(len(scanner.Bytes()) + 1)
 	var header Header
 	if err := json.Unmarshal(scanner.Bytes(), &header); err != nil {
 		// bufio.Scanner hands back the partial line it holds when the reader
@@ -336,8 +342,13 @@ func Read(r io.Reader) (Header, []Record, error) {
 
 	var records []Record
 	for line := 2; scanner.Scan(); line++ {
+		start := offset
+		offset += int64(len(scanner.Bytes()) + 1)
 		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
+		}
+		if err := readLineRepeats(scanner, scanner.Bytes(), line, start, fmt.Sprintf("the record on line %d", line)); err != nil {
+			return header, nil, err
 		}
 		var record Record
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {

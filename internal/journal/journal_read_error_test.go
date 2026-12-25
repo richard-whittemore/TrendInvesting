@@ -50,3 +50,18 @@ func TestReadReportsAMidLineReadFailureAsTheReadFailure(t *testing.T) {
 		})
 	}
 }
+
+// A line that is JSON but not a header or a record is a decode error, unless
+// the read failed while it was being read: then the failure is the cause.
+func TestReadOfALineOfTheWrongShape(t *testing.T) {
+	header := `{"journal_version":1,"configuration_hash":"x"}` + "\n"
+	for name, raw := range map[string]string{"header": `[]`, "record": header + `[]`} {
+		if _, _, err := journal.Read(bytes.NewReader([]byte(raw + "\n"))); err == nil || !bytes.Contains([]byte(err.Error()), []byte("decode")) {
+			t.Errorf("%s: %v, want a decode error", name, err)
+		}
+		cause := errors.New("the underlying read failed")
+		if _, _, err := journal.Read(&failingAfter{r: bytes.NewReader([]byte(raw)), n: len(raw), err: cause}); !errors.Is(err, cause) {
+			t.Errorf("%s with a read fault: %v, want the read failure", name, err)
+		}
+	}
+}

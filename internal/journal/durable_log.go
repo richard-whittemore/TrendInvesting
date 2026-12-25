@@ -422,6 +422,9 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		// whatever follows (ADR 0027, fail closed).
 		return Recovery{}, &LogDamageError{Line: 1, Offset: 0, Reason: fmt.Sprintf("the header line is longer than the %d bytes a line may take", maxLineBytes)}
 	}
+	if err := refuseRepeatedKeys(headerLine.bytes, 1, 0); err != nil {
+		return Recovery{}, err
+	}
 	var header LogHeader
 	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
 		return Recovery{}, fmt.Errorf("journal: decode the durable log header: %w", err)
@@ -456,6 +459,14 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 			}
 			scan.offset += next.n
 			break
+		}
+		// A complete line within the bound is checked for a repeated key
+		// before it is decoded; an oversized one is refused by accept
+		// (ADR 0027, "How it is read").
+		if !next.tooLong {
+			if err := refuseRepeatedKeys(next.bytes, line, scan.offset); err != nil {
+				return Recovery{}, err
+			}
 		}
 		if reason := scan.accept(next, scan.offset+next.n); reason != "" {
 			return Recovery{}, &LogDamageError{Line: line, Offset: scan.offset, Reason: reason}

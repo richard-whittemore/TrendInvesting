@@ -69,14 +69,21 @@ Each top-level payload field must appear exactly once. The mark's `input_id` and
 this check too. The adapter stops as soon as the group commits, regardless
 of which other inputs appear before or after it.
 
-**A committed line that repeats a key also stops both starts for a person**,
-whatever record it holds. Every line of the log must be exactly one JSON
-object, with nothing after it, stating each key once: in the line, in its
-record or commit, and in the record's envelope (the engine also treats a
-key in another case as a repeat). A repeated key can leave the record
-readable and its chain intact while an earlier copy says otherwise, a
-refusal type among them, so the starts refuse the line rather than read
-the last copy. The message names the record `inspect ambiguous record`.
+**A log with a complete line that repeats a key stops both starts for a person**,
+whatever record the line holds. Every log in the folder is read in full
+first, and the reader refuses the whole log when any object in a complete
+line, at any depth and inside lists too, states a key twice. That covers a
+key in another letter case, an escaped spelling of the same key, and any key
+outside ASCII. The line can be committed or not. A repeated key can leave
+the record readable and its chain intact while an earlier copy says
+otherwise, so the reader refuses the log instead of reading the last copy.
+The message names the log, the line and where the key is, never a value,
+and says to stop for a person, keep the log unchanged where it is, and not
+quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
+"A log that repeats a key"). Not covered yet: a live input whose payload
+repeats a nested key is still decided on its last copy, and only the next
+start refuses its log. Bytes the reader never decodes (an incomplete header,
+an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not

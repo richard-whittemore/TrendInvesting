@@ -467,6 +467,21 @@ whether it is the crashed run. The message says which case it is.
 4. If the engine then reads the log and finds its content unrecoverable,
    follow "An unrecoverable log".
 
+## A log that repeats a key
+
+A complete line of a durable log, or of an end-of-run journal, that states one key twice in one object, at any depth and in any spelling `encoding/json` would match (another letter case, an escaped spelling, or any key outside ASCII), is refused whole by the shared reader. The engine's starts, resume and fresh run alike, read every log first, so one such log stops every start. The message names the log, the line, the byte where the line starts and where the key is, never a value, and says: stop for a person; keep the log unchanged where it is; do not quarantine, edit, delete or restore over it.
+
+What to do:
+
+1. Do not move the log into the quarantine folder, and do not edit, delete or restore a backup over it. It is evidence (AGENTS.md rule 6; ADR 0018).
+2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
+3. Leave the engine stopped until the owner decides.
+
+Known exceptions, not covered yet:
+
+- **The live path.** The engine refuses a repeated key on a live input only at the top level. An input whose payload repeats a nested key is still decided on its last copy and committed. The next start then refuses the log as above.
+- **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail".
+
 ## An unrecoverable log
 
 Every `*.log` in the root of the account's state directory,

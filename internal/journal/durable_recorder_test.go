@@ -43,9 +43,10 @@ func durableRecorder(t *testing.T, handler replay.Handler, d *disk) *journal.Rec
 }
 
 // The chain attests the decoded envelope, which keeps the last copy of a
-// repeated key, so recovery keeps why a committed line is ambiguous for
-// both starts to stop on (docs/manual/restart.md).
-func TestRecoveryKeepsWhyALineRepeatsAKey(t *testing.T) {
+// repeated key, so recovery refuses a log whose line repeats one, in its
+// record, its commit or the record's envelope, at that line, before any
+// entry is returned (ADR 0027, "How it is read"; docs/manual/restart.md).
+func TestRecoveryRefusesALineThatRepeatsAKey(t *testing.T) {
 	d := &disk{}
 	input, mark := testEnvelope(1), testEnvelope(2)
 	input.Type = event.FillEventType
@@ -61,14 +62,14 @@ func TestRecoveryKeepsWhyALineRepeatsAKey(t *testing.T) {
 		name     string
 		line     int // 1 is the header
 		old, new string
-		entry    int
+		key      string
 	}{
-		{"envelope field", 2, `"causation_id":"evt-1"`, `"causation_id":"other","causation_id":"evt-1"`, 1},
-		{"type on an input", 1, `"type":"execution.fill"`, `"type":"strategy.input.refused","type":"execution.fill"`, 0},
-		{"second envelope", 2, `,"record_hash":`, `,"envelope":{},"record_hash":`, 1},
-		{"second record", 2, `{"record":{`, `{"record":{},"record":{`, 1},
-		{"line, in another case", 2, `{"record":{`, `{"Record":{},"record":{`, 1},
-		{"commit", 3, `{"commit":{`, `{"commit":{"sequence":2,`, 1},
+		{"envelope field", 2, `"causation_id":"evt-1"`, `"causation_id":"other","causation_id":"evt-1"`, "causation_id"},
+		{"type on an input", 1, `"type":"execution.fill"`, `"type":"strategy.input.refused","type":"execution.fill"`, "type"},
+		{"second envelope", 2, `,"record_hash":`, `,"envelope":{},"record_hash":`, "envelope"},
+		{"second record", 2, `{"record":{`, `{"record":{},"record":{`, "record"},
+		{"line, in another case", 2, `{"record":{`, `{"Record":{},"record":{`, "record"},
+		{"commit", 3, `{"commit":{`, `{"commit":{"sequence":2,`, "sequence"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			changed := slices.Clone(lines)
@@ -76,11 +77,10 @@ func TestRecoveryKeepsWhyALineRepeatsAKey(t *testing.T) {
 			if bytes.Equal(changed[test.line], lines[test.line]) {
 				t.Fatal("nothing changed")
 			}
-			entries := recoverLog(t, bytes.Join(changed, nil)).Entries
-			for i, entry := range entries {
-				if got := entry.Envelope.Ambiguity != ""; got != (i == test.entry) {
-					t.Errorf("entry %d: ambiguity %q", i, entry.Envelope.Ambiguity)
-				}
+			recovery, err := journal.RecoverLog(bytes.NewReader(bytes.Join(changed, nil)))
+			var repeated *journal.RepeatedKeyError
+			if !errors.As(err, &repeated) || repeated.Line != test.line+1 || repeated.Key != test.key || len(recovery.Entries) != 0 {
+				t.Errorf("RecoverLog = %d entries, %v; want line %d refused for %q", len(recovery.Entries), err, test.line+1, test.key)
 			}
 		})
 	}

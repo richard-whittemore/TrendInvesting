@@ -554,7 +554,8 @@ const quarantineFolder = "quarantine"
 // recently modified first as logsByAge orders them, and what each holds,
 // naming the operator's step when one cannot be recovered. Every log is read
 // to find the latest run, and none is skipped: one whose content cannot be
-// recovered (ADR 0027 §5) stops every start until it is set aside, and one
+// recovered (ADR 0027 §5) stops every start until it is set aside, one that
+// repeats a key stops every start for a person and is never set aside, and one
 // that cannot be opened or read stops every start until the fault is fixed,
 // until it is set aside when it is not the latest run, or until the disk is
 // written off and the runbook's give-up steps are followed (readFault).
@@ -574,8 +575,14 @@ func readLogs(opts options) ([]string, []journal.Recovery, error) {
 	}
 	for i, err := range failed {
 		var unrecoverable *unrecoverableLogError
+		var repeated *journal.RepeatedKeyError
 		switch {
 		case err == nil:
+		case errors.As(err, &repeated):
+			// Checked first, so neither set-aside step below is reached
+			// (ADR 0027, "How it is read").
+			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on: stop for a person; keep %s unchanged where it is; do not quarantine, edit, delete or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\")",
+				err, names[i])
 		case errors.As(err, &unrecoverable):
 			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"An unrecoverable log\")",
 				err, names[i], prefix+quarantineFolder)

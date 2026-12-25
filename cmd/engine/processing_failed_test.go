@@ -300,6 +300,15 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 	}
 	checkStopsFor = func(t *testing.T, valid bool, path, want string) {
 		t.Helper()
+		// A line that repeats a key is refused by the shared reader before
+		// either start reads it (ADR 0027, "How it is read").
+		var repeated *journal.RepeatedKeyError
+		if _, err := recoverLogFile(path); errors.As(err, &repeated) {
+			if valid {
+				t.Errorf("a valid log refused: %v", err)
+			}
+			return
+		}
 		recovered := recoverFile(t, path)
 		dir := filepath.Dir(path)
 		opts := boostOptions(t, dir)
@@ -698,10 +707,25 @@ func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
 	if !errors.As(guard.failure(), &failed) {
 		t.Errorf("run stop = %v, want processing failure", guard.failure())
 	}
-	log := recoverFile(t, path)
+	// The writer is unchanged, so the snapshot and its refusal are committed
+	// as evidence; the raw lines show it, since the reader now refuses the
+	// log whole for the snapshot's repeated key (ADR 0027, "How it is read").
+	log, commit := committedFromRawLines(t, path)
 	if len(log.Entries) != 3 || log.Entries[1].Envelope.ID != in.ID || log.Entries[2].Envelope.CausationID != in.ID || !strings.Contains(journal.Refusals(log.Entries)[1].Reason, "excess_liquidity") {
 		t.Errorf("got %d entries, want only configuration, snapshot and its refusal", len(log.Entries))
 	}
+	if commit.Sequence != 3 || commit.RecordHash != commit.closes {
+		t.Errorf("the last commit names record %d (%s), want record 3 (%s)", commit.Sequence, commit.RecordHash, commit.closes)
+	}
+	var repeated *journal.RepeatedKeyError
+	if _, err := recoverLogFile(path); !errors.As(err, &repeated) || repeated.Key != "excess_liquidity" {
+		t.Errorf("recoverLogFile = %v, want the log refused naming excess_liquidity", err)
+	}
+	// Both starts read every log through readLogs before anything else.
+	if _, _, err := readLogs(options{logPath: filepath.Join(filepath.Dir(path), "next.log")}); !errors.As(err, &repeated) || repeated.Key != "excess_liquidity" || strings.Contains(err.Error(), quarantineFolder+" and start again") {
+		t.Errorf("readLogs = %v, want the stop for a person naming excess_liquidity", err)
+	}
+	// Were the log read, resuming from it would still stop on the refusal.
 	if err := checkResumable(log, log.Header, config); err == nil || !strings.Contains(err.Error(), "excess_liquidity") {
 		t.Errorf("resume preflight = %v, want the refusal before creating a log", err)
 	}
@@ -709,4 +733,50 @@ func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
 	if !errors.As(err, &failed) || failed.InputID != in.ID {
 		t.Errorf("resumed with %v, want the reproduced stop", err)
 	}
+}
+
+// rawCommit is a durable log's commit line, with the hash of the record
+// before it, the one it must close.
+type rawCommit struct {
+	Sequence   uint64 `json:"sequence"`
+	RecordHash string `json:"record_hash"`
+	closes     string
+}
+
+// committedFromRawLines decodes path's lines without the reader's checks:
+// its header and its committed entries, and its last commit.
+func committedFromRawLines(t *testing.T, path string) (journal.Recovery, rawCommit) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var recovery journal.Recovery
+	if err := json.Unmarshal([]byte(lines[0]), &recovery.Header); err != nil {
+		t.Fatal(err)
+	}
+	var pending []journal.Entry
+	var commit rawCommit
+	last := ""
+	for _, line := range lines[1:] {
+		var parsed struct {
+			Record *journal.Record `json:"record"`
+			Commit *rawCommit      `json:"commit"`
+		}
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case parsed.Record != nil:
+			pending = append(pending, journal.Entry{Kind: parsed.Record.Kind, Envelope: parsed.Record.Envelope})
+			last = parsed.Record.RecordHash
+		case parsed.Commit != nil:
+			recovery.Entries = append(recovery.Entries, pending...)
+			pending = nil
+			commit = *parsed.Commit
+			commit.closes = last
+		}
+	}
+	return recovery, commit
 }

@@ -191,6 +191,122 @@
       "occurrence": 2,
       "category": "unreachable-by-invariant",
       "reason": "rankedMembers refuses only what momentum.RankUniverse refuses: an invalid rule, a row with an empty ID, a non-finite or negative close or volume, or a repeated row. MomentumHistoryRequest has already refused each of these: the rule by its own Validate call, and the rows by UniverseSnapshotPayload.Validate (finite non-negative close and volume, strictly ascending non-empty IDs)."
+    },
+    {
+      "file": "internal/journal/repeated_key.go",
+      "function": "scanRepeatedKeys",
+      "statement": "return nil, errors.New(\"an object key is not a string\")",
+      "category": "unreachable-by-construction",
+      "reason": "json.Decoder.Token returns a string for every object key, or a syntax error first; internal/journal tests every walk error."
+    },
+    {
+      "file": "internal/journal/repeated_key.go",
+      "function": "scanRepeatedKeys",
+      "statement": "return nil, fmt.Errorf(\"the line nests deeper than the %d levels a line may take\", maxKeyDepth)",
+      "category": "unreachable-by-construction",
+      "reason": "json.Decoder.Token refuses nesting past its own bound of 10000 before this explicit bound, the same value, is reached; TestTheWalkRefusesDepthPastItsBound checks depths 10000 and 10001."
+    },
+    {
+      "file": "internal/journal/resume.go",
+      "function": "repeatedKey",
+      "statement": "return err.Error()",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journal/resume.go",
+      "function": "repeatedKey",
+      "statement": "return why",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "decodeRecords",
+      "statement": "return nil, it.problem(\"ambiguous record\", errors.New(env.Ambiguity))",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "decodeRecords",
+      "statement": "break",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "decodeRecords",
+      "statement": "break",
+      "occurrence": 2,
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "decodeRecords",
+      "statement": "break",
+      "occurrence": 3,
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "read",
+      "statement": "return err",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "decodeAggregations",
+      "statement": "return nil, it.problem(\"invalid quantity metadata\", fmt.Errorf(\"%s: quantity_scale is stated %d times\", record.Envelope.Type, n))",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "repeatedKeyIn",
+      "statement": "return err",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/decode.go",
+      "function": "repeatedKeyIn",
+      "statement": "return err",
+      "occurrence": 2,
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/fill_outcome.go",
+      "function": "UndeclaredMark",
+      "statement": "return \"states a field twice\"",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/load.go",
+      "function": "repeatedKey",
+      "statement": "return err.Error()",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/load.go",
+      "function": "repeatedKey",
+      "statement": "return err.Error()",
+      "occurrence": 2,
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/journalquery/load.go",
+      "function": "refuseRepeatedTopLevelKeys",
+      "statement": "return fmt.Errorf(\"%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence\", what, key, earlier)",
+      "category": "unreachable-by-invariant",
+      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
     }
   ]
 }

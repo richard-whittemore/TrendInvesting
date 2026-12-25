@@ -1573,3 +1573,26 @@ func TestFractionalSkippedTradeNoteShowsItsMoney(t *testing.T) {
 		t.Errorf("note = %q, want %q", got, want)
 	}
 }
+
+// loadRefused requires Load and LoadFrom of data to refuse it for a repeated
+// key, as the shared reader does, giving only the line (when line is not 0)
+// and a fixed explanation: nothing recorded is shown (ADR 0027, "How it is
+// read"; docs/manual/journal-query.md, "Refused reports").
+func loadRefused(t *testing.T, name string, data []byte, line int) {
+	t.Helper()
+	for how, load := range map[string]func() (journalquery.Journal, error){
+		"Load":     func() (journalquery.Journal, error) { return journalquery.Load(name, data) },
+		"LoadFrom": func() (journalquery.Journal, error) { return journalquery.LoadFrom(name, bytes.NewReader(data)) },
+	} {
+		_, err := load()
+		var repeated *journal.RepeatedKeyError
+		if !errors.As(err, &repeated) {
+			t.Errorf("%s %s: %v, want the repeated key refused", how, name, err)
+			continue
+		}
+		want := fmt.Sprintf("%s: refused, line %d states a key twice (withheld)", name, repeated.Line)
+		if err.Error() != want || (line != 0 && repeated.Line != line) {
+			t.Errorf("%s %s: %q, want %q at line %d", how, name, err, want, line)
+		}
+	}
+}
