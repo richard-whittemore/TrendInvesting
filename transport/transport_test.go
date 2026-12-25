@@ -1044,17 +1044,33 @@ func TestSocketRejectsRepeatedTopLevelKeys(t *testing.T) {
 	}
 }
 
+// The socket test checks the end-to-end path at a configured limit filled
+// with distinct names. The scan's linear work bound at the default limit's
+// key count is checked without a clock in TestFrameKeyComparisonMatchesEqualFold
+// (its ManyDistinct, LateRepeat and MaximumMembers subtests), so this test
+// does not race a deadline (ADR 0014, point 6).
 func TestSocketChecksManyTopLevelKeysWithinFrameLimit(t *testing.T) {
-	p := newFrameProbe(t)
+	const limit = 64 << 10
 	clean := barFrame(t, `{"a":1}`)
-	var frame strings.Builder
-	frame.Grow(transport.DefaultMaxFrameBytes)
-	frame.WriteString(clean[:len(clean)-1])
-	for i := range 100000 {
-		fmt.Fprintf(&frame, `,"%05d":0`, i)
+	// Each added member, `,"00000":0`, takes ten bytes; one byte of the limit
+	// is left for the newline.
+	keys := (limit - len(clean) - 1) / 10
+	var members strings.Builder
+	members.WriteString(clean[:len(clean)-1])
+	for i := range keys {
+		fmt.Fprintf(&members, `,"%05d":0`, i)
 	}
-	frame.WriteByte('}')
-	frame.WriteString(strings.Repeat(" ", transport.DefaultMaxFrameBytes-1-frame.Len()))
-	t.Run("ManyDistinct", func(t *testing.T) { p.exchange(t, frame.String(), "", "bar-1") })
-	t.Run("LateRepeat", func(t *testing.T) { p.duplicate(t, strings.Replace(frame.String(), `"99999"`, `"00000"`, 1), clean) })
+	members.WriteByte('}')
+	if n := members.Len() + 1; n > limit || n < limit-16 {
+		t.Fatalf("frame of %d bytes does not fill the %d-byte limit", n, limit)
+	}
+	frame := members.String() + strings.Repeat(" ", limit-1-members.Len())
+	cfg := transport.ServerConfig{MaxFrameBytes: limit}
+	// Each subtest dials its own server, so a reply left unread by one failed
+	// subtest can never be taken as the next subtest's answer.
+	t.Run("ManyDistinct", func(t *testing.T) { newFrameProbeConfig(t, cfg).exchange(t, frame, "", "bar-1") })
+	t.Run("LateRepeat", func(t *testing.T) {
+		repeat := strings.Replace(frame, fmt.Sprintf(`"%05d"`, keys-1), `"00000"`, 1)
+		newFrameProbeConfig(t, cfg).duplicate(t, repeat, clean)
+	})
 }
