@@ -238,3 +238,50 @@ func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
 		}
 	}
 }
+
+// settlementEntry is a journalled settlement, by the reconciliation result
+// trigger, of the pending difference input left, classified c: risklimit
+// names it trigger + ":pending-cash:" + input.
+func settlementEntry(t *testing.T, trigger, input, c string) journal.Entry {
+	t.Helper()
+	cash := event.ReconciliationComponent{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 50000, Observed: 50000}
+	action, scope, reasons := event.ReconciliationActionContinue, []string(nil), []string(nil)
+	switch c {
+	case event.ReconciliationExplained:
+		cash.Explained, cash.Explanations = true, []string{"cash-movement:x"}
+	case event.ReconciliationMatched:
+		cash.Explained = true
+	case event.ReconciliationUnverifiable:
+		action, reasons = event.ReconciliationActionHalt, []string{"x"}
+	case event.ReconciliationPendingCashRead:
+		cash.Expected, cash.Residual, action = 100000, -50000, event.ReconciliationActionAlert
+	}
+	return recorded(t, journal.KindDecision, trigger+":pending-cash:"+input, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "morning:2026-10-20", InputID: input, Classification: c, Action: action, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{cash}, ScopeCashComponents: scope, Unverifiable: reasons, Detail: c + ": x",
+	})
+}
+
+// A pending cash difference is settled only explained (continue) or
+// unexplained (degrade, cash scope); a settlement classified any other way
+// is a broken group, refused whether or not a starting book is stated (ADR
+// 0019, note of 2026-12-25).
+func TestOnlyExplainedOrUnexplainedSettlesAPendingDifference(t *testing.T) {
+	const log = "run-1.log"
+	pending := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for _, c := range []string{event.ReconciliationMatched, event.ReconciliationUnverifiable, event.ReconciliationPendingCashRead} {
+		settlement := settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", c)
+		for _, startingBook := range []*event.StartingBook{nil, book} {
+			proposal := boostApprovalPayload(false, false)
+			proposal.StartingBook = startingBook
+			err := restart.CheckPendingCash([]journal.Entry{pending, settlement}, proposal, log)
+			for _, part := range []string{log, settlement.Envelope.ID, "settles a pending cash difference only explained or unexplained", "stop for a person"} {
+				if err == nil || !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckPendingCash(settlement %s, book=%t) = %v, want %q", c, startingBook != nil, err, part)
+					break
+				}
+			}
+		}
+	}
+}
