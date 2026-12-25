@@ -469,11 +469,12 @@ func verdictCheckAccepts(t *testing.T, report string) {
 }
 
 // TestTheCommittedLogsReachBoostsRules: the long Boost log's decoded
-// decisions hold, in recorded order, the trend mean ready, then a latch
-// turning on (off before, on after) whose decision targets SPY at 147%, then
-// a later exit (on before, off after), so a change to the boost sizing, the
-// latch or the exit above the short mean decides a committed log differently
-// (ADR 0026, docs/manual/boost.md).
+// decisions hold, in recorded order, no latch before the trend mean is
+// ready, then from readiness on a latch turning on (off before, on after)
+// whose decision targets SPY at 147%, then a later exit (on before, off
+// after), so a change to the boost sizing, the latch or the exit above the
+// short mean decides a committed log differently (ADR 0026,
+// docs/manual/boost.md).
 func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
 	decisions, _, _ := committedDecisions(t, event.TargetWeightStrategyBoost, longShadowLogSuffix)
 	if len(decisions) == 0 {
@@ -491,11 +492,16 @@ func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
 	var exited bool
 	for _, d := range decisions {
 		session := d.SessionPeriodEnd.Format(time.DateOnly)
-		switch {
-		case readySession == "":
-			if d.Boost.TrendMeanReady {
-				readySession = session
+		if readySession == "" && d.Boost.TrendMeanReady {
+			readySession = session
+		}
+		if readySession == "" {
+			if d.Boost.LatchedBefore || d.Boost.LatchedAfter {
+				t.Errorf("session %s holds the Boost latch on before the trend mean is ready", session)
 			}
+			continue
+		}
+		switch {
 		case latchSession == "":
 			if !d.Boost.LatchedBefore && d.Boost.LatchedAfter && targetsSPYAtBoost(d) {
 				latchSession = session
@@ -509,7 +515,7 @@ func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
 	case readySession == "":
 		t.Errorf("through session %s, the Boost trend mean was never ready", last)
 	case latchSession == "":
-		t.Errorf("after trend readiness in session %s, no Boost latch turned on with SPY at weight 1.47", readySession)
+		t.Errorf("from trend readiness in session %s, no Boost latch turned on with SPY at weight 1.47", readySession)
 	case !exited:
 		t.Errorf("no Boost exit after the latch in session %s", latchSession)
 	}
