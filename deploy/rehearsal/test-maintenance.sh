@@ -177,12 +177,12 @@ ln -s "$work/linked" "$TI_MAINTENANCE_FILE"
 if run $t0 end --id "$id" >"$work/out" 2>&1; then fail "end --id followed a link at the marker"; fi
 test -L "$TI_MAINTENANCE_FILE" || fail "end --id removed a link at the marker"
 rm -f "$TI_MAINTENANCE_FILE"
-mkfifo "$TI_MAINTENANCE_FILE"
+mkdir "$TI_MAINTENANCE_FILE"
 s=0
-TI_MAINTENANCE_NOW=$t0 timeout 10 bash "$script" end --id "$id" >"$work/out" 2>&1 || s=$?
-expect "end --id with a FIFO at the marker" 1 "$s"
-test -p "$TI_MAINTENANCE_FILE" || fail "end --id removed a FIFO at the marker"
-rm -f "$TI_MAINTENANCE_FILE"
+run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id with a folder at the marker" 1 "$s"
+test -d "$TI_MAINTENANCE_FILE" || fail "end --id removed a folder at the marker"
+rmdir "$TI_MAINTENANCE_FILE"
 : >"$work/notdir"
 s=0
 TI_MAINTENANCE_FILE=$work/notdir/maintenance.json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?

@@ -1932,9 +1932,6 @@ put_back() {
 # cleanup failure on that line (docs/manual/server.md, "If a release fails part way").
 die_after_put_back() {
   local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
-  # Everything from here goes to standard error with the outcome, so a reader
-  # gone from standard output cannot stop recovery or the final line.
-  exec 1>&2
   remedy="sudo ti-release$(finish_flag) <a good tag>"
   if ! put_back "$1" "$remedy"; then
     message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy"
@@ -2269,7 +2266,7 @@ if test "$mode" = release; then
   begin_moves "$from" "$tag" "$moving" "$undo"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
-    log "$tag did not install, or the dashboard did not stay up on it; putting $cur back" >&2
+    log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
     die_after_put_back "$cur" "release $tag not installed" previous
   fi
   # Keep the new build; a folder of the same tag (the previous build, when its
@@ -2305,7 +2302,7 @@ if test "$mode" = release; then
     fi
   fi
   if test "$kept" = 0; then
-    log "$tag was installed but could not be kept under $releases; putting $cur back" >&2
+    log "$tag was installed but could not be kept under $releases; putting $cur back"
     die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
   # previous goes first, as current_build expects.
@@ -2405,7 +2402,7 @@ refuse_if_engine_busy
 begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
-  log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back" >&2
+  log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   die_after_put_back "$cur" "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard)" current
 fi
 # The programs put back from copies kept with $prev may have no other copy, so

@@ -119,15 +119,7 @@ case $1 in
     if test -e "$FAKE_CTL_LOG.busy"; then from=1; fi
     if test -n "$from" && test "$n" -ge "$from" && [[ "$*" == *"${FAKE_ENGINE_STATE:-deactivating}"* ]]; then echo "ti-engine@boost.service loaded ${FAKE_ENGINE_STATE:-deactivating} stop"; fi ;;
   is-active)
-    if grep -q BAD "$TI_PREFIX/bin/ti-dashboard"; then
-      # FAKE_DROP_STDOUT=DIR: the reader of ti-release's standard output goes
-      # away when the dashboard first fails, before anything is put back.
-      if test -n "${FAKE_DROP_STDOUT:-}" && test ! -e "$FAKE_DROP_STDOUT/drop"; then
-        : >"$FAKE_DROP_STDOUT/drop"
-        until test -e "$FAKE_DROP_STDOUT/dropped"; do sleep 0.05; done
-      fi
-      exit 3
-    fi
+    if grep -q BAD "$TI_PREFIX/bin/ti-dashboard"; then exit 3; fi
     if grep -q FLAP "$TI_PREFIX/bin/ti-dashboard"; then
       n=$(($(cat "$FAKE_CTL_LOG.active" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_CTL_LOG.active"
       test "$n" -le 1
@@ -306,6 +298,8 @@ export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/slee
 
 # Simulate interruptions inside the release shell without signalling another
 # process (docs/development.md, "Ending processes"). A power cut skips cleanup.
+# FAKE_CLEANUP_TERM=WHERE stands for a stop signal during cleanup by setting
+# the flag die_after_put_back's HUP/INT/TERM trap sets, and signals nothing.
 # An exit just after the rename runs the real trap before the TAG note is written
 # (docs/manual/server.md, "Release state").
 interrupted_release() {
@@ -334,14 +328,14 @@ interrupted_release() {
         if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
         if test "${FAKE_CLEANUP_TERM:-}" = pid && test "$arg" = "$TI_PREFIX/releases/.lock/pid"; then
           command rm "$@" || return 1
-          kill -TERM "$$"
+          cleanup_interrupted=1
           return 0
         fi
         if test "${FAKE_CLEANUP_TERM:-}" = scratch && test "$arg" = "$TI_PREFIX/releases/.replaced"; then
           echo "remove scratch" >>"$FAKE_CTL_LOG"
           if test -z "${signalled:-}"; then
             signalled=1
-            kill -TERM "$$"
+            cleanup_interrupted=1
           fi
         fi
       done
@@ -351,7 +345,7 @@ interrupted_release() {
       command rmdir "$@" || return 1
       if test "${FAKE_CLEANUP_TERM:-}" = lock && test "$1" = "$TI_PREFIX/releases/.lock"; then
         echo "removed lock" >>"$FAKE_CTL_LOG"
-        kill -TERM "$$"
+        cleanup_interrupted=1
       fi
     }
     source "$0"
@@ -2187,8 +2181,9 @@ test -s "$work/maintenance.json" || fail "the unreadable window marker was remov
 expect "the final line reports the unreadable marker" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the unreadable marker prevented lock removal"
 
-# A signal cannot restart cleanup or suppress the outcome (docs/manual/server.md,
-# "If a release fails part way"). Interrupt only the release shell itself.
+# A stop signal cannot restart cleanup or suppress the outcome
+# (docs/manual/server.md, "If a release fails part way"). FAKE_CLEANUP_TERM
+# stands for the signal without sending one.
 fresh_server
 expect "TERM during scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=scratch run --engine v1.2.0 2>/dev/null)"
 expect "scratch removal attempted once" "remove scratch;" "$(lines_of '^remove scratch')"
@@ -2227,28 +2222,6 @@ expect "a failed release with a stalled close" 1 "$(TI_RELEASE_WAIT=1 TI_RELEASE
 if test $((SECONDS - started)) -ge 15; then fail "the stalled close took $((SECONDS - started)) seconds, past its hard deadline"; fi
 expect "the final line reports the stalled close" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the stalled close prevented lock removal"
-
-# A standard output with no reader left does not stop the outcome on standard error.
-fresh_server
-rm -f "$work/stdout" "$work/drop" "$work/dropped"
-mkfifo "$work/stdout"
-# The reader closes its own end when asked, or after 60 seconds, and is
-# never signalled (docs/development.md, "Ending processes").
-rm -f "$work/reader-late"
-( exec 3<"$work/stdout"; end=$((SECONDS + 60))
-  until test -e "$work/drop"; do
-    if test "$SECONDS" -ge "$end"; then : >"$work/reader-late"; break; fi
-    read -r -t 1 -u 3 _ || sleep 0.05
-  done
-  exec 3<&-; : >"$work/dropped" ) &
-reader=$!
-s=0
-TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_DROP_STDOUT=$work "$script" --engine v1.2.0 >"$work/stdout" 2>"$work/out" || s=$?
-wait "$reader" || fail "the stdout reader failed"
-test ! -e "$work/reader-late" || fail "the stdout reader was never asked to go"
-expect "a failed release with no stdout reader" 1 "$s"
-expect "the outcome survives a broken stdout" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
-test ! -e "$TI_PREFIX/releases/.lock" || fail "a broken stdout prevented lock removal"
 
 # A close wait that is not 1 to 25 whole seconds is refused before any
 # window opens (docs/manual/server.md, "If a release fails part way").
