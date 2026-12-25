@@ -3770,7 +3770,8 @@ def _same_json(a, b):
     """Whether a and b are the same JSON value: type for type (false is never 0, 1 never 1.0), key order aside.
 
     Every "as JSON" comparison of saved copies goes through this one helper,
-    so no two drift. It never raises: a NaN in both copies is equal here and
+    so no two drift. It takes decoded JSON values only (a Decimal or other
+    non-JSON value raises TypeError); a NaN in both copies is equal here and
     refused where amounts are judged.
     """
     return _canonical_json(a) == _canonical_json(b)

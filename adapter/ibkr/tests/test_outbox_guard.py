@@ -1615,6 +1615,40 @@ class PassingTurnTests(unittest.TestCase):
         self.assertEqual(len(self.engine.inputs(MARGIN_READING_TYPE)), 1)
 
 
+    def test_delivery_written_batch_passes_start_and_turn(self):
+        # A batch the real writer staged, stream envelopes included, is not
+        # refused at start, in the outbox's key order or another
+        # (docs/manual/redelivery.md, "What can go wrong").
+        for reorder in (False, True):
+            with self.subTest(reorder=reorder):
+                site = fixtures.DeliveryTests()
+                self.addCleanup(site.doCleanups)
+                site.setUp()
+                written = fixtures.session_envelopes([fixtures.date(2027, 1, 12), fixtures.date(2027, 1, 13),
+                                                      fixtures.FRIDAY])
+                fixtures.write_stream(site.folder, fixtures.FRIDAY, written)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    loop = site.loop(engine=site.stopping(3, True))
+                    loop.start()
+                    with self.assertRaises(fixtures.EngineUnavailable):
+                        site.settle(loop)
+                    loop.close()
+                    staged = Path(loop.delivery.staged.path)
+                    self.assertTrue(staged.read_text(), "a part is left in the staged file")
+                    if reorder:
+                        path = Path(loop.outbox.path)
+                        entries = json.loads(path.read_text())
+                        self.assertTrue(entries)
+                        path.write_text(json.dumps([dict(reversed(list(e.items()))) for e in entries]))
+                    restarted = site.loop()
+                    self.assertEqual(outbox_guard.start_refusals(restarted.pending, restarted.outbox,
+                                                                 restarted.delivery)[0], [])
+                    restarted.start()
+                    site.settle(restarted)
+                site.assert_each_once_in_order(written)
+                restarted.close()
+
+
 class CheckWhileRunningTests(unittest.TestCase):
     """The running check alone, without the loop."""
 
@@ -1792,6 +1826,19 @@ class CopiesAtStartTests(unittest.TestCase):
         loop.outbox.append(tail)
         self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
 
+    def test_start_keeps_no_content_of_a_staged_line_no_other_copy_names(self):
+        # The staged file is read a line at a time so it is never held whole:
+        # only a staged line whose ID a pending or outbox copy names can
+        # differ from another copy (docs/manual/redelivery.md, "What can go wrong").
+        loop = self.fresh()
+        stage(loop, [snapshot("one"), snapshot("two"), snapshot("tail")], queued=0)
+        loop.outbox.append(snapshot("tail"))
+        with mock.patch.object(relay, "_canonical_json", wraps=relay._canonical_json) as canonical:
+            self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        kept = [c.args[0] for c in canonical.call_args_list if isinstance(c.args[0], list)]
+        self.assertEqual(len(kept), 2, "the outbox copy and its staged copy only")
+        self.assertTrue(all(k == kept[0] for k in kept))
+
     def test_log_view_is_unjudged_when_copies_of_the_id_differ(self):
         loop = self.fresh()
         entry = snapshot(excess=0)
@@ -1855,6 +1902,8 @@ class StagedShapeAtStartTests(unittest.TestCase):
         whole = snapshot("tail")
         no_version, no_time, no_run = dict(whole), dict(whole), dict(whole)
         del no_version["schema_version"], no_time["event_time"], no_run["run"]
+        no_correlation = fixtures._stream_entry("bar")
+        del no_correlation["envelope"]["correlation_id"]
         cases = {
             "no schema_version": ([no_version], "line 2 is not an outbox entry"),
             "no event_time": ([no_time], "line 2 is not an outbox entry"),
@@ -1864,6 +1913,9 @@ class StagedShapeAtStartTests(unittest.TestCase):
             "an ID an earlier line names": ([whole, whole], "line 3 names an input an earlier line names"),
             "an ID an earlier line names, other content": ([whole, snapshot("tail", excess=41)],
                                                            "line 3 names an input an earlier line names"),
+            "a stream entry of another run": ([fixtures._stream_entry("bar", run="other")],
+                                              "line 2 is not an outbox entry"),
+            "a stream entry with no correlation_id": ([no_correlation], "line 2 is not an outbox entry"),
         }
         for name, (tail, reason) in cases.items():
             with self.subTest(name):

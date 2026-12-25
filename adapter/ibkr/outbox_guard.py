@@ -262,14 +262,19 @@ def start_refusals(pending, outbox, delivery):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
     # Each ID's saved contents as JSON, across pending, outbox and staged: an
-    # ID whose copies differ is never shown as the commit's content.
+    # ID whose copies differ is never shown as the commit's content. A staged
+    # line's content is kept only when a pending or outbox copy names its ID:
+    # the staged file never repeats an ID, so no other line can differ from
+    # it, and the file is read a line at a time so it is never held whole
+    # (docs/manual/market-data.md, "What happens to the file").
     contents, held = defaultdict(set), {}
 
     def judge(item, source, where):
         ident = item.get("id")
         if relay._is_text(ident):
             locations[ident].append(where)
-            contents[ident].add(relay._canonical_json(list(_content(item, source))))
+            if source != "staged" or ident in contents:
+                contents[ident].add(relay._canonical_json(list(_content(item, source))))
         else:
             ident = None
         why = _problem(item, source)

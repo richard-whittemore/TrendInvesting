@@ -449,8 +449,10 @@ class StagedBatch:
         line is kept only when it is exactly what the adapter stages (fail
         closed, AGENTS.md; docs/manual/market-data.md, "What happens to the
         file"): a whole outbox entry of the batch's run, one the outbox's
-        strict writer can encode, naming no input an earlier line names.
-        Anything else raises before keep sees it, so nothing is struck
+        strict writer can encode, naming no input an earlier wanted line
+        names: repeats are checked among the lines the call reads only, so
+        a full scan (every line, as at start) sees every repeat. Anything
+        else raises before keep sees it, so nothing is struck
         against or queued from it."""
         digest, lines, out, seen = hashlib.sha256(), 0, [], set()
         try:
