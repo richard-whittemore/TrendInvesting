@@ -17,7 +17,9 @@ import test_delivery as fixtures
 import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
+import margin_reading
 import relay
+import urgent_snapshot
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -102,10 +104,27 @@ def evidence(loop):
     return saved_evidence(loop.pending, loop.outbox, loop.delivery)
 
 
-def turn_effects(loop):
+def turn_effects():
     """Every call a turn strikes, records, saves or sends through, patched on the class so every instance is seen."""
     return [(relay.Outbox, "strike_all"), (relay.Outbox, "strike"), (relay.Outbox, "append"),
-            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (type(loop.relay), "exchange")]
+            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (relay.Relay, "exchange")]
+
+
+@contextlib.contextmanager
+def no_effects(loop):
+    """A refused start or turn must stop before cleanup or retry (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    effects = turn_effects() + [
+        (relay.Outbox, "extend"), (relay.Outbox, "append_once"), (delivery.Deliverer, "resume"),
+        (margin_reading.MarginReadings, "drop_unsent"), (urgent_snapshot.UrgentSnapshots, "drop_unsent"),
+        (type(loop), "_settle_waiting"),
+    ]
+    with contextlib.ExitStack() as patches:
+        spies = [patches.enter_context(mock.patch.object(
+            owner, name, side_effect=AssertionError(f"refusal reached {owner.__name__}.{name}")))
+            for owner, name in effects]
+        yield
+        for spy in spies:
+            spy.assert_not_called()
 
 
 class StartTests(unittest.TestCase):
@@ -128,7 +147,7 @@ class StartTests(unittest.TestCase):
 
     def refused(self, *words, exception=relay.OutboxInvalid):
         before, sent = evidence(self.loop), list(self.engine.received)
-        with self.assertRaises(exception) as caught:
+        with no_effects(self.loop), self.assertRaises(exception) as caught:
             self.loop.start()
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(self.loop), before)
@@ -1179,14 +1198,8 @@ class RunningTests(unittest.TestCase):
         before, sent = evidence(loop), list(self.engine.received)
         waiting = os.path.lexists(loop.pending.path)
         tracking = json.dumps(loop.delivery._tracking, default=repr, sort_keys=True) if loop.delivery else None
-        never = AssertionError("a refused turn must not strike, save, record or send")
-        with contextlib.ExitStack() as patches:
-            spies = [patches.enter_context(mock.patch.object(owner, name, side_effect=never))
-                     for owner, name in turn_effects(loop)]
-            caught = patches.enter_context(self.assertRaises(exception))
+        with no_effects(loop), self.assertRaises(exception) as caught:
             loop.step()
-        for spy in spies:
-            spy.assert_not_called()
         self.caught = caught.exception
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(loop), before)
@@ -1265,9 +1278,10 @@ class RunningTests(unittest.TestCase):
         # Finite is not enough; each readable figure is judged alone, and an
         # unreadable component beside an invalid one still refuses.
         cases = [(dict(excess_liquidity=1.7e308, net_liquidation=-100), "excess_liquidity"),
-                 (dict(unreadable=["excess-liquidity"], net_liquidation="x"), "net_liquidation"),
-                 (dict(unreadable=["net-liquidation"], excess_liquidity=None), "excess_liquidity"),
-                 (dict(unreadable=["net-liquidation"], excess_liquidity=1.7976931348623157e308), "excess_liquidity")]
+                 (dict(unreadable=["excess-liquidity"], excess_liquidity=0, net_liquidation="x"), "net_liquidation"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=None), "excess_liquidity"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=sys.float_info.max),
+                  "excess_liquidity")]
         for figures, field in cases:
             with self.subTest(field=field, figures=figures):
                 loop = self.started()
@@ -1300,7 +1314,7 @@ class RunningTests(unittest.TestCase):
                 self.stopped(entry["id"], "pending")
 
     def test_running_null_or_non_object_pending_stops_before_drops(self):
-        for content in ("null", "[]", "7"):
+        for content in ("null", "[]", "1", "7", '"tick"'):
             with self.subTest(content=content):
                 loop = self.started()
                 loop.outbox.append(reading())
@@ -1504,7 +1518,7 @@ class PassingTurnTests(unittest.TestCase):
         with contextlib.ExitStack() as patches:
             spies = {name: patches.enter_context(mock.patch.object(owner, name, autospec=True,
                                                                    side_effect=getattr(owner, name)))
-                     for owner, name in turn_effects(loop)}
+                     for owner, name in turn_effects()}
             loop.step()
         for name, spy in spies.items():
             with self.subTest(name=name):
