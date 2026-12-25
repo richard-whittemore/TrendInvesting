@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -108,7 +109,8 @@ func statedOnce(input, mark event.Envelope) error {
 
 // namesOnly reports whether payload is a JSON object stating input_id and
 // input_type at least once each, in any case, and every copy of them as
-// strings equal to input's ID and type. Anything else is false (fail closed).
+// strings equal to input's ID and type, and nothing after the object. Anything
+// else, a cut-off payload included, is false (ADR 0015; fail closed, AGENTS.md).
 func namesOnly(payload json.RawMessage, input event.Envelope) bool {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -140,6 +142,12 @@ func namesOnly(payload json.RawMessage, input event.Envelope) bool {
 			return false
 		}
 		*want++
+	}
+	// More stops only at the object's closing brace (a read error reports more,
+	// and fails above), so this consumes it; anything after it is refused.
+	_, _ = dec.Token()
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return false
 	}
 	return ids > 0 && types > 0
 }
