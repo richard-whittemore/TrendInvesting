@@ -454,9 +454,10 @@ func checkRecordedApproval(opts options, comp composition, recovery journal.Reco
 // stateBefore returns the recovery and name of the last run before named
 // that holds more than its configuration (ADR 0027, the restart model).
 // Its state is still in force because a cut-short start decided nothing.
-// If there is no such run, return the recovery checked against the approval's
-// hash. Its configuration records no latch, incident or rebalance, but is
-// needed to read a Momentum log's state (restart.RebalanceAtEnd).
+// If there is no such run, return the recovery checked against the
+// approval's hash. Its configuration records no latch, incident or
+// rebalance, but is needed to read a Momentum log's state
+// (restart.RebalanceAtEnd). If the directory no longer lists named, refuse.
 func stateBefore(opts options, named string, latest journal.Recovery) (journal.Recovery, string, error) {
 	found, err := runsByAge(opts)
 	if err != nil {
@@ -482,6 +483,11 @@ func stateBefore(opts options, named string, latest journal.Recovery) (journal.R
 		if !restart.CutShort(recovery) {
 			return recovery, logs[i], nil
 		}
+	}
+	if !older {
+		// The directory no longer lists the approved log, so which runs
+		// are older cannot be told: refuse (fail closed, ADR 0027).
+		return journal.Recovery{}, "", fmt.Errorf("engine: -approval: %s is no longer among the runs in %s; check the log folder before approving again", named, prefix)
 	}
 	return latest, named, nil
 }

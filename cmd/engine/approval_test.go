@@ -1394,6 +1394,7 @@ func TestApprovalChecksCutShortAndStateLogIdentities(t *testing.T) {
 	for _, tc := range []struct {
 		name, older, latest, logName, want string
 		alias, approvalOnly                bool
+		olderHeader, latestHeader          bool
 	}{
 		{name: "first start with book", latest: own, logName: "cut.log"},
 		{name: "foreign first start with book", latest: other, logName: "cut.log", want: foreign},
@@ -1402,13 +1403,23 @@ func TestApprovalChecksCutShortAndStateLogIdentities(t *testing.T) {
 		{name: "only a foreign approval", older: own, latest: other, approvalOnly: true, logName: "cut.log", want: "not the opening configuration"},
 		{name: "foreign cut-short start", older: own, latest: other, logName: "cut.log", want: foreign},
 		{name: "foreign state", older: other, latest: own, logName: "state.log", want: foreign},
+		{name: "contradictory state header", older: own, latest: own, olderHeader: true, logName: "state.log", want: "does not match its header"},
+		{name: "contradictory cut-short header", older: own, latest: own, latestHeader: true, logName: "cut.log", want: "does not match its header"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			momentumHeader := event.ComposeStrategyVersion(event.TargetWeightStrategyMomentum, targetweight.MomentumRulesVersion, "previous-build")
 			if tc.older != "" {
-				craftedLog(t, filepath.Join(dir, "state.log"), previousBoost(t, modePaper, tc.older, 0))
+				older := previousBoost(t, modePaper, tc.older, 0)
+				if tc.olderHeader {
+					older.strategyVersion = momentumHeader
+				}
+				craftedLog(t, filepath.Join(dir, "state.log"), older)
 			}
 			cut := previousBoost(t, modePaper, tc.latest, 1)
+			if tc.latestHeader {
+				cut.strategyVersion = momentumHeader
+			}
 			book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 4000, Currency: "USD"}
 			if tc.alias {
 				env := &cut.configEnvelope
