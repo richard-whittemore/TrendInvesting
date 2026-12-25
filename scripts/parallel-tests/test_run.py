@@ -3,6 +3,7 @@ test ran once and passed (docs/development.md, "Parallel Python suites"). Each t
 it writes itself."""
 import fcntl
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -289,6 +290,30 @@ class RunTest(unittest.TestCase):
         self.assertIn("ending test_a", done.stdout)
         self.assertIn("ending test_b", done.stdout)
         self.assertEnded("test_a", "test_b")
+
+    def test_a_signal_after_the_last_child_ended_still_fails_the_run(self):
+        # The handler only records a signal, so one that arrives after every child has ended must still fail
+        # the run at main's own check. The driver delivers it just after the passing suite's run returns.
+        self.write("test_a.py", PASSING)
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, sys
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+            parent = run.parent
+            def signalled_after(*args):
+                status = parent(*args)
+                signal.raise_signal(signal.SIGTERM)
+                return status
+            run.parent = signalled_after
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                              timeout=60)
+        self.assertIn("parallel-tests: ok", done.stdout)  # the suite itself passed
+        self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
 
     def test_a_run_interrupted_twice_ends_every_child(self):
         def first(run):
