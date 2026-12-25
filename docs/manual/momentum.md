@@ -677,7 +677,9 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    and nothing is planned or sent. It prints no account number, and it
    refuses, before connecting, a configuration or a log that is not
    dry-run, or a log of another account: invented prices must never become
-   a paper or live account's facts.
+   a paper or live account's facts. It also refuses, before connecting, a
+   configuration or a log line that states a key twice (`mode` and `mode`,
+   or `mode` and `Mode`), since which copy counts would be ambiguous.
 6. `sudo systemctl stop ti-engine@trad-ira`, then `sudo journalctl -u
    ti-engine@trad-ira -n 3` shows `wrote .../demo-<today>.journal`: the run
    stopped cleanly. `sudo grep -c '"withheld_reason":"histories-missing"'
