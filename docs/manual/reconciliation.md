@@ -1262,9 +1262,8 @@ developer.
    but 30 days gives you a month to put things right before that happens.
 2. Create the token: **Performance & Reports → Flex Queries → Flex Web
    Service Configuration**, turn the service on and **generate a token**.
-   Note the token and its expiry date; IBKR ends a token at its expiry, and
-   you generate a new one then.
-3. For Boost's login, put both in the server's secrets file: `sudo ti-secrets
+   Record the date separately as described under [Flex token expiry](#flex-token-expiry).
+3. For Boost's login, put the token and query ID in the server's secrets file: `sudo ti-secrets
    edit secrets.env`, the lines `TI_IBKR_FLEX_TOKEN=` and
    `TI_IBKR_FLEX_QUERY_ID=` (no quotes, no spaces). The token is a password
    to your account's reports: never paste it into a chat, an issue or a
@@ -1313,6 +1312,42 @@ developer.
    and query IDs go in its own account file, never in `secrets.env` (step 3),
    and its later times are already installed (above, "The IRA readers fire
    later than Boost's"), so do not write them yourself.
+
+### Flex token expiry
+
+After installing the updated reporter, use `sudoedit /etc/trend-investing/reporter.env`
+to set the date shown in **Flex Web Service Configuration** for each paper
+login. If the file is missing, start with the [server instructions](server.md#the-gateway-is-logged-out).
+Keep the existing paging settings. Enter the New York calendar date only,
+without the time, and **never put a token in this file**.
+
+| Paper login | Setting in `reporter.env` | Where to replace the token |
+| --- | --- | --- |
+| Joint (Boost) | `TI_FLEX_EXPIRY_BOOST=YYYY-MM-DD` | `sudo ti-secrets edit secrets.env` |
+| Traditional IRA | `TI_FLEX_EXPIRY_TRAD_IRA=YYYY-MM-DD` | `sudo ti-secrets edit accounts/trad-ira.env` |
+
+Each account's reporter checks its own date on every firing. The server
+supplies `-account` and `-cash-ledger`. The reporter never needs the Flex
+token. A missing or empty date gives one routine notice. An invalid date
+gives one routine notice explaining the format without quoting the input.
+
+Starting **30 calendar days** before expiry the reporter warns on ntfy and
+the alerts issue, then repeats seven days after each successful delivery.
+At **7 days** it switches to one urgent alert for that date. This also
+works if the first check is on or after expiry. Pushover follows the
+[operational paging policy](alerts-and-dashboard.md#paging-invariant),
+so by default it rings at the first eligible session time if still due.
+The earlier warnings cannot suppress the page.
+
+**To renew**, sign in with the affected account's paper login. Follow
+“What you set up once”, steps 2 and 3 above, replacing `TI_IBKR_FLEX_TOKEN`
+in the matching file. Update that login's expiry in `reporter.env` too.
+Run `sudo systemctl start ti-flex@<instance>` and check
+`journalctl -u ti-flex@<instance>` for a successful reading
+([deployment runbook](../runbooks/lightsail-deployment.md), “The Flex reader”).
+The next reporter firing picks up the new date and clears the old alert.
+IBKR error **1012** gives the same instruction in the reader's status and log,
+“token expired: generate a new one with that account's paper login”.
 
 **When it cannot read.** The reader *sets itself aside* for that reading:
 it writes nothing to the ledger, records why in the status file beside the
@@ -1429,7 +1464,9 @@ of its own, leave the file as it is and tell the developer.
 | The adapter's log says `an account snapshot newer than the last cash verified states no cash` | The joint account's snapshots now state cash, but that cash cannot be verified. Either IBKR's cash `differs by` an amount, to the cent, from the last cash verified (the last you stated, or the last a reconciliation explained) and everything recorded since, or there is none to count from: the cash `has no starting book or explained reconciliation behind it`. On a fresh run's first reading, the reading is not adopted and the account is **Halted**. During a run, the usual cause is that `account_snapshot_version` was changed; the engine then refuses the snapshot (the row above). In a run that already holds its own book, the reading is only stamped at the time it was read | Check the cash in IBKR first: a difference shown is real until you have explained it, and putting the version back stops this message without explaining it. Then, if `account_snapshot_version` was changed during this run, put the configured version back. Otherwise approve a fresh run with `-positions`, `-cash` and `-currency USD` |
 | Margin interest on the joint account | Not compared while the joint account's adapter sends account snapshot version 3, which states no cash; the result says so. Nothing is seen. | Check the interest on IBKR's monthly statement yourself. |
 | A $12.30 fee and a $12.30 credit, both unrecorded | Not detected: cash is compared as one net total, and the two cancel. | The statement is the only check. |
-| `ti-flex@<instance>` failed; its status file says IBKR's Flex Web Service **rejected the token or the query** (error 1012 the token expired, 1015 the token is invalid, 1014 the query is invalid, 1011, 1013 or 1016 the service, its IP address or the account is not allowed, and 1010 and 1020, which the reader treats the same way; these codes are from IBKR's documentation, not yet verified against a live statement) | The Flex reader is set aside for this reading: no request for the statement is made, nothing is written to the ledger, and the token is never printed. Trading is unaffected. It tries again at the next firing | In Client Portal, check the Flex Web Service is on and the token not expired (generate a new one if it is), and the query ID; correct `TI_IBKR_FLEX_TOKEN` or `TI_IBKR_FLEX_QUERY_ID` in the file the status names: `sudo ti-secrets edit accounts/<instance>.env` for an account with its own login (the Traditional IRA), `sudo ti-secrets edit secrets.env` for Boost. Never put an IRA's token in secrets.env. Then `sudo systemctl start ti-flex@<instance>` and check `journalctl -u ti-flex@<instance>` says it read |
+| `<account>: Flex token expiry date <problem>` | The date is missing or invalid. One routine notice explains why the reporter cannot time a reminder. | Record the expiry date from this account's paper login in `reporter.env` as YYYY-MM-DD. See [Flex token expiry](#flex-token-expiry). |
+| `<account>: Flex token <expires or expired> on <date>` | Weekly warnings start 30 days before expiry. One urgent alert follows at 7 days or when first detected later. | Generate a new token with this account's paper login and update the expiry date in `reporter.env`. Follow [Flex token expiry](#flex-token-expiry). |
+| `ti-flex@<instance>` failed; its status file says IBKR's Flex Web Service **rejected the token or the query** (error 1012 the token expired, see [Flex token expiry](#flex-token-expiry) to renew and record the new date, 1015 the token is invalid, 1014 the query is invalid, 1011, 1013 or 1016 the service, its IP address or the account is not allowed, and 1010 and 1020, which the reader treats the same way; these codes are from IBKR's documentation, not yet verified against a live statement) | The Flex reader is set aside for this reading: no request for the statement is made, nothing is written to the ledger, and the token is never printed. Trading is unaffected. It tries again at the next firing | In Client Portal, check the Flex Web Service is on and the token not expired (generate a new one if it is), and the query ID; correct `TI_IBKR_FLEX_TOKEN` or `TI_IBKR_FLEX_QUERY_ID` in the file the status names: `sudo ti-secrets edit accounts/<instance>.env` for an account with its own login (the Traditional IRA), `sudo ti-secrets edit secrets.env` for Boost. Never put an IRA's token in secrets.env. Then `sudo systemctl start ti-flex@<instance>` and check `journalctl -u ti-flex@<instance>` says it read |
 | `ti-flex@<instance>` failed; its status file says the Flex Web Service **gave no statement** (busy, error 1009; too many requests from the token, 1018, still answered after the reader asked again 10, 30 and 60 seconds later; not ready, 1003 to 1008; still generating after 30 tries 10 seconds apart, 1019; the codes from IBKR's documentation, not yet verified against a live statement; or IBKR could not be reached, or answered with a redirect, which the reader never follows since the token would go with it) | Set aside for this reading, nothing written; the next firing asks again. The reader keeps IBKR's limit of 1 request a second and 10 a minute for the token across both queries, every poll counted, and starts the trades query 5 seconds after the cash query. Every account's reader shares the server's one Flex lock, so only one reading runs at a time, whichever token it uses (a lock on `/var/lib/trend-investing/flex`; the reader that takes it waits 61 seconds before its first request, so a reader stopped straight after a request still leaves its minute to the next); another account's reader waits for it at most 4 minutes, then sets itself aside, asking IBKR nothing, with "another Flex reader on this server held the Flex token". So a 1018 should come only when something off the server uses the same token | Nothing, if the next firing reads. If it keeps failing, check the server's network and IBKR's system status; for 1018, that no other program (a second server, a portfolio tool) asks IBKR's Flex Web Service with the same token |
 | `ti-flex@<instance>` failed; its status file says the Flex statement **is for another account**, or a row is | The whole statement is refused and nothing of it is written; neither account number is printed | Make the Flex query cover this account (Client Portal, the query's account selection); for one query covering several accounts this account must be among them |
 | `ti-flex@<instance>` failed; its status file says the statement **has no Cash Transactions section** | Refused: without the section the reader cannot tell "nothing moved" from "not asked for" | Edit the Flex query in Client Portal and tick **Cash Transactions** (above, "What you set up once") |

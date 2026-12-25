@@ -427,6 +427,10 @@ class FlexRejected(Exception):
     """IBKR rejected the token, its account or the query: code and IBKR's message, never the token."""
 
     def __init__(self, code, message):
+        # docs/manual/reconciliation.md, "What you set up once", steps 2–3,
+        # and docs/runbooks/lightsail-deployment.md, "The Flex reader".
+        if code == "1012":
+            message = "token expired: generate a new one with that account's paper login. " + message
         super().__init__("IBKR's Flex Web Service rejected the token or the query (error {}: {})".format(
             code, message))
         self.code = code

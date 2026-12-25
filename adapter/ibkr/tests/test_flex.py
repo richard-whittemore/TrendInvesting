@@ -198,6 +198,8 @@ class ServiceTests(unittest.TestCase):
             flex.fetch_statement(TOKEN, QUERY, get=service, sleep=lambda s: None)
         self.assertEqual(caught.exception.code, "1012")
         self.assertIn("Token has expired", str(caught.exception))
+        self.assertIn("token expired: generate a new one with that account's paper login", str(caught.exception))
+        self.assertNotIn("token expired", str(flex.FlexRejected("1015", "invalid token")))
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(len(service.calls), 1, "no statement is asked for on a rejected token")
 
@@ -999,7 +1001,7 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertFalse(self.ledger.exists())
         status = self.status()
         self.assertEqual((status["state"], status["code"]), ("set-aside", "1012"))
-        self.assertIn("token", status["reason"])
+        self.assertIn("token expired: generate a new one with that account's paper login", status["reason"])
         self.assertNotIn(TOKEN, json.dumps(status) + self.out.getvalue())
 
     def test_a_service_error_sets_the_reader_aside(self):
@@ -1802,6 +1804,7 @@ class ExecutionsTests(ReadOnceHarness):
                 return super().__call__(url, params)
         self.assertFalse(self.read_trades(service=Rejected()))
         reason = self.assert_proof_set_aside("1012", "TI_IBKR_FLEX_TOKEN", "TI_IBKR_FLEX_TRADES_QUERY_ID")
+        self.assertIn("token expired: generate a new one with that account's paper login", reason["reason"])
         self.assertNotIn("TI_IBKR_FLEX_QUERY_ID", reason["reason"])
         self.assertNotIn("654321", json.dumps(reason), "a query ID's value is never printed")
         self.assertEqual(self.status()["state"], "read", "the cash reading is not set aside by the trades query")
@@ -2125,6 +2128,7 @@ class CommandTests(unittest.TestCase):
         code, said = self.run_command(FakeFlex(send="send_expired.xml"))
         self.assertEqual(code, 1)
         self.assertIn("1012", said)
+        self.assertIn("token expired: generate a new one with that account's paper login", said)
         self.assertNotIn(TOKEN, said)
 
     def test_resolve_records_the_owners_decision_and_reads_nothing(self):

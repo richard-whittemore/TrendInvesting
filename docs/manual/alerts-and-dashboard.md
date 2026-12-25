@@ -261,6 +261,8 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: account changed` | Class: operational. routine; never paged |
 | `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
+| `<account>: Flex token expiry date <problem>` | Class: operational. Routine, never paged |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety |
@@ -413,6 +415,7 @@ account.
 | "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
+| [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. A missing or invalid date gets one notice per problem |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
 The table leaves out the alerts about the server and about the reporter's own
@@ -614,7 +617,8 @@ each `-repeat-interval` (default 30 minutes, your setting under ADR 0019),
 for as long as you have not acknowledged it, overnight and at weekends too
 (below, "When the reporter runs"). A Gateway outage, and a failed engine,
 adapter, reporter or Gateway, is instead reminded at most hourly until it is
-over ("Paging invariant", above). Every other alert is sent once. ADR 0019
+over ("Paging invariant", above). A Flex expiry warning repeats weekly until
+the urgent stage or a new date replaces it. Every other alert is sent once. ADR 0019
 asks for "a fixed interval" and leaves its length to you; 30 minutes is the
 program's default and the server's setting, not a recorded decision of yours.
 Change it with `-repeat-interval` in the unit if you want another.

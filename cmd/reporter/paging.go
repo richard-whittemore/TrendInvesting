@@ -12,10 +12,11 @@ import (
 // pagingPolicy implements alerts-and-dashboard.md's Paging invariant. State
 // lives in the caller's locked durable record, shared by hooks and timer runs.
 type pagingPolicy struct {
-	bypass   bool
-	session  bool
-	after    time.Duration
-	schedule report.IBKRSchedule
+	bypass     bool
+	session    bool
+	after      time.Duration
+	schedule   report.IBKRSchedule
+	flexExpiry map[string]string
 	// near is a firing's own classification of the session (classified):
 	// when set, every route and receipt of that firing counts as near,
 	// whatever the clock reads at delivery. It is never stored.
@@ -61,6 +62,7 @@ func loadPagingPolicy(getenv func(string) string) (*pagingPolicy, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fallback, fmt.Errorf("reporter: %s: %w", path, err)
 	}
+	fallback.flexExpiry = flexExpiryDates(getenv)
 	after := getenv("TI_ESCALATE_AFTER")
 	if after == "" {
 		after = "session"
@@ -79,7 +81,7 @@ func loadPagingPolicy(getenv func(string) string) (*pagingPolicy, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return &pagingPolicy{after: delay, session: after == "session"}, nil
+		return &pagingPolicy{after: delay, session: after == "session", flexExpiry: fallback.flexExpiry}, nil
 	}
 	if err != nil {
 		return fallback, fmt.Errorf("reporter: IBKR schedule: %w", err)
@@ -88,7 +90,7 @@ func loadPagingPolicy(getenv func(string) string) (*pagingPolicy, error) {
 	if err != nil {
 		return fallback, fmt.Errorf("reporter: IBKR schedule: %w", err)
 	}
-	return &pagingPolicy{after: delay, session: after == "session", schedule: schedule}, nil
+	return &pagingPolicy{after: delay, session: after == "session", schedule: schedule, flexExpiry: fallback.flexExpiry}, nil
 }
 
 // route returns the eligible channels, reminder period and quiet-window state. The delay begins
