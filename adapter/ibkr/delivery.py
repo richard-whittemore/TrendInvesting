@@ -482,7 +482,7 @@ def _named(pairs, name):
 
 
 def _saved_key_fault(item):
-    """Why the engine could read a saved data-job input's field names differently from the adapter, else None.
+    """Why the engine could read a saved input's field names differently from the adapter, else None.
 
     item is a pending envelope or an outbox or staged entry, decoded with
     every pair it states kept (engine_log._Pairs): a plain JSON reader keeps
@@ -529,7 +529,7 @@ def _pending_text(pending):
 
 
 def check_saved_keys(pending, outbox, delivery):
-    """At start, before anything is resumed or sent: OutboxInvalid when a saved data-job input breaks the field-name
+    """At start, before anything is resumed or sent: OutboxInvalid when a saved input breaks the field-name
     rule the stream reader holds its lines to (_saved_key_fault).
 
     Reads the pending input, every outbox entry and, through the start scan
