@@ -46,16 +46,23 @@ func TestARefusalOfAKillSwitchRefusesTheFile(t *testing.T) {
 // locates the mark and the input it is grouped with, as for any other mark
 // it cannot read (docs/manual/journal-query.md, "Refused reports").
 func TestAGroupedMarkOfAnUnknownVersionNamesItsInput(t *testing.T) {
+	fill := limitFill("one", "buy", 3, 0, wireAt)
+	state := dec(event.EngineStateEventType, event.EngineStateScopedVersion, wireAt,
+		event.EngineStatePayload{State: "halted", Reason: "risk-limit-breached", Detail: "x"})
 	mark := dec(event.InputRefusedEventType, 3, wireAt, event.InputRefusedPayload{InputID: "e2", InputType: event.FillEventType, Reason: "for DU0000000"})
-	for format, js := range inBothFormats(t, wireInput(), limitFill("one", "buy", 3, 0, wireAt), mark) {
-		line := 3
-		if format == "log" {
-			line++
-		}
-		want := fmt.Sprintf("%s: line %d: unsupported refusal mark schema version after input line %d", format, line+1, line)
-		for view, query := range allViews {
-			if _, err := query(js, journalquery.Filter{}); err == nil || err.Error() != want {
-				t.Errorf("%s/%s: %v, want %q", format, view, err, want)
+	for _, records := range [][]rec{{wireInput(), fill, mark}, {wireInput(), fill, state, mark}} {
+		for format, js := range inBothFormats(t, records...) {
+			inputLine, markLine := 3, len(records)+1
+			if format == "log" {
+				inputLine++
+				markLine++
+			}
+			want := fmt.Sprintf("%s: line %d: unsupported refusal mark schema version after input line %d", format, markLine, inputLine)
+			for view, query := range allViews {
+				tab, err := query(js, journalquery.Filter{})
+				if err == nil || err.Error() != want || len(tab.Rows) != 0 {
+					t.Errorf("%s/%s: got %d rows and %v, want only %q", format, view, len(tab.Rows), err, want)
+				}
 			}
 		}
 	}

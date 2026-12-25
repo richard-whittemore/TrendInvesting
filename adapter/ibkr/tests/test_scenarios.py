@@ -12,14 +12,17 @@ import unittest
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from scenario_harness import (ACCOUNT, BROKER_SNAPSHOT, DECIDED, FILL, LIFECYCLE, RECONCILIATION, RESULT,  # noqa: E402
-                              RETIRED, SPY_CON_ID, Scenario, close_id, ny, stamp)
+                              RETIRED, SPY_CON_ID, AdapterCrashed, Scenario, close_id, ny, stamp)
 import relay  # noqa: E402
+import reports  # noqa: E402
 from delivery import nyse_calendar  # noqa: E402
 
 # Synthetic dates on the NYSE calendar: a plain week, a weekend, and a
@@ -547,6 +550,156 @@ class IraRebalanceTests(ScenarioTest):
             self.assertEqual((sent.orderType, sent.tif, sent.account), ("LMT", "DAY", ACCOUNT))
             self.assertEqual(Decimal(sent.totalQuantity), shares[order["client_order_id"]])
             self.assertEqual(Decimal(sent.totalQuantity) % 1, 0, "a whole number of shares")
+
+
+class IraPartialSaleTests(ScenarioTest):
+    """The IRA's rebalance sell partly filled, both programs restarted between the execution and its commission,
+    the execution delivered again by IBKR and the rest of the sell cancelled (docs/manual/momentum.md, "Sells
+    first" and "The buy budget": each fill counted once however often it is delivered; docs/manual/restart.md)."""
+
+    def test_9_a_partly_filled_ira_sell_restarted_before_its_commission_counts_one_fill_and_one_fee(self):
+        """Scenario 9, a partly filled IRA sell across a restart of the adapter and the engine
+        (docs/manual/momentum.md, the D7-F section, "Sells first" and "The buy budget"; docs/manual/restart.md).
+
+        | When | What happens | Checked |
+        | Friday 8:20 a.m. | The IRA's warm-up, the account holding a stock the month does not pick | |
+        | Monday 6:05 a.m. | The engine decides the month: the held stock is sold whole, the buys wait | one sell, whole shares |
+        | Monday 10:00 a.m. | IBKR fills part of the sell; the adapter dies before its commission report arrives | no fill with the engine |
+        | Monday 10:01 a.m. | The engine crashes and is resumed from its log | |
+        | Monday 10:05 a.m. | The adapter starts; IBKR delivers the same execution again, now with its commission | one fill, one fee; no buy released by any reply |
+        | Monday 10:10 a.m. | The engine crashes again and is resumed from its log, which holds the fill | one fill, one fee |
+        | Monday 10:30 a.m. | The adapter starts; IBKR delivers the execution again and cancels the rest of the sell | only then the buys are released, whole shares; their cash is the cash plus the one sale's proceeds less its one fee and the 1% buffer |
+        """
+        from scenario_harness import HeldIraScenario
+        last, morning = date(2025, 1, 31), date(2025, 2, 3)
+        s = HeldIraScenario(ny(last, 8, 0))
+        self.addCleanup(s.close)
+        self.s = s
+
+        def released_buys():
+            return [(i, b) for i, b in s.releases() if b["side"] == "buy"]
+        s.start_engine(last)
+        s.executions_proof()
+        s.at(last, 8, 15)
+        warm_end = "marketdata:session-closed:2025-01-30"
+        s.write_stream(None, warm_end, date(2025, 1, 30))
+        s.at(last, 8, 20)
+        self.assertEqual(s.adapter(lambda: s.committed(warm_end) and s.outbox_empty()), 0, s.log_tail())
+        s.at(morning, 5, 30)
+        s.executions_proof()
+        s.at(morning, 6, 5)
+        s.write_stream(warm_end, close_id(last), last)
+        self.assertEqual(s.adapter(lambda: s.committed(close_id(last)) and len(self.accepted()) >= 1), 0,
+                         s.log_tail())
+        sells = s.released(close_id(last))
+        self.assertEqual([(o["instrument_id"], o["side"]) for o in sells], [(s.HELD_SYMBOL, "sell")], sells)
+        sell = sells[0]
+        scale = sell.get("quantity_scale") or 1
+        self.assertEqual(Decimal(str(sell["quantity"])) / scale, s.START_HELD)
+        self.assertEqual(len(s.gateway.placed), 1)
+        order_id, _, placed = s.gateway.placed[0]
+        self.assertEqual((placed.action, Decimal(placed.totalQuantity)), ("SELL", Decimal(s.START_HELD)))
+
+        # 10:00: IBKR fills part of the sell; its commission report has not come when the adapter dies. It dies once
+        # its report journal holds the execution awaiting that commission, not after a count of steps.
+        partial, fee, exec_id = 40, Decimal("1.00"), "0001f4e8.scenario9.01.01"
+        price = Decimal(str(sell["limit_price"]))
+        s.at(morning, 10, 0)
+        reconciled = len(s.of(RECONCILIATION))
+        delivered, held, journals = [], [], {}
+        on_record = reports.OrderReportJournal.on_record
+
+        def journalled(journal, record):
+            journals[id(journal)] = journal
+            return on_record(journal, record)
+
+        def crash_before_commission():
+            if not delivered and len(s.of(RECONCILIATION)) > reconciled:
+                s.gateway.fill(order_id, shares=str(partial), price=float(price), exec_id=exec_id,
+                               cum_qty=str(partial), commission=None,
+                               time=ny(morning, 10, 0).strftime("%Y%m%d %H:%M:%S") + " US/Eastern")
+                s.held -= partial
+                s.cash += price * partial - fee
+                s.book()
+                delivered.append(exec_id)
+            elif delivered and any(j.awaiting_commission() for j in journals.values()):
+                # What the journal itself holds awaiting a commission, not the test's own ID.
+                held.extend(sorted(e for j in journals.values() for e in j._executions))
+                raise AdapterCrashed("synthetic: the adapter died between an execution and its commission")
+            return False
+        with mock.patch.object(reports.OrderReportJournal, "on_record", journalled):
+            self.assertEqual(s.adapter(crash_before_commission), 1, s.log_tail())
+        self.assertEqual(held, [exec_id], "the adapter died holding the execution, awaiting its commission")
+        self.assertIn("between an execution and its commission", s.adapter_log.read_text())
+        self.assertEqual(s.of(FILL), [], "no fill reaches the engine before its commission")
+        s.at(morning, 10, 1)
+        s.crash_and_resume_engine("run-scenario-resumed")
+
+        # 10:05: IBKR's list of executions delivers the same execution again, followed by its commission report.
+        s.gateway.commissions[exec_id] = SimpleNamespace(execId=exec_id, commissionAndFees=str(fee), currency="USD")
+        s.at(morning, 10, 5)
+        self.assertEqual(s.adapter(lambda: bool(s.of(FILL)) and s.outbox_empty()), 0, s.log_tail())
+        # Sells first (docs/manual/momentum.md): with the sell still working, no reply to any input, the fill's
+        # included, releases a buy.
+        self.assertEqual(released_buys(), [])
+        self.assertEqual(len(s.gateway.placed), 1, "nothing but the sell placed while it works")
+
+        # 10:10: the engine crashes again, its log now holding the fill and its fee, and is resumed from that log; the
+        # buy budget below is answered by an engine that rebuilt the fill from it.
+        s.at(morning, 10, 10)
+        s.crash_and_resume_engine("run-scenario-resumed-again")
+        self.assertEqual([(f["payload"]["fill_id"], Decimal(str(f["payload"]["commission"]))) for f in s.of(FILL)],
+                         [(exec_id, fee)], "the resumed log holds the one fill and its one fee")
+        self.assertEqual(released_buys(), [])
+
+        # 10:30: IBKR cancels the rest of the sell; the engine releases the buys.
+        s.at(morning, 10, 30)
+        reconciled = len(s.of(RECONCILIATION))
+        cancelled = []
+        buys = []
+
+        def cancel_then_buys():
+            if not cancelled and len(s.of(RECONCILIATION)) > reconciled:
+                # What IBKR had been sent when the rest of the sell is cancelled: the sell alone.
+                cancelled.append(len(s.gateway.placed))
+                s.gateway.open_orders = [o for o in s.gateway.open_orders if o[0] != order_id]
+                s.gateway.status(order_id, "Cancelled", filled=str(partial), remaining=str(s.START_HELD - partial),
+                                 avg_fill_price=float(price), last_fill_price=float(price))
+            buys[:] = released_buys()
+            return bool(cancelled) and bool(buys) and (len(s.gateway.placed) > len(buys) or bool(s.of(RETIRED)))
+        self.assertEqual(s.adapter(cancel_then_buys), 0, s.log_tail())
+        self.assertEqual(cancelled, [1], "no buy placed before the sell's cancellation")
+        # Every buy is released in the engine's reply to the sell's cancellation, the report that ends the sell, and
+        # in the reply to no other input.
+        self.assertEqual({(i["type"], i["payload"].get("client_order_id"), i["payload"].get("status")) for i, _ in buys},
+                         {(LIFECYCLE, sell["client_order_id"], "canceled")}, [(i["type"], i["payload"]) for i, _ in buys])
+        buys = [b for _, b in buys]
+
+        fills = [f["payload"] for f in s.of(FILL)]
+        self.assertEqual([f["fill_id"] for f in fills], [exec_id], "exactly one fill")
+        self.assertEqual(Decimal(str(fills[0]["quantity"])) / (fills[0].get("quantity_scale") or 1), partial)
+        self.assertEqual([Decimal(str(f["commission"])) for f in fills], [fee], "exactly one fee")
+        self.assertEqual(s.of(RETIRED), [])
+        # The buys' cash is exactly the decision's cash plus the one partial sale's proceeds less its one fee, less
+        # the 1% cash buffer of net liquidation (total-cash; docs/manual/momentum.md, "The buy budget"; ADR 0026,
+        # point 2): proceeds ignored, or the fee taken twice, changes it.
+        net_liquidation = s.START_CASH + s.START_HELD * s.held_price()
+        available = s.START_CASH + price * partial - fee - Decimal("0.01") * net_liquidation
+        figures = [b["figures"] for b in buys]
+        self.assertEqual(round(Decimal(str(figures[0]["cash_available"])), 2), available, figures)
+        self.assertEqual(Decimal(str(figures[0]["net_liquidation"])), net_liquidation, figures)
+        # Each buy a whole number of shares, as placed, and together, fees and slack included, within that cash.
+        cost = Decimal(0)
+        placed = {o.orderRef: o for _, _, o in s.gateway.placed}
+        for buy in buys:
+            shares = Decimal(str(buy["quantity"])) / (buy.get("quantity_scale") or 1)
+            self.assertEqual(shares % 1, 0, buy)
+            self.assertEqual(Decimal(placed[buy["client_order_id"]].totalQuantity), shares)
+            cost += Decimal(str(buy["figures"]["buy_cost"]))
+        self.assertLessEqual(cost, available)
+        # More than the cash alone allows: the sale's proceeds were spent.
+        self.assertGreater(cost, s.START_CASH - Decimal("0.01") * net_liquidation)
+        self.assertEqual(len(s.gateway.placed), 1 + len(buys), "the sell once, each buy once")
 
 
 if __name__ == "__main__":
