@@ -70,7 +70,15 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     """Records the grouped bars of the last ``sessions`` sessions on or before
     ``asof``, skipping any day already on disk. A ``retracted`` day (one the
     exchange cancelled, encode.load_retractions) is no session: it is neither
-    fetched nor counted. Returns counts."""
+    fetched nor counted, and one whose grouped or universe bars are recorded
+    contradicts itself: Gap before any request, for a person to settle
+    (docs/manual/market-data.md, "A session the exchange cancels").
+    Returns counts."""
+    for day in sorted(retracted):
+        for kind in ("grouped", "universe"):
+            if os.path.exists(os.path.join(directory, "{}_{}.json".format(kind, day))):
+                raise Gap("{} is retracted, but its {} bars are recorded; this stops the backfill "
+                          "for a person".format(day, kind))
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
     days = enumerate(_weekdays_back(asof))

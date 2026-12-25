@@ -39,7 +39,9 @@ Run from `adapter/`. Every command takes `--out DIR`, the recordings folder.
 
 `backfill` reads the retractions in `--out DIR`. It skips each cancelled day
 without requesting bars or counting it toward `--sessions`, reaching further
-back for the requested number of sessions.
+back for the requested number of sessions. A retracted day whose grouped or
+universe bars are already recorded contradicts its retraction: `backfill`
+stops before any request, exits 1 and leaves both files for you to settle.
 
 `--sessions` must be positive. For `bars` and `actions`, `--lookback-days`
 must be zero or more. Zero selects just the end date. The command rejects

@@ -68,6 +68,22 @@ class BackfillTest(unittest.TestCase):
             self.assertEqual(len(opener.requests), 2)
             self.assertEqual(sorted(os.listdir(d)), ["grouped_2026-03-25.json", "grouped_2026-03-27.json"])
 
+    def test_a_retracted_session_with_its_bars_recorded_stops_the_backfill(self):
+        # A retraction of a day whose bars are recorded contradicts itself;
+        # the backfill stops for a person before any request and leaves both
+        # files in place (docs/manual/market-data.md, retractions).
+        for kind in ("grouped", "universe"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
+                held = os.path.join(d, "{}_2026-03-26.json".format(kind))
+                with open(held, "w") as f:
+                    f.write("{}")
+                client, opener, _ = make_client(grouped(bar("A")))
+                with self.assertRaises(history.Gap):
+                    history.backfill(client, d, asof=D(2026, 3, 27), sessions=2, now=lambda: NOW,
+                                     retracted={D(2026, 3, 26)})
+                self.assertEqual(len(opener.requests), 0)
+                self.assertEqual(sorted(os.listdir(d)), ["{}_2026-03-26.json".format(kind)])
+
     def test_an_empty_response_on_a_trading_day_records_nothing_and_is_retried_next_run(self):
         with tempfile.TemporaryDirectory() as d:
             client, _, _ = make_client(grouped(bar("A")), grouped())
