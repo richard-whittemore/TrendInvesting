@@ -28,17 +28,22 @@ same-day pairs). It exits 1 when any of these does not hold; 2 when an
 input is missing, unreadable or of the wrong shape (an order without
 events, an event not of its order or twice, a duplicate key in any case, a
 Fundamentals or IraParity reading not in the exact form the template
-writes, a NaN or Infinity constant), the checkout has any local change,
-untracked files included (the report records the commit compared), or the comparator
+writes, a NaN or Infinity constant), the checkout has any local change
+(untracked files, ignored Go sources, assume-unchanged or skip-worktree
+entries included) before or after the build, or HEAD moves during it (the
+report records the commit compared), the caller sets GOFLAGS or
+GOEXPERIMENT, or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
 AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
-through a symlink, inside the repository or over a file already rendered. An unfinished D7-F month that
+through a symlink, inside the repository or over a file already rendered,
+and then writes no file at all. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
 Run it from anywhere; cmd/parity is built at the repository root with
-GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits.
+GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits, and GOWORK=off.
 """
 import argparse
+import io
 import json
 import os
 import re
@@ -99,8 +104,16 @@ def _safe_target(path):
 def render_all(out_dir):
     """Render the four runs' main.py from their templates (build_variants)
     and copy the helper beside each. The IRA template carries no T-bill
-    table, so none is read; a template that did would be refused."""
+    table, so none is read; a template that did would be refused. Every
+    run is rendered and every target checked before any file is written,
+    and a write that finds its file already there (it appeared after the
+    check) removes the files this render wrote and refuses: an earlier
+    file is never replaced, and no mixture of new and earlier files is
+    left (runbook, "Ground rules": never overwrite)."""
     _safe_target(out_dir)
+    with open(HELPER) as g:
+        helper = g.read()
+    planned = []
     for run in PAIRS["is"] + PAIRS["oos"]:
         template, params = build_variants.VARIANTS[run]
         build_variants.check_variant(template, params)
@@ -108,20 +121,27 @@ def render_all(out_dir):
             text = f.read()
         if build_variants.PLACEHOLDER in text:
             _refuse("{} needs a rate table; this script renders none".format(template))
-        src = build_variants.render(text, params, {})
         folder = os.path.join(out_dir, run)
         _safe_target(folder)
-        os.makedirs(folder, exist_ok=True)
-        for name in ("main.py", "parity_export.py"):
-            _safe_target(os.path.join(folder, name))
+        for name, body in (("main.py", build_variants.render(text, params, {})), ("parity_export.py", helper)):
+            path = os.path.join(folder, name)
+            _safe_target(path)
             # A file already rendered may be the one pasted into a run: never
-            # replace it unseen (runbook, "Ground rules": never overwrite).
-            if os.path.lexists(os.path.join(folder, name)):
-                _refuse("refusing to overwrite {}: render into a new folder".format(os.path.join(folder, name)))
-        with open(os.path.join(folder, "main.py"), "x") as f:
-            f.write(src)
-        with open(HELPER) as g, open(os.path.join(folder, "parity_export.py"), "x") as f:
-            f.write(g.read())
+            # replace it unseen.
+            if os.path.lexists(path):
+                _refuse("refusing to overwrite {}: render into a new folder".format(path))
+            planned.append((folder, path, body))
+    written = []
+    for folder, path, body in planned:
+        os.makedirs(folder, exist_ok=True)
+        try:
+            with open(path, "x") as f:
+                written.append(path)
+                f.write(body)
+        except FileExistsError:
+            for done in written:
+                os.remove(done)
+            _refuse("refusing to overwrite {}: it appeared while rendering; render into a new folder".format(path))
 
 
 def _no_duplicates(pairs):
@@ -238,7 +258,9 @@ def _statistic(body, name, form, where):
 
 
 def go_build_command(binary):
-    env = dict(os.environ, GOMAXPROCS="3", GOFLAGS="-p=2")
+    # GOWORK=off: no go.work that the environment or a parent folder
+    # selects is read, so the build is of the checked-out module alone.
+    env = dict(os.environ, GOMAXPROCS="3", GOFLAGS="-p=2", GOWORK="off")
     return ["go", "build", "-o", binary, "./cmd/parity"], env
 
 
@@ -252,10 +274,12 @@ class GoRunner:
     """Runs cmd/parity, built once into a temporary folder that close()
     removes. Built rather than "go run", which reports the tool's exit 2
     (cannot compare) as its own exit 1, a FAIL. A build or run that fails,
-    stalls or cannot start answers exit 2 with why."""
+    stalls or cannot start answers exit 2 with why. after_build, when given,
+    runs once the build succeeds and raises InputError when the source
+    built is not the source recorded (exit 2 likewise)."""
 
-    def __init__(self, build=_go_build, run_timeout=RUN_TIMEOUT):
-        self.build, self.run_timeout = build, run_timeout
+    def __init__(self, build=_go_build, run_timeout=RUN_TIMEOUT, after_build=None):
+        self.build, self.run_timeout, self.after_build = build, run_timeout, after_build
         self.folder, self.binary, self.broken = None, None, None
 
     def __call__(self, args):
@@ -273,6 +297,12 @@ class GoRunner:
             if status != 0:
                 self.broken = "go build ./cmd/parity failed:\n" + output
                 return 2, self.broken
+            if self.after_build is not None:
+                try:
+                    self.after_build()
+                except InputError as e:
+                    self.broken = "the source built is not the source recorded: {}".format(e)
+                    return 2, self.broken
             self.binary = binary
         try:
             p = subprocess.run([self.binary] + list(args), cwd=ROOT, capture_output=True, text=True,
@@ -333,22 +363,61 @@ def _git(args):
     return p.returncode, p.stdout + p.stderr
 
 
-def source_check(out, git=_git):
-    """Records the commit cmd/parity is built from; an InputError when git
-    cannot say or the tree has any local change, untracked files included,
-    as the report would then name a commit that is not the code compared.
-    The whole tree is checked: the build compiles packages beyond cmd/parity
-    and internal/parity, and go.mod."""
+#: Files go build reads that git status does not show when ignored.
+_GO_INPUTS = re.compile(r"(^|/)(go\.mod|go\.sum|go\.work(\.sum)?|[^/]*\.go)$")
+#: Caller settings that would change what go build compiles; refused rather
+#: than cleared, so the run that is recorded is the one the operator set up.
+_GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
+
+
+def source_check(out, git=_git, environ=None):
+    """Records and returns the commit cmd/parity is built from; an
+    InputError when git cannot say, the tree has any local change (untracked
+    files included), an ignored file go build would read (a .go file,
+    go.mod, go.sum, go.work), an index entry marked assume-unchanged or
+    skip-worktree, or the caller sets GOFLAGS or GOEXPERIMENT. The report
+    would then name a commit that is not the code compared, and the record
+    of a run must be the evidence itself (AGENTS.md rule 6; the runbook,
+    "Step 5"). The whole tree is checked: the build compiles packages beyond
+    cmd/parity and internal/parity, and go.mod. The Go settings are refused,
+    not cleared: refusing is the stricter."""
+    environ = os.environ if environ is None else environ
+    set_env = [name for name in _GO_ENV if environ.get(name)]
+    if set_env:
+        raise InputError("unset {} before comparing: it changes what go build compiles".format(
+            " and ".join(set_env)))
     try:
         status, sha = git(["rev-parse", "HEAD"])
         changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
+        if status == 0 and changed_status == 0 and not changed.strip():
+            ignored_status, ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard"])
+            tags_status, tags = git(["ls-files", "-v"])
+        else:
+            ignored_status, ignored, tags_status, tags = 0, "", 0, ""
     except (OSError, subprocess.SubprocessError) as e:
         raise InputError("git could not be run: {}".format(e))
-    if status != 0 or changed_status != 0:
-        raise InputError("git could not read the repository: {}".format((sha + changed).strip()))
+    if status != 0 or changed_status != 0 or ignored_status != 0 or tags_status != 0:
+        raise InputError("git could not read the repository: {}".format((sha + changed + ignored + tags).strip()))
     if changed.strip():
         raise InputError("the repository has local changes:\n" + changed.rstrip())
-    print("cmd/parity source: commit {}".format(sha.strip()), file=out)
+    go_ignored = [f for f in ignored.splitlines() if _GO_INPUTS.search(f)]
+    if go_ignored:
+        raise InputError("ignored files go build would read:\n" + "\n".join(go_ignored))
+    hidden = [line for line in tags.splitlines() if line[:1].islower() or line[:1] == "S"]
+    if hidden:
+        raise InputError("index entries marked assume-unchanged or skip-worktree:\n" + "\n".join(hidden))
+    sha = sha.strip()
+    print("cmd/parity source: commit {}".format(sha), file=out)
+    return sha
+
+
+def source_unchanged(sha, git=_git, environ=None):
+    """The check of source_check again, after the build: an InputError when
+    the tree is no longer clean or HEAD is no longer sha, as the build may
+    then have compiled code other than the commit recorded."""
+    now = source_check(io.StringIO(), git=git, environ=environ)
+    if now != sha:
+        raise InputError("HEAD changed during the build: {} recorded, {} now".format(sha, now))
 
 
 def compare(directory, pair, calendar, runner, out):
@@ -421,12 +490,12 @@ def main(argv):
         print("wrote {}".format(a.out))
         return 0
     try:
-        source_check(sys.stdout)
+        sha = source_check(sys.stdout)
     except InputError as e:
         print("INPUT ERROR: {}".format(e))
         print("Overall: FAIL (input)")
         return 2
-    runner = GoRunner()
+    runner = GoRunner(after_build=lambda: source_unchanged(sha))
     try:
         return compare(a.dir, a.pair, a.calendar, runner, sys.stdout)
     finally:

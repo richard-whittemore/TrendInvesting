@@ -58,6 +58,23 @@ def _passing(pair):
     return _Runner({r: (0, _report(r)) for r in c.PAIRS[pair]})
 
 
+def _clean_git(sha, status="", ignored="", tags="H go.mod\n", calls=None):
+    """A git stand-in for a clean checkout at sha, unless told otherwise."""
+    def git(args):
+        if calls is not None:
+            calls.append(list(args))
+        if args[0] == "rev-parse":
+            return 0, sha + "\n"
+        if args[0] == "status":
+            return 0, status
+        if args[:2] == ["ls-files", "--others"]:
+            return 0, ignored
+        if args[:2] == ["ls-files", "-v"]:
+            return 0, tags
+        raise AssertionError(args)
+    return git
+
+
 def _script(body):
     """A stand-in build: writes a shell script in place of the binary."""
     def build(binary):
@@ -363,15 +380,15 @@ class CompareTest(unittest.TestCase):
     def test_the_source_commit_is_recorded(self):
         out = io.StringIO()
         sha = "a" * 40
-        c.source_check(out, git=lambda args: (0, sha + "\n" if args[0] == "rev-parse" else ""))
+        self.assertEqual(c.source_check(out, git=_clean_git(sha), environ={}), sha)
         self.assertIn("cmd/parity source: commit " + sha, out.getvalue())
 
     def test_local_changes_to_the_comparator_are_an_input_error(self):
         answers = {"rev-parse": (0, "a" * 40 + "\n"), "status": (0, " M internal/parity/ira.go\n")}
         with self.assertRaisesRegex(c.InputError, "local changes"):
-            c.source_check(io.StringIO(), git=lambda args: answers[args[0]])
+            c.source_check(io.StringIO(), git=lambda args: answers[args[0]], environ={})
         with self.assertRaisesRegex(c.InputError, "git"):
-            c.source_check(io.StringIO(), git=lambda args: (128, "fatal"))
+            c.source_check(io.StringIO(), git=lambda args: (128, "fatal"), environ={})
 
     def test_any_change_anywhere_in_the_tree_is_an_input_error(self):
         # The build compiles more than cmd/parity: the whole tree, every
@@ -384,8 +401,53 @@ class CompareTest(unittest.TestCase):
                 return 0, "a" * 40 + "\n"
             return 0, "?? internal/sizing/extra.go\n"
         with self.assertRaisesRegex(c.InputError, "local changes"):
-            c.source_check(io.StringIO(), git=git)
+            c.source_check(io.StringIO(), git=git, environ={})
         self.assertIn(["status", "--porcelain", "--untracked-files=all"], calls)
+
+    def test_ignored_go_sources_are_an_input_error(self):
+        # git status omits ignored files, yet go build compiles an ignored
+        # .go file and reads an ignored go.work.
+        for name in ("internal/sizing/local.go", "go.work", "go.mod", "sub/go.sum"):
+            git = _clean_git("a" * 40, ignored="build/out.bin\n" + name + "\n")
+            with self.assertRaisesRegex(c.InputError, "ignored"):
+                c.source_check(io.StringIO(), git=git, environ={})
+        calls = []
+        git = _clean_git("a" * 40, ignored="build/out.bin\nnotes.txt\n", calls=calls)
+        c.source_check(io.StringIO(), git=git, environ={})
+        self.assertIn(["ls-files", "--others", "--ignored", "--exclude-standard"], calls)
+
+    def test_hidden_index_entries_are_an_input_error(self):
+        # Assume-unchanged (a lowercase tag) and skip-worktree (S) hide an
+        # edit from git status.
+        for tag in ("h", "s", "S"):
+            git = _clean_git("a" * 40, tags="H go.mod\n" + tag + " internal/sizing/sizing.go\n")
+            with self.assertRaisesRegex(c.InputError, "assume-unchanged or skip-worktree"):
+                c.source_check(io.StringIO(), git=git, environ={})
+        calls = []
+        c.source_check(io.StringIO(), git=_clean_git("a" * 40, calls=calls), environ={})
+        self.assertIn(["ls-files", "-v"], calls)
+
+    def test_a_caller_go_environment_is_an_input_error(self):
+        for name in ("GOFLAGS", "GOEXPERIMENT"):
+            with self.assertRaisesRegex(c.InputError, name):
+                c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
+
+    def test_the_source_is_checked_again_after_the_build(self):
+        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={})
+        with self.assertRaisesRegex(c.InputError, "changed during the build"):
+            c.source_unchanged("a" * 40, git=_clean_git("b" * 40), environ={})
+        dirty = _clean_git("a" * 40, status=" M go.mod\n")
+        with self.assertRaisesRegex(c.InputError, "local changes"):
+            c.source_unchanged("a" * 40, git=dirty, environ={})
+
+    def test_a_source_change_during_the_build_is_an_input_error(self):
+        self._pair()
+
+        def moved():
+            raise c.InputError("HEAD changed during the build")
+        code, out = self._go(c.GoRunner(build=_script("exit 0"), after_build=moved))
+        self.assertEqual(code, 2)
+        self.assertIn("changed during the build", out)
 
     def test_nested_events_get_the_checks_of_listed_events(self):
         for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
@@ -498,6 +560,8 @@ class CompareTest(unittest.TestCase):
         cmd, env = c.go_build_command("/x/parity")
         self.assertEqual(cmd, ["go", "build", "-o", "/x/parity", "./cmd/parity"])
         self.assertEqual((env["GOMAXPROCS"], env["GOFLAGS"]), ("3", "-p=2"))
+        # No go.work the environment or a parent folder selects.
+        self.assertEqual(env["GOWORK"], "off")
 
     def test_a_failed_build_is_an_input_error(self):
         self._pair()
@@ -579,26 +643,40 @@ class RenderTest(unittest.TestCase):
             with open(os.path.join(out, "IRA_PARITY", "main.py")) as f:
                 self.assertEqual(f.read(), "pasted earlier")
 
-    def test_render_opens_its_files_for_exclusive_creation(self):
-        # A file that appears after the existence check is still never
-        # replaced: the write itself refuses an existing file.
+    def test_render_checks_every_target_before_writing_any(self):
+        # One earlier file anywhere refuses the whole render: no run gets a
+        # fresh main.py beside an earlier helper, nor fresh runs beside it.
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            os.makedirs(os.path.join(out, "OOS_IRA_D7F_PARITY"))
+            with open(os.path.join(out, "OOS_IRA_D7F_PARITY", "parity_export.py"), "w") as f:
+                f.write("pasted earlier")
+            with self.assertRaises(SystemExit) as e:
+                c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            self.assertEqual(os.listdir(out), ["OOS_IRA_D7F_PARITY"])
+            self.assertEqual(os.listdir(os.path.join(out, "OOS_IRA_D7F_PARITY")), ["parity_export.py"])
+
+    def test_a_file_appearing_after_the_check_is_a_refusal_and_nothing_is_left(self):
+        # The exclusive write refuses a file that appears after the
+        # existence check: exit 2, the earlier file kept, and the files this
+        # render wrote removed, so no mixture is left.
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "paste")
             c.render_all(out)
             for name in ("main.py", "parity_export.py"):
-                with open(os.path.join(out, "IRA_PARITY", name), "w") as f:
-                    f.write("pasted earlier")
+                os.remove(os.path.join(out, "IRA_PARITY", name))
+            with open(os.path.join(out, "IRA_D7F_PARITY", "parity_export.py"), "w") as f:
+                f.write("pasted earlier")
+            os.remove(os.path.join(out, "IRA_D7F_PARITY", "main.py"))
             with mock.patch.object(c.os.path, "lexists", return_value=False):
-                with self.assertRaises(FileExistsError):
+                with self.assertRaises(SystemExit) as e:
                     c.render_all(out)
-            with open(os.path.join(out, "IRA_PARITY", "main.py")) as f:
+            self.assertEqual(e.exception.code, 2)
+            with open(os.path.join(out, "IRA_D7F_PARITY", "parity_export.py")) as f:
                 self.assertEqual(f.read(), "pasted earlier")
-            os.remove(os.path.join(out, "IRA_PARITY", "main.py"))
-            with mock.patch.object(c.os.path, "lexists", return_value=False):
-                with self.assertRaises(FileExistsError):
-                    c.render_all(out)
-            with open(os.path.join(out, "IRA_PARITY", "parity_export.py")) as f:
-                self.assertEqual(f.read(), "pasted earlier")
+            self.assertEqual(os.listdir(os.path.join(out, "IRA_PARITY")), [])
+            self.assertEqual(os.listdir(os.path.join(out, "IRA_D7F_PARITY")), ["parity_export.py"])
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:

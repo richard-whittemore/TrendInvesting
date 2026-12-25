@@ -58,8 +58,8 @@ python3 research/edge-search/parity_892_compare.py render
 
 It prints `wrote .../data/parity-892/paste` and creates, for each of the
 four runs, a folder with two files. It never writes over a file already
-rendered: if `paste` already holds them, it stops with exit 2, and you
-render into a new folder by naming it
+rendered: if `paste` already holds any of them, it stops with exit 2
+before writing anything, and you render into a new folder by naming it
 (`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`):
 
 ```
@@ -177,9 +177,15 @@ in `research/edge-search/build_variants.py`) and the comparator's own
 thresholds, which the script never sets or changes. It first prints the
 commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
 with exit 2 if the checkout has any local change anywhere, untracked files
-included (`git status --porcelain --untracked-files=all` is not empty), since
-the report would then name code that was not compared: the build compiles
-more than `cmd/parity` and `internal/parity`. It prints each run's
+included (`git status --porcelain --untracked-files=all` is not empty), an
+ignored file the build would read (a `.go` file, `go.mod`, `go.sum` or
+`go.work` that `git ls-files --others --ignored --exclude-standard` lists),
+or an index entry marked assume-unchanged or skip-worktree (`git ls-files -v`),
+or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first),
+since the report would then name code that was not compared: the build
+compiles more than `cmd/parity` and `internal/parity`, and runs with
+`GOWORK=off`. It checks again once the build is done, and stops with exit 2
+if the checkout changed or `HEAD` moved meanwhile. It prints each run's
 `cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
 `Overall: FAIL`.
 
@@ -199,7 +205,7 @@ the limited-live checklist until #1686 items 2-4 have landed.
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
 | 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
-| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change, untracked files included, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -230,6 +236,8 @@ Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
 When the runs are made, the results (backtest IDs, `Fundamentals`, the
 PASS/FAIL table, each failure) go into `docs/research/` and the
-[parity chapter](../manual/parity.md)'s status, and a pass is added to the
-limited-live gate checklist in the manual, as the supervisor's note on the
-issue asks.
+[parity chapter](../manual/parity.md)'s status. A pass is recorded there as
+provisional: PASS = cmd/parity PASS plus format checks, not complete evidence
+for the limited-live checklist until #1686 items 2-4 have landed (Step 5).
+Only then is it added to the limited-live gate checklist in the manual, as
+the supervisor's note on the issue asks.
