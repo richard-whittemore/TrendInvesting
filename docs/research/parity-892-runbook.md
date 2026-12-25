@@ -27,6 +27,10 @@ pass.
   of that pair on that day.
 - **Nothing you download goes into the repository.** Everything is saved in
   `~/Desktop/Trend_Investing/data/parity-892/`, outside it.
+- **Each day's downloads go in their own dated folder**, for example
+  `~/Desktop/Trend_Investing/data/parity-892/2026-12-26/`. A re-run on a
+  later day gets a new folder; never overwrite or delete an earlier file,
+  and keep a failed run's files and report as they are (AGENTS.md rule 6).
 
 ## The four runs
 
@@ -64,8 +68,9 @@ four runs, a folder with two files:
 ```
 
 `main.py` is the template `research/edge-search/momentum/ira_parity_log.py`
-with the run's settings and the T-bill rate table filled in (from
-`~/Desktop/Trend_Investing/data/rates/TB3MS.csv`). `parity_export.py` is
+with the run's settings filled in. The IRA template has no T-bill rate
+table, so no rates file is needed. The script refuses to write inside the
+repository or through an existing symlink. `parity_export.py` is
 `research/edge-search/momentum/parity_export.py`, copied unchanged. Paste
 these files, not the repository's templates: the template alone will not run.
 
@@ -100,52 +105,78 @@ For each run, in the order of the table:
 
 ## Step 4: save the results
 
-Make the folder once: `mkdir -p ~/Desktop/Trend_Investing/data/parity-892`.
-For each finished run, from its backtest results page:
+Make the day's folder, named by the date the pair was run, for example
+`mkdir -p ~/Desktop/Trend_Investing/data/parity-892/2026-12-26`. If the
+folder already holds files from an earlier attempt, use a new folder
+(`2026-12-26b`); never save over them. For each finished run, from its
+backtest results page:
 
-| What | Where in QuantConnect | Save as (in `~/Desktop/Trend_Investing/data/parity-892/`) |
+| What | Where in QuantConnect | Save as (in the day's folder) |
 | --- | --- | --- |
-| The results, with every order and its tag (**the file the comparison reads**) | **Overview** tab, **Download Results** (a JSON file) | `<RUN>_results.json`, e.g. `IRA_D7F_PARITY_results.json` |
+| The results, with every order, its tag and its events (**the file the comparison reads**) | **Overview** tab, **Download Results** (a JSON file) | `<RUN>_results.json`, e.g. `IRA_D7F_PARITY_results.json` |
 | The orders, as a table (a backup, not read by the comparison) | **Orders** tab, **Download Orders** (a CSV file) | `<RUN>_orders.csv` |
 | The log | **Logs** tab, **Download Logs** | `<RUN>_logs.txt` |
 
 The download lands in `~/Downloads`; move it and rename it exactly as shown.
+
+The comparison needs each order's events (its fills and cancels), either
+inside each order or as a separate `orderEvents` list in the same file.
 
 Then add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
 the date, the run name, the backtest ID, the status, and two runtime
 statistics copied from the results page's runtime statistics:
 **`Fundamentals`** (for example `reads=… hits=…`) and **`IraParity`**. The
 `Fundamentals` reading shows which state of QuantConnect's data the run saw
-(the 2026-10-16 data-revision rule); the comparison also prints both from the
-results file.
+(the 2026-10-16 data-revision rule); the comparison also reads both from the
+results file. The two runs of a pair must show the same `Fundamentals`
+reading: if they differ, the pair is a FAIL (the runs saw different data),
+and if a run has none, the comparison stops with exit 2. `IraParity` must
+end in `lost=0`; any other count is a FAIL (an IRA record was never sent),
+and a run with no readable `lost=` count stops with exit 2.
 
 ## Step 5: compare (anyone can run it; the supervisor normally does)
 
-After day 1 (the in-sample pair):
+After day 1 (the in-sample pair), with the day's folder (here
+`2026-12-26`):
 
 ```sh
+setopt pipefail   # zsh; in bash: set -o pipefail
 cd ~/Desktop/Trend_Investing/TrendInvesting
-python3 research/edge-search/parity_892_compare.py compare --pair is \
-  | tee ~/Desktop/Trend_Investing/data/parity-892/report_is.txt
+D=~/Desktop/Trend_Investing/data/parity-892/2026-12-26
+python3 research/edge-search/parity_892_compare.py compare --pair is --dir "$D" \
+  | tee "$D/report_is.txt"; echo "exit $?"
 ```
 
-After day 2, the same with `--pair oos` and `report_oos.txt`. `--pair both`
-(the default) compares all four.
+`pipefail` makes the line's exit the comparison's, not `tee`'s. The pair
+passes only when **both** the last line printed is `exit 0` **and** the
+report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
+day 2's folder and `report_oos.txt`. `--pair both` (the default) compares
+all four from one folder.
 
-For each run it reads `<RUN>_results.json`, writes the orders as the list
-`cmd/parity` reads (`parity-892/work/<RUN>_orders.json`), builds `cmd/parity`
-and runs `cmd/parity -ira <RUN>=… -ira-months <RUN>=<months>
+For each run it reads `<RUN>_results.json` once, writes the orders, each
+with its events, as the list `cmd/parity` reads (in a temporary folder,
+removed afterwards), builds `cmd/parity` (in a temporary folder, removed
+afterwards; at most 15 minutes for the build and 10 for each run) and runs
+`cmd/parity -ira <RUN>=… -ira-months <RUN>=<months>
 -ira-calendar ~/Desktop/Trend_Investing/data/parity/sessions_qc_history.json`,
 with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
 thresholds, which the script never sets or changes. It prints each check of
-each run as PASS or FAIL, then `Overall: PASS` or `Overall: FAIL`.
+each run as PASS, FAIL or MISSING, then `Overall: PASS` or `Overall: FAIL`.
+
+Every check `cmd/parity -ira` reports is required, exactly once, and must
+pass: `ira-months`, `ira-export`, `ira-plan`, `ira-scale`, `ira-orders`,
+`ira-sequence` and `differences` (ADR 0026, "Amendment (2026-10-18, owner
+decision): the remaining parity scope"; the
+[parity chapter](../manual/parity.md), "The one rule: no mismatch is ever
+excused"). `cmd/parity` must also exit 0 and print exactly one verdict,
+`**Overall: PASS**`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | every run passed every check, with `ira-plan`, `ira-scale` and `ira-sequence` all present |
-| 1 | a check failed, or one of those three is missing from a report |
-| 2 | an input is missing or unreadable (no results file, no orders in it, no calendar), or `cmd/parity` could not compare it or could not be built |
+| 0 | every run passed every one of those checks, `cmd/parity` exited 0 with one `**Overall: PASS**`, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
+| 1 | a check failed or is missing, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, a repeated key or order id, no `Fundamentals` or `IraParity` reading, no calendar), or `cmd/parity` could not be built, run (or timed out) or compare it, or printed a report that contradicts itself (a check twice, a malformed row, a verdict that disagrees with the rows or with its exit) |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -153,11 +184,17 @@ Anything but exit 0 is a FAIL. Send the report file to the supervisor.
   unfinished. The template writes the D7-F sizing for such a month too, so it
   is planned as D7-F, but if `ira-plan` fails on one it is still a FAIL, to be
   reported, not explained away.
-- **If the comparison says `no orders in …_results.json`** or that an order
-  has no integer id, QuantConnect's download is not in the shape this script
-  expects. Do not re-run the backtest: keep the files and tell the supervisor,
-  who decides how to read them. The orders CSV is kept for that case, but the
-  comparison cannot read it as it stands (it lacks the orders' fill events).
+- **If the comparison stops with exit 2** on a results file (`no orders in
+  …_results.json`, an order without a positive integer id or a text tag,
+  `order … has no events`, a repeated key), QuantConnect's download is not in
+  the shape this script expects. **Stop: do not run any more backtests.**
+  Keep the files as they are and send them to the supervisor, who decides
+  how to read them, before any more of the budget is spent. The orders CSV
+  is kept for that case, but the comparison cannot read it as it stands (it
+  lacks the orders' fill events). The separate `orderEvents` list is read in
+  the shape of the October orders listing's events (`orderId`,
+  `orderEventId`, `time`, `status`, `fillQuantity`); no downloaded results
+  file has been seen yet to confirm that QuantConnect writes it so.
 
 ## Budget
 
