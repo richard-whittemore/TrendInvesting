@@ -167,10 +167,11 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // stat'ed through it (errShadowLogLinked); any other entry that is not a
 // regular file (a directory, a named pipe that would block the reader), and
 // an argument that is neither a folder nor a regular file (a named pipe, a
-// device), is reported as a log that cannot be replayed. This is the fail-closed rule (AGENTS.md rule 5;
-// the shadow-replay manual, "Running it"): an argument that cannot be read,
-// a folder that cannot be listed or holds no log, and such an entry are
-// reported, never skipped, and returned. Each regular file is stat'ed just
+// device), is reported as a log that cannot be replayed. This is the
+// fail-closed rule (AGENTS.md rule 5; the shadow-replay manual, "Running
+// it"): an argument that cannot be read, a folder that cannot be listed or
+// holds no log, and such an entry are reported, never skipped, and
+// returned. Each regular file is stat'ed just
 // before visit is called with it, and visit opens it (openShadowLog, which
 // takes the log's identity from the open file), reads it and closes it
 // before the next log is stat'ed, so no log waits between the stat that

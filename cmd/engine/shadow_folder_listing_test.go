@@ -734,7 +734,8 @@ func TestALogRewrittenAtItsSizeDuringTheReplayIsRefused(t *testing.T) {
 // when its folder is listed; while a.log is replayed it is moved aside in
 // the listed folder and replaced by a link to itself, and the link the
 // folder was named through is pointed, for good, at another folder whose
-// b.log is a link to that same file. Every check through a path then finds
+// b.log is a hard link to that same file. Every check through a path, even
+// one that does not follow a last link, then finds a regular file that is
 // the file listed, so only the look through the held folder, which never
 // follows a link, refuses b.log as a link, never PASS (fail closed,
 // AGENTS.md rule 5; the shadow-replay manual, "Running it").
@@ -759,8 +760,9 @@ func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
 	if err := os.Symlink(listed, link); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
-	// While a.log is replayed, b.log is swapped for a link to the same file
-	// and the folder link is pointed at the other folder, and left there.
+	// While a.log is replayed, b.log is swapped for a link to the same file,
+	// the other folder is given a hard link to that file, and the folder
+	// link is pointed at the other folder and left there.
 	shadowLogOpened = func(p string) {
 		if filepath.Base(p) != "a.log" {
 			return
@@ -768,7 +770,7 @@ func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
 		steps := []func() error{
 			func() error { return os.Rename(filepath.Join(listed, "b.log"), filepath.Join(listed, "data")) },
 			func() error { return os.Symlink("data", filepath.Join(listed, "b.log")) },
-			func() error { return os.Symlink(filepath.Join("..", "listed", "data"), filepath.Join(other, "b.log")) },
+			func() error { return os.Link(filepath.Join(listed, "data"), filepath.Join(other, "b.log")) },
 			func() error { return os.Remove(link) },
 			func() error { return os.Symlink(other, link) },
 		}
