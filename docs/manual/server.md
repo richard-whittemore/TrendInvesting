@@ -29,9 +29,12 @@ Both installers also hold an exclusive kernel lock (`flock`) on
 `.lock` folder until they exit, cleanup included (`provision.sh all` lets
 both go together at the end of its services step). The file is never
 removed, so every run locks the same file. The kernel lets go of the lock
-when the installer and any child process it started have ended; the
-installers close it for their waits, downloads and helper programs, but a
-child process still running keeps the lock until it exits. A second
+when the installer and any child process still holding it have ended.
+`ti-release` closes it for its window waits, the confirmation program and
+the attestation check. Every other child keeps it, downloads included, so a
+download left running after its installer was killed keeps the next
+installer out until it ends (within its time limit) rather than writing into
+that installer's files. A second
 installer that finds it held refuses at once, saying `another installer
 holds the kernel lock` and naming the folder's `pid` file, even if the folder
 was removed by hand. If `flock` itself fails for another reason, the

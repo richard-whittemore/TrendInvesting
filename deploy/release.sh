@@ -1465,7 +1465,7 @@ require_native_programs() {
 # installed as one file and cannot source anything beside it);
 # deploy/rehearsal/test-fetch-bounds.sh keeps the two identical.
 bounded_fetch() {
-  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1" 8>&-
+  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
 }
 
 # fetch URL OUT: a download of five minutes per attempt, ten minutes in all
