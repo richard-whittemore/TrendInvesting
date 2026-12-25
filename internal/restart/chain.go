@@ -324,10 +324,13 @@ func ChainHead(files []LoggedFile, start, read LogReader) (head, newer string, e
 		}
 		starts[i] = r
 		// A log whose approval does not read names no log here; following
-		// the chain refuses it, naming it. An approval out of its place
-		// still names its previous log here, so the log holding it stays
-		// the head and following the chain from it refuses it, rather than
-		// the log it names standing as the head with a whole history.
+		// the chain refuses it, naming it. An approval out of its place,
+		// within the records the start reader returns, still names its
+		// previous log here: with a whole-log start the log holding it
+		// stays the head and following the chain from it refuses it,
+		// rather than the log it names standing as the head with a whole
+		// history. An approval beyond the start's records is not seen
+		// here and names nothing (ADR 0027, amended 2026-10-17).
 		if approval, refused := approvalOf(f.Name, r, false); refused == nil && approval != nil && !approval.FirstRun() {
 			named[approval.PreviousLog] = true
 		}

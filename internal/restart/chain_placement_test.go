@@ -171,8 +171,8 @@ func TestFollowChainReadsOnlyAnApprovalInput(t *testing.T) {
 }
 
 // TestChainHeadKeepsALogWithAMisplacedApprovalAsTheHead: a misplaced
-// approval still names its previous log when the head is found, at any
-// width of start read, so the log holding it stays the head and following
+// approval still names its previous log when the head is found with a
+// whole-log start read, so the log holding it stays the head and following
 // the chain from it refuses it. Otherwise the log it names, restored with a
 // newer time, would stand as the head with a whole history and the break
 // would go unseen.
