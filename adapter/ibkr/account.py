@@ -28,6 +28,7 @@ from masking import mask_accounts
 from orders import names_an_account
 from spelling import engine_symbol
 from values import is_unset_figure, to_decimal
+from wire import kinds
 
 NET_LIQUIDATION = "NetLiquidation"
 TOTAL_CASH = "TotalCashValue"
@@ -37,15 +38,17 @@ SUMMARY_TAGS = (NET_LIQUIDATION, TOTAL_CASH, EXCESS_LIQUIDITY)
 # "Account Value Keys"; sent as a string in the account's base currency, as
 # every account value is, adapter/ibkr/tests/testdata/ibapi_shapes.json), what
 # an IRA uses only under settled-cash (ADR 0026 point 2, "Budget"). Read only
-# for a configuration whose engine reads account.snapshot version 4 or 6
-# (config.account_snapshot_version): Boost's reading is unchanged.
+# for a configuration whose engine reads a cash-bearing account.snapshot
+# version (CASH_SNAPSHOT_VERSIONS; config.account_snapshot_version): Boost's reading is unchanged.
 SETTLED_CASH = "SettledCash"
+# The configurable account.snapshot versions that carry cash, so read it.
+CASH_SNAPSHOT_VERSIONS = (kinds.ACCOUNT_SNAPSHOT_CASH[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1])
 CASH_TAGS = SUMMARY_TAGS + (SETTLED_CASH,)
 
 
 def account_tags(config):
     """The balance keys read for config; version 6 may omit an absent SettledCash row (ADR 0019)."""
-    return CASH_TAGS if getattr(config, "account_snapshot_version", 3) in (4, 6) else SUMMARY_TAGS
+    return CASH_TAGS if getattr(config, "account_snapshot_version", kinds.ACCOUNT_SNAPSHOT[1]) in CASH_SNAPSHOT_VERSIONS else SUMMARY_TAGS
 # What IBKR documents of these keys (TWS API, EWrapper::updateAccountValue
 # and "Account Updates"; ibapi 10.51.01): each is the account's total ("no
 # suffix"; the -S and -C keys are its security and commodity segments, and

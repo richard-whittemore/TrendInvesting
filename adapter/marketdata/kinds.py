@@ -37,6 +37,10 @@ MARK_CONTRACT = ("market.mark.recorded", 3)           # MarkRecordedContractVers
 MARK_UNAVAILABLE = ("market.mark.unavailable", 1)     # MarkUnavailableSchemaVersion
 # Fractional capital-path inputs remain delivered history (ADR 0015; ADR 0026 D7-F).
 ACCOUNT_SNAPSHOT_FRACTIONAL_CASH = ("account.snapshot", 6)  # AccountSnapshotFractionalCashVersion
+# Version 5 records positions in ten-thousandths and states no cash, so it is
+# read as history but never written by the adapter or in ADAPTER_KINDS
+# (ADR 0015; ADR 0026, D7-F).
+ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS = ("account.snapshot", 5)  # AccountSnapshotFractionalPositionsVersion
 # Version 7 omits settled cash, preserving holdings and total cash (ADR 0015):
 # AccountSnapshotFractionalUnavailableSettledCashVersion.
 ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH = ("account.snapshot", 7)
