@@ -100,18 +100,15 @@ func (u *unitState) record() error {
 	return nil
 }
 
-// unitFailureLockWait bounds how long a unit-failure page waits for the
-// record's lock. A healthy holder keeps the lock through its sends (up to 30
-// seconds each) and journal reads (unitCommandTimeout), so the bound is longer
-// than one of each, to keep ordinary contention from sending an unrecorded
-// duplicate, and inside the hook's TimeoutStartSec=2min
-// (deploy/systemd/ti-unit-failed@.service) and the firing's
-// TimeoutStartSec=4min (deploy/systemd/ti-reporter@.service). Past it the page
-// goes unrecorded (pageUnrecorded).
-const unitFailureLockWait = 60 * time.Second
-
-// unitLockWait is the bound in use, unitFailureLockWait; tests shorten it.
-var unitLockWait = unitFailureLockWait
+// unitLockWait bounds how long a unit-failure page waits for the record's
+// lock: the Gateway's bookkeeping bound, 10 seconds. The bound is short so
+// that the page's own delivery (a journal read and a send to each channel, one
+// after another) fits the hook's and the firing's start timeouts. A holder
+// that is healthy but slow (its sends and journal reads run under the lock)
+// can outlast it; the waiting party then sends an unrecorded duplicate page
+// (pageUnrecorded). That is accepted: a repeated page is acceptable, a missed
+// one isn't. Tests shorten it.
+var unitLockWait = gatewayBookkeepingWait
 
 // withUnitState runs fn on the unit-failure record under an exclusive lock.
 func withUnitState(path string, at time.Time, fn func(*unitState) error) error {
@@ -179,9 +176,11 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 // it says it could not be recorded. Its deliveries are kept in memory only:
 // the record file is never touched, and no state or record is added. The
 // caller returns the lock's error with it, so the hook or the firing shows
-// failed. The hook is a oneshot that systemd never runs again; only the
-// reporter's next periodic firing runs, and it pages again only a trading
-// unit it samples still failed.
+// failed. systemd never runs that hook invocation again. The reporter's next
+// periodic firing, if it gets the lock, handles failed units normally through
+// the record (trading units and resolve-only jobs it samples still failed); if
+// it also cannot get the lock, it pages unrecorded only the trading units it
+// samples failed.
 func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
 	a.Body += unrecordedNote

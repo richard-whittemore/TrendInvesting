@@ -235,27 +235,22 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 	}
 }
 
-// The unit-failure page's lock bound outlasts a healthy holder (one send of
-// 30 seconds and one journal read), so ordinary contention never sends an
-// unrecorded duplicate, and stays inside both the hook's and the firing's
-// TimeoutStartSec, so a stalled holder never delays the page past either
-// unit's stop. The Gateway's bound is its own.
-func TestTheUnitFailureLockBoundOutlastsAHealthyHolderInsideBothUnits(t *testing.T) {
-	if healthy := 30*time.Second + unitCommandTimeout; unitLockWait <= healthy {
-		t.Errorf("unitLockWait is %s, want longer than a healthy holder's %s", unitLockWait, healthy)
+// The unit-failure page's lock bound leaves the page's own delivery inside the
+// hook's TimeoutStartSec: the wait, one journal read and a 30-second attempt
+// on each of the three channels, one after another, all fit, so a held lock
+// never costs a channel its attempt. The Gateway's bound is its own.
+func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
+	values := directive(t, hookUnitPath, "[Service]", "TimeoutStartSec")
+	if len(values) != 1 {
+		t.Fatalf("%s: TimeoutStartSec = %v", hookUnitPath, values)
 	}
-	for _, path := range []string{hookUnitPath, reporterUnitPath} {
-		values := directive(t, path, "[Service]", "TimeoutStartSec")
-		if len(values) != 1 {
-			t.Fatalf("%s: TimeoutStartSec = %v", path, values)
-		}
-		timeout, err := time.ParseDuration(strings.TrimSuffix(values[0], "in"))
-		if err != nil {
-			t.Fatalf("%s: TimeoutStartSec=%s: %v", path, values[0], err)
-		}
-		if unitLockWait >= timeout {
-			t.Errorf("%s: unitLockWait %s is not inside TimeoutStartSec %s", path, unitLockWait, timeout)
-		}
+	timeout, err := time.ParseDuration(strings.TrimSuffix(values[0], "in"))
+	if err != nil {
+		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
+	}
+	if budget := unitLockWait + unitCommandTimeout + 3*30*time.Second; budget >= timeout {
+		t.Errorf("unitLockWait %s + journal %s + three 30 s sends = %s, not inside %s TimeoutStartSec %s",
+			unitLockWait, unitCommandTimeout, budget, hookUnitPath, timeout)
 	}
 	if gatewayBookkeepingWait != 10*time.Second {
 		t.Errorf("the Gateway's bound changed to %s", gatewayBookkeepingWait)
