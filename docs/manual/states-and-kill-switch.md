@@ -865,8 +865,10 @@ account (for the Traditional IRA, see the end of this section):
    cannot read the journal, and the dashboard's warning that the orders
    cannot be read still says to leave the flag out. Any mark that cannot be
    fully validated, beside another order's record too, stops `operator
-   approve` for a person before the flag is read. Other unreadable order
-   evidence beside another order does not stop the tool, so there the
+   approve` for a person before the flag is read. A valid
+   refusal or processing-failure mark of a fill, order status or retirement
+   beside another order does not stop the
+   tool, so there the
    dashboard, like the tool, still lets the sale's own retirement take the
    attempt back, beside its warning. A retirement with no mark that the engine's own rule
    still refuses (an order IBKR had acknowledged or filled, say) takes
