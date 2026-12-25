@@ -47,7 +47,7 @@ from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, 
 from loop import UNCHECKED, BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, ResolveRefused, read_engine_log
 from reports import FILL_TYPE, UnreportableOrder
-from snapshot import BROKER_SNAPSHOT_TYPE
+from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from sender import SESSION_ZONE
 
 RUN = "engine"
@@ -1847,6 +1847,209 @@ class DeliveryTests(unittest.TestCase):
                     self.assert_each_once_in_order(written)
                     self.assertEqual(len(self.brokers()), 1, "one snapshot: the batch goes on")
 
+    # -- a saved bar whose field names the engine folds together stops the restart --
+    # The stream reader refuses such a line (docs/manual/market-data.md, "What
+    # happens to the file"); one an earlier build already put in the pending
+    # input, the outbox or the staged file is refused at the restart before
+    # anything is resumed or sent (ADR 0015, fail closed).
+    def fold_close(self, item):
+        """item, a saved bar (an outbox or staged entry, or a pending envelope), stating raw.CLOSE beside raw.close,
+        with its payload hash made again, as a broken earlier build would have written it."""
+        envelope = item.get("envelope", item)
+        envelope["payload"]["raw"]["CLOSE"] = 1.25
+        if "envelope" in item:
+            item["payload"] = envelope["payload"]
+        raw = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False)
+        envelope["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
+        return item
+
+    def folded_bar_left_at(self, where, damage=None):
+        """A crashed run's batch, sent in parts of four, with one of its saved bars damaged where given: in the
+        pending input, in the outbox, or in the staged file (its record's digest made again to match).
+
+        damage(item) gives the saved bar's new JSON text; by default it is fold_close's."""
+        import delivery
+        if damage is None:
+            def damage(item):
+                return json.dumps(self.fold_close(item), separators=(",", ":"))
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            # Pending: the first bar is awaiting its reply. Otherwise the
+            # reconciliation committed and the first bar waits in the outbox.
+            loop = self.loop(engine=self.stopping(4, commits=False) if where == "pending" else self.stopping(3, True))
+            loop.start()
+            with self.assertRaises(EngineUnavailable):
+                self.settle(loop)
+            loop.close()
+        if where == "pending":
+            path = Path(self.pending)
+            waiting = json.loads(path.read_text())
+            self.assertEqual(waiting["type"], BAR)
+            path.write_text(damage(waiting))
+        elif where == "outbox":
+            path = Path(self.pending + ".outbox")
+            entries = json.loads(path.read_text())
+            n = next(n for n, e in enumerate(entries) if e["event_type"] == BAR)
+            texts = [json.dumps(e, separators=(",", ":")) for e in entries]
+            texts[n] = damage(entries[n])
+            path.write_text("[" + ",".join(texts) + "]")
+        else:
+            path = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            record_path = Path(self.pending + DELIVERED_SUFFIX)
+            record = json.loads(record_path.read_text())
+            staged = record["batches"][-1]["staged"]
+            self.assertLess(staged["queued"], staged["entries"], "a part is still to be put in the outbox")
+            n = next(n for n, e in enumerate(lines) if n >= staged["queued"] and e["event_type"] == BAR)
+            texts = [json.dumps(e, separators=(",", ":")) for e in lines]
+            texts[n] = damage(lines[n])
+            text = "".join(t + "\n" for t in texts)
+            path.write_text(text)
+            staged["sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            record_path.write_text(json.dumps(record, separators=(",", ":")))
+
+    def assert_restart_refused(self, where, pattern, damage=None):
+        """A restart after folded_bar_left_at(where, damage) raises OutboxInvalid matching pattern, with the Gateway
+        unused, nothing replayed or sent and every file as it was."""
+        import delivery
+        self.folded_bar_left_at(where, damage)
+        files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
+                 Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
+        before = [f.read_bytes() if f.exists() else None for f in files]
+        received, sequence = len(self.engine.received), read_engine_log(self.engine_log).next_sequence
+        calls = len(self.fake.calls)
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            restarted = self.loop()
+            with self.assertRaisesRegex(OutboxInvalid, pattern) as caught:
+                restarted.start()
+            restarted.close()
+        self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [], "the Gateway is not used")
+        self.assertEqual(len(self.engine.received), received, "nothing replayed or sent")
+        self.assertEqual(read_engine_log(self.engine_log).next_sequence, sequence)
+        self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before,
+                         "no evidence rewritten, nothing enqueued again")
+        return caught.exception
+
+    def test_a_saved_bar_whose_field_names_fold_together_stops_the_restart_before_anything_is_resumed(self):
+        for where in ("pending", "outbox", "staged"):
+            with self.subTest(where=where):
+                self.setUp()
+                self.assert_restart_refused(where, '{} [^\n]*states "CLOSE" more than once under the engine\'s '
+                                                   'case-insensitive match'.format(where))
+
+    @staticmethod
+    def repeat_close(name):
+        """A damage for folded_bar_left_at: the saved bar's text with name, a JSON spelling of close, stated before
+        each raw.close it holds. A plain JSON reader keeps only the last, so the bar's hash still matches."""
+        def damage(item):
+            text = json.dumps(item, separators=(",", ":"))
+            return text.replace('"raw":{', '"raw":{"' + name + '":1.25,')
+        return damage
+
+    def test_a_saved_bar_stating_a_field_twice_exactly_stops_the_restart_before_anything_is_resumed(self):
+        # The pending input and staged lines are decoded with every pair kept,
+        # so a repeat a plain JSON reader would collapse is still refused
+        # (docs/manual/market-data.md, "What happens to the file").
+        for where in ("pending", "staged"):
+            for spelling in ("close", "\\u0063lose"):
+                with self.subTest(where=where, spelling=spelling):
+                    self.setUp()
+                    self.assert_restart_refused(where, '{} [^\n]*states "close" more than once under the engine\'s '
+                                                       'case-insensitive match'.format(where),
+                                                self.repeat_close(spelling))
+
+    def test_a_saved_bar_whose_type_field_is_spelled_in_another_case_is_still_judged_at_the_restart(self):
+        # The engine matches the envelope's type field case-insensitively, so
+        # TYPE names the input's type there; and a type field folded beside
+        # another is refused before either is read (ADR 0015, fail closed).
+        # The margin check runs first and needs an exact text type of every
+        # pending input, so a renamed one stops there; the field-name check
+        # still reads TYPE as the type when given the same file
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
+        def renamed(item):
+            return json.dumps(self.fold_close(item), separators=(",", ":")).replace('"type":', '"TYPE":', 1)
+
+        def doubled(item):
+            return json.dumps(self.fold_close(item), separators=(",", ":")).replace(
+                '"type":"{}"'.format(BAR), '"type":"{}","Type":"{}"'.format(RECONCILIATION_TYPE, BAR), 1)
+
+        for damage, pattern in ((renamed, 'pending [^\n]*cannot be judged: the pending input states no event type'),
+                                (doubled, 'pending [^\n]*states "Type" more than once')):
+            with self.subTest(damage=damage.__name__):
+                self.setUp()
+                self.assert_restart_refused("pending", pattern, damage)
+                if damage is renamed:
+                    self.assertRegex(self.saved_keys_refusal(), 'pending [^\n]*states "CLOSE" more than once')
+
+    def saved_keys_refusal(self, pending=None, outbox=()):
+        """check_saved_keys' refusal for a pending text (none when None) and outbox entry texts, with no delivery."""
+        import delivery
+        if pending is not None:
+            Path(self.pending).write_text(pending)
+        if outbox:
+            Path(self.pending + ".outbox").write_text("[" + ",".join(outbox) + "]")
+        with self.assertRaises(OutboxInvalid) as caught:
+            delivery.check_saved_keys(PendingInput(self.pending), Outbox(self.pending + ".outbox"), None)
+        return str(caught.exception)
+
+    def test_a_saved_input_refusal_shows_each_field_name_masked_escaped_and_cut(self):
+        # A damaged name is shown as the margin stops show an ID (relay's
+        # _shown_name; ADR 0028): an account number inside it masked, a line
+        # break escaped so the refusal stays on one line, and cut to 64.
+        for name in ("xDU1234567", "xDU1234567\nNothing to see", "x" * 200 + "DU1234567"):
+            with self.subTest(name=name[:20]):
+                raw = '{{{},{}}}'.format(json.dumps(name) + ":1", json.dumps(name.upper()) + ":2")
+                bar = '{{"id":"bar-1","type":"{}","payload":{{"raw":{}}}}}'.format(BAR, raw)
+                message = self.saved_keys_refusal(pending=bar)
+                self.assertNotIn("DU1234567", message)
+                self.assertNotIn("1234567", message)
+                lines = message.split("\n")
+                self.assertEqual(len(lines), 3, "one refusal line between the heading and the stop line")
+                self.assertRegex(lines[1], r'^pending [^ ]+: "bar-1" states "[^"]*(\u2026)?"? more than once')
+                shown = lines[1].split(" states ", 1)[1].rsplit(" more than once", 1)[0]
+                self.assertLessEqual(len(shown), 64)
+
+    def test_a_saved_input_refusal_is_headed_for_saved_inputs_not_only_market_data(self):
+        # The own and envelope field names of any saved input are held to the
+        # rule (ADR 0015, fail closed), so a pending reconciliation with a
+        # folded envelope field stops under a heading that does not call it
+        # market data; a bar's heading is the same.
+        folded = ('{{"id":"rec-1","type":"{}","envelope":{{"id":"rec-1","source":"a","Source":"b"}}}}'
+                  .format(RECONCILIATION_TYPE))
+        bar = '{{"id":"bar-1","type":"{}","payload":{{"raw":{{"close":1,"CLOSE":2}}}}}}'.format(BAR)
+        for pending in (folded, bar):
+            with self.subTest(pending=pending[:20]):
+                self.setUp()
+                message = self.saved_keys_refusal(pending=pending)
+                self.assertTrue(message.startswith("Saved inputs refused at start: "), message)
+                self.assertNotIn("Saved market-data", message)
+                self.assertRegex(message, 'pending [^\n]*"(rec|bar)-1" states "[^"]*" more than once')
+
+    def test_a_saved_input_refusal_with_a_pending_input_waiting_says_to_check_ibkr_before_the_file_list(self):
+        # The last line, the one a failed-unit page shows, carries the
+        # margin stops' released-orders warning before their do-not-edit list
+        # whenever a pending file is there (docs/manual/ibkr-adapter.md,
+        # "The margin ratio").
+        folded = '{{"id":"bar-1","type":"{}","payload":{{"raw":{{"close":1,"CLOSE":2}}}}}}'.format(BAR)
+        clean = '{{"id":"bar-0","type":"{}","payload":{{"raw":{{"close":1}}}}}}'.format(BAR)
+        payload = '{"raw":{"close":1,"CLOSE":2}}'
+        entry = ('{{"id":"bar-2","event_type":"{0}","schema_version":1,"event_time":"2027-01-15T21:00:00Z",'
+                 '"payload":{1},"envelope":{{"id":"bar-2","type":"{0}","schema_version":1,'
+                 '"event_time":"2027-01-15T21:00:00Z","payload":{1}}}}}').format(BAR, payload)
+        for pending, outbox, warned in ((folded, (), True), (clean, (entry,), True), (None, (entry,), False)):
+            with self.subTest(pending=pending is not None, warned=warned):
+                self.setUp()
+                last = self.saved_keys_refusal(pending, outbox).split("\n")[-1]
+                self.assertTrue(last.startswith("Nothing is resumed or sent: "), last)
+                check = "a pending input was waiting and may already have released orders: check IBKR's open orders"
+                self.assertEqual(check in last, warned, last)
+                files = last.index("developer intervention required; do not edit the files: ")
+                if warned:
+                    self.assertLess(last.index(check), files)
+                for path in (self.pending, self.pending + ".outbox", self.pending + ".handover",
+                             self.pending + ".handover.decisions", self.pending + ".run-ended"):
+                    self.assertIn(path, last[files:])
+
     def test_a_stop_between_a_parts_outbox_write_and_its_record_sends_nothing_twice(self):
         import delivery
         for method in ("mark_queued", "advance"):
@@ -2445,9 +2648,13 @@ class StreamFolderRuleTests(unittest.TestCase):
             stream_run(str(self.streams), log)
         with self.assertRaises(tidata.Refused) as data:
             tidata.stream_run(str(self.streams), log, tidata.read_engine_log(log))
+        # The adapter's own refusal still names the restore; the data job's
+        # stops for the owner instead (market-data.md, "A crash resume").
+        self.assertIn("restore that run's log beside it", str(adapter.exception))
+        self.assertNotIn("restore that run's log beside it", str(data.exception))
+        self.assertIn("puts that run's own log back beside it as the engine wrote it", str(data.exception))
         for refusal in (str(adapter.exception), str(data.exception)):
             self.assertIn("crash resume of an earlier run", refusal)
-            self.assertIn("restore that run's log beside it", refusal)
             self.assertIn("committed delivered inputs beyond its configuration", refusal)
             self.assertIn(str(self.streams / "run-a"), refusal)
             self.assertIn("do not run a warm-up under this name", refusal)

@@ -881,6 +881,7 @@ class LogHoldingsRefusalTest(unittest.TestCase):
         why = self.refused([snapshot("AAA"), snapshot("CCC")], broken=3)
         self.assertIn(str(self.log), why)
         self.assertIn("hash chain", why)
+        assert_stops_for_the_owner(self, why)
 
     def test_broken_chain_is_refused_before_reading_the_configuration_file(self):
         job = MomentumJob(self.tmp.name)
@@ -924,6 +925,20 @@ class StreamChainTest(unittest.TestCase):
             status, _, err = job.main(after_settle(D(2026, 11, 30)))
             self.assertEqual(status, 1)
             self.assertIn("trad-ira-2026-11-27.jsonl is missing", err)
+            assert_stops_for_the_owner(self, err)
+
+    def test_a_gap_before_a_file_by_its_own_calendar_stops_for_the_owner(self):
+        # The chain check reads each file's start from its own calendar, so a file whose sessions before it are
+        # in no file is a published history that is gone.
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            path = job.path(D(2026, 11, 30))
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._check_chain([(D(2026, 11, 27), D(2026, 11, 30), str(path))], set())
+            err = str(caught.exception)
+            self.assertIn("not one unbroken chain", err)
+            assert_stops_for_the_owner(self, err)
+            self.assertIn("keep the run's files as they are", err)
 
 
 class RankerConfigurationTest(unittest.TestCase):
@@ -1130,6 +1145,17 @@ def warmed(root, data=None, **kw):
     return job
 
 
+def assert_stops_for_the_owner(case, err):
+    """A published file, manifest or engine log the job cannot trust stops the job for the owner, never a backup
+    restore: the only backup is a whole-server snapshot, which rolls back both accounts (manual, Server, "Backups")."""
+    case.assertIn("write nothing", err)
+    case.assertIn("stop every data timer", err)
+    case.assertIn("bring it to the owner", err)
+    case.assertIn("never restore a server snapshot for it", err)
+    case.assertNotIn("backup", err.replace("whole-server", ""))
+    case.assertNotIn("restore it", err)
+
+
 def sha256_of(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -1169,7 +1195,9 @@ class ManifestTest(unittest.TestCase):
     def test_an_older_file_cut_after_its_calendar_is_refused(self):
         path = self.job.path(D(2026, 11, 25))
         path.write_text(path.read_text().splitlines()[0] + "\n")
-        self.refused(after_settle(D(2026, 11, 30)), str(path), "changed since it was published")
+        err = self.refused(after_settle(D(2026, 11, 30)), str(path), "changed since it was published")
+        assert_stops_for_the_owner(self, err)
+        self.assertIn("keep the file as it is", err)
 
     def test_a_missing_newest_file_is_refused_never_written_again(self):
         os.remove(self.job.path(D(2026, 11, 30)))
@@ -1394,6 +1422,8 @@ class InheritedBookTest(unittest.TestCase):
         with self.assertRaises(tidata.Refused) as caught:
             tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")
         self.assertIn("run-0.log", str(caught.exception))
+        assert_stops_for_the_owner(self, str(caught.exception))
+        self.assertTrue(caught.exception.owner_stop)
         write_momentum_log(self.dir / "run-1.log", momentum_config(), [self.approval("run-9.log", "sha256:" + "0" * 64)])
         with self.assertRaises(tidata.Refused):
             tidata.read_engine_log(str(self.dir / "run-1.log"), engine="momentum")
@@ -1598,11 +1628,15 @@ class ManifestRecoveryTest(unittest.TestCase):
             os.remove(manifest)
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
             self.assertEqual(status, 1)
+            self.assertIn("holds stream files but no manifest", err)
             self.assertIn("--rebuild-manifest", err)
+            assert_stops_for_the_owner(self, err)
             manifest.write_text("{not json")
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600))
             self.assertEqual(status, 1)
+            self.assertIn("cannot be read", err)
             self.assertIn("--rebuild-manifest", err)
+            assert_stops_for_the_owner(self, err)
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
             self.assertEqual(status, 0, err)
             self.assertEqual([f["sha256"] for f in json.loads(manifest.read_text())["files"]],
@@ -1764,6 +1798,8 @@ class RebuildGuardTest(unittest.TestCase):
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
             self.assertEqual(status, 1, err)
             self.assertIn("can be read", err)
+            self.assertIn("never forgotten", err)
+            assert_stops_for_the_owner(self, err)
             self.assertEqual(manifest.read_bytes(), before)
 
     def test_a_recording_written_during_a_rebuild_is_never_acknowledged(self):
@@ -2059,6 +2095,7 @@ class RefusedFileRemedyTest(unittest.TestCase):
             status, _, err = job.main(after_settle(D(2026, 11, 30)))
             self.assertEqual(status, 1, err)
             self.assertIn("is missing: the job published it", err)
+            assert_stops_for_the_owner(self, err)
             self.assertFalse(path.exists())
             aside.rename(path)   # a listed file put back unchanged lets the job run again
             status, _, err = job.main(after_settle(D(2026, 11, 30)))

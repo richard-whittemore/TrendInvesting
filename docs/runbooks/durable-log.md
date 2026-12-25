@@ -197,13 +197,16 @@ The engine reads its settings from
      below), or resume the crashed run's own log with `engine -resume`.
    - "cannot be matched to any run": the first run's log (or another log
      beside a stream folder) is missing its readable head, with or without
-     a folder of the new name. Restore the first run's log from the backup
-     as the engine wrote it; never run the data job's warm-up for the new
-     name. For an old run's log, move its folder and its log aside once its
-     run has ended.
+     a folder of the new name. Write nothing, stop every data timer, keep
+     the logs and folders as they are and bring it to the owner; never
+     restore a server snapshot for it (the only backup is the whole server,
+     server.md, "Backups"), and never run the data job's warm-up for the new
+     name. Only for an old run's log, once its run has ended, move its
+     folder and its log aside as "A crash resume" says.
    - "does not follow its record hash chain": a log compared was changed
-     after the engine wrote it. Restore it from the backup as the engine
-     wrote it; never edit it.
+     after the engine wrote it. Never edit it: write nothing, stop every
+     data timer, keep the log as the engine wrote it and bring it to the
+     owner; never restore a server snapshot for it.
    - "has more than one stream folder": a warm-up was run for the new name.
      Move that folder out of `streams/boost/`, keeping it.
    The full list is market-data.md, "A crash resume".
