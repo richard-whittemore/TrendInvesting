@@ -321,9 +321,9 @@ func (g *Gate) checkBroker(id string, s event.BrokerSnapshotPayload) error {
 
 // retriesExit reports whether snapshot s decides again a sale Boost's exit
 // fired, withheld from a snapshot that could not size it: the account still
-// refuses the exit and s can size the sale.
+// refuses the exit and s can size the sale or lists a sell of it (decides).
 func (g *Gate) retriesExit(s event.BrokerSnapshotPayload) bool {
-	return g.exitRetry != "" && g.refusesExit(g.exitRetry) && sizable(s, g.exitRetry)
+	return g.exitRetry != "" && g.refusesExit(g.exitRetry) && g.decides(s, event.SaleTriggerExit, g.exitRetry)
 }
 
 // alarmFor is the margin-cushion alarm broker snapshot s with envelope ID id
@@ -396,8 +396,9 @@ func (g *Gate) cushion(id string, asOf time.Time, excess, nl float64) event.Marg
 // fires is which sale snapshot s fires: a level changed to urgent fires the
 // urgent alarm's sale; while the level stands at urgent, with the alarm's
 // sale withheld from a snapshot that could not size it, the producing
-// condition is still in force, so a readable, positive snapshot decides the
-// sale again (ADR 0019, amendment of 2026-10-17, reading 1), whether or not
+// condition is still in force, so a readable, positive snapshot, or one
+// listing a sell beside an incident's or engagement's sale (decides),
+// decides the sale again (ADR 0019, amendment of 2026-10-17, reading 1), whether or not
 // s carries a reading, except that one withheld as stale waits for a snapshot
 // read at or after the alarm's reading (awaitsAlarm); Boost's exit's withheld
 // sale is decided again (retryExit) unless the urgent one is.
@@ -405,7 +406,8 @@ func (g *Gate) fires(s event.BrokerSnapshotPayload, level string, changed, retry
 	if changed {
 		urgent = level == event.MarginAlarmUrgent
 	} else {
-		urgent = g.alarmLevel == event.MarginAlarmUrgent && g.urgentRetry && g.urgentInstrument != "" && sizable(s, g.urgentInstrument) && !g.awaitsAlarm(s)
+		urgent = g.alarmLevel == event.MarginAlarmUrgent && g.urgentRetry && g.urgentInstrument != "" &&
+			g.decides(s, event.SaleTriggerMarginUrgent, g.urgentInstrument) && !g.awaitsAlarm(s)
 	}
 	return urgent, retryExit && !urgent
 }
@@ -427,6 +429,34 @@ func (g *Gate) awaitsAlarm(s event.BrokerSnapshotPayload) bool {
 // Degraded on it (frozen), or the kill switch engaged.
 func (g *Gate) refusesExit(instrumentID string) bool {
 	return g.state == StateHalted || g.state == StateDegraded && g.frozen(instrumentID) || g.killEngaged
+}
+
+// decides reports whether broker snapshot s decides again an armed sale of
+// instrumentID fired by trigger: s can size it, or the sale is an
+// incident's or engagement's and s lists a sell of the instrument, which
+// withholds it before every sizing check (ADR 0019, note of 2026-12-25,
+// rule 1; orderplan.PlanSale), so a listed sell is never passed over
+// because the snapshot's values could not size a sale.
+func (g *Gate) decides(s event.BrokerSnapshotPayload, trigger, instrumentID string) bool {
+	if sizable(s, instrumentID) {
+		return true
+	}
+	_, kind := g.saleTag(trigger, instrumentID)
+	return kind == event.SaleKindIncident && listsSell(s, instrumentID)
+}
+
+// listsSell reports whether broker snapshot s, readable, lists a sell of
+// instrumentID, whatever its client ID and status, as orderplan.PlanSale
+// reads the listing. It is fresh by construction, being the latest.
+func listsSell(s event.BrokerSnapshotPayload, instrumentID string) bool {
+	for _, c := range []string{event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders, event.BrokerComponentPositions} {
+		if !s.Readable(c) {
+			return false
+		}
+	}
+	return slices.ContainsFunc(s.OpenOrders, func(o event.BrokerOrder) bool {
+		return o.InstrumentID == instrumentID && o.Side == event.OrderSideSell
+	})
 }
 
 // sizable reports whether broker snapshot s can size a sale of
@@ -561,12 +591,15 @@ func (g *Gate) openStale() bool {
 // 0019: "a stale matching snapshot is not success").
 //
 // Each sale is attempted once for its tag and instrument: a sale planned, or
-// withheld because the latest snapshot is unreadable or a working sell is
-// unknown, is never planned again, so a sale placed by hand after the alert
-// is never duplicated. A sale withheld with nothing to sell, from a stale
+// withheld because the latest snapshot is unreadable or, for an incident's
+// or engagement's sale, lists a sell of the instrument (ADR 0019, note of
+// 2026-12-25, rules 1 and 2), is never planned again, so a sale placed by
+// hand after the alert is never duplicated. A sale withheld with nothing to sell, from a stale
 // snapshot, or from a net liquidation or mark that is not strictly positive
 // is not an attempt: it changes no state, and the next readable, positive
-// broker snapshot decides it again (ObserveBroker's Urgent or RetryExit; for
+// broker snapshot, or for an incident's or engagement's sale the next
+// readable one listing a sell of the instrument (decides), decides it
+// again (ObserveBroker's Urgent or RetryExit; for
 // the alarm's sale withheld as stale, the next read at or after the alarm's
 // reading, ADR 0019, amended 2026-12-15) while what fired it is in force:
 // the alarm still urgent, or the exit still refused and still planned
@@ -596,7 +629,7 @@ func (g *Gate) Sale(trigger, instrumentID string, at time.Time, target, band flo
 	_, working, _ := g.brokerHolding(instrumentID)
 	sale, err := orderplan.PlanSale(orderplan.SaleInput{
 		AccountID: g.accountID, Tag: tag, InstrumentID: instrumentID, Kind: kind, Trigger: trigger,
-		Target: target, PriceBand: band, SnapshotID: g.brokerID, Snapshot: g.broker, Recognised: g.released,
+		Target: target, PriceBand: band, SnapshotID: g.brokerID, Snapshot: g.broker,
 		WorkingSells: working, At: at, MaxSnapshotAge: g.maxSnapshotAge, Retired: retired,
 	})
 	if err != nil {

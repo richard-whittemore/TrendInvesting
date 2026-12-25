@@ -222,6 +222,34 @@ class FXJobTest(unittest.TestCase):
                                         mock.Mock(required=['SPY', 'IEF']),
                                         dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
 
+    def test_missing_fx_evidence_advises_restoring_it_before_any_replacement(self):
+        # Absent ECB recordings do not establish a pre-conversion run (docs/manual/market-data.md, "What can go
+        # wrong, and what the step does"): the refusal stands, and its advice puts restoring the recordings first,
+        # with the timer stopped, since a later firing's fresh ECB recording breaks the restored chain.
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'EUR')
+            with mock.patch.object(fx, 'usd', side_effect=lambda cash, currency, day, rates: cash):
+                code, err = self.invoke(job, lambda url: (archive(synthetic_history('Date,USD\n2026-11-27,2\n')), url))
+            self.assertEqual(code, 0, err)
+            for path in job.data.glob(fx.KIND + '_*.json'):
+                path.unlink()
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._verify_momentum([(LAST, LAST, str(job.path(LAST)))], str(job.data),
+                                        mock.Mock(required=['SPY', 'IEF']),
+                                        dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
+            message = str(caught.exception)
+            self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them first only from a '
+                                      r'separate, unchanged copy of those recording files')
+            self.assertRegex(message, r'never roll the server back to a snapshot for this')
+            self.assertRegex(message, r'if no such copy exists, keep the data timers stopped and stop for a person')
+            self.assertNotIn('from backup', message)
+            self.assertRegex(message, r'every data timer stopped, running jobs finished and no start by hand')
+            self.assertRegex(message, r'later firing has already written a new ECB recording.*stop for a person')
+            self.assertRegex(message, r'only if .*written before dividend currency conversion.*fresh run')
+            self.assertNotRegex(message, r'needs ECB conversion input \([^)]*\); replace the run')
+
 
     def test_fetch_outage_uses_existing_coverage_and_preserves_bytes(self):
         from marketdata.tests.test_fx_encode import rates_record

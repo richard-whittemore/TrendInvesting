@@ -385,7 +385,9 @@ func TestHaltedSendsOnlyTheSaleOncePerIncident(t *testing.T) {
 
 func TestHaltedSaleChecks(t *testing.T) {
 	ours := event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
-	t.Run("net of a working sell", func(t *testing.T) {
+	t.Run("beside its own released sell", func(t *testing.T) {
+		// Listed, even a sell the gate released withholds and spends the
+		// attempt (ADR 0019, note of 2026-12-25).
 		g := gate(t, limits(), event.TradingModeDryRun)
 		mine := order(event.OrderSideSell, 20, 147)
 		mine.Planned.ClientOrderID = "tw-ours"
@@ -393,13 +395,12 @@ func TestHaltedSaleChecks(t *testing.T) {
 		halt(t, g)
 		observe(t, g, "broker:1", boosted(ours))
 		s, _ := requestSale(t, g, event.SaleTriggerExit)
-		if s.Order == nil || s.Order.Quantity != 34 || s.Order.Sale.WorkingSells != 20 {
+		if s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !s.Withheld.Attempted() {
 			t.Fatalf("sale: %+v", s)
 		}
-		got := check(t, g, saleOrder(s.Order))[0]
-		released(t, got)
-		if got.Released.Figures.WorkingSells != 20 {
-			t.Errorf("figures: %+v", got.Released.Figures)
+		observe(t, g, "broker:2", func() event.BrokerSnapshotPayload { b := boosted(); b.AsOf = at.Add(time.Minute); return b }())
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+			t.Errorf("planned again after the listing cleared: %+v", s)
 		}
 	})
 	t.Run("an unknown working sell", func(t *testing.T) {
@@ -1994,4 +1995,284 @@ func reflectEqualOwnSale(a, b risklimit.OwnSale) bool {
 	return a.Order.ClientOrderID == b.Order.ClientOrderID && a.Order.Quantity == b.Order.Quantity && a.Order.LimitPrice == b.Order.LimitPrice &&
 		a.Order.Sale.Trigger == b.Order.Sale.Trigger && a.Attempt == b.Attempt && a.VenueOrderID == b.VenueOrderID && a.EndStatus == b.EndStatus &&
 		a.Ended.Equal(b.Ended) && slices.Equal(a.Fills, b.Fills)
+}
+
+// listedOwnSell is a sell the gate itself released, listed by IBKR.
+var listedOwnSell = event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
+
+// releaseOwnSell releases a 20-share sell of SPY as tw-ours.
+func releaseOwnSell(t *testing.T, g *risklimit.Gate) {
+	t.Helper()
+	mine := order(event.OrderSideSell, 20, 147)
+	mine.Planned.ClientOrderID = "tw-ours"
+	released(t, check(t, g, mine)[0])
+}
+
+// cleared is boosted with no listed sell, a minute later.
+func cleared() event.BrokerSnapshotPayload {
+	b := boosted()
+	b.AsOf = at.Add(time.Minute)
+	return b
+}
+
+// TestAKillSwitchSaleBesideItsOwnListedSellIsWithheldAndSpent: ADR 0019,
+// note of 2026-12-25, rules 1 and 2. An engagement's sale beside a listed
+// sell the gate released is withheld as unknown-working-sell, which spends
+// the engagement's one attempt: a later snapshot with the listing cleared
+// decides nothing more.
+func TestAKillSwitchSaleBesideItsOwnListedSellIsWithheldAndSpent(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	releaseOwnSell(t, g)
+	observe(t, g, "broker:1", boosted(listedOwnSell))
+	kill(t, g, "kill:1", true)
+	s, ok := requestSale(t, g, event.SaleTriggerExit)
+	if !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !s.Withheld.Attempted() || s.Withheld.Tag != "kill:1" {
+		t.Fatalf("engagement sale beside its own listed sell: %+v %v", s, ok)
+	}
+	observe(t, g, "broker:2", cleared())
+	if s, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+		t.Fatalf("a spent engagement decided again after the listing cleared: %+v", s)
+	}
+}
+
+// TestAListedSellBesideANonPositiveSnapshotSpendsTheAttempt: ADR 0019,
+// note of 2026-12-25, rule 1. Net liquidation of zero or less with a sell
+// listed is withheld as unknown-working-sell, not not-positive, so no retry
+// is armed and a later positive snapshot without the listing sells nothing
+// under the same engagement; likewise with SPY flat.
+func TestAListedSellBesideANonPositiveSnapshotSpendsTheAttempt(t *testing.T) {
+	for name, edit := range map[string]func(*event.BrokerSnapshotPayload){
+		"non-positive": func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 },
+		"flat":         func(s *event.BrokerSnapshotPayload) { s.Positions = []event.BrokerPosition{} },
+	} {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		snap := boosted(listedOwnSell)
+		edit(&snap)
+		observe(t, g, "broker:1", snap)
+		kill(t, g, "kill:1", true)
+		s, _ := requestSale(t, g, event.SaleTriggerExit)
+		if s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
+			t.Fatalf("%s: %+v, want unknown-working-sell", name, s)
+		}
+		observe(t, g, "broker:2", cleared())
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+			t.Errorf("%s: sold after the listing cleared under a spent engagement: %+v", name, s)
+		}
+	}
+}
+
+// TestAListedSellWithholdsAnArmedRetryWhateverTheSnapshotsValues: ADR 0019,
+// note of 2026-12-25, rule 1. The listing is read before every sizing check
+// on the retry path too: with an incident's or engagement's sale armed to be
+// decided again (withheld as not positive, or retired as never sent), a
+// readable, fresh snapshot that lists a sell of the instrument decides the
+// sale again whatever its net liquidation or mark, and it is withheld as
+// unknown-working-sell, spending the attempt, so a later snapshot with the
+// listing cleared sells nothing. An unreadable snapshot leaves the retry
+// armed. The listing alone never fires the margin alarm's own retry.
+func TestAListedSellWithholdsAnArmedRetryWhateverTheSnapshotsValues(t *testing.T) {
+	listed := func(minutes int, edit func(*event.BrokerSnapshotPayload)) event.BrokerSnapshotPayload {
+		s := boosted(listedOwnSell)
+		s.AsOf = at.Add(time.Duration(minutes) * time.Minute)
+		edit(&s)
+		return s
+	}
+	armedExit := func(t *testing.T) *risklimit.Gate {
+		t.Helper()
+		g := gate(t, limits(), event.TradingModeDryRun)
+		kill(t, g, "kill:1", true)
+		first := boosted()
+		first.NetLiquidation = 0
+		observe(t, g, "broker:0", first)
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldNotPositive {
+			t.Fatalf("setup: %+v, want not-positive", s)
+		}
+		return g
+	}
+	for name, edit := range map[string]func(*event.BrokerSnapshotPayload){
+		"non-positive": func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 },
+		"unmarked":     func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark, s.Positions[0].MarkSet = 0, false },
+		"zero mark":    func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark = 0 },
+	} {
+		t.Run("exit retry, "+name, func(t *testing.T) {
+			g := armedExit(t)
+			if obs := observe(t, g, "broker:1", listed(1, edit)); !obs.RetryExit {
+				t.Fatalf("a listed sell beside the armed retry decided nothing: %+v", obs)
+			}
+			s, _ := requestSale(t, g, event.SaleTriggerExit)
+			if s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !s.Withheld.Attempted() {
+				t.Fatalf("%+v, want unknown-working-sell, attempted", s)
+			}
+			later := boosted()
+			later.AsOf = at.Add(2 * time.Minute)
+			if obs := observe(t, g, "broker:2", later); obs.RetryExit {
+				t.Errorf("a spent engagement is decided again: %+v", obs)
+			}
+			if s, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+				t.Errorf("sold after the listing cleared: %+v", s)
+			}
+		})
+	}
+	t.Run("margin alarm with the switch off", func(t *testing.T) {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		first := boosted()
+		first.NetLiquidation = 0
+		if obs := observe(t, g, "broker:0", first); !obs.Urgent {
+			t.Fatalf("setup: not urgent: %+v", obs.Alarm)
+		}
+		s, ok := requestSale(t, g, event.SaleTriggerMarginUrgent)
+		if !ok || s.Withheld == nil || s.Withheld.Kind != event.SaleKindUrgent || s.Withheld.Reason != event.SaleWithheldNotPositive {
+			t.Fatalf("setup: %+v, want the alarm's own sale withheld as not-positive", s)
+		}
+		next := listed(1, func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 })
+		if obs := observe(t, g, "broker:1", next); obs.Urgent {
+			t.Fatalf("a listed sell retried the alarm's own sale with zero net liquidation: %+v", obs)
+		}
+	})
+	t.Run("exit retry with unreadable positions", func(t *testing.T) {
+		g := armedExit(t)
+		unreadable := listed(1, func(s *event.BrokerSnapshotPayload) {
+			s.Unreadable, s.Positions = []string{event.BrokerComponentPositions}, nil
+		})
+		if obs := observe(t, g, "broker:1", unreadable); obs.RetryExit {
+			t.Fatalf("a listed sell retried the exit with unreadable positions: %+v", obs)
+		}
+		if obs := observe(t, g, "broker:2", later(boosted(), 2)); !obs.RetryExit {
+			t.Fatalf("the next readable, positive snapshot did not retry the exit: %+v", obs)
+		}
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); !ok || s.Order == nil || s.Order.Tag != "kill:1" {
+			t.Fatalf("want a sale under the original engagement, got %+v", s)
+		}
+	})
+	t.Run("retired urgent sale under the engagement", func(t *testing.T) {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		observe(t, g, "broker:0", boosted())
+		kill(t, g, "kill:1", true)
+		low := boosted()
+		low.AsOf, low.ExcessLiquidity = at.Add(time.Minute), 1500
+		if obs := observe(t, g, "broker:1", low); !obs.Urgent {
+			t.Fatalf("setup: not urgent: %+v", obs.Alarm)
+		}
+		s, _ := requestSale(t, g, event.SaleTriggerMarginUrgent)
+		if s.Order == nil || s.Order.Sale.Kind != event.SaleKindIncident {
+			t.Fatalf("setup: %+v", s)
+		}
+		released(t, check(t, g, saleOrder(s.Order))[0])
+		retireUnsent(t, g, s.Order)
+		unmarked := listed(2, func(s *event.BrokerSnapshotPayload) {
+			s.ExcessLiquidity = 1500
+			s.Positions[0].Mark, s.Positions[0].MarkSet = 0, false
+		})
+		if obs := observe(t, g, "broker:2", unmarked); !obs.Urgent {
+			t.Fatalf("a listed sell beside the armed retry decided nothing: %+v", obs)
+		}
+		again, _ := requestSale(t, g, event.SaleTriggerMarginUrgent)
+		if again.Withheld == nil || again.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || !again.Withheld.Attempted() {
+			t.Fatalf("%+v, want unknown-working-sell, attempted", again)
+		}
+		still := boosted()
+		still.AsOf, still.ExcessLiquidity = at.Add(3*time.Minute), 1500
+		if obs := observe(t, g, "broker:3", still); obs.Urgent {
+			t.Errorf("a spent engagement is decided again: %+v", obs)
+		}
+	})
+}
+
+// TestASpentListedWithholdStaysSpentAcrossARestart: ADR 0019, note of
+// 2026-12-25, rule 3. Crash resume replays the same inputs into a new gate,
+// so it reaches the same withhold and the same spent attempt; a recovery or
+// first run learns it from the approval (RestoreSaleAttempt, attempted),
+// and after the listing clears neither decides another sale for the
+// incident. A spent engagement carries nothing into the incident that
+// follows it: that tag decides once from its own latest snapshot.
+func TestASpentListedWithholdStaysSpentAcrossARestart(t *testing.T) {
+	run := func() (*risklimit.Gate, risklimit.Outcome, event.SaleWithheldPayload) {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		releaseOwnSell(t, g)
+		halted := halt(t, g)
+		observe(t, g, "broker:1", boosted(listedOwnSell))
+		s, _ := requestSale(t, g, event.SaleTriggerExit)
+		if s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || s.Withheld.Tag != halted.StateID {
+			t.Fatalf("incident sale beside its own listed sell: %+v", s)
+		}
+		return g, halted, *s.Withheld
+	}
+	// Same-rules crash resume: the recorded inputs replayed into a second,
+	// new gate reach the same withhold, and that gate holds it spent. This
+	// is the gate-level half; it builds no gate from a journal.
+	_, original, withheld := run()
+	resumed, halted, replayed := run()
+	if halted.StateID != original.StateID || replayed != withheld {
+		t.Fatalf("replay reached %+v under %s, want the original's %+v under %s", replayed, halted.StateID, withheld, original.StateID)
+	}
+	observe(t, resumed, "broker:2", cleared())
+	if s, ok := requestSale(t, resumed, event.SaleTriggerExit); ok {
+		t.Errorf("resume: sold after the listing cleared: %+v", s)
+	}
+	// Recovery fresh run or first run carrying the incident: the approval
+	// restores the attempt as spent.
+	fresh := gate(t, limits(), event.TradingModeDryRun)
+	if err := fresh.RestoreSaleAttempt(halted.StateID, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.RestoreIncidentState(halted.StateID, event.EngineStateHalted, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	observe(t, fresh, "broker:2", cleared())
+	if s, ok := requestSale(t, fresh, event.SaleTriggerExit); ok {
+		t.Errorf("fresh run: sold after the listing cleared: %+v", s)
+	}
+	// Re-engaging the switch under the incident supplies no new attempt.
+	kill(t, fresh, "kill:1", true)
+	if s, ok := requestSale(t, fresh, event.SaleTriggerExit); ok {
+		t.Errorf("fresh run: an engagement under the spent incident sold: %+v", s)
+	}
+
+	// An engagement withheld beside the listing does not spend the incident
+	// that follows: with the sell still listed it withholds once, with the
+	// listing cleared it plans a sale.
+	for _, still := range []bool{true, false} {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		releaseOwnSell(t, g)
+		observe(t, g, "broker:1", boosted(listedOwnSell))
+		kill(t, g, "kill:1", true)
+		if s, _ := requestSale(t, g, event.SaleTriggerExit); s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell {
+			t.Fatalf("engagement: %+v", s)
+		}
+		halted := halt(t, g)
+		snap := cleared()
+		if still {
+			snap = boosted(listedOwnSell)
+			snap.AsOf = at.Add(time.Minute)
+		}
+		observe(t, g, "broker:2", snap)
+		s, ok := requestSale(t, g, event.SaleTriggerExit)
+		switch {
+		case still && (s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldUnknownWorkingSell || s.Withheld.Tag != halted.StateID):
+			t.Errorf("incident with the sell still listed: %+v %v", s, ok)
+		case !still && (s.Order == nil || s.Order.Tag != halted.StateID):
+			t.Errorf("incident with the listing cleared: %+v %v", s, ok)
+		}
+	}
+}
+
+// TestASaleSentBeforeTheListingIsNotRecalled: ADR 0019, note of 2026-12-25,
+// rule 4. A sale already planned is the attempt; a later snapshot listing
+// it (or any sell) decides nothing more and recalls nothing: the gate
+// returns no withhold for it.
+func TestASaleSentBeforeTheListingIsNotRecalled(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	halt(t, g)
+	observe(t, g, "broker:1", boosted())
+	s, _ := requestSale(t, g, event.SaleTriggerExit)
+	if s.Order == nil {
+		t.Fatalf("setup: %+v", s)
+	}
+	released(t, check(t, g, saleOrder(s.Order))[0])
+	listing := boosted(event.BrokerOrder{BrokerOrderID: "ib-3", ClientOrderID: s.Order.ClientOrderID, InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: s.Order.Quantity})
+	listing.AsOf = at.Add(time.Minute)
+	observe(t, g, "broker:2", listing)
+	if again, ok := requestSale(t, g, event.SaleTriggerExit); ok {
+		t.Errorf("a sale already sent was decided again: %+v", again)
+	}
 }

@@ -430,8 +430,10 @@ class BookCashTests(unittest.TestCase):
 
     def test_daily_cash_that_is_not_a_finite_number_is_refused(self):
         # Decimal would read "NaN" and "Infinity", and a bool or other text
-        # would raise outside the documented stop (fail closed, AGENTS.md).
-        for value in ("NaN", "Infinity", True, "abc", [1]):
+        # would raise outside the documented stop; numeric text is not a
+        # stated JSON number, nor is IBKR's unset marker cash (fail closed,
+        # AGENTS.md; ADR 0019, "An unavailable balance is not zero").
+        for value in ("NaN", "Infinity", True, "abc", [1], "5.00", 1.7976931348623157e308):
             with self.subTest(value=value):
                 self.setUp()
                 self.reading(self.first, "b1:account.reconciliation", value)
@@ -907,6 +909,160 @@ class BookedFillsTests(unittest.TestCase):
         daily, unexplained = previous_close(str(self.root / "b.log"))
         self.assertEqual(daily.booked, [before, after])
         self.assertEqual(cash_change(unexplained.fills, unexplained.booked), Decimal("-1.01"))
+
+
+class StartupWalkTests(unittest.TestCase):
+    """The adapter's walk reads every required log itself, never a kept file (docs/manual/ibkr-adapter.md, "The book basis")."""
+
+    setUp = BookBasisTests.setUp
+    chain = BookBasisTests.chain
+
+    def inherited(self, released_in_b):
+        """z.log, then a.log approving it with a starting book, then b.log, bookless, releasing tw-1 when asked; z.log lost.
+
+        Both of b.log's bases are a.log's starting book, so z.log, older than
+        both, is not a required log (ADR 0027; ADR 0019, fail closed).
+        """
+        LoggedEngine(str(self.root / "z.log"), approval=run_approval(ACCOUNT, starting_book=({}, 50.0)))
+        LoggedEngine(str(self.root / "a.log"), approval=run_approval(
+            ACCOUNT, previous_log="z.log", previous_log_final_hash=final_hash(self.root / "z.log"),
+            starting_book=({}, 100.0)))
+        decisions = {"bar": [BookedFillsTests.released(self, "tw-1")]} if released_in_b else {}
+        fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")),
+            decisions=decisions)
+        commit(fresh, "bar", kind="market.bar.completed", version=2)
+        (self.root / "z.log").unlink()
+        return fresh
+
+    def test_a_committed_fill_of_an_order_this_run_released_reads_no_older_log(self):
+        fresh = self.inherited(released_in_b=True)
+        fill = order_fill("tw-1", "exec-1", 0.004, 1)
+        commit(fresh, "fill-1", kind="execution.fill", version=5, payload=fill)
+        cache = self.root / "pending.json.basis"
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+        self.assertEqual((daily.cash, daily.fills, daily.booked), (Decimal("100.0"), [fill], [fill]))
+        self.assertEqual(unexplained.cash, Decimal("100.0"))
+        self.assertEqual(json.loads(cache.read_text())["complete"], [],
+                         "the kept file holds the runs before this one, never this run's own orders")
+
+    def test_a_queued_fill_of_an_order_this_run_released_reads_no_older_log(self):
+        self.inherited(released_in_b=True)
+        cache = self.root / "pending.json.basis"
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), orders={"tw-1"}, fresh=True)
+        self.assertEqual((daily.cash, daily.booked, unexplained.cash), (Decimal("100.0"), [], Decimal("100.0")))
+        self.assertEqual(json.loads(cache.read_text())["complete"], [])
+
+    def test_a_fill_of_an_order_an_earlier_run_released_still_needs_its_history(self):
+        fresh = self.inherited(released_in_b=False)
+        commit(fresh, "fill-1", kind="execution.fill", version=5, payload=order_fill("tw-1", "exec-1", 0.004, 1))
+        for orders in ((), {"tw-1"}):
+            with self.subTest(orders=orders), self.assertRaisesRegex(
+                    ResolveRefused, "names z[.]log, the run before it, but that log cannot be read"):
+                previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"), orders=orders,
+                               fresh=True)
+
+    def test_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
+        self.chain()
+        cache = str(self.root / "pending.json.basis")
+        previous_close(str(self.root / "b.log"), cache)
+        (self.root / "a.log").unlink()
+        with self.assertRaisesRegex(ResolveRefused, "names a[.]log, the run before it, but that log cannot be read"):
+            previous_close(str(self.root / "b.log"), cache, fresh=True)
+
+    def test_a_fresh_walk_ignores_an_edited_kept_file_and_replaces_it(self):
+        self.chain()
+        cache = self.root / "pending.json.basis"
+        walked = previous_close(str(self.root / "b.log"), str(cache))
+        good = cache.read_text()
+        edited = json.loads(good)
+        edited["daily"]["cash"] = "12345"
+        cache.write_text(json.dumps(edited))
+        self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), fresh=True), walked)
+        self.assertEqual(json.loads(cache.read_text()), json.loads(good))
+
+    def test_a_failed_refresh_names_the_kept_file_and_keeps_the_previous_one(self):
+        from unittest import mock
+        self.chain()
+        cache = self.root / "pending.json.basis"
+        previous_close(str(self.root / "b.log"), str(cache))
+        before = cache.read_bytes()
+        for target in ("json.dump", "os.fsync", "os.replace"):
+            with self.subTest(target), mock.patch(target, side_effect=OSError(5, "Input/output error")):
+                with self.assertRaises(OSError) as caught:
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                self.assertIn(str(cache), str(caught.exception))
+                self.assertIsInstance(caught.exception.__cause__, OSError)
+                self.assertEqual(cache.read_bytes(), before)
+        real_open = open
+
+        class FlushFails:
+            """The temporary file as written, whose flush fails as a full or failing disk's would."""
+
+            def __init__(self, *args, **kwargs):
+                self.f = real_open(*args, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.f.close()
+
+            def write(self, data):
+                return self.f.write(data)
+
+            def fileno(self):
+                return self.f.fileno()
+
+            def flush(self):
+                raise OSError(28, "No space left on device")
+
+        with self.subTest("flush"), mock.patch("book_basis.open", FlushFails, create=True):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            self.assertIn(str(cache), str(caught.exception))
+            self.assertIn("No space left on device", str(caught.exception))
+            self.assertEqual(cache.read_bytes(), before)
+        tmp = Path(str(cache) + ".tmp")
+        for target in ("json.dump", "os.fsync", "os.replace"):
+            with self.subTest(target + " without an errno"), mock.patch(target, side_effect=OSError("disk gone")):
+                with self.assertRaises(OSError) as caught:
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                said = str(caught.exception)
+                self.assertIn(str(cache), said)
+                self.assertNotIn("Errno None", said)
+                self.assertFalse(tmp.exists(), "no temporary file is left behind")
+                self.assertEqual(cache.read_bytes(), before)
+        with self.subTest("an errno is kept"), mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            self.assertEqual(caught.exception.errno, 5)
+            self.assertFalse(tmp.exists(), "no temporary file is left behind")
+        with self.subTest("a failed removal keeps the named error"), \
+                mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")), \
+                mock.patch("os.unlink", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(OSError) as caught:
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+            said = str(caught.exception)
+            self.assertIn("the kept bases file {} could not be written".format(cache), said)
+            self.assertEqual(caught.exception.errno, 5)
+            self.assertEqual(cache.read_bytes(), before)
+
+    def test_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=7)
+        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
+            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+        with self.assertRaisesRegex(ResolveRefused, "daily book in a[.]log, input b1:account[.]reconciliation has no "
+                                                    "readable total_cash [(]not an object[)]"):
+            previous_close(str(self.root / "a.log"), fresh=True)
+
+    def test_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
+        LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="bad\x00.log", previous_log_final_hash=final_hash(self.root / "a.log")))
+        with self.assertRaisesRegex(ResolveRefused, "names previous_log 'bad[\\\\]x00[.]log', not a log file name"):
+            previous_close(str(self.root / "b.log"), fresh=True)
 
 
 if __name__ == "__main__":
