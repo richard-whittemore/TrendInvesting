@@ -368,9 +368,13 @@ Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
 ([Installing a build](docs/manual/server.md#installing-a-build)).
 Both installers hold a kernel lock (`flock`) on
-`/opt/trend-investing/releases/.install.flock` for their whole run, so a
-second one refuses even after a stale-lock takeover, and an installer that
-finds its lock taken over publishes nothing more.
+`/opt/trend-investing/releases/.install.flock` for their whole run (a child
+process still running keeps it until it exits), so a second one refuses even
+after a stale-lock takeover. An installer that finds its lock taken over stops
+at once with `lost the install lock before publishing NAME; NAME unchanged`:
+it changes nothing more in `bin` or the release records, puts no build back
+and leaves every marker, so finish by hand with the runbook
+([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start
 

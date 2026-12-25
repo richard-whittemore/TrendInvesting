@@ -26,29 +26,44 @@ or either installer may still be running, leave the lock alone and follow
 
 Both installers also hold an exclusive kernel lock (`flock`) on
 `/opt/trend-investing/releases/.install.flock` from before they take the
-`.lock` folder until they exit, cleanup included. The file is never
-removed, so every run locks the same file; the kernel lets go of the lock
-when the installer ends, however it ends, so the lock is never left behind
-the way the folder can be. A second installer that finds it held refuses at
-once, saying `another installer holds the kernel lock` and naming the
-folder's `pid` file, even if the folder was removed by hand; without `flock`
-(util-linux) installed, or if the file is a link or not a regular file,
-nothing is installed. The `.lock` folder and its `pid` file stay, for
-`--status` and the runbook to say who holds it. Just before each program,
-`BUILD` or engine backup replaces an installed file, the installer checks
-again that the `pid` file still names it; if not, it stops with
-`lost the install lock before publishing`, says the file is unchanged, and
-leaves the folder alone.
+`.lock` folder until they exit, cleanup included (`provision.sh all` lets
+both go together at the end of its services step). The file is never
+removed, so every run locks the same file. The kernel lets go of the lock
+when the installer and any child process it started have ended; the
+installers close it for their waits, downloads and helper programs, but a
+child process still running keeps the lock until it exits. A second
+installer that finds it held refuses at once, saying `another installer
+holds the kernel lock` and naming the folder's `pid` file, even if the folder
+was removed by hand. If `flock` itself fails for another reason, the
+installer says `cannot take the kernel lock` with flock's exit status.
+Without `flock` (util-linux) installed, or if the file is a link or not a
+regular file (checked before it is opened, so a FIFO there cannot block the
+run), nothing is installed. The `.lock` folder and its `pid` file stay, for
+`--status` and the runbook to say who holds it.
+
+Just before each change to an installed file, the installer checks again
+that the `pid` file still names it. For `provision.sh services` that is each
+program, `BUILD` and the engine backup. For `ti-release` it is also each
+release record (`current`, `previous`, `moved`, `installing`, a build's
+`.tags`), each move of a saved build or `.replaced`, the prune, and every
+step of putting a build back. If the check fails, either installer stops at
+once with `lost the install lock before publishing NAME; NAME unchanged. The
+install was taken over, so nothing further was changed`, and exits non-zero.
+It puts no build back, removes no marker (`installing`, `.replaced`,
+`.engine-before`, a staged `.NAME.new`), and leaves the `.lock` folder to its
+new holder. Whatever it had already installed stays installed, so the
+programs may be a mix of builds: follow the runbook's Upgrading steps, which
+check status and finish the release by hand.
 
 The supervisor runs installs one at a time under this shared lock. Leave
 the staged build alone until the install finishes. Services reads helpers
 one at a time, but it installs a program only when its private copy is the
 file the build's own `checksums.txt` lists (below), so a program another
 build replaced part way through the read stops the install, and nothing is
-installed. Taking over a stale lock is a manual runbook step. A paused
-installer that resumes after a takeover publishes nothing more: its kernel
-lock kept any other installer out meanwhile, and its `pid` file no longer
-names it.
+installed. Taking over a stale lock is a manual runbook step, done under the
+same kernel lock. A paused installer that resumes after a takeover changes
+nothing more: its kernel lock kept any other installer and the takeover
+itself out meanwhile, and its `pid` file no longer names it.
 
 Services stops before installing files if a release or rollback is unfinished,
 the release pointers are unreadable or inconsistent, or the saved build

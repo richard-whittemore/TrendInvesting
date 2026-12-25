@@ -904,21 +904,32 @@ require_install_lock() {
 # by hand; without flock(1) nothing is installed (server.md, Installing a
 # build). Keep provision.sh and release.sh in step.
 take_install_flock() {
-  local file=$releases/.install.flock
+  local file=$releases/.install.flock rc=0
   command -v flock >/dev/null 2>&1 || die "flock (util-linux) is required to take the install lock and is not installed; nothing installed"
   test ! -L "$file" || die "$file is a symbolic link; leave it for the owner to check; nothing installed"
+  # Opening a FIFO or device could block or act, so refuse one before opening.
+  if test -e "$file" && test ! -f "$file"; then
+    die "$file exists but is not a regular file; leave it for the owner to check; nothing installed"
+  fi
   (umask 077; : >>"$releases/.install.flock") || die "cannot create the install lock $file; nothing installed"
   # Descriptor 8 stays open to the end; the rehearsals' bash 3.2 has no {var}.
   exec 8>>"$releases/.install.flock" || die "cannot open the install lock $file; nothing installed"
   test -f "$file" && test ! -L "$file" || die "$file is not a regular file; leave it for the owner to check; nothing installed"
-  flock -n 8 || die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed"
+  # flock -n exits 1 only when another holder has the lock.
+  flock -n 8 || rc=$?
+  case $rc in
+    0) ;;
+    1) die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed" ;;
+    *) die "cannot take the kernel lock on $file (flock exit $rc); nothing installed" ;;
+  esac
 }
 
 # require_publish NAME: recheck ownership just before NAME replaces an
-# installed file, since a paused installer can resume after a takeover
-# (server.md, Installing a build).
+# installed file, since a paused installer can resume after a takeover. The
+# loss is terminal: nothing more is changed and the exit trap leaves the lock
+# it no longer owns (server.md, Installing a build).
 require_publish() {
-  require_install_lock || die "lost the install lock before publishing $1; $1 unchanged"
+  require_install_lock || die "lost the install lock before publishing $1; $1 unchanged. The install was taken over, so nothing further was changed; follow docs/runbooks/lightsail-deployment.md, Upgrading"
 }
 
 # Read a pointer exactly as ti-release writes it (server.md, Installing a
@@ -1352,6 +1363,7 @@ $busy"
         printf '%s\n' "$new_build" | install -m 0644 /dev/stdin "$bin/.BUILD.new" || die "could not stage BUILD"
         sync -- "$bin/.ti-engine.new" "$bin/.BUILD.new" || die "could not sync staged ti-engine and BUILD"
         if test "$backup" != none && ! test -e "$bin/$backup"; then
+          require_publish "the ti-engine backup"
           cp -p "$bin/ti-engine" "$bin/.ti-engine.bak.new" || die "could not back up ti-engine"
           require_publish "the ti-engine backup"
           mv -f "$bin/.ti-engine.bak.new" "$bin/$backup" || die "could not publish ti-engine backup"
@@ -1360,8 +1372,9 @@ $busy"
         if test "$backup" != none; then
           sync -- "$bin/$backup" "$bin" || die "could not sync ti-engine backup"
         fi
-        require_publish "ti-engine and BUILD"
+        require_publish ti-engine
         mv -f "$bin/.ti-engine.new" "$bin/ti-engine" || die "could not replace ti-engine"
+        require_publish BUILD
         mv -f "$bin/.BUILD.new" "$bin/BUILD" || die "could not replace BUILD"
         sync -- "$bin" || die "could not sync installed ti-engine and BUILD"
         log "installed ti-engine $new_build over $old_build (backup $backup)"
@@ -1566,7 +1579,9 @@ EOF
     fi
   fi
   trap - EXIT
+  # The pid folder and the kernel lock go together (server.md, Installing a build).
   cleanup_services
+  exec 8>&-
 }
 
 # Replaces the whole UFW rule set: `ufw --force reset` removes every existing
