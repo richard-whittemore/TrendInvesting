@@ -119,12 +119,14 @@ commit:
    the size and the modification time is not noticed, so copy the logs
    into a folder nothing else writes.
 
-   A folder named through a link is listed through one open of it, and
-   each of its logs, once opened, must still be in that folder: the
-   folder's path is looked up again and must name the folder listed. A
-   link pointed at another folder after the listing fails the logs read
-   after it as `the folder was replaced since it was listed`, so another
-   folder's logs of the same names are never read in their place.
+   A folder named through a link is opened once, as a folder only (a
+   named pipe put in its place is refused at once, never waited on), and
+   held open while its logs are read. Each log, once opened, must be the
+   entry of that name in the held folder, looked up through the held
+   folder and not through the path. A link pointed at another folder after
+   the listing, even if pointed back before the check, fails each log read
+   through it with `the folder was replaced since it was listed`, so
+   another folder's log of the same name is not read in its place.
 
 A log may end in a **torn tail**: the part after its last commit that a
 crash left, or the end of a copy taken while the engine was writing. It was

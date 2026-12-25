@@ -250,9 +250,10 @@ func descriptorBaseline(t *testing.T) int {
 func TestAReplayHoldsOneLogOpenAtATime(t *testing.T) {
 	const logs = 64
 	// heldPerLog is what the replay may hold open beyond the baseline while
-	// a log is replayed: that log's file alone. The folder is closed once it
-	// is listed.
-	const heldPerLog = 1
+	// a log is replayed: that log's file and the one folder it was listed
+	// from, held so the log is checked against that folder's entry
+	// (shadowLogInFolder). It does not grow with the number of logs.
+	const heldPerLog = 2
 	recorded, err := os.ReadFile(boostDryRunLog(t))
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +577,7 @@ func TestAFolderRetargetedAfterItIsListedIsRefused(t *testing.T) {
 	t.Cleanup(func() { shadowLogOpened = nil })
 	var out strings.Builder
 	err = runShadowReplay(t.Context(), []string{link}, &out, candidateBuild)
-	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "the folder was replaced since it was listed") {
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "was replaced since it was listed") {
 		t.Fatalf("replay = %v, want b.log refused as read from a folder replaced since it was listed, never PASS:\n%s", err, out.String())
 	}
 }
@@ -604,5 +605,122 @@ func TestATestHookFailingInsideTheOpenLeavesNothingOpen(t *testing.T) {
 	}
 	if leaked := after - before; leaked > 0 {
 		t.Fatalf("%d descriptor(s) left open by a hook that exited inside the open", leaked)
+	}
+}
+
+// TestAFolderRetargetedAndBackWhileALogIsOpenedIsRefused: each log of a
+// listed folder is stat'ed through the folder opened to list it, so a link
+// pointed at another folder before a log is opened and back at the listed
+// folder once it is open cannot pass the other folder's log as the listed
+// one's (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
+// it").
+func TestAFolderRetargetedAndBackWhileALogIsOpenedIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	listed, other := filepath.Join(root, "listed"), filepath.Join(root, "other")
+	for _, dir := range []string{listed, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"a.log", "b.log"} {
+			if err := os.WriteFile(filepath.Join(dir, name), recorded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := filepath.Join(root, "logs")
+	if err := os.Symlink(listed, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	pointAt := func(dir string) {
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(dir, link); err != nil {
+			t.Error(err)
+		}
+	}
+	// While a.log is replayed the link is pointed at the other folder, so
+	// b.log is reached there; once b.log is open it is pointed back.
+	shadowLogOpened = func(p string) {
+		if filepath.Base(p) == "a.log" {
+			pointAt(other)
+		}
+	}
+	shadowLogPathChecked = func(p string) {
+		if filepath.Base(p) == "b.log" {
+			pointAt(listed)
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened, shadowLogPathChecked = nil, nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{link}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "was replaced since it was listed") {
+		t.Fatalf("replay = %v, want b.log refused as not the listed folder's, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestAFolderReplacedByANamedPipeIsRefusedAtOnce: the folder is opened only
+// as a folder, so a named pipe put at its path cannot hang the replay (fail
+// closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
+func TestAFolderReplacedByANamedPipeIsRefusedAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		folder, _, err := listShadowFolder(path)
+		if folder != nil {
+			_ = folder.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("listShadowFolder listed a named pipe as a folder")
+		}
+	case <-time.After(5 * time.Second):
+		// Open the pipe for writing so the blocked open returns.
+		if w, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		t.Fatal("listShadowFolder hung opening a named pipe at the folder's path")
+	}
+}
+
+// TestALogRewrittenAtItsSizeDuringTheReplayIsRefused: a log changed in place
+// without changing its size is refused by its modification time, never
+// passed (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
+// it").
+func TestALogRewrittenAtItsSizeDuringTheReplayIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeListed(t, filepath.Join(t.TempDir(), "logs"), "run.log")
+	if err := os.WriteFile(path, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shadowLogOpened = func(p string) {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		later := info.ModTime().Add(time.Hour)
+		if err := os.Chtimes(p, later, later); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened = nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{filepath.Dir(path)}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
+		t.Fatalf("replay = %v, want the log refused as changed while it was read, never PASS:\n%s", err, out.String())
 	}
 }
