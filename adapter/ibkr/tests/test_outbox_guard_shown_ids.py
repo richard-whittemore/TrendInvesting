@@ -144,5 +144,6 @@ class ShownIdTests(unittest.TestCase):
                             check_at_start(self.pending, self.outbox, None, self.log)
                     self.assertIn(f"pending {self.pending.path}: no usable ID: {why}", str(caught.exception))
 
+
 if __name__ == "__main__":
     unittest.main()

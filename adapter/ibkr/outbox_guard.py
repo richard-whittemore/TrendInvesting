@@ -160,8 +160,8 @@ def _shown_id(ident):
 
     Shown as relay._shown_name shows a name: account numbers masked (ADR
     0028), then quoted and escaped, then cut to 64 characters. A saved ID is
-    damage-prone text, so it can never break a refusal into extra lines, push
-    its reason out of a failed-unit page or carry an account number past the
+    damage-prone text, so it can never break a refusal into extra lines, bury
+    its reason in an unbounded line or carry an account number past the
     stop's masking (docs/manual/ibkr-adapter.md, "The margin ratio").
     """
     return relay._shown_name(ident) if relay._is_text(ident) else "no usable ID"
