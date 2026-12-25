@@ -55,3 +55,29 @@ func TestTheReasonMasksAccountNumbersBetweenPunctuation(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReasonMasksAccountNumbersInsideAWord: a number after a quoted escape
+// (bad\nDU0000002) or inside a longer word such as a delivery ID
+// (xDUX12345y) is masked with the whole word, as the phone copy masks them,
+// so the alerts repository and the reporter's own log get no account number
+// either (docs/manual/alerts-and-dashboard.md, "Account numbers on the
+// phone"); a word of capitals alone stays readable.
+func TestTheReasonMasksAccountNumbersInsideAWord(t *testing.T) {
+	for _, tc := range []struct{ line, id string }{
+		{`order "bad\nDU0000002" refused`, "DU0000002"},
+		{"delivery xDUX12345y refused", "DUX12345"},
+		{"delivery idU1234567z refused", "U1234567"},
+		{`order "a\u2028U12345678" refused`, "U12345678"},
+	} {
+		got := report.UnitFailedReason(tc.line, nil)
+		if strings.Contains(got, tc.id) {
+			t.Errorf("UnitFailedReason(%q) = %q still holds %s", tc.line, got, tc.id)
+		}
+		if !strings.Contains(got, "[account]") || !strings.Contains(got, "refused") {
+			t.Errorf("UnitFailedReason(%q) = %q: want the number marked [account] and the words kept", tc.line, got)
+		}
+	}
+	if got := report.UnitFailedReason("DUPLICATE status=1/FAILURE", nil); got != "DUPLICATE status=1/FAILURE" {
+		t.Errorf("UnitFailedReason = %q, want a word of capitals alone kept", got)
+	}
+}

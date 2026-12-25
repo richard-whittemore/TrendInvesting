@@ -182,16 +182,35 @@ var (
 	// reasonToken is a run of ASCII letters and digits, the word
 	// reasonAccount is matched against.
 	reasonToken = regexp.MustCompile(`[A-Za-z0-9]+`)
+	// reasonInWord is the shared rule's shapes found anywhere inside a
+	// reasonToken (internal/accountid), for a number after a quoted escape
+	// such as bad\nDU0000002 or inside a longer word such as a delivery ID
+	// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+	// A match that holds a digit masks the whole word; one of capitals alone
+	// (DUPLICATE) does not.
+	reasonInWord = regexp.MustCompile(`[A-Z]{1,2}\d{5,}|D[UF][0-9A-Z]{5,}|D?U\d{4,}`)
 )
+
+// hasInWordAccount reports whether t, a reasonToken, holds a reasonInWord
+// match with a digit in it.
+func hasInWordAccount(t string) bool {
+	for _, m := range reasonInWord.FindAllString(t, -1) {
+		if strings.ContainsAny(m, "0123456789") {
+			return true
+		}
+	}
+	return false
+}
 
 // maskReasonAccount is the reason's replacement for an account number.
 func maskReasonAccount(string) string { return "[account]" }
 
-// UnitFailedReason cleans a unit's last journal line for a page: one line, at
-// most maxUnitReason characters, with every address, every IBKR-style account
-// number (every one the shared rule of internal/accountid finds, between
-// underscores or punctuation too, and reasonAccount's) and every
-// value in secrets (those of four characters or more) taken
+// UnitFailedReason cleans a unit's last journal line for a page: one line,
+// cut to maxUnitReason runes with "..." after them when longer, with every
+// address, every IBKR-style account number (every one the shared rule of
+// internal/accountid finds, between underscores or punctuation too,
+// reasonAccount's, and every word holding one, see reasonInWord) and every
+// value in secrets (those of four bytes or more) taken
 // out, since the channels are given no secret or account (the secrets file's
 // own values are the ones a unit might echo). An empty line says so.
 func UnitFailedReason(line string, secrets []string) string {
@@ -207,7 +226,7 @@ func UnitFailedReason(line string, secrets []string) string {
 	line = reasonURL.ReplaceAllString(line, "[address]")
 	line = accountid.Replace(line, maskReasonAccount)
 	line = reasonToken.ReplaceAllStringFunc(line, func(t string) string {
-		if reasonAccount.MatchString(t) {
+		if reasonAccount.MatchString(t) || hasInWordAccount(t) {
 			return maskReasonAccount(t)
 		}
 		return t
