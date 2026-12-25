@@ -438,6 +438,82 @@ class StartTests(unittest.TestCase):
         loop.pending.record_decision(dict(client_order_id="found", input_id="tick", decision=relay.DECIDE_AT_BROKER))
         return loop
 
+    def test_a_field_stated_twice_in_a_saved_open_order_stops_the_start(self):
+        # json.loads keeps the last of two values under one name, so a
+        # repeated client_order_id could hide a tw- ID from the engine's
+        # duplicate-field refusal: the read stops instead (fail closed,
+        # AGENTS.md; docs/manual/ibkr-adapter.md, "What can go wrong").
+        # released(40) and a passing snapshot keep the margin guard quiet, so
+        # only the repeat can stop the start.
+        row = '"client_order_id": "tw-B"'
+        cases = {
+            "client_order_id twice": (row, '"client_order_id": "tw-A", ' + row, '"client_order_id"'),
+            "another field twice": ('"status": "Submitted"', '"status": "Filled", "status": "Submitted"',
+                                    '"status"'),
+            "an escaped equivalent": (row, '"client_order_id": "tw-A", "client\\u005forder_id": "tw-B"',
+                                      '"client_order_id"'),
+            "the entry's id": ('"id": "daily"', '"id": "other", "id": "daily"', '"id"'),
+            "another section": ('"excess_liquidity": 40', '"excess_liquidity": 1, "excess_liquidity": 40',
+                                '"excess_liquidity"'),
+            "identical values": (row, row + ", " + row, '"client_order_id"'),
+        }
+        for name, (old, repeat, field) in cases.items():
+            with self.subTest(name):
+                loop = self.released(40)
+                entry = snapshot()
+                entry["payload"]["open_orders"] = [dict(client_order_id="tw-B", status="Submitted")]
+                text = json.dumps([entry])
+                self.assertIn(old, text)
+                Path(loop.outbox.path).write_text(text.replace(old, repeat, 1), encoding="utf-8")
+                message = self.refused(field, "states the field", "twice in one object",
+                                       "check IBKR for these orders first")
+                self.assertIn(loop.outbox.path, message)
+                loop.close()
+
+    def test_a_repeated_name_in_the_stop_is_masked_escaped_and_cut(self):
+        # Masked before it is escaped, so no account number survives a
+        # control character before it, and cut after (ADR 0028).
+        long = "n" * 500
+        cases = {
+            "DU1234567": ('"<account>"', "1234567"),
+            "\nx": ('"\\nx"', None),
+            "\nDU1234567": ('"\\n<account>"', "1234567"),
+            "\tU1234567x": ("<account>", "1234567"),
+            long: ("\u2026", long),
+            "a" * 58 + "DU1234567": ("<acc\u2026", "1234567"),
+        }
+        for name, (shown, hidden) in cases.items():
+            with self.subTest(name=name[:20]):
+                loop = self.released(40)
+                entry = snapshot()
+                entry["payload"]["open_orders"] = [{"client_order_id": "tw-B", "x": 1}]
+                quoted = json.dumps(name)
+                text = json.dumps([entry]).replace('"x": 1', quoted + ": 1, " + quoted + ": 2", 1)
+                Path(loop.outbox.path).write_text(text, encoding="utf-8")
+                message = self.refused("states the field")
+                self.assertIn(shown, message)
+                if hidden:
+                    self.assertNotIn(hidden, message)
+                stated = message.split("states the field ", 1)[1].split(" twice", 1)[0]
+                self.assertLessEqual(len(stated), 64)
+                loop.close()
+
+    def test_a_repeat_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
+        # start_refusals reads the settlements before delivery.resume can
+        # strike a half-made move's entries (docs/manual/redelivery.md).
+        loop = self.fresh()
+        tail = snapshot("tail")
+        stage(loop, [tail], queued=0)
+        loop.outbox.append(tail)
+        settled = dict(input=dict(id="session:9"), refused=relay.RUN_ENDED, reason="a fresh run", run="run-0",
+                       unsent=[], outbox=[reading("struck")], at=AT, session_date="2027-01-14")
+        line = json.dumps(settled).replace('"id": "struck"', '"id": "tail", "id": "struck"', 1)
+        Path(loop.pending.run_ended_path).write_text(line + "\n", encoding="utf-8")
+        with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+            message = self.refused('"id"', "states the field", "line 1", exception=relay.HandoverRecordInvalid)
+        resume.assert_not_called()
+        self.assertIn(loop.pending.run_ended_path, message)
+
     def test_real_marks_on_current_earlier_and_unrelated_stops(self):
         for source in ("current", "earlier", "unrelated"):
             with self.subTest(source=source):

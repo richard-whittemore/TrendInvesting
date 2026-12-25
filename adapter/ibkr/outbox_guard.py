@@ -167,6 +167,10 @@ def start_refusals(pending, outbox, delivery):
         if why:
             refusals.append(Refusal(ident, where, why, _content(item, source)))
 
+    # Read first, strictly: a settlement that cannot be read stops the start
+    # before delivery.resume can finish a half-made move and strike its
+    # entries (docs/manual/redelivery.md, "What can go wrong").
+    pending.run_ended()
     waiting = pending.load()
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
@@ -347,7 +351,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     failed_load = None
     try:
         refusals, locations = start_refusals(pending, outbox, delivery)
-    except (relay.OutboxInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
+    except (relay.OutboxInvalid, relay.HandoverRecordInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
         failed_load = err
     else:
         if not refusals:

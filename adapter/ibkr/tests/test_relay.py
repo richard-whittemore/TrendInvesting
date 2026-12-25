@@ -3838,5 +3838,121 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 16)), date(2026, 10, 15))  # Friday
 
 
+
+def _row_entry(ident="daily"):
+    return {"id": ident, "event_type": "broker.snapshot", "schema_version": 3, "event_time": "2027-01-14T22:05:00Z",
+            "payload": {"open_orders": [{"client_order_id": "tw-B", "status": "Submitted"}]}}
+
+
+# Each repeat a saved outbox may hold (docs/manual/ibkr-adapter.md, "What can go wrong"): json.loads would keep the
+# last value under the name, so none of them is read.
+REPEATS = {
+    "client_order_id twice": ('"client_order_id": "tw-B"', '"client_order_id": "tw-A", "client_order_id": "tw-B"'),
+    "another field twice": ('"status": "Submitted"', '"status": "Filled", "status": "Submitted"'),
+    "an escaped equivalent": ('"client_order_id": "tw-B"', '"client_order_id": "tw-A", "client\\u005forder_id": "tw-B"'),
+    "the entry's id": ('"id": "daily"', '"id": "other", "id": "daily"'),
+    "a nested section": ('"open_orders"', '"open_orders": [], "open_orders"'),
+    "identical values": ('"status": "Submitted"', '"status": "Submitted", "status": "Submitted"'),
+}
+
+
+OutboxInvalid = relay_module.OutboxInvalid
+
+
+class RepeatedNameTests(unittest.TestCase):
+    """No read of the saved outbox evidence acts on an object that states one name twice (fail closed, AGENTS.md)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def outbox(self, name, entries=None):
+        outbox = Outbox(str(Path(self.dir.name) / (name.replace(" ", "-").replace("'", "") + ".outbox")))
+        text = json.dumps(entries if entries is not None else [_row_entry()])
+        if name in REPEATS:
+            old, repeat = REPEATS[name]
+            self.assertIn(old, text)
+            text = text.replace(old, repeat, 1)
+        Path(outbox.path).write_text(text, encoding="utf-8")
+        return outbox
+
+    def test_every_outbox_read_and_write_refuses_a_repeat_and_leaves_the_bytes(self):
+        calls = {
+            "load": lambda o: o.load(),
+            "load_texts": lambda o: o.load_texts(),
+            "append": lambda o: o.append(_row_entry("new")),
+            "extend": lambda o: o.extend([_row_entry("new")]),
+            "append_once": lambda o: o.append_once(_row_entry("new")),
+            "strike_all": lambda o: o.strike_all(["daily"]),
+            "strike": lambda o: o.strike("daily"),
+        }
+        for name in REPEATS:
+            for call, run in calls.items():
+                with self.subTest(name, call=call):
+                    outbox = self.outbox(name)
+                    before = Path(outbox.path).read_bytes()
+                    with self.assertRaises(OutboxInvalid) as raised:
+                        run(outbox)
+                    self.assertIn("twice in one object", str(raised.exception))
+                    self.assertEqual(Path(outbox.path).read_bytes(), before)
+
+    def test_a_legacy_set_aside_file_with_a_repeat_is_refused(self):
+        for name in REPEATS:
+            with self.subTest(name):
+                outbox = self.outbox(name)
+                os.replace(outbox.path, outbox.set_aside_path)
+                before = Path(outbox.set_aside_path).read_bytes()
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside_texts()
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside([json.dumps(_row_entry("new"))])
+                self.assertEqual(Path(outbox.set_aside_path).read_bytes(), before)
+
+    def test_set_aside_refuses_a_supplied_text_with_a_repeat_before_writing(self):
+        for name, (old, repeat) in REPEATS.items():
+            with self.subTest(name):
+                outbox = self.outbox("clean " + name)
+                text = json.dumps(_row_entry()).replace(old, repeat, 1)
+                with self.assertRaises(OutboxInvalid):
+                    outbox.set_aside([text])
+                self.assertFalse(Path(outbox.set_aside_path).exists())
+
+    def test_the_same_name_in_sibling_objects_and_plain_files_still_load(self):
+        two = [_row_entry("a"), _row_entry("b")]
+        two[0]["payload"]["open_orders"].append({"client_order_id": "tw-C", "status": "Submitted"})
+        self.assertEqual(self.outbox("siblings", two).load(), two)
+        self.assertEqual(self.outbox("empty", []).load(), [])
+        self.assertEqual(Outbox(str(Path(self.dir.name) / "missing.outbox")).load(), [])
+        written = Outbox(str(Path(self.dir.name) / "written.outbox"))
+        written.append(_row_entry())
+        self.assertEqual(written.load(), [_row_entry()])
+
+    def settlement(self, **extra):
+        entry = {"input": {"id": "session:9"}, "refused": "run ended", "reason": "a fresh run", "run": "run-0",
+                 "unsent": [], "outbox": [_row_entry("struck")], "at": "2026-10-16T12:00:00+00:00",
+                 "session_date": "2026-10-16"}
+        entry.update(extra)
+        return entry
+
+    def test_a_settlement_with_a_repeat_in_its_outbox_or_set_aside_text_is_refused(self):
+        repeated_text = json.dumps(_row_entry()).replace('"status": "Submitted"',
+                                                         '"status": "Filled", "status": "Submitted"', 1)
+        cases = {
+            "an embedded id twice": (json.dumps(self.settlement()).replace(
+                '"id": "struck"', '"id": "unsent", "id": "struck"', 1), "states the field"),
+            "a set-aside text": (json.dumps(self.settlement(set_aside=[repeated_text])), "is not a settled input"),
+        }
+        for name, (line, words) in cases.items():
+            with self.subTest(name):
+                pending = PendingInput(str(Path(self.dir.name) / (name.replace(" ", "-") + ".json")))
+                Path(pending.run_ended_path).write_text(line + "\n", encoding="utf-8")
+                before = Path(pending.run_ended_path).read_bytes()
+                with self.assertRaises(HandoverRecordInvalid) as raised:
+                    pending.run_ended()
+                for part in ("{} line 1".format(pending.run_ended_path), words):
+                    self.assertIn(part, str(raised.exception))
+                self.assertEqual(Path(pending.run_ended_path).read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

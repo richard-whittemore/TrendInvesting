@@ -574,6 +574,55 @@ class OutboxInvalid(ValueError):
     """The outbox file is not as the adapter writes it; the adapter stops before sending anything."""
 
 
+class _StatedTwice(ValueError):
+    """An object in saved outbox evidence states one name twice; name is the name, masked, escaped and cut."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.name = name
+
+
+# A run of digits four or more long, with the capitals and digits joined to it: masked inside a longer word too, so
+# a name such as "U1234567x" never prints its digits (ADR 0028). Stricter than masking.mask_account_numbers, which
+# masks only whole tokens; a repeated name is never needed in full to find the repeat.
+_EMBEDDED_NUMBER = re.compile(r"[A-Z]*[0-9]{4,}[0-9A-Z]*")
+
+
+def _shown_name(name):
+    """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64."""
+    shown = json.dumps(_EMBEDDED_NUMBER.sub("<account>", mask_account_numbers(name)))
+    return shown if len(shown) <= 64 else shown[:63] + "\u2026"
+
+
+def _stated_once(pairs):
+    """json's object_pairs_hook: the object as a dict, unless it states one name twice (_StatedTwice).
+
+    json.loads keeps the last value under a repeated name, so a saved
+    open-order row stating client_order_id twice could hide a tw- ID from
+    the engine's duplicate-field refusal. Names are compared after JSON
+    unescaping, and identical values count too: no writer of the adapter
+    writes a repeat (each dumps a dict), so a repeat is a hand edit or
+    damage, and the read stops for a person (fail closed, AGENTS.md;
+    docs/manual/ibkr-adapter.md, "What can go wrong"). Kept here, not
+    shared with flex, because flex imports relay.
+    """
+    entry = {}
+    for name, value in pairs:
+        if name in entry:
+            raise _StatedTwice(_shown_name(name))
+        entry[name] = value
+    return entry
+
+
+def _strict_loads(text):
+    """json.loads with every object read by _stated_once."""
+    return json.loads(text, object_pairs_hook=_stated_once)
+
+
+def _stated_twice(path, err):
+    return "{} states the field {} twice in one object".format(path, err.name)
+
+
 class Outbox:
     """The inputs recorded for the engine and not yet struck off, oldest first, in a JSON file rewritten atomically.
 
@@ -611,7 +660,9 @@ class Outbox:
             return [], None
         try:
             text = data.decode("utf-8")
-            entries = json.loads(text)
+            entries = _strict_loads(text)
+        except _StatedTwice as err:
+            raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.path, err)) from None
         if not isinstance(entries, list) or not all(_is_outbox_entry(e) for e in entries):
@@ -687,7 +738,9 @@ class Outbox:
             return []
         try:
             text = data.decode("utf-8")
-            entries = json.loads(text)
+            entries = _strict_loads(text)
+        except _StatedTwice as err:
+            raise OutboxInvalid(_stated_twice(self.set_aside_path, err)) from None
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.set_aside_path, err)) from None
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
@@ -708,6 +761,12 @@ class Outbox:
         here (fail closed, AGENTS.md). The caller strikes each entry off the
         outbox only after this.
         """
+        texts = list(texts)
+        if not all(_is_entry_text(t) for t in texts):
+            # Checked before anything is written: a text that is not one
+            # entry, or states a name twice, is never set aside (fail closed).
+            raise OutboxInvalid("a text to set aside in {} is not one input as the adapter records it; nothing was "
+                                "set aside".format(self.set_aside_path))
         with self._locked():
             kept = self.set_aside_texts()
             added = [t for t in texts if t not in kept]
@@ -999,7 +1058,10 @@ class PendingInput:
         entries = []
         for n, line in lines:
             try:
-                entry = json.loads(line)
+                entry = _strict_loads(line)
+            except _StatedTwice as err:
+                raise HandoverRecordInvalid("{} line {} states the field {} twice in one object".format(
+                    self.run_ended_path, n, err.name)) from None
             except ValueError as err:
                 raise HandoverRecordInvalid("{} line {} is not JSON: {}".format(self.run_ended_path, n, err)) from None
             if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
@@ -3525,8 +3587,8 @@ def _is_entry_text(text):
     if not isinstance(text, str):
         return False
     try:
-        return _is_outbox_entry(json.loads(text))
-    except ValueError:
+        return _is_outbox_entry(_strict_loads(text))
+    except ValueError:  # _StatedTwice included: a text stating a name twice is not an entry
         return False
 
 
