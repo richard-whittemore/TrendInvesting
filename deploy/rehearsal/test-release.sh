@@ -487,6 +487,21 @@ test -e "$saved_engine/pending" || fail 'engine recovery with no kept operator d
 grep -Fq 'pending is kept, so the engine install counts as unfinished' "$work/out" || fail 'engine recovery with no kept operator does not say the pending marker is kept'
 expect "engine snapshot status after an unfinished recovery" 0 "$(run --status)"
 grep -qx 'engine before last --engine: hand-build' "$work/out" || fail 'unfinished engine recovery loses saved engine identity'
+# A pending snapshot whose checksums.txt records an engine that is gone is
+# damaged, not a recorded absence: recovery keeps the mark and says it could
+# NOT put the build back (docs/manual/server.md, "If a release fails part way").
+fresh_server
+run v1.0.0 >/dev/null
+saved_engine=$TI_PREFIX/releases/.engine-before
+mkdir -p "$saved_engine/initial"
+cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$saved_engine/initial/"
+printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$saved_engine/initial/checksums.txt"
+: >"$saved_engine/pending"
+rm "$saved_engine/initial/ti-engine"
+expect "retry with a lost snapshot engine fails" nonzero "$(nonzero "$(run --engine v1.2.0)")"
+test -e "$saved_engine/pending" || fail 'a lost snapshot engine dropped the pending marker'
+if grep -q 'there was no engine before this install' "$work/out"; then fail 'a lost snapshot engine reads as no engine before'; fi
+grep -Fq 'could NOT be put back' "$work/out" || fail 'a lost snapshot engine does not say recovery failed'
 
 fresh_server
 expect "engine install and recovery both fail" nonzero "$(nonzero "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-engine FAKE_MV_FAIL_N=2 run --engine v1.0.0)")"
