@@ -411,8 +411,8 @@ by a setting, and only with a written statement that the four restart
 readers (`ReadEndState`, `CheckApprovedLatch`, `CheckIncidentInForce`,
 `CheckSaleAttempt`) give the same result under the new rules (ADR 0016,
 note of 2026-12-25). The statement must also cover the pending cash check
-(`CheckPendingCash`) and the pending cash difference, latest snapshot cash
-and kill switch that `ReadEndState` returns, since the same rules check
+(`CheckPendingCash`) and the pending cash difference, whether the latest
+snapshot is missing cash, and the kill switch that `ReadEndState` returns, since the same rules check
 gates them. That change must also meet the note's listing
 prerequisites first, among them a guard that refuses any Boost start while
 the state directory's quarantine/ holds a log of the account that ends
@@ -584,7 +584,7 @@ runbook"); the section is named where there is one.
    install go ahead, and only when no other refusal comes with them: the
    two that ask you to state the book (`-positions`, `-cash` and
    `-currency`) because the log may hold a sale its last close does not
-   show, or because its latest snapshot's total cash is not recorded. The
+   show, or because its latest snapshot is missing cash (no total cash read). The
    log read back, and you handle it as [operator, "An
    approval"](operator.md#an-approval) says when you approve the real
    fresh run. Every other refusal blocks the install, whether or not it is

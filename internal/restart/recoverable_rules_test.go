@@ -156,7 +156,7 @@ func TestAListedEarlierVersionReadsAsTheCurrentRulesDo(t *testing.T) {
 				}
 			}
 			earlier, id := stamped(t, earlierRules, "test")
-			// The refusal text main's latch.go gave before the list existed.
+			// An unlisted earlier version must still get the refusal text for a version that does not establish the current rules.
 			refusal := fmt.Sprintf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", "boost/"+earlierRules+"+test", targetweight.RulesVersion)
 			for reader, got := range readAll(earlier, proposal) {
 				if reader == "end" {

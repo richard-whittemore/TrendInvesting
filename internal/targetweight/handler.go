@@ -448,7 +448,7 @@ const RulesVersion = "1.49.0"
 // CheckIncidentInForce, CheckSaleAttempt) give the same result under the new
 // rules, and only once the note's listing prerequisites are met. That
 // statement must also cover CheckPendingCash and ReadEndState's pending
-// cash, latest snapshot cash and kill switch, which the same check gates. Unknown,
+// cash, whether the latest snapshot is missing cash and the kill switch, which the same check gates. Unknown,
 // newer and unlisted versions refuse. It is a function so that only a source
 // edit can list a version.
 func BoostRecoverableRules() []string { return nil }
