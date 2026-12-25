@@ -65,20 +65,22 @@ procedure. An upgrade is always a new run.
 
    3a. **For Boost after a rules version change, check before installing.**
    If the new build lists the old rules version as recoverable (none does
-   today), skip only the first-run steps (the first-run approval and the
-   quarantine move of step 7); the pending cash check, the adapter steps,
-   the IBKR holdings and open-order checks and the kill switch check below
-   still apply, and step 7 approves the latest log as for any fresh run.
-   For a listed version the restart readers (the end state, the latch,
-   the incident, the sale attempt and the pending cash check) read the old
-   log as if it had been recorded under the new rules, so the new build
-   carries its latch, incident and kill switch forward: the "end state is
-   unlatched with no incident" hold below does not apply, the other checks
-   below still do, and the kill switch check applies as written. For an
-   unlisted version (every version today) every reader refuses the old log
-   with `does not establish the current Boost rules`, so nothing it
-   recorded carries forward and all of the checks apply: with the old build still installed, hold the
-   install unless every one of these holds. Holding means: start a fresh run on the old build with an
+   today), the restart readers (the end state, the latch, the incident, the
+   sale attempt and the pending cash check) read the old log as if it had
+   been recorded under the new rules, so the new build carries its latch,
+   incident and kill switch forward. Then skip the first-run steps (the
+   first-run approval and the quarantine move of step 7) and the hold on a
+   latch or incident in the "end state is unlatched with no incident"
+   bullet below; step 7 approves the latest log as for any fresh run. Still
+   run that bullet's `operator approve -log` command, but only to read its
+   kill switch line for the check after the list: its latch and incident
+   values do not hold the install. Every other check below still applies.
+   If the new build does not list the old version (every version today),
+   every reader refuses the old log with `does not establish the current
+   Boost rules`, so nothing it recorded carries forward and every check
+   below applies, the latch and incident hold included. In both cases, with
+   the old build still installed, hold the install unless every check that
+   applies holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
    - **Still no undecided pending cash difference.** Run the same check as
