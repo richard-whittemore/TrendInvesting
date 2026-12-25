@@ -1787,7 +1787,9 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     passes over the order while IBKR shows nothing under its tag. A
     never-sent order IBKR shows after all may be marked sent.
 
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an order the record does not hold or does not mark
     HANDING_OVER or a resend permission (a SENT mark cannot be undone),
     an unknown decision, an empty reason, a resend of
@@ -2475,7 +2477,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     stopped, and an input that may be the running run's is never discarded
     (fail closed, AGENTS.md rule 5). The pending file is then cleared, so
     the adapter goes on with the fresh run's own inputs. Refuses (ResolveRefused,
-    nothing changed) while an adapter holds the pending file, an empty
+    nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the pending file, an empty
     reason, no input awaiting its reply, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
@@ -3713,7 +3717,9 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
     """Record the owner's acknowledgement that IBKR's execution exec_id corrects execution corrects.
 
     fills holds the fill IDs the engine's durable log holds (journalled_fills).
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an empty reason, a pair that is not a correction (the same
     execId base, another last segment: reports.check_acknowledged), a
     correction of an execution the journal does not hold as a fill (the
@@ -3756,7 +3762,9 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     in no book and what does end it, with the engine's reason, its account
     numbers masked (ADR 0028); in a log whose rules do not record
     refusals, only that the log cannot say (docs/manual/redelivery.md).
-    Refuses (ResolveRefused, nothing changed) while an
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an
     adapter holds the pending file, an empty reason, an execId without the
     base and last segment IBKR's have or an empty order
     (reports.check_late_fills), a trade the log holds as a fill, an order

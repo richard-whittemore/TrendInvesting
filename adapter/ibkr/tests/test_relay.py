@@ -1224,32 +1224,31 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "an unknown mark never sends the order again")
         self.assertEqual(self.pending.load(), envelope(0))
 
+    @unittest.skipIf(os.geteuid() == 0, "file modes do not deny root")
     def test_start_reads_and_replaces_readable_records_but_stops_if_either_is_unreadable(self):
         """Another owner's files need not block startup (docs/manual/redelivery.md).
 
-        Without root we simulate the other user at _effective_user and
-        reproduce its access with file modes. The startup read raises
-        PermissionError if either record is unreadable. Read-only records
-        work because the adapter replaces them in its writable directory.
+        Without root we reproduce the other user's access with file modes,
+        which root ignores, so the test is skipped when run as root. The
+        startup read raises PermissionError if either record is unreadable.
+        Read-only records work because the adapter replaces them in its writable directory.
         """
         pending = self.pending
         pending.mark("tw-1", "never-sent")
         pending.record_decision({"client_order_id": "tw-1", "decision": "never-sent"})
-        other = os.stat(pending.handover_path).st_uid + 1
-        with mock.patch.object(relay_module, "_effective_user", return_value=other):
-            for path in (Path(pending.handover_path), Path(pending.decisions_path)):
-                with self.subTest(path=path):
-                    path.chmod(0o000)
-                    with self.assertRaises(PermissionError) as denied:
-                        pending.settled_orders()
-                    self.assertEqual(denied.exception.filename, str(path))
-                    path.chmod(0o444)
-            self.assertEqual(pending.settled_orders().ended, {"tw-1"})
-            pending.mark("tw-1", "sent")
-            pending.record_decision({"client_order_id": "tw-1", "decision": "sent"})
-            self.assertEqual(pending.handovers(), {"tw-1": "sent"})
-            self.assertEqual([d["decision"] for d in pending.decisions()], ["never-sent", "sent"])
-            self.assertEqual(pending.settled_orders().ended, set())
+        for path in (Path(pending.handover_path), Path(pending.decisions_path)):
+            with self.subTest(path=path):
+                path.chmod(0o000)
+                with self.assertRaises(PermissionError) as denied:
+                    pending.settled_orders()
+                self.assertEqual(denied.exception.filename, str(path))
+                path.chmod(0o444)
+        self.assertEqual(pending.settled_orders().ended, {"tw-1"})
+        pending.mark("tw-1", "sent")
+        pending.record_decision({"client_order_id": "tw-1", "decision": "sent"})
+        self.assertEqual(pending.handovers(), {"tw-1": "sent"})
+        self.assertEqual([d["decision"] for d in pending.decisions()], ["never-sent", "sent"])
+        self.assertEqual(pending.settled_orders().ended, set())
 
     def test_resolving_a_handover_as_sent_lets_the_relay_go_on_without_sending_it(self):
         decisions = {"session:0": [released("tw-1")]}
@@ -2683,6 +2682,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
 
 
+@unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
 class OwnerCommandTests(unittest.TestCase):
     """Only the adapter's file owner can settle or acknowledge (docs/manual/redelivery.md)."""
 
