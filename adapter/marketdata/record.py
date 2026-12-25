@@ -12,7 +12,8 @@ destination directory and the parent of every directory created to reach it
 are synced, innermost first. A sync that fails after the link leaves the
 file recorded and says so (NotDurable): re-recording would be refused. The
 sync is made even when removing the temporary file fails after the link;
-that failure is raised once the sync succeeds.
+once the sync succeeds that failure is raised as NotCleanedUp, which names
+the installed file (a failed sync is NotDurable, whatever the removal did).
 """
 import hashlib
 import json
@@ -37,6 +38,18 @@ class NotDurable(Exception):
         super().__init__("{} is recorded, but syncing its directory failed: {}; confirm it reads, "
                          "do not record it again".format(path, err))
         self.path = path
+
+
+class NotCleanedUp(Exception):
+    """The recording is installed at ``path`` and its directory synced, but removing ``temporary`` failed."""
+
+    def __init__(self, path, temporary, err):
+        super().__init__("{} is recorded and its directory synced, but removing its temporary file {} failed: {}; "
+                         "keep the recording, do not record or re-fetch it again (a second write to that name is "
+                         "refused), and remove the temporary file by hand once the fault is fixed".format(
+                             path, temporary, err.strerror or err))
+        self.path = path
+        self.temporary = temporary
 
 
 def _sync_dir(path):
@@ -83,7 +96,8 @@ def write(directory, record):
 
     Until the link succeeds the final name is unchanged. An existing
     recording raises AlreadyRecorded. After the link, a directory sync
-    failure raises NotDurable with the complete recording still in place.
+    failure raises NotDurable with the complete recording still in place,
+    and then a failure to remove the temporary file raises NotCleanedUp.
     """
     text = canonical(record)   # fails before any file exists
     doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},
@@ -111,7 +125,7 @@ def write(directory, record):
     except OSError as e:
         raise NotDurable(final, e) from removal
     if removal is not None:
-        raise removal
+        raise NotCleanedUp(final, tmp, removal) from removal
     return final
 
 
@@ -119,7 +133,7 @@ def remove_temporary(tmp, failure=None):
     """Removes the temporary file tmp and returns the error if it cannot, or None.
 
     After the link the caller still makes the directory sync that makes the
-    name durable (ADR 0018), then raises the returned error. With failure,
+    name durable (ADR 0018), then raises the returned error as NotCleanedUp. With failure,
     the exception that stopped the install, a removal error is only noted on
     failure, which the caller re-raises: why nothing was installed is what is
     reported, never the stray file's removal.

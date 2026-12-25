@@ -500,6 +500,38 @@ class MomentumJobTest(unittest.TestCase):
         self.assertEqual(Path(caught.exception.path), self.data / "sectors-iwv_2026-11-27.json")
         self.assertEqual(record.read(caught.exception.path)["session"], str(day))
 
+    def stays(self, path, remove=os.remove):
+        """os.remove, except that a temporary file in the data folder cannot be removed."""
+        if str(path).endswith(".part") and Path(path).parent == self.data:
+            raise OSError(13, "Permission denied")
+        remove(path)
+
+    def test_a_sector_file_installed_with_its_temporary_file_left_stops_the_firing_naming_the_file(self):
+        # The labels are recorded: the job must not warn that they were not, and it stops before a new stream as
+        # for NotDurable, naming the installed file (docs/manual/market-data.md, "When a file is installed").
+        day = D(2026, 11, 27)
+        job = MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({day: bars_for(day)}), ranker=FakeRanker())
+        installed = self.data / "sectors-iwv_2026-11-27.json"
+        last_firing = dt.datetime(2026, 11, 30, 8, 15, tzinfo=nyse_calendar.NEW_YORK)
+        with mock.patch.object(record.os, "remove", side_effect=self.stays):
+            status, _, err = job.main(last_firing, "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 1, err)
+        self.assertIn("ti-data refused: NotCleanedUp: {} is recorded".format(installed), err)
+        self.assertNotIn("were not recorded", err)
+        self.assertEqual(record.read(str(installed))["session"], str(day))
+        self.assertFalse(job.path(day).exists())
+
+    def test_sector_cleanup_failure_is_raised_by_the_sector_step_not_warned(self):
+        day = D(2026, 11, 27)
+        warn = mock.Mock()
+        with mock.patch.object(record.os, "remove", side_effect=self.stays):
+            with self.assertRaises(record.NotCleanedUp) as caught:
+                tidata._record_sectors(str(self.data), day, sector_pages, lambda: after_settle(day),
+                                       tidata.steps.SETTLE, warn)
+        self.assertEqual(Path(caught.exception.path), self.data / "sectors-iwv_2026-11-27.json")
+        self.assertEqual(record.read(caught.exception.path)["session"], str(day))
+        warn.assert_not_called()
+
     def test_sector_directory_sync_failure_stops_the_firing_before_a_new_stream(self):
         day = D(2026, 11, 27)
         job = MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({day: bars_for(day)}), ranker=FakeRanker())

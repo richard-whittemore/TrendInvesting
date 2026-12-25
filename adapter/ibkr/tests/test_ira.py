@@ -365,6 +365,18 @@ BROKEN = (
     ("it is not this run's", _edit(0, configuration_hash="sha256:" + "2" * 64), None),
     ("it is not this run's", _edit(0, strategy_version="target-weight-momentum/0.0.1"), None),
     ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday"}), None),
+    # 01:00Z on the 15th is 8 p.m. New York on the 14th: its New York date is the file's, its UTC date the next day's.
+    ("closes session 2027-01-14 at 2027-01-15T01:00:00Z, which is not that session's NYSE close 2027-01-14T21:00:00Z",
+     _edit(-1, event_time="2027-01-15T01:00:00Z", payload={"period_end": "2027-01-15T01:00:00Z",
+                                                           "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("with event time 2027-01-14T20:00:00Z, which is not its period_end 2027-01-14T21:00:00Z (ADR 0021)",
+     _edit(-1, event_time="2027-01-14T20:00:00Z"), None),
+    ("closes session 2027-01-16, which is not an NYSE trading day", _edit(-1, event_time="2027-01-16T21:00:00Z",
+                                                                          payload={"period_end": "2027-01-16T21:00:00Z",
+                                                                                   "instrument_ids": ["SPY"]}), None),
+    ("closes session 2031-01-15, in a year the NYSE calendar does not cover", _edit(
+        -1, event_time="2031-01-15T21:00:00Z", payload={"period_end": "2031-01-15T21:00:00Z",
+                                                        "instrument_ids": ["SPY"]}), None),
     ("its last line is not a session's close", lambda e: e[:-1], None),
     ("which is not after the session 2027-01-14 an earlier line closes", lambda e: [
         dict(x, sequence=n) for n, x in enumerate(e[:-1] + [dict(e[-1], id="marketdata:closed-again"), e[-1]], 1)],
@@ -375,7 +387,7 @@ BROKEN = (
     ("names no instrument", _edit(4, payload={"session": "2027-01-14"}), None),
     ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
     ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(
-        [dict(e[-1], id="marketdata:again", **{k: v for k, v in _edit(0, payload={
+        [dict(e[-1], id="marketdata:again", event_time="2027-01-13T21:00:00Z", **{k: v for k, v in _edit(0, payload={
             "period_end": "2027-01-13T21:00:00Z"})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
     ("which trad-ira-2027-01-13.jsonl names too", _edit(0, id="marketdata:bar:SPY:2027-01-13"), None),
     ("which trad-ira-2027-01-13.jsonl names too", _led_by("another reason"), None),

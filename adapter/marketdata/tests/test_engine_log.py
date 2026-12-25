@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from marketdata import engine_log, kinds
-from marketdata.nyse_calendar import NEW_YORK
+from marketdata import nyse_calendar
 
 AT = "2026-10-17T13:30:00Z"
 
@@ -212,19 +212,21 @@ class ReadStreamOrderTests(unittest.TestCase):
 
     RUN, HASH, VERSION = "run-1", "sha256:" + "1" * 64, "test/1.0.0"
 
-    def stream(self, sessions):
-        """A synthetic stream file closing each session in order, named for the last; its path."""
+    def stream(self, sessions, name=None):
+        """A synthetic stream file closing each session in order, named for the last; its path. A session is a
+        date (closed at 4 p.m. New York in winter, 21:00Z) or a (period_end, event_time) pair."""
         lines = []
         for n, session in enumerate(sessions, 1):
-            payload = {"period_end": "{}T21:00:00Z".format(session), "instrument_ids": ["SPY"]}
+            end, at = session if isinstance(session, tuple) else ["{}T21:00:00Z".format(session)] * 2
+            payload = {"period_end": end, "instrument_ids": ["SPY"]}
             raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
             lines.append(json.dumps({
                 "id": "close-{}".format(n), "type": kinds.SESSION_CLOSED[0], "envelope_version": 1,
-                "schema_version": kinds.SESSION_CLOSED[1], "event_time": AT, "recorded_at": AT, "sequence": n,
+                "schema_version": kinds.SESSION_CLOSED[1], "event_time": at, "recorded_at": AT, "sequence": n,
                 "source": kinds.SOURCE, "correlation_id": self.RUN, "strategy_version": self.VERSION,
                 "configuration_hash": self.HASH, "payload_hash": hashlib.sha256(raw).hexdigest(),
                 "payload": payload}) + "\n")
-        name = "momentum-{}.jsonl".format(sessions[-1])
+        name = name or "momentum-{}.jsonl".format(sessions[-1])
         path = os.path.join(self.dir.name, name)
         with open(path, "w", encoding="utf-8") as f:
             f.write("".join(lines))
@@ -234,9 +236,9 @@ class ReadStreamOrderTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
 
-    def read(self, sessions):
-        path, name = self.stream(sessions)
-        return engine_log.read_stream(path, name, self.RUN, self.HASH, self.VERSION, kinds, NEW_YORK,
+    def read(self, sessions, name=None):
+        path, name = self.stream(sessions, name)
+        return engine_log.read_stream(path, name, self.RUN, self.HASH, self.VERSION, kinds, nyse_calendar,
                                       lambda envelope: None)
 
     def test_closes_that_go_back_are_refused_naming_the_line_and_both_sessions(self):
@@ -254,6 +256,62 @@ class ReadStreamOrderTests(unittest.TestCase):
     def test_a_gap_of_several_days_between_closes_is_read(self):
         read = self.read(["2027-01-08", "2027-01-13", "2027-01-14"])
         self.assertEqual((str(read.first), str(read.session)), ("2027-01-08", "2027-01-14"))
+
+
+class ReadStreamCloseInstantTests(ReadStreamOrderTests):
+    """read_stream takes a close only at its New York session's NYSE close instant, early closes included, with its
+    event_time that instant (ADR 0021: a close's event_time is its period_end), so a close's New York date and its
+    UTC date are the same day and no two closes share a UTC date (docs/manual/market-data.md, "What happens to the
+    file")."""
+
+    def refused(self, sessions, name):
+        with self.assertRaises(engine_log.StreamFault) as caught:
+            self.read(sessions, name)
+        return str(caught.exception)
+
+    def test_closes_on_consecutive_new_york_dates_but_one_utc_date_are_refused(self):
+        # 01:00Z on the 14th is 8 p.m. New York on the 13th: a later New York date than nothing before it, but the
+        # same UTC date as the 14th's close.
+        said = self.refused([("2027-01-14T01:00:00Z", "2027-01-14T01:00:00Z"), "2027-01-14"],
+                            "momentum-2027-01-14.jsonl")
+        self.assertEqual(said, "line 1 closes session 2027-01-13 at 2027-01-14T01:00:00Z, which is not that "
+                               "session's NYSE close 2027-01-13T21:00:00Z")
+
+    def test_a_close_whose_event_time_is_not_its_period_end_is_refused(self):
+        said = self.refused(["2027-01-13", ("2027-01-14T21:00:00Z", "2027-01-14T13:30:00Z")],
+                            "momentum-2027-01-14.jsonl")
+        self.assertEqual(said, "line 2 closes session 2027-01-14 with event time 2027-01-14T13:30:00Z, which is "
+                               "not its period_end 2027-01-14T21:00:00Z (ADR 0021)")
+
+    def test_a_close_on_a_day_the_nyse_does_not_trade_is_refused(self):
+        said = self.refused([("2027-01-16T21:00:00Z", "2027-01-16T21:00:00Z")], "momentum-2027-01-16.jsonl")
+        self.assertEqual(said, "line 1 closes session 2027-01-16, which is not an NYSE trading day")
+
+    def test_a_close_in_a_year_the_calendar_does_not_cover_is_refused(self):
+        said = self.refused([("2031-01-15T21:00:00Z", "2031-01-15T21:00:00Z")], "momentum-2031-01-15.jsonl")
+        self.assertEqual(said, "line 1 closes session 2031-01-15, in a year the NYSE calendar does not cover")
+
+    def test_an_early_close_is_taken_at_1_pm_and_refused_at_4_pm(self):
+        # The day after Thanksgiving 2027 closes at 1 p.m. New York (18:00Z).
+        read = self.read([("2027-11-26T18:00:00Z", "2027-11-26T18:00:00Z")], "momentum-2027-11-26.jsonl")
+        self.assertEqual(str(read.session), "2027-11-26")
+        said = self.refused([("2027-11-26T21:00:00Z", "2027-11-26T21:00:00Z")], "momentum-2027-11-26.jsonl")
+        self.assertEqual(said, "line 1 closes session 2027-11-26 at 2027-11-26T21:00:00Z, which is not that "
+                               "session's NYSE close 2027-11-26T18:00:00Z")
+
+    def test_a_close_a_nanosecond_after_the_nyse_close_is_refused(self):
+        said = self.refused([("2027-01-14T21:00:00.000000001Z", "2027-01-14T21:00:00.000000001Z")],
+                            "momentum-2027-01-14.jsonl")
+        self.assertIn("at 2027-01-14T21:00:00.000000001Z, which is not that session's NYSE close", said)
+        said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00.000000001Z")], "momentum-2027-01-14.jsonl")
+        self.assertIn("with event time 2027-01-14T21:00:00.000000001Z, which is not its period_end", said)
+
+    def test_a_summer_close_is_taken_at_4_pm_daylight_time(self):
+        read = self.read([("2027-07-14T20:00:00Z", "2027-07-14T20:00:00Z"),
+                          ("2027-07-15T16:00:00-04:00", "2027-07-15T20:00:00Z")], "momentum-2027-07-15.jsonl")
+        self.assertEqual((str(read.first), str(read.session)), ("2027-07-14", "2027-07-15"))
+        said = self.refused([("2027-07-14T21:00:00Z", "2027-07-14T21:00:00Z")], "momentum-2027-07-14.jsonl")
+        self.assertIn("which is not that session's NYSE close 2027-07-14T20:00:00Z", said)
 
 
 if __name__ == "__main__":

@@ -86,10 +86,12 @@ def _envelope(kind, version, ident, event_time, payload, sequence, run=RUN, conf
 
 
 def session_envelopes(sessions, **identity):
-    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close."""
+    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close,
+    stamped at the session's NYSE close (engine_log.read_stream refuses a close anywhere else)."""
+    import delivery
     out = []
     for day in sessions:
-        closed = "{}T21:00:00Z".format(day.isoformat())
+        closed = delivery.nyse_calendar.session_close(day).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out.append((BAR, 2, "marketdata:bar:SPY:{}".format(day), closed,
                     {"instrument_id": "SPY", "period_end": closed, "raw": {"close": 400.5}}))
         out.append((CLOSED, 1, "marketdata:session-closed:{}".format(day), closed,

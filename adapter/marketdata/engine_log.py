@@ -29,7 +29,8 @@ The data job (tidata.py) imports this module from its package; the IBKR
 adapter (adapter/ibkr/relay.py) loads it by its path, installed beside it by
 provision.sh adapter, as it loads kinds.py. Standard library only, and no
 imports of the package: the adapter loads it on its own, so each caller
-hands the stream file's checks the kinds table and the New York zone.
+hands the stream file's checks the kinds table and the New York zone, and
+read_stream the NYSE calendar module (nyse_calendar.py).
 """
 import hashlib
 import json
@@ -558,8 +559,17 @@ def stream_session(name):
     return session
 
 
-def read_stream(path, name, run, configuration_hash, strategy_version, kinds, new_york, keep):
+def read_stream(path, name, run, configuration_hash, strategy_version, kinds, calendar, keep):
     """The stream file at path, named name, read strictly against the run it is for: a StreamRead, or StreamFault.
+
+    calendar is the nyse_calendar module. Each session close must sit at its
+    New York session's NYSE close instant (early closes included), with that
+    instant as its event_time (ADR 0021: a close's event_time is its
+    period_end). The engine reads a close's session from its period_end's
+    UTC date: only a close at its NYSE close has the same New York and UTC
+    date, so a close anywhere else could name a session the engine reads as
+    another, or two sessions it reads as one (docs/manual/market-data.md,
+    "What happens to the file").
 
     keep is called with each envelope, in order, once its own line is
     checked; the file is accepted only when this returns. One line is held
@@ -588,9 +598,10 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ne
                                 n, field, envelope[field], want))
                 closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
                 if closes:
-                    previous, closed = closed, closed_session(envelope["payload"], new_york)
+                    previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
                     if closed is None:
                         raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
+                    _check_close_instant(n, envelope, closed, calendar)
                     # A file's sessions close strictly in order; a gap between closes is not refused here
                     # (docs/manual/market-data.md, "What happens to the file").
                     if previous is not None and closed <= previous:
@@ -615,11 +626,40 @@ def closed_session(payload, new_york):
     text = payload.get("period_end")
     if not is_time(text, TIME):
         return None
+    return _instant(text).astimezone(new_york).date()
+
+
+def _instant(text):
+    """An RFC 3339 time with its zone (TIME) as an aware UTC datetime of its whole second."""
     zone = TIME.fullmatch(text).group(2)
     offset = timedelta(0) if zone == "Z" else (1 if zone[0] == "+" else -1) * timedelta(
         hours=int(zone[1:3]), minutes=int(zone[4:6]))
-    at = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
-    return at.astimezone(new_york).date()
+    return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
+
+
+def _exact(text):
+    """An RFC 3339 time with its zone (TIME) as (its whole second, its nanoseconds), so instants compare exactly."""
+    fraction = TIME.fullmatch(text).group(1)
+    return _instant(text), int((fraction[1:] + "0" * 9)[:9]) if fraction else 0
+
+
+def _check_close_instant(n, envelope, session, calendar):
+    """StreamFault unless line n's close, of New York session session, is at that session's NYSE close and its
+    event_time is that same instant (read_stream states the rule)."""
+    try:
+        close = calendar.session_close(session)
+    except calendar.OutOfRange:
+        raise StreamFault("line {} closes session {}, in a year the NYSE calendar does not cover".format(
+            n, session)) from None
+    except ValueError:
+        raise StreamFault("line {} closes session {}, which is not an NYSE trading day".format(n, session)) from None
+    end = envelope["payload"]["period_end"]
+    if _exact(end) != (close, 0):
+        raise StreamFault("line {} closes session {} at {}, which is not that session's NYSE close {}".format(
+            n, session, end, close.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    if _exact(envelope["event_time"]) != _exact(end):
+        raise StreamFault("line {} closes session {} with event time {}, which is not its period_end {} "
+                          "(ADR 0021)".format(n, session, envelope["event_time"], end))
 
 
 def _stream_envelope(raw, n, kinds):
