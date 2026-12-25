@@ -541,8 +541,11 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
             found = _walk(rest, daily, unexplained)
             # One walk on for every order wanted, this run's too: rest is
             # consumed, so a second walk would start where this one stops
-            # and miss an order's fills it passed.
-            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
+            # and miss an order's fills it passed. An order this run
+            # released is complete already, its every fill in this run's
+            # log, so it asks no older log and is not kept as the earlier
+            # runs' (ADR 0027).
+            _complete(rest, found[2], found[3], (_orders(found[2]) | _orders(later) | set(orders)) - complete)
             before = found
             # Only a walk for both historical bases can populate the cache.
             # A skipped slot is neither absent nor this run's to keep (ADR 0027).

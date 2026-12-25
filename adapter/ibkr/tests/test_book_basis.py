@@ -917,6 +917,51 @@ class StartupWalkTests(unittest.TestCase):
     setUp = BookBasisTests.setUp
     chain = BookBasisTests.chain
 
+    def inherited(self, released_in_b):
+        """z.log, then a.log approving it with a starting book, then b.log, bookless, releasing tw-1 when asked; z.log lost.
+
+        Both of b.log's bases are a.log's starting book, so z.log, older than
+        both, is not a required log (ADR 0027; ADR 0019, fail closed).
+        """
+        LoggedEngine(str(self.root / "z.log"), approval=run_approval(ACCOUNT, starting_book=({}, 50.0)))
+        LoggedEngine(str(self.root / "a.log"), approval=run_approval(
+            ACCOUNT, previous_log="z.log", previous_log_final_hash=final_hash(self.root / "z.log"),
+            starting_book=({}, 100.0)))
+        decisions = {"bar": [BookedFillsTests.released(self, "tw-1")]} if released_in_b else {}
+        fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")),
+            decisions=decisions)
+        commit(fresh, "bar", kind="market.bar.completed", version=2)
+        (self.root / "z.log").unlink()
+        return fresh
+
+    def test_P6_a_committed_fill_of_an_order_this_run_released_reads_no_older_log(self):
+        fresh = self.inherited(released_in_b=True)
+        fill = order_fill("tw-1", "exec-1", 0.004, 1)
+        commit(fresh, "fill-1", kind="execution.fill", version=5, payload=fill)
+        cache = self.root / "pending.json.basis"
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+        self.assertEqual((daily.cash, daily.fills, daily.booked), (Decimal("100.0"), [fill], [fill]))
+        self.assertEqual(unexplained.cash, Decimal("100.0"))
+        self.assertEqual(json.loads(cache.read_text())["complete"], [],
+                         "the kept file holds the runs before this one, never this run's own orders")
+
+    def test_P7_a_queued_fill_of_an_order_this_run_released_reads_no_older_log(self):
+        self.inherited(released_in_b=True)
+        cache = self.root / "pending.json.basis"
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), orders={"tw-1"}, fresh=True)
+        self.assertEqual((daily.cash, daily.booked, unexplained.cash), (Decimal("100.0"), [], Decimal("100.0")))
+        self.assertEqual(json.loads(cache.read_text())["complete"], [])
+
+    def test_a_fill_of_an_order_an_earlier_run_released_still_needs_its_history(self):
+        fresh = self.inherited(released_in_b=False)
+        commit(fresh, "fill-1", kind="execution.fill", version=5, payload=order_fill("tw-1", "exec-1", 0.004, 1))
+        for orders in ((), {"tw-1"}):
+            with self.subTest(orders=orders), self.assertRaisesRegex(
+                    ResolveRefused, "names z[.]log, the run before it, but that log cannot be read"):
+                previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"), orders=orders,
+                               fresh=True)
+
     def test_K4_L2a_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
         self.chain()
         cache = str(self.root / "pending.json.basis")
