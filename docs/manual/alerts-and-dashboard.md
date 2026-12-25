@@ -33,6 +33,9 @@ Degraded/Halted, reconciliation mismatch, order anomalies (unacknowledged,
 refused or sale withheld), the kill switch, a withheld momentum decision or
 missing mark, and a failed engine, adapter or Gateway service while a session is near. The outside
 Healthchecks heartbeat is capital-safety and remains outside the reporter.
+A failed-unit page the reporter cannot record, because the lock of
+`unit-failures.json` cannot be got within 10 seconds, is routed as near
+whatever the time, so it reaches Pushover too ("Maintenance windows", below).
 
 **Operational** incidents include failed units outside that trading exception,
 Gateway logout, reset waits, data jobs, Flex, memory, CPU steal and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
@@ -707,7 +710,18 @@ marks none of their runs as handled, so the failure pages and is reminded like
 any other; a failure hook that pages drops the unit's holds the same way. A
 hook with no working channel keeps them for the next check. A drop the hook
 cannot save never stops its page: the page says the unit-failure record could
-not be saved, and the hook then fails. A
+not be saved, and the hook then fails. Neither does the record's lock. The
+hook and the periodic check each wait at most 10 seconds for the lock of
+`unit-failures.json` (`unit-failures.json.lock`), the same bound the Gateway
+check uses. If the lock cannot be opened, or another holder keeps it past
+those 10 seconds, the failed unit is paged anyway: on every channel, routed as
+if a session were near, never held (with no record there is nowhere to keep a
+hold), and its full text says the page could not be recorded, so it may repeat
+and no all-clear may follow. The record file is left as it was, and nothing
+else is written. The hook or the periodic check then fails with the lock's
+error, so it is tried again. At that firing the periodic check pages each
+failed engine, adapter and Gateway it sampled. It neither resolves anything
+nor pages the data jobs until a later firing gets the lock. A
 held failure systemd named no run for never marks a later unnamed failure
 handled when it recovers, so that failure still pages. A late hook for a run the window held may then page once more after
 the unit recovers: a repeated page, never one silently dropped.

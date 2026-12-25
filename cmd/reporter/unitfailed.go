@@ -100,6 +100,12 @@ func (u *unitState) record() error {
 	return nil
 }
 
+// unitLockWait bounds how long a unit-failure page waits for the record's
+// lock, the same bound as the Gateway's bookkeeping, well inside the hook's
+// and the firing's systemd start timeouts; past it the page goes unrecorded
+// (pageUnrecorded).
+var unitLockWait = gatewayBookkeepingWait
+
 // withUnitState runs fn on the unit-failure record under an exclusive lock.
 func withUnitState(path string, at time.Time, fn func(*unitState) error) error {
 	return withUnitStateWait(path, at, 0, fn)
@@ -107,16 +113,18 @@ func withUnitState(path string, at time.Time, fn func(*unitState) error) error {
 
 // withUnitStateWait is withUnitState that gives up, with an error, when the
 // lock is not got within wait (0 waits as long as it takes). The Gateway's
-// bookkeeping uses it so that a stalled lock holder never delays its page.
+// bookkeeping and both unit-failure pages (the hook and the firing's unit
+// check) use it so that a stalled lock holder never delays a page. A lock
+// that cannot be opened or got is a lockError, and fn has not run.
 func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*unitState) error) error {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return fmt.Errorf("reporter: the unit-failure record's lock: %w", err)
+		return lockError{fmt.Errorf("reporter: the unit-failure record's lock: %w", err)}
 	}
 	defer func() { _ = lock.Close() }()
 	if wait <= 0 {
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-			return fmt.Errorf("reporter: the unit-failure record's lock: %w", err)
+			return lockError{fmt.Errorf("reporter: the unit-failure record's lock: %w", err)}
 		}
 	} else {
 		deadline := time.Now().Add(wait)
@@ -126,7 +134,7 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 				break
 			}
 			if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-				return fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)
+				return lockError{fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -144,6 +152,35 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 		pruneErr = u.record()
 	}
 	return errors.Join(pruneErr, fn(u))
+}
+
+// lockError is a unit-failure record's lock that could not be opened or got:
+// the callback did not run, so nothing was read, held or written.
+type lockError struct{ error }
+
+func (e lockError) Unwrap() error { return e.error }
+
+// unrecordedNote is said in a page sent without the unit-failure record.
+const unrecordedNote = "\nThe unit-failure record's lock could not be got, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand."
+
+// pageUnrecorded pages run, a failed run of unit, when the unit-failure
+// record's lock could not be opened or got in time: a page is never withheld
+// for a lock (ADR 0019, "Alerting": a duplicate is better than a missed
+// failure; alerts-and-dashboard.md, "Maintenance windows"). With no record
+// there is nothing to hold it in, nor to say a channel already took it, so it
+// is not held, it is routed as near (the stricter routing: every channel), and
+// it says it could not be recorded. Its deliveries are kept in memory only:
+// the record file is never touched, and no state or record is added. The
+// caller returns the lock's error with it, so the hook or the firing fails
+// and is run again.
+func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
+	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
+	a.Body += unrecordedNote
+	if a.PublicBody != "" {
+		a.PublicBody += unrecordedNote
+	}
+	unrecorded := func() error { return nil }
+	return deliverClassified(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, every, unrecorded, policy.classified(true), true)
 }
 
 // notifyUnitFailed is `reporter notify-unit-failed <unit>`, run by the
@@ -208,7 +245,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	at := now()
 	run := failedInvocation(getenv, *systemctl, unit, at)
 	heldOnly := false
-	err := withUnitState(*statePath, at, func(u *unitState) error {
+	err := withUnitStateWait(*statePath, at, unitLockWait, func(u *unitState) error {
 		// A run the reporter already saw well (a held failure that recovered, or
 		// an episode resolved) is not paged by a delayed hook (ADR 0019,
 		// "Alerting": each incident once).
@@ -248,6 +285,11 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		}
 		return errors.Join(dropErr, failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
 	})
+	if locked := (lockError{}); errors.As(err, &locked) {
+		// The lock could not be got within unitLockWait: the page goes
+		// unrecorded and the lock's error fails the hook after it.
+		err = errors.Join(err, pageUnrecorded(unit, run, *journalctl, secrets, senders, now(), *repeat, policy))
+	}
 	if heldOnly {
 		// A held failure is delivered by a later reporter firing, which
 		// reports its own channel faults (maintenance.go).
@@ -820,7 +862,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 	// Every route of the step keeps the firing's classification, near, while
 	// each delivery keeps its own time (pagingPolicy.classified).
 	policy = policy.classified(near)
-	err := withUnitState(path, at, func(u *unitState) error {
+	err := withUnitStateWait(path, at, unitLockWait, func(u *unitState) error {
 		// Held records are a window's. Whether one holds a failed unit is asked
 		// of window at that unit's decision, under this lock, never once for
 		// the step. Only operational failures wait (alerts-and-dashboard.md,
@@ -937,6 +979,22 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		}
 		return nil
 	})
+	if locked := (lockError{}); errors.As(err, &locked) {
+		// The lock could not be got within unitLockWait: each trading unit
+		// sampled failed is paged unrecorded, and nothing is held or resolved.
+		// A resolve-only unit waits for the next firing, which the lock's
+		// hard error makes fail.
+		for _, unit := range units {
+			sample := samples[unit]
+			if !sample.failed {
+				continue
+			}
+			if sample.invocation == "" {
+				sample.invocation = unnamedRun
+			}
+			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, at, every, policy))
+		}
+	}
 	return errors.Join(softErrs...), errors.Join(append(hardErrs, err)...)
 }
 
