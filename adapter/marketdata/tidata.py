@@ -996,7 +996,8 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
             # step does"); a firing that finds none starts a new chain, so a restore after it breaks the chain.
             # The refusal itself is unchanged.
             raise Refused("the run's file {} needs ECB conversion input ({}): check for the missing ECB recordings "
-                          "and, with every data timer stopped and no start by hand, restore them unchanged from backup first; if a "
+                          "and, with every data timer stopped, running jobs finished and no start by hand, restore them "
+                          "unchanged from backup first; if a "
                           "later firing has already written a new ECB recording, the restored chain is refused as "
                           "broken, so stop for a person (docs/manual/market-data.md, \"What can go wrong, and what "
                           "the step does\"); only if the run's files were written before dividend "
