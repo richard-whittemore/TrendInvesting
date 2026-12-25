@@ -383,6 +383,38 @@ func TestOversizedRequestIsRejectedAndTheSessionSurvives(t *testing.T) {
 	}
 }
 
+// TestAStoppedServerReadsNoRequestAfterItsOversizedReply: the reply to an
+// oversized frame keeps the session reading, so it too asks Stopped, and a
+// stopped server ends the connection before the next request is read.
+func TestAStoppedServerReadsNoRequestAfterItsOversizedReply(t *testing.T) {
+	t.Parallel()
+	const serverLimit = 4096
+	var calls atomic.Int32
+	counting := func(ctx context.Context, in event.Envelope) (event.Envelope, error) {
+		calls.Add(1)
+		return echoDecider(ctx, in)
+	}
+	_, path := startServer(t, counting, transport.ServerConfig{
+		MaxFrameBytes: serverLimit,
+		Stopped:       func() bool { return true },
+	})
+	client := dial(t, path, transport.ClientConfig{MaxFrameBytes: 1 << 20})
+
+	huge := newBar(t, "bar-1", 1)
+	huge.Payload = json.RawMessage(`{"symbols":"` + strings.Repeat("A", 20000) + `"}`)
+	huge.PayloadHash = event.HashPayload(huge.Payload)
+	var protocolErr *transport.ProtocolError
+	if _, err := client.Decide(bounded(t), huge); !errors.As(err, &protocolErr) || protocolErr.Code != transport.CodeOversized {
+		t.Fatalf("err = %#v, want the oversized refusal", err)
+	}
+	if _, err := client.Decide(bounded(t), newBar(t, "bar-2", 2)); !errors.Is(err, transport.ErrUnavailable) {
+		t.Fatalf("err = %v, want the engine unavailable", err)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("decider called %d times, want never", n)
+	}
+}
+
 func TestClientRefusesToSendAnOversizedRequest(t *testing.T) {
 	t.Parallel()
 	_, path := startServer(t, echoDecider, transport.ServerConfig{})

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -623,7 +625,11 @@ func TestAStoppedRunReadsNoInputAfterItsStoppingReply(t *testing.T) {
 	if reply, err := replies.ReadString('\n'); err != nil || !strings.Contains(reply, "duplicate top-level JSON key") {
 		t.Fatalf("reply = %q (%v), want the duplicate-key refusal", reply, err)
 	}
-	<-stopped
+	select {
+	case <-stopped:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the refusal did not stop the run")
+	}
 	later, err := json.Marshal(stubInputAt(t, "later", 1))
 	if err != nil {
 		t.Fatal(err)
@@ -631,8 +637,18 @@ func TestAStoppedRunReadsNoInputAfterItsStoppingReply(t *testing.T) {
 	// The write may fail once the connection has ended; only a reply would
 	// prove the stopped run read the input.
 	_, _ = conn.Write(append(later, '\n'))
-	if reply, err := replies.ReadString('\n'); err == nil || reply != "" {
+	// Only the connection ending (EOF, or reset or closed by the server)
+	// shows the input went unread; a read deadline would only show that no
+	// reply came in time.
+	reply, err := replies.ReadString('\n')
+	var timeout net.Error
+	switch {
+	case err == nil || reply != "":
 		t.Fatalf("the input after the stop was answered %q (%v), want the connection ended unread", reply, err)
+	case errors.As(err, &timeout) && timeout.Timeout():
+		t.Fatalf("the connection was still open at the deadline (%v), want it ended unread", err)
+	case !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, syscall.ECONNRESET):
+		t.Fatalf("read after the stop = %v, want the connection ended", err)
 	}
 }
 

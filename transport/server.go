@@ -73,13 +73,17 @@ type ServerConfig struct {
 	// point 3). It is a fixed reason, independent of the sender's text.
 	AfterReply func(cause error)
 	// Stopped, when set, reports whether serving has been stopped. It is
-	// asked after each reply's AfterReply, and when it reports true the
-	// connection ends before another request is read. Stopping a server
-	// through ServeContext's context closes it on another goroutine, so
-	// without this a request sent straight after the stopping reply could
-	// be read and answered by a stopped engine; with it, that request is
-	// never read and the client sees the engine unavailable (ADR 0025,
-	// point 3). It must not block on the server.
+	// asked after every reply that would keep the connection reading (after
+	// AfterReply for a request, and after an oversized-frame reply), and
+	// when it reports true that connection ends before another request is
+	// read on it. Stopping a server through ServeContext's context closes it
+	// on another goroutine, so without this a request sent straight after
+	// the stopping reply on the same connection could be read and answered
+	// by a stopped engine; with it, that request is not read and the client
+	// sees the engine unavailable (ADR 0025, point 3). It does not stop the
+	// server accepting: a new connection made before Close runs can still
+	// have a request read, which the caller must refuse with its stop cause.
+	// It must not block on the server.
 	Stopped func() bool
 }
 
@@ -376,6 +380,9 @@ func (s *Server) handle(conn net.Conn) {
 				"",
 			)
 			if writeFrame(conn, oversized, maxFrame) != nil {
+				return
+			}
+			if s.cfg.Stopped != nil && s.cfg.Stopped() {
 				return
 			}
 			continue
