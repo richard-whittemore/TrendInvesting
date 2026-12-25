@@ -82,16 +82,24 @@ func Refusals(entries []Entry) map[int]Refusal {
 	return out
 }
 
-// statedOnce refuses a mark, of either version, whose payload states a
-// top-level field twice, in any case: encoding/json keeps the last copy, so
-// its reading would depend on the order of the copies, and such a mark is
-// ambiguous evidence (ADR 0015, fail closed; docs/manual/engine.md, "A venue
-// report the engine refuses"). It never says the run counted the report.
+// statedOnce refuses a mark, of either version, whose payload does not read
+// as JSON stating each top-level field once, in any case: encoding/json keeps
+// the last copy, so its reading would depend on the order of the copies, and
+// such a mark is ambiguous evidence (ADR 0015, fail closed; docs/manual/engine.md,
+// "A venue report the engine refuses"). A processing failure's mark says by
+// its version alone that the engine counted the report and then failed, so it
+// stays under ErrProcessingFailed: no reader takes the report as uncounted and
+// asks again for what was already done.
 func statedOnce(mark event.Envelope) error {
-	if err := event.RefuseDuplicateKeys(mark.Payload, "payload"); err != nil {
-		return fmt.Errorf("%s %s states a field twice: %w", mark.Type, mark.ID, err)
+	err := event.RefuseDuplicateKeys(mark.Payload, "payload")
+	switch {
+	case err == nil:
+		return nil
+	case mark.SchemaVersion == event.InputProcessingFailedVersion:
+		return fmt.Errorf("%s %s does not read as a mark stating each field once (%w), so what it says of the failure is unknown: %w", mark.Type, mark.ID, err, ErrProcessingFailed)
+	default:
+		return fmt.Errorf("%s %s does not read as a mark stating each field once: %w", mark.Type, mark.ID, err)
 	}
-	return nil
 }
 
 // refusalOf reads mark as the refusal of input.

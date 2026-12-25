@@ -75,8 +75,10 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 
 // TestRefusalsRefusesAMarkStatingAFieldTwice: a mark of either version whose
 // payload states a top-level field twice, in any case, is damaged whichever
-// copy reads, and never under ErrProcessingFailed: encoding/json keeps the
-// last copy, so the reading would depend on order (ADR 0015, fail closed).
+// copy reads: encoding/json keeps the last copy, so the reading would depend
+// on order (ADR 0015, fail closed). A processing failure's mark stays under
+// ErrProcessingFailed, since its version alone says the report was counted;
+// a refusal's never is.
 func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
 	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
 	for name, c := range map[string]struct {
@@ -98,11 +100,11 @@ func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
 			if len(got) != 1 || !ok || r.Reason != "" {
 				t.Fatalf("read %+v, want one damaged refusal at 0", got)
 			}
-			if r.Damaged == nil || !strings.Contains(r.Damaged.Error(), "input-refused:x states a field twice") {
-				t.Errorf("damaged: %v, want it to name the mark and say it states a field twice", r.Damaged)
+			if r.Damaged == nil || !strings.Contains(r.Damaged.Error(), "input-refused:x does not read as a mark stating each field once") {
+				t.Errorf("damaged: %v, want it to name the mark and say it does not state each field once", r.Damaged)
 			}
-			if errors.Is(r.Damaged, journal.ErrProcessingFailed) {
-				t.Errorf("damaged: %v is under ErrProcessingFailed; a mark stating a field twice says nothing of the run", r.Damaged)
+			if failed := errors.Is(r.Damaged, journal.ErrProcessingFailed); failed != (c.version == event.InputProcessingFailedVersion) {
+				t.Errorf("damaged: %v, under ErrProcessingFailed %v, want it only for a processing failure's mark", r.Damaged, failed)
 			}
 		})
 	}
