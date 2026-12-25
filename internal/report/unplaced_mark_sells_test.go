@@ -96,6 +96,35 @@ func checkNoVerdict(t *testing.T, entries []journal.Entry, instruments ...string
 		t.Errorf("sell-ended pages beside an unplaced mark: %+v", got)
 	}
 	checkWithheld(t, report.IncompleteSellAlerts(iraInstance, entries, event.TargetWeightStrategyMomentum), instruments...)
+	checkReporterRefuses(t, entries)
+}
+
+// checkReporterRefuses asserts that the reporter's list refuses the log: the
+// withheld card shares the counted page's key, so it must never reach a
+// channel (docs/manual/alerts-and-dashboard.md, "the reporter cannot read the
+// journal" row).
+func checkReporterRefuses(t *testing.T, entries []journal.Entry) {
+	t.Helper()
+	got, orders, err := report.JournalAlerts(envelopesOf(entries), entries, iraInstance)
+	if err == nil || len(got) != 0 || len(orders) != 0 {
+		t.Errorf("the reporter read a log with an unplaced mark: err %v, %d alerts, %d orders", err, len(got), len(orders))
+	}
+}
+
+// lastCloseDay is the day of the log's latest session close.
+func lastCloseDay(t *testing.T, entries []journal.Entry) string {
+	t.Helper()
+	var last time.Time
+	for _, e := range entries {
+		var p event.SessionClosedPayload
+		if e.Envelope.Type == event.SessionClosedEventType && json.Unmarshal(e.Envelope.Payload, &p) == nil && p.PeriodEnd.After(last) {
+			last = p.PeriodEnd
+		}
+	}
+	if last.IsZero() {
+		t.Fatal("the log has no session close")
+	}
+	return last.UTC().Format(time.DateOnly)
 }
 
 // The Momentum sells in release order.
@@ -209,11 +238,7 @@ func TestEveryPlacementProblemWithholdsTheMomentumSellVerdicts(t *testing.T) {
 
 func dashboardOf(t *testing.T, entries []journal.Entry) []report.Alert {
 	t.Helper()
-	envs := make([]event.Envelope, len(entries))
-	for i := range entries {
-		envs[i] = entries[i].Envelope
-	}
-	got, err := report.JournalAlertsForDashboard(envs, entries, iraInstance)
+	got, err := report.JournalAlertsForDashboard(envelopesOf(entries), entries, iraInstance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,14 +263,26 @@ func TestDashboardUnplacedMarkShowsNoSellVerdictBesideTheWarning(t *testing.T) {
 			checkWithheld(t, ofKind(got, report.KindSellIncomplete), bothSells...)
 		})
 	}
+	// Before a later session closes each sell sent still gets its withheld
+	// card, dated by the release's own session, so none is left without a
+	// card naming it (fail closed, AGENTS.md).
 	t.Run("no later close", func(t *testing.T) {
 		log, sells := twoSellLog(t)
 		log.cancelOf("X", sells[1], unplacedFilled)
 		log.unplacedMark()
 		got := dashboardOf(t, log.out)
-		if len(ofKind(got, report.KindJournalRefused)) != 1 || len(ofKind(got, report.KindSellEnded)) != 0 || len(ofKind(got, report.KindSellIncomplete)) != 0 {
-			t.Errorf("want only the unreadable-orders warning, got %+v", got)
+		if len(ofKind(got, report.KindJournalRefused)) != 1 || len(ofKind(got, report.KindSellEnded)) != 0 {
+			t.Errorf("want one unreadable-orders warning and no sell-ended card, got %+v", got)
 		}
+		cards := ofKind(got, report.KindSellIncomplete)
+		checkWithheld(t, cards, bothSells...)
+		day := lastCloseDay(t, log.out)
+		for i, a := range cards {
+			if !strings.Contains(a.Title, "after the session ending "+day+" ") || !strings.HasPrefix(a.Key, "sell-incomplete:") || !strings.Contains(a.Key, ":"+day+"@") {
+				t.Errorf("card %d: key %q title %q, want both dated %s", i, a.Key, a.Title, day)
+			}
+		}
+		checkReporterRefuses(t, log.out)
 	})
 }
 

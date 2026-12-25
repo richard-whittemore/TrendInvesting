@@ -20,8 +20,15 @@ const KindSellIncomplete Kind = "sell-incomplete"
 // of its release: once per session while it stays incomplete, keyed by the
 // order and the session. Orders are followed by the rule the engine applies
 // to the venue's reports (event.OrderReports), so a report it refused
-// completes nothing, nor one the log marks as refused (readSells). A dry-run release ends by its synthetic report, and a
-// run of any other strategy has no such sells, so neither pages. entries are
+// completes nothing, nor one the log marks as refused (readSells). A dry-run
+// release ends by its synthetic report, and a run of any other strategy has
+// no such sells, so neither pages. With a refusal mark the placement check
+// refuses (placementProblem), it instead returns a withheld card with no
+// quantity for every sell released for sending, finished or not, from its
+// release on, dated by the latest session closed; the reporter refuses such
+// a log, so the card is the dashboard's only (docs/manual/
+// alerts-and-dashboard.md, "What triggers an alert", the paragraph on a mark the
+// reader cannot place; ADR 0027, note of 2026-12-17). entries are
 // the log's committed records in recording order. The caller supplies the
 // deployment instance, never the journal's broker account ID; empty or invalid means
 // unknown and omits unit commands (ADR 0019, "Alerting";
@@ -38,12 +45,15 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 	// A mark the reader cannot place makes the orders unreadable, with no
 	// verdict kept (docs/manual/alerts-and-dashboard.md, the paragraph on a
 	// mark the reader cannot place; ADR 0027, note of 2026-12-17): every sell
-	// sent to the venue pages withheld, finished or not, with no quantity. A
-	// dry-run release never pages (ADR 0026, point 3).
+	// sent to the venue is carded withheld, finished or not, with no quantity,
+	// from its release on, so none is left without a card naming it (fail
+	// closed, AGENTS.md). The card is dated by the latest session closed,
+	// which is the release's own session until a later one closes. A dry-run
+	// release never pages (ADR 0026, point 3).
 	if log.unplaced != nil {
 		for _, id := range log.order {
 			o, _ := log.reports.Order(id)
-			if o != nil && o.Released.Send && log.lastSession.After(log.released[id]) {
+			if o != nil && o.Released.Send {
 				out = append(out, withheldSellAlert(instance, log.sessionEvent, o, log.lastSession, log.unplaced))
 			}
 		}
@@ -129,7 +139,8 @@ type sellEnd struct {
 	at     event.Envelope
 }
 
-// readSells reads the log's sells. A report, retirement or clearance the log
+// readSells reads the log's sells, and records the placement check's refusal
+// of a mark (placementProblem) in unplaced. A report, retirement or clearance the log
 // marks as refused (journal.Refusals) ends, fills and clears nothing. Nor does
 // one whose mark is damaged, which OrderLifecycles refuses the log for. A
 // report the engine counted before it failed is read as counted, so no page
@@ -271,12 +282,13 @@ func incompleteSellTitle(label, instrument, day, count string) string {
 	return fmt.Sprintf("%s: sell of %s incomplete after the session ending %s (%s shares outstanding)", label, instrument, day, count)
 }
 
-// withheldSellAlert is the incomplete-sell page of a log with a mark the
+// withheldSellAlert is the incomplete-sell card of a log with a mark the
 // reader cannot place: same key and title format, but no quantity, no
 // clearance step and no sell-ended page to follow, since the log cannot say
-// whether the sell filled, ended or is still working
-// (docs/manual/alerts-and-dashboard.md, the paragraph on a mark the reader
-// cannot place).
+// whether the sell filled, ended or is still working. The reporter refuses
+// such a log, so only the dashboard shows it (docs/manual/
+// alerts-and-dashboard.md, "What triggers an alert", the paragraph on a mark the
+// reader cannot place).
 func withheldSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time, unplaced error) Alert {
 	r := o.Released
 	day := session.UTC().Format(time.DateOnly)
@@ -285,7 +297,7 @@ func withheldSellAlert(instance string, at event.Envelope, o *event.ReportedOrde
 		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, day, r.AccountID), Kind: KindSellIncomplete, Severity: Urgent,
 		AccountID: r.AccountID, At: at.EventTime, Standing: true,
 		Title: incompleteSellTitle(label, r.InstrumentID, day, "an unverified number of"),
-		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, may have filled in full, ended or still be working: the journal holds a refusal mark the reader cannot place (%v), so its orders cannot be read and no quantity is given. To act safely: (1) %s; (2) check IBKR's open orders for the account from any client, including cancel-pending orders, this order's executions and the actual position; (3) before any hand sale follow docs/manual/states-and-kill-switch.md, 'Selling by hand safely', from the start. Never edit the log. This page comes once per session while this log is the one read: a fill, a cancellation or a clearance does not end it (docs/manual/alerts-and-dashboard.md, 'the orders in the journal cannot be read').",
+		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, may have filled in full, ended or still be working: the journal holds a refusal mark the reader cannot place (%v), so its orders cannot be read and no quantity is given. To act safely: (1) %s; (2) check IBKR's open orders for the account from any client, including cancel-pending orders, this order's executions and the actual position; (3) before any hand sale follow docs/manual/states-and-kill-switch.md, 'Selling by hand safely', from the start. Never edit the log. This card stays on the dashboard, dated by the latest session, while this log is the one read: a fill, a cancellation or a clearance does not end it (docs/manual/alerts-and-dashboard.md, 'the orders in the journal cannot be read').",
 			r.ClientOrderID, r.InstrumentID, unplaced, stop),
 	}
 }
