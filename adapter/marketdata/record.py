@@ -10,7 +10,9 @@ Installation follows ADR 0018: the hard link is the commit point, and the
 name is durable only once its directory is synced, so after the link the
 destination directory and the parent of every directory created to reach it
 are synced, innermost first. A sync that fails after the link leaves the
-file recorded and says so (NotDurable): re-recording would be refused.
+file recorded and says so (NotDurable): re-recording would be refused. The
+sync is made even when removing the temporary file fails after the link;
+that failure is raised once the sync succeeds.
 """
 import hashlib
 import json
@@ -90,6 +92,7 @@ def write(directory, record):
     os.makedirs(directory, exist_ok=True)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
+    linked = False
     try:
         with os.fdopen(fd, "w") as f:
             f.write(doc)
@@ -99,14 +102,29 @@ def write(directory, record):
             os.link(tmp, final)   # fails if the recording exists
         except FileExistsError:
             raise AlreadyRecorded(final) from None
+        linked = True
     finally:
-        os.remove(tmp)
+        removal = remove_after_link(tmp, linked)
     try:
         for d in [os.path.abspath(directory)] + [os.path.dirname(c) for c in created]:
             _sync_dir(d)
     except OSError as e:
-        raise NotDurable(final, e) from None
+        raise NotDurable(final, e) from removal
+    if removal is not None:
+        raise removal
     return final
+
+
+def remove_after_link(tmp, linked):
+    """Removes the temporary file tmp. Before the link a failure is raised; once linked it is returned, so the
+    directory sync that makes the name durable is still made (ADR 0018) and the failure raised after it."""
+    try:
+        os.remove(tmp)
+    except OSError as e:
+        if not linked:
+            raise
+        return e
+    return None
 
 
 def read(path):

@@ -1338,11 +1338,13 @@ def write_stream(path, envelopes, check=None):
     """Writes the envelopes one per line to a new file, never overwritten,
     in full or not at all (see above). Raises FileExistsError if ``path``
     exists, and record.NotDurable if the folder sync fails after the file is
-    installed. ``check``, if given, is called with the whole, synced
+    installed; the sync is made even when removing the temporary file fails
+    after the link (record.remove_after_link). ``check``, if given, is called with the whole, synced
     temporary file before it is installed as ``path``; if it raises, nothing
     is installed."""
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
+    linked = False
     try:
         with os.fdopen(fd, "w") as f:
             for e in envelopes:
@@ -1352,10 +1354,13 @@ def write_stream(path, envelopes, check=None):
         if check is not None:
             check(tmp)
         os.link(tmp, path)   # fails if the stream exists
+        linked = True
     finally:
-        os.remove(tmp)
+        removal = record.remove_after_link(tmp, linked)
     try:
         record._sync_dir(directory)
     except OSError as e:
-        raise record.NotDurable(path, e) from None
+        raise record.NotDurable(path, e) from removal
+    if removal is not None:
+        raise removal
     return path

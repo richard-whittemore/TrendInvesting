@@ -2041,6 +2041,13 @@ Choose between them only with help.
   session the file's name gives. Something other than the data job wrote or
   changed it. Every waiting file is checked before anything is written down,
   so a refused file leaves nothing behind in the outbox.
+  One case of this: "line <n> closes session <date>, which is not after the
+  session <date> an earlier line closes". The file's session closes go back
+  or close one session twice; a gap of days between them (a holiday, a
+  cancelled session) is fine. The data job wrote it wrongly or someone edited
+  it. Keep the file as it is (it is evidence) and ask the developer; the IRA's
+  job refuses such a new file before it lists it ("A file the adapter would
+  refuse", above).
 - **Two waiting files overlap**: a second file for the same session (a copy
   under another name, say), a file whose first session is not after the
   last session of the file before it, or two files naming the same input.
