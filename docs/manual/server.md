@@ -2474,12 +2474,18 @@ Two good firings in a row with the unit active and no new restarts end the
 start loop (a firing where systemd could not be asked breaks the streak),
 but never close the incident, even if nothing has paged yet: with a silent
 journal that is all the reporter can tell, not that IBKR has accepted the
-login. Once the loop has ended, the incident closes as any other, on a
-completed login or a restored or reconciled link at or after its start. A
-lost link alone keeps the refusal. Only IBC's own logout or refused login
+login. A start loop that ends within one firing interval still pages the
+refusal and reminds of it. Once the loop has ended, the incident closes as any
+other, on a completed login or a restored or reconciled link at or after its
+start (or your skip). A login completed before the incident's start cannot
+close it: it stays open until a later completed login, or a restored or
+reconciled link. A lost link alone keeps the refusal. Only IBC's own logout or refused login
 hands the incident to the logged-out remedy above; if the loop had already
 ended, that is a new outage: its start moves to that observation, so older
-recovery cannot close it, and its page goes at once to every channel. An
+recovery cannot close it, and its page skips the ten-minute grace and the
+paging policy's escalation delay, even when a send fails or the reporter
+stops before it goes (restart windows, maintenance holds and the policy's
+quiet routing still hold it). An
 outage the journal evidenced from its first observation (a refused login, a
 login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If

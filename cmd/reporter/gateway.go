@@ -268,10 +268,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			handedOver = true
 			t := now
 			h.Since = &t
-			// Delivery times and the incident's clocks go; receipts and
-			// pending cancellations (kept in seen) stay with their page.
+			// Delivery times and the escalation clock go; receipts and
+			// pending cancellations (kept in seen) stay with their page. The
+			// observed clock keeps the incident's first start, so an observed
+			// clock older than the start says, at every later firing, that
+			// the hand-over's grace and delay were already waived.
 			for k := range sent {
-				if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && !strings.Contains(ch, ":") {
+				if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && ch != "observed" && !strings.Contains(ch, ":") {
 					delete(sent, k)
 				}
 			}
@@ -487,7 +490,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
 		a.Body = fmt.Sprintf("Treat IBKR's servers as unreachable. The Gateway's start loop opened this incident alone, and the journals do not establish its cause or whether the Gateway is logged in. The Gateway outage has been observed since about %s (checked at %s). "+
 			"Remedy: Do not restart the Gateway or start its adapters yourself. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only, then stop and tell the developer, and give them the healer's row for this outage, if any. "+
-			"The incident stays open after the start loop ends, until a completed login or restored link at or after its start. The check said: %s",
+			"The incident stays open after the start loop ends, until a completed login, or a restored or reconciled link, at or after its start. The check said: %s",
 			h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), said)
 	}
 	if ev.resetWait {
@@ -521,6 +524,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	pagedAfterGrace := slices.ContainsFunc(movedDeliveries, func(k string) bool {
 		return resetNightEnd(h.Sent[k].In(sched.loc)).IsZero()
 	})
+	// A failed send or a stop after the hand-over's save cannot withhold its
+	// page: the saved observed clock, older than the moved start, keeps the
+	// waiver for every later firing of the incident.
+	if first := sent[channelKey("observed", key)]; !first.IsZero() && first.Before(*h.Since) {
+		handedOver = true
+	}
 	waitForGrace := !handedOver && savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
 	if !ev.resetWait && (sched.inWindow(now) || waitForGrace) {
 		if policy != nil {

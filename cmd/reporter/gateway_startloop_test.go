@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -213,5 +217,94 @@ func TestAStartLoopReminderAfterQuietStaysARefusal(t *testing.T) {
 	refuses(fresh.alerts[0])
 	if !strings.Contains(fresh.alerts[0].Body, "since about "+start.UTC().Format(time.RFC3339)) {
 		t.Errorf("the renewed rise moved the incident's start: %s", fresh.alerts[0].Body)
+	}
+}
+
+// handOverTransport stands in for the channels at the hand-over firing: with
+// down set every send fails, and with snapshot set the Gateway state as saved
+// before the first logout page is copied there (what a stop before delivery
+// leaves).
+type handOverTransport struct {
+	*relay
+	down     bool
+	state    string
+	snapshot string
+}
+
+func (h *handOverTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	if h.snapshot != "" && strings.Contains(fmt.Sprint(req.Header)+string(body), "IB Gateway is logged out") {
+		if _, err := os.Stat(h.snapshot); os.IsNotExist(err) {
+			if raw, err := os.ReadFile(h.state); err == nil {
+				_ = os.WriteFile(h.snapshot, raw, 0o600)
+			}
+		}
+	}
+	if h.down {
+		return &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}, Request: req}, nil
+	}
+	return h.relay.RoundTrip(req)
+}
+
+// handOver runs a quiet-ended start loop to the IBC refusal at 14:30 through
+// tr, then the next firing at 14:35 through a working relay, and returns the
+// logout pages that firing sent.
+func handOver(t *testing.T, tr func(r *relay, dir string) *handOverTransport, after func(dir string)) int {
+	t.Helper()
+	r, g, dir := startLoop(t)
+	g.unit(30, "active", "running")
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 28), ibcRefused))
+	_ = gatewayRun(t, tr(r, dir), dir, g.path(), "boost", tuesday(14, 30))
+	after(dir)
+	before := logoutPages(r)
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 35))
+	return logoutPages(r) - before
+}
+
+func logoutPages(r *relay) int {
+	n := 0
+	for _, m := range gatewayMessages(r) {
+		if strings.Contains(m, "IB Gateway is logged out") && strings.Contains(m, "systemctl restart ti-gateway") {
+			n++
+		}
+	}
+	return n
+}
+
+// A hand-over whose every send fails pages at the next firing: the waived
+// grace and escalation delay are not lost with the failed firing.
+func TestAHandOverWhoseSendsFailPagesAtTheNextFiring(t *testing.T) {
+	got := handOver(t, func(r *relay, _ string) *handOverTransport {
+		return &handOverTransport{relay: r, down: true}
+	}, func(string) {})
+	if got != 2 {
+		t.Fatalf("%d logout pages at the firing after a failed hand-over, want one per channel", got)
+	}
+}
+
+// A stop after the hand-over is saved and before any delivery leaves a page
+// the next firing sends at once.
+func TestAStopAfterTheHandOverSavePagesAtTheNextFiring(t *testing.T) {
+	var snapshot, state string
+	got := handOver(t, func(r *relay, dir string) *handOverTransport {
+		state, snapshot = filepath.Join(dir, "host-gateway.json"), filepath.Join(dir, "before-delivery.json")
+		return &handOverTransport{relay: r, state: state, snapshot: snapshot}
+	}, func(string) {
+		raw, err := os.ReadFile(snapshot)
+		if err != nil {
+			t.Fatalf("no state was saved before the hand-over's delivery: %v", err)
+		}
+		if err := os.WriteFile(state, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got != 2 {
+		t.Fatalf("%d logout pages at the firing after a stop before delivery, want one per channel", got)
 	}
 }

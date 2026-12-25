@@ -239,7 +239,9 @@ a later sample or link evidence shows, and refuses a hand restart. Two quiet
 firings in a row end its start loop but never close it; it then closes on
 the same recovery evidence. Only an IBC logout or refused login hands it to
 the logged-out remedy; after the loop has ended that is a new outage, its
-start moved to that observation and its page sent at once to every channel. Adapter process sampling and sampling
+start moved to that observation, and its page skips the ten-minute grace and
+the escalation delay, at the next firing too if a send fails (restart windows,
+maintenance holds and the paging policy's quiet routing still hold it). Adapter process sampling and sampling
 incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.
