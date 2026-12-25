@@ -294,6 +294,55 @@ func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
 	}
 }
 
+// A declaration naming a log is bound by the log's base name, so a replay
+// holding two logs of that name in different folders is refused rather than
+// let the entry cover both (fail closed, AGENTS.md;
+// docs/manual/shadow-replay.md, "Declaring an expected difference").
+func TestADeclarationNamingALogSharedByTwoReplayedLogsIsRefused(t *testing.T) {
+	log := boostDryRunLog(t)
+	record, session := firstRecordOf(t, log, event.TargetsDecidedEventType)
+	recordID := recoverFile(t, log).Entries[record-1].Envelope.ID
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	var folders []string
+	for _, folder := range []string{"server-a", "server-b"} {
+		dir := filepath.Join(root, folder)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run.log"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		folders = append(folders, dir)
+	}
+	changeFirstDecision(t, event.TargetsDecidedEventType)
+	entry := `{"reference":"docs/manual/shadow-replay.md#declaring-an-expected-difference","reason":"the test changes the first decision's outcome",` +
+		`"strategy":"boost","record_type":"` + event.TargetsDecidedEventType + `","kind":"changed","session":"` + session + `","record_id":"` + recordID + `"`
+	expected := filepath.Join(t.TempDir(), "expected.json")
+	declare := func(entries ...string) {
+		t.Helper()
+		if err := os.WriteFile(expected, []byte(`{"declarations":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	declare(entry+`,"log":"run.log"}`, entry+`,"log":"run.log"}`)
+	report, err := shadowReplayOf(t, append([]string{"-expected", expected, "-repo", filepath.Join("..", "..")}, folders...)...)
+	if err == nil || !strings.Contains(err.Error(), `2 replayed logs are named "run.log"`) {
+		t.Fatalf("a declaration naming a log two replayed logs share was not refused: %v\n%s", err, report)
+	}
+
+	// Entries naming no log are not bound, so the same folders replay.
+	declare(entry+`}`, entry+`}`)
+	report, err = shadowReplayOf(t, append([]string{"-expected", expected, "-repo", filepath.Join("..", "..")}, folders...)...)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("unbound entries over same-named logs did not cover both: %v\n%s", err, report)
+	}
+}
+
 // An older log with a refused input must leave the exact declaration for
 // the current log (docs/manual/shadow-replay.md, "Logs recorded under older rules").
 func TestShadowOlderRefusalConsumesNoDeclaration(t *testing.T) {

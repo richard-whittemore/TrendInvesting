@@ -310,6 +310,34 @@ func TestADeclarationNamingALogCoversOnlyThatLog(t *testing.T) {
 	}
 }
 
+// A declaration naming the run's log is tried before one naming none, so
+// an unbound exact entry listed first cannot take the difference a later
+// entry is bound to and leave another log's difference undeclared
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func TestADeclarationNamingTheLogIsTriedBeforeOneNamingNone(t *testing.T) {
+	declared, err := ReadDeclarations(strings.NewReader(`{"declarations":[` +
+		`{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","session":"2026-01-06","record_id":"x"},` +
+		`{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","session":"2026-01-06","record_id":"x","log":"run-1.log"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := Difference{Kind: KindChanged, Session: "2026-01-06", Type: "t", ID: "x"}
+	used := map[int]bool{}
+	first := Run{Differences: []Difference{diff}}
+	Declare("boost", "run-1.log", &first, declared, used)
+	second := Run{Differences: []Difference{diff}}
+	Declare("boost", "run-2.log", &second, declared, used)
+	if first.Differences[0].Declared != &declared[1] {
+		t.Errorf("run-1.log's difference was not covered by the entry naming run-1.log: %+v", first.Differences[0].Declared)
+	}
+	if second.Differences[0].Declared != &declared[0] {
+		t.Errorf("run-2.log's difference was not covered by the entry naming no log: %+v", second.Differences[0].Declared)
+	}
+	if !used[0] || !used[1] {
+		t.Errorf("used = %v, want both entries used", used)
+	}
+}
+
 func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
 	declaration := Declaration{Reference: "docs/adr/0026-x.md#point-3", Reason: "the rounding changed", Strategy: "boost", RecordType: "t", Kind: KindChanged}
 	logs := []LogReport{{

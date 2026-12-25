@@ -390,9 +390,10 @@ fresh-run approval.
   that adds the logs of a new rules version for its strategy. The old log
   is then reported, not gated, and its differences are not declared, so
   the entry covers nothing and the report lists it as "declared but not
-  seen". Left in place it would not be harmless: successive rules
-  versions' logs hold the same sessions and record IDs, so it would cover
-  the same record in the new, gated log the day a defect changed it. So
+  seen". Left in place it would cover nothing, since it names the old log,
+  and no gated log's difference can match it; but it would tell a reader of
+  the file that a gated log differs where none does, and the check stays as
+  a second guard behind the binding to a log. So
   `make check` fails while the committed logs' report lists any entry as
   "declared but not seen" (`TestTheCommittedShadowLogsPassOnThisBuild`),
   and that pull request cannot pass until the entry is gone. Remove the
@@ -628,6 +629,13 @@ A declaration naming one `session` and one exact `record_id` covers
 log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
 twice, once per log, best with each entry naming its log in `log`.
+A difference is offered first to the entries naming its log, then to those
+naming none, so an entry naming no log never takes a difference another
+entry is bound to, whatever order the entries are listed in. A `log` is
+matched by base name, so when an entry names a log and two of the replayed
+logs have that file name (copies from two folders), the replay is refused
+before any result: replay those copies separately, or rename one and name
+it, so each entry is held to one log.
 A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
 so a record committed before a crash appears again in each later log of
 the chain that copied it. A record committed after a resume is not in the

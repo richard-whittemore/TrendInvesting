@@ -709,11 +709,11 @@ func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
 
 // TestACommittedDeclarationNoGatedLogUsesFailsTheReplay: a committed
 // declaration that covers no difference in a log under the current rules
-// fails the committed logs' replay. Successive rules versions' logs hold the
-// same sessions and record IDs, so an entry left behind after its rules
-// version's logs are superseded would cover the same record in the new,
-// gated log the day a defect changes it (docs/manual/shadow-replay.md, "In
-// the release and nightly on main").
+// fails the committed logs' replay. An entry left behind after its rules
+// version's logs are superseded names a log no longer gated, so it covers
+// nothing and would only mislead a reader of the file; the check is a second
+// guard behind the binding to a log (docs/manual/shadow-replay.md, "In the
+// release and nightly on main").
 func TestACommittedDeclarationNoGatedLogUsesFailsTheReplay(t *testing.T) {
 	expected := filepath.Join(t.TempDir(), "expected.json")
 	stale := `{"declarations":[{"reference":"docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main",` +
@@ -760,8 +760,8 @@ func TestACommittedDeclarationMustNameItsSessionAndRecord(t *testing.T) {
 }
 
 // TestTheCommittedDeclarationsAreNarrow: the committed declarations file,
-// when there is one, holds only declarations naming their session and
-// record.
+// when there is one, holds only declarations naming their session, their
+// exact record and the committed log they cover.
 func TestTheCommittedDeclarationsAreNarrow(t *testing.T) {
 	file, err := os.Open(shadowLogsExpected)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -812,9 +812,9 @@ func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
 // the engine's own result, and a failure when the report lists a committed
 // declaration as "declared but not seen". The engine declares only the
 // differences of logs under the current rules, so an unused entry is one no
-// gated log needs, and left in place it would cover the same session and
-// record in the next rules version's log (docs/manual/shadow-replay.md,
-// "In the release and nightly on main").
+// gated log needs: it names a log no longer gated, so it covers nothing and
+// is removed, the check standing as a second guard behind the binding to a
+// log (docs/manual/shadow-replay.md, "In the release and nightly on main").
 func committedReplayVerdict(report string, err error) error {
 	if err != nil {
 		return err
