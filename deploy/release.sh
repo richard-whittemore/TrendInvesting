@@ -1943,10 +1943,12 @@ die_after_put_back() {
   message+="${4:-}"
   # Stop before the next removal without losing the outcome. Once rmdir
   # succeeds, a signal must not send us back to check a lock we gave up.
+  # Cleanup logs on stderr with the outcome, so a stdout that is gone cannot
+  # end the run before it (docs/manual/server.md, "If a release fails part way").
   trap 'cleanup_interrupted=1' HUP INT TERM
   trap - EXIT
-  close_window || message+="; ALERT: the maintenance window could not be closed"
-  cleanup_release full || message+="; ALERT: the release lock could not be removed"
+  close_window >&2 || message+="; ALERT: the maintenance window could not be closed"
+  cleanup_release full >&2 || message+="; ALERT: the release lock could not be removed"
   die "$message"
 }
 

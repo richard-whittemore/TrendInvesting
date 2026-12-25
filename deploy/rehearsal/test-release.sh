@@ -298,8 +298,8 @@ export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/slee
 
 # Simulate interruptions inside the release shell without signalling another
 # process (docs/development.md, "Ending processes"). A power cut skips cleanup.
-# FAKE_CLEANUP_TERM=WHERE stands for a stop signal during cleanup by setting
-# the flag die_after_put_back's HUP/INT/TERM trap sets, and signals nothing.
+# FAKE_CLEANUP_TERM=WHERE sets, during cleanup, the flag die_after_put_back's
+# HUP/INT/TERM trap sets. It tests the flag only: no signal and no trap.
 # An exit just after the rename runs the real trap before the TAG note is written
 # (docs/manual/server.md, "Release state").
 interrupted_release() {
@@ -340,6 +340,12 @@ interrupted_release() {
         fi
       done
       command rm "$@"
+    }
+    # FAKE_STDOUT_GONE=FD: once die_after_put_back clears the exit trap,
+    # stdout becomes FD, a pipe whose reader has already exited.
+    trap() {
+      if test -n "${FAKE_STDOUT_GONE:-}" && test "$*" = "- EXIT"; then exec 1>&"$FAKE_STDOUT_GONE"; fi
+      builtin trap "$@"
     }
     rmdir() {
       command rmdir "$@" || return 1
@@ -2155,6 +2161,25 @@ expect "the final line reports the failed close" "$outcome; ALERT: the maintenan
 says "the failed close" "it ends by itself within 7 minutes"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the failed close prevented lock removal"
 
+# Cleanup logs on stderr, so a stdout whose reader has gone before cleanup
+# cannot end the run before the outcome (docs/manual/server.md, "If a release
+# fails part way"). The reader exits before the release starts; nothing is
+# signalled and nothing waits on the pipe.
+fresh_server
+rm -f "$work/gone"
+mkfifo "$work/gone"
+(exec <"$work/gone") &
+gone_reader=$!
+exec 7>"$work/gone"
+wait "$gone_reader"
+s=0
+TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_STDOUT_GONE=7 interrupted_release --engine v1.2.0 >"$work/stdout" 2>"$work/out" || s=$?
+exec 7>&-
+expect "a failed close with stdout gone is a plain failure" 1 "$s"
+expect "the outcome survives stdout going away" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
+says "the failed close with stdout gone" "it ends by itself within 7 minutes"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the failed close with stdout gone left the lock"
+
 # Use the real helper throughout. Only end --id loses the ability to read
 # the marker, after the install has checked how long the window has left.
 fresh_server
@@ -2181,21 +2206,21 @@ test -s "$work/maintenance.json" || fail "the unreadable window marker was remov
 expect "the final line reports the unreadable marker" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the unreadable marker prevented lock removal"
 
-# A stop signal cannot restart cleanup or suppress the outcome
-# (docs/manual/server.md, "If a release fails part way"). FAKE_CLEANUP_TERM
-# stands for the signal without sending one.
+# The interrupt flag, set during cleanup, cannot restart cleanup or suppress
+# the outcome (docs/manual/server.md, "If a release fails part way").
+# FAKE_CLEANUP_TERM sets the flag directly; it does not exercise the trap.
 fresh_server
-expect "TERM during scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=scratch run --engine v1.2.0 2>/dev/null)"
+expect "the interrupt flag set during scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=scratch run --engine v1.2.0 2>/dev/null)"
 expect "scratch removal attempted once" "remove scratch;" "$(lines_of '^remove scratch')"
-test -f "$TI_PREFIX/releases/.lock/pid" || fail "TERM during scratch removal dropped the lock"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "the interrupt flag set during scratch removal dropped the lock"
 expect "the interrupted cleanup reports the lock" "$outcome; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
 
 fresh_server
-expect "TERM just after lock removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=lock run --engine v1.2.0 2>/dev/null)"
-expect "TERM followed lock removal" "removed lock;" "$(lines_of '^removed lock')"
+expect "the interrupt flag set just after lock removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=lock run --engine v1.2.0 2>/dev/null)"
+expect "the interrupt flag followed lock removal" "removed lock;" "$(lines_of '^removed lock')"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the lock remains after removal"
-if grep -q 'cannot confirm ownership' "$work/out"; then fail "TERM repeated cleanup after dropping the lock"; fi
-expect "TERM after lock removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
+if grep -q 'cannot confirm ownership' "$work/out"; then fail "the interrupt flag repeated cleanup after dropping the lock"; fi
+expect "the interrupt flag after lock removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
 
 fresh_server
 expect "a failed release with a stuck lock is nonzero" nonzero "$(nonzero "$(TI_RELEASE_WAIT=1 FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid run --engine v1.2.0)")"
@@ -2208,11 +2233,12 @@ expect "a failed close and failed scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_M
 expect "the final line reports both cleanup failures" "$outcome; ALERT: the maintenance window could not be closed; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
 test -f "$TI_PREFIX/releases/.lock/pid" || fail "cleanup dropped the lock after scratch removal failed"
 
-# TERM while the pid is unlinked still lets the lock go, never half of it.
+# The interrupt flag set while the pid is unlinked still lets the lock go,
+# never half of it.
 fresh_server
-expect "TERM during pid removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=pid run --engine v1.2.0 2>/dev/null)"
-test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during pid removal left the lock folder"
-expect "TERM during pid removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
+expect "the interrupt flag set during pid removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=pid run --engine v1.2.0 2>/dev/null)"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the interrupt flag set during pid removal left the lock folder"
+expect "the interrupt flag set during pid removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
 
 # A stalled close that ignores TERM is still ended by its hard deadline and
 # counts as a failed close.
