@@ -64,7 +64,7 @@ func endedLogReleasing(t *testing.T, path, strategy string, decisions []event.En
 			sequence++
 		}
 		e.EnvelopeVersion, e.EventTime, e.RecordedAt, e.Sequence = event.CurrentEnvelopeVersion, saleClock(0), saleClock(0), sequence
-		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), runVersion(strategy), "sha256:cfg", event.HashPayload(e.Payload)
+		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), runVersion(strategy), recovery.Header.ConfigurationHash, event.HashPayload(e.Payload)
 		return journal.Entry{Kind: kind, Envelope: e}
 	}
 	var groups [][]journal.Entry
@@ -90,7 +90,7 @@ func endedLogReleasing(t *testing.T, path, strategy string, decisions []event.En
 			groups[len(groups)-1][1].Envelope.Sequence = 1
 		}
 	}
-	writeGroups(t, path, "sha256:cfg", groups)
+	writeGroups(t, path, recovery.Header.ConfigurationHash, groups)
 }
 
 // releasedOrder is the decision that released o.

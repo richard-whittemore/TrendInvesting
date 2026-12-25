@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -25,9 +26,15 @@ import (
 // non-empty string, the account accountID; and its stamp, the log's header
 // and that entry agree on the run, naming the same strategy (ADR 0017's
 // identity rule: the header is the log's identity, checked against its
-// records; ADR 0016's composed strategy version). Comparisons
+// records; ADR 0016's composed strategy version). Before the account is
+// compared, the configuration must be at a schema version this build hashes,
+// decode strictly, hash by ADR 0016's derivation to the configuration hash
+// its envelope records, and validate at its recorded schema version, so the
+// stamps the header is checked against are the configuration's own and only
+// a verified configuration is ever said to name another account. Comparisons
 // are within this one log: different runs may differ in build and rules
-// version.
+// version, but a log at a schema this build cannot hash, or whose
+// configuration this build does not accept, is refused.
 func PreviousRun(recovery journal.Recovery, accountID, logName string) (string, error) {
 	strategy, err := previousRun(recovery, accountID)
 	if err != nil {
@@ -63,8 +70,15 @@ func previousRun(recovery journal.Recovery, accountID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if account != accountID {
-		return "", fmt.Errorf("its opening configuration %s names account %q", env.ID, account)
+	if !slices.Contains(event.TargetWeightConfigurationVersions(), env.SchemaVersion) {
+		return "", fmt.Errorf("its opening configuration %s is recorded at schema version %d, for which this build derives no configuration hash", env.ID, env.SchemaVersion)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := event.DecodeStrict(env.Payload, &cfg); err != nil {
+		return "", fmt.Errorf("its opening configuration %s does not decode strictly: %w", env.ID, err)
+	}
+	if got := event.TargetWeightConfigurationHash(cfg); got != env.ConfigurationHash {
+		return "", fmt.Errorf("its opening configuration %s hashes to %s, not the configuration hash %s it records", env.ID, got, env.ConfigurationHash)
 	}
 	if err := stampNames(env.StrategyVersion, strategy, "its opening configuration's strategy version"); err != nil {
 		return "", err
@@ -76,18 +90,29 @@ func previousRun(recovery journal.Recovery, accountID string) (string, error) {
 	if err := journal.CheckIdentity(header, []journal.Record{{Kind: opening.Kind, Envelope: env, Sequence: 1}}); err != nil {
 		return "", fmt.Errorf("its opening configuration does not match its header: %w", err)
 	}
+	if err := cfg.ValidateSchema(env.SchemaVersion); err != nil {
+		return "", fmt.Errorf("its opening configuration %s is not a valid configuration at schema version %d: %w", env.ID, env.SchemaVersion, err)
+	}
+	if account != accountID {
+		return "", fmt.Errorf("its opening configuration %s names account %q", env.ID, account)
+	}
 	// CheckIdentity passing makes the header's strategy version the
 	// opening stamp, already checked to name strategy above.
 	return strategy, nil
 }
 
 // identityField reads key, by its exact name, as a non-empty JSON string; a
-// case-variant alias counts as missing.
+// case-variant alias counts as missing. A blank or padded value, or one that
+// does not decode losslessly, is refused too (identityAmbiguity): the
+// identity is never read from a value encoding/json silently replaced.
 func identityField(fields map[string]json.RawMessage, key, id string) (string, error) {
 	raw, ok := fields[key]
 	var value string
 	if !ok || json.Unmarshal(raw, &value) != nil || value == "" {
 		return "", fmt.Errorf("its opening configuration %s states no %q as a non-empty string", id, key)
+	}
+	if reason := identityAmbiguity(key, raw); reason != "" {
+		return "", fmt.Errorf("its opening configuration %s: %s", id, reason)
 	}
 	return value, nil
 }
