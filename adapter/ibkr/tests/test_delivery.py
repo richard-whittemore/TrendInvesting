@@ -2445,9 +2445,13 @@ class StreamFolderRuleTests(unittest.TestCase):
             stream_run(str(self.streams), log)
         with self.assertRaises(tidata.Refused) as data:
             tidata.stream_run(str(self.streams), log, tidata.read_engine_log(log))
+        # The adapter's own refusal still names the restore; the data job's
+        # stops for the owner instead (market-data.md, "A crash resume").
+        self.assertIn("restore that run's log beside it", str(adapter.exception))
+        self.assertNotIn("restore that run's log beside it", str(data.exception))
+        self.assertIn("puts that run's own log back beside it as the engine wrote it", str(data.exception))
         for refusal in (str(adapter.exception), str(data.exception)):
             self.assertIn("crash resume of an earlier run", refusal)
-            self.assertIn("restore that run's log beside it", refusal)
             self.assertIn("committed delivered inputs beyond its configuration", refusal)
             self.assertIn(str(self.streams / "run-a"), refusal)
             self.assertIn("do not run a warm-up under this name", refusal)
