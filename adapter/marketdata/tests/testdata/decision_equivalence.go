@@ -5,11 +5,16 @@
 // configuration given with its universe input declared to fit each stream
 // (bars for the full one, compact for the compact one), and fails unless
 // both runs emit the same records: the same id, type and schema version,
-// and a payload equal byte for byte. The other envelope fields are not
-// compared: the run stamps them (its sequence, times and identity) rather
-// than reading them from either stream's records. On success it prints the
-// compact run's strategy.targets.decided payloads, one per line, for the
-// Python test to read.
+// and a payload equal byte for byte (so the payload hash too). The other
+// envelope fields are not compared. The configuration hash differs by
+// design, as the two configurations differ in their universe input; the
+// strategy version and source are constants of the run. Sequence, causation
+// and correlation stay empty, as the engine sets them and this calls the
+// handler directly. Event time and recorded-at are copied from the input
+// that caused each record (its session's close, its recorded-at), so they
+// come from the streams' records and are left unchecked here. On success it
+// prints the compact run's strategy.targets.decided payloads, one per line,
+// for the Python test to read.
 //
 // Usage: go run decision_equivalence.go CONFIG FULL COMPACT
 package main

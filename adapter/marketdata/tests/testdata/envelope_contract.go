@@ -4,10 +4,10 @@
 //
 // Every envelope must pass Envelope.Validate, carry one of the six
 // type/version pairs the encoder writes (payloadFor lists them: the full and
-// compact streams' kinds and a retracted session), and decode into its payload with no
-// unknown field (a misspelt key would otherwise decode as a zero value) and
-// pass that payload's Validate. Sequences are contiguous and IDs unique, as a
-// replay requires.
+// compact streams' kinds and a retracted session), and decode into its
+// payload with no unknown field (a misspelt key would otherwise decode as a
+// zero value) and pass that payload's Validate. Sequences are contiguous
+// and IDs unique, as a replay requires.
 package main
 
 import (
