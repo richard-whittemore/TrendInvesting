@@ -216,9 +216,30 @@ the installer writes its PID or just after it removes it.
    also confirm with whoever started the install that it ended. If a process
    is running, a check failed or you are unsure, stop and leave the lock in place.
 3. Only after confirming both installers have stopped, remove the stale folder
-   with `sudo rm -r /opt/trend-investing/releases/.lock`. It can still contain
-   a private build copy. Deal with any `.replaced` build as above and check
-   status again. Finish any unfinished release before running services.
+   under the same kernel lock the installers hold, so the removal cannot race
+   an installer that is only paused:
+   `sudo flock -n /opt/trend-investing/releases/.install.flock rm -r /opt/trend-investing/releases/.lock`.
+   Taking that lock shows again that no installer is running. If the command
+   exits with status 1 straight away, removing nothing, another process holds the
+   kernel lock (an installer, or a child process it left running): stop,
+   leave the folder in place and find that process with
+   `sudo fuser -v /opt/trend-investing/releases/.install.flock`. The folder
+   can still contain a private build copy. Never remove
+   `releases/.install.flock`: it is the kernel lock both installers hold while
+   they run, and the kernel frees it when they end. If `.replaced` exists,
+   check whether `releases/<tag>` for its tag exists too. If both exist
+   (a reinstall of the same tag stopped after setting the old copy aside),
+   keep both and follow the two-folder steps under "Release state" in
+   [server](../manual/server.md): read `current`, `previous` and
+   `installing` first, and decide with the owner which copy is the rollback
+   build before parking either. Only when the tag's folder is absent, handle
+   `.replaced` as in "If a release fails part way" above. Then check status again. Finish any unfinished release
+   before running services. An installer that resumes after the folder was
+   removed finds its `pid` file gone and stops with `lost the install lock
+   before publishing NAME; NAME unchanged`, changing nothing more, putting
+   no build back and leaving every marker; check `sudo ti-release --status`
+   and finish the release by hand as above ([server](../manual/server.md),
+   "Installing a build").
 
 ## Restart drill
 

@@ -13,7 +13,8 @@ provisioner and units: [mac-mini](mac-mini.md) says what differs there.*
 **Deploy order** — From the updated checkout, run
 `sudo deploy/release.sh --install` to reinstall `ti-release` before running
 the new `sudo deploy/provision.sh services` or `all`. An older `ti-release`
-can report a live provisioner's lock as stale.
+can report a live provisioner's lock as stale, and does not take the kernel
+lock below.
 
 `provision.sh services` and `ti-release` share the lock at
 `/opt/trend-investing/releases/.lock`. If either is installing programs,
@@ -23,19 +24,58 @@ its `pid` file no longer identifies that installer. If the PID is unknown
 or either installer may still be running, leave the lock alone and follow
 [Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
 
+Both installers also hold an exclusive kernel lock (`flock`) on
+`/opt/trend-investing/releases/.install.flock` from before they take the
+`.lock` folder until they exit, cleanup included (`provision.sh all` lets
+both go together at the end of its services step). The file is never
+removed, so every run locks the same file. The kernel lets go of the lock
+when the installer and any child process still holding it have ended.
+`ti-release` closes it for its window waits, the confirmation program and
+the attestation check. Every other child keeps it, downloads included, so a
+download left running after its installer was killed keeps the next
+installer out until it ends (within its time limit) rather than writing into
+that installer's files. A second
+installer that finds it held refuses at once, saying `another installer
+holds the kernel lock` and naming the folder's `pid` file, even if the folder
+was removed by hand. If `flock` itself fails for another reason, the
+installer says `cannot take the kernel lock` with flock's exit status.
+Without `flock` (util-linux) installed, or if the file is a link or not a
+regular file (checked before it is opened, so a FIFO there cannot block the
+run), nothing is installed. The `.lock` folder and its `pid` file stay, for
+`--status` and the runbook to say who holds it.
+
+Just before each change to an installed file, the installer checks again
+that the `pid` file still names it. For `provision.sh services` that is each
+program, `BUILD` and the engine backup. For `ti-release` it is also each
+release record (`current`, `previous`, `moved`, `installing`, a build's
+`.tags`, the engine copy in `.engine-before`; the check comes after the waits
+for a maintenance window and an answer, except that one rename: when an
+install turns an earlier run's `moved.next` into `moved` just after the
+answer, the check is not made, a known gap), each move of a saved build or `.replaced`, the prune, and every
+step of putting a build back. If the check fails, either installer stops at
+once with `lost the install lock before publishing NAME; NAME unchanged. The
+install was taken over, so nothing further was changed`, and exits non-zero.
+It puts no build back, removes no marker (`installing`, `.replaced`,
+`.engine-before`, a staged `.NAME.new`), and leaves the `.lock` folder to its
+new holder. Whatever it had already installed stays installed, so the
+programs may be a mix of builds: follow the runbook's Upgrading steps, which
+check status and finish the release by hand.
+
 The supervisor runs installs one at a time under this shared lock. Leave
 the staged build alone until the install finishes. Services reads helpers
 one at a time, but it installs a program only when its private copy is the
 file the build's own `checksums.txt` lists (below), so a program another
 build replaced part way through the read stops the install, and nothing is
-installed. Taking over a stale lock is a manual runbook step.
-A paused installer could still publish files if it resumes after a takeover.
+installed. Taking over a stale lock is a manual runbook step, done under the
+same kernel lock. A paused installer that resumes after a takeover changes
+nothing more: its kernel lock kept any other installer and the takeover
+itself out meanwhile, and its `pid` file no longer names it.
 
 Services stops before installing files if a release or rollback is unfinished,
 the release pointers are unreadable or inconsistent, or the saved build
 fails verification. Check `sudo ti-release --status` and resolve the release
 first. A first install requires an empty releases directory apart from the
-lock. Never remove `current` to force a services install.
+lock folder and the kernel lock file. Never remove `current` to force a services install.
 
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
