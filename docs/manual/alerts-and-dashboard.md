@@ -2323,6 +2323,17 @@ equity section gives that line and then the comparison over the intact runs,
 and tells you of the break once, in a routine alert, "<account>: the history
 of earlier runs is unavailable".
 
+A log's own approval can break the chain too. The engine applies an approval
+only as the log's second record, straight after its configuration, and a run
+holds at most one ([restart](restart.md)). So a log holding an approval
+anywhere else, or more than one, or one that does not read, is a broken link
+at that log: the page and the daily summary say "history unavailable: the
+chain of runs is broken at <log>", and the log its approval names is never
+read into the history. The alert's sentence about restoring the named earlier
+log does not apply to such a break: no restore mends a log's own approval.
+Keep that log unchanged and stop for a person, as
+[restart](restart.md) says for a log holding a misplaced or second approval.
+
 The remedy: restore the named earlier log from a backup of it as the engine
 wrote it, beside the others, **keeping its modification time, and before any
 restart of the engine**. The engine finds the latest run by modification
