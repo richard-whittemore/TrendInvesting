@@ -1740,12 +1740,17 @@ keep_uncarried() {
 }
 
 # kept_ok NAME PROGRAM: the copy of PROGRAM kept with NAME matches the sha256
-# recorded when it was kept; says which copy failed and why. A copy with no
+# recorded when it was kept; says which copy failed and why. A missing copy
+# fails, and a copy with no
 # recorded checksum cannot be told from a damaged one and fails too (fail
 # closed, docs/manual/server.md, "Upgrading from the six-program ti-release").
 kept_ok() {
   local k want
   k=$releases/$1/$(kept_name "$2")
+  if test ! -f "$k"; then
+    echo "the kept copy $k is missing, though its checksum was recorded when it was kept" >&2
+    return 1
+  fi
   if test ! -f "$k.sha256"; then
     echo "the kept copy $k has no recorded checksum, so it cannot be checked" >&2
     return 1
@@ -1787,7 +1792,11 @@ check_kept() {
 
 # restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
 # for the programs NAME does not carry, each only once it matches its recorded
-# checksum (kept_ok); says which one failed. An engine-class copy, which an
+# checksum (kept_ok); says which one failed. keep_uncarried records a copy's
+# checksum before the copy and the swap, so a checksum whose copy is gone is a
+# copy recovery needs and cannot have: it fails, and put_back keeps the mark
+# and the checksum (docs/manual/server.md, "Upgrading from the
+# six-program ti-release"). An engine-class copy, which an
 # older ti-release could keep, is never installed this way.
 restore_kept() {
   local p k
@@ -1795,7 +1804,7 @@ restore_kept() {
     test "$(class_of "$p")" != engine || continue
     ! is_untouched "$p" || continue
     k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
+    if { test -f "$k" || test -e "$k.sha256" || test -L "$k.sha256"; } && ! lists "$releases/$1" "$p"; then
       if ! kept_ok "$1" "$p"; then
         log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
         return 1
