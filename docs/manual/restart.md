@@ -148,9 +148,30 @@ one in a log with no incident and no `-never-sent` file.
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
 pending input and any `.never-sent` file in place. Check IBKR's open
 orders, order history and executions by orderRef for each order named.
-Then open an issue with the log and what IBKR shows. There is no recovery
-route for this case yet. Do not start from an older log or as a first run,
-or leave out the settlement file, to get past the refusal.
+Then open an issue with the log and what IBKR shows. Do not start from an
+older log, or leave out the settlement file, to get past the refusal.
+
+**What this costs.** A routine event can leave such a listing: a change in
+the connection to IBKR while the list is read, or an order placed by hand,
+which has no orderRef. After that, the only way on is a first run that the
+owner approves from the book read in IBKR (`operator approve -first-run`,
+[operator](operator.md)). A first run carries nothing over from the old
+run. It states the boost not latched and no incident, and it starts with
+the kill switch released, whatever the old log held.
+
+Before that first run:
+
+1. Check that the adapter holds no input awaiting a reply, and no unsent
+   or held report. If it does, keep it, add it to the issue and stay
+   stopped.
+2. Check that IBKR shows no open order and no trade of today in the joint
+   account. The new run cannot explain them, and its adapter stops.
+3. If the kill switch was engaged, record it again in Boost's inbox
+   ([the kill switch](states-and-kill-switch.md#the-kill-switch)).
+4. Move each of Boost's logs, unchanged, into the quarantine folder
+   ([An unrecoverable log](../runbooks/durable-log.md#an-unrecoverable-log),
+   steps 1 and 2). A first run is refused while an earlier log is in the
+   folder.
 
 A running engine is unchanged: it reads each listing as before, and a
 crash resume replays the log as recorded. Only a new approval is refused.
