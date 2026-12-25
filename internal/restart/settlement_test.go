@@ -369,8 +369,8 @@ func clearListing() journal.Entry {
 // ambiguousListings are open-order listings, recorded after the incident's
 // sale is released, that could name it although no row identifies it
 // exactly: the listing is absent or declared unreadable, its declaration is
-// malformed, a row's identity is missing, empty, padded, stated twice or
-// decoded lossily, or a row does not decode as a broker order. Each refuses
+// malformed, a field the reading relies on is stated in another case, a
+// row's identity is missing, empty, padded, stated twice or decoded lossily, or a row does not decode as a broker order. Each refuses
 // the reading (ADR 0019, amended 2026-10-17, reading 4: a released order
 // consumes the attempt unless retired as never sent; fail closed, AGENTS.md).
 var ambiguousListings = map[string]string{
@@ -387,6 +387,12 @@ var ambiguousListings = map[string]string{
 	"unreadable repeated":                     `{"account_id":"joint","unreadable":["positions","positions"],"open_orders":[]}`,
 	"unreadable out of order":                 `{"account_id":"joint","unreadable":["positions","excess-liquidity"],"open_orders":[]}`,
 	"unreadable stated twice":                 `{"account_id":"joint","unreadable":["open-orders"],"unreadable":[],"open_orders":[]}`,
+	"unreadable under another case":           `{"account_id":"joint","Unreadable":["open-orders"],"open_orders":[]}`,
+	"unreadable in capitals":                  `{"account_id":"joint","UNREADABLE":["open-orders"],"open_orders":[]}`,
+	"the account under another case":          `{"Account_ID":"joint","open_orders":[]}`,
+	"the list under another case":             `{"account_id":"joint","Open_Orders":[]}`,
+	"a client ID under another case":          `{"account_id":"joint","open_orders":[{"Client_Order_ID":"joint-sale-1","instrument_id":"SPY"}]}`,
+	"an instrument under another case":        `{"account_id":"joint","open_orders":[{"client_order_id":"joint-sale-1","Instrument_ID":"SPY"}]}`,
 	"a null row":                              `{"account_id":"joint","open_orders":[null]}`,
 	"an empty row":                            `{"account_id":"joint","open_orders":[{}]}`,
 	"a row with no client ID":                 `{"account_id":"joint","open_orders":[{"broker_order_id":"7","instrument_id":"SPY"}]}`,

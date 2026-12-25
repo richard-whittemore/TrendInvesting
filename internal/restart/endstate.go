@@ -101,8 +101,11 @@ type PendingCashRead struct {
 // refused leaves the sale attempted (ADR 0027, note of 2026-12-17, "a
 // refused venue report is marked in the log"). A damaged mark beside or
 // naming evidence for the incident's sales or a settlement,
-// undecodable evidence or a settlement the log does not bear out refuses
-// the reading, naming logName, even if the owner will clear the incident.
+// undecodable evidence, a settlement the log does not bear out, or an
+// open-order listing after the release of an incident sale or a settled
+// order that does not identify every row refuses the reading, naming
+// logName, even if the owner will clear the incident (ADR 0019, amended
+// 2026-10-17, reading 4).
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
@@ -255,6 +258,11 @@ type saleAttempt struct {
 // record by the same retirement rule and must name the input whose committed
 // reply released the order. A settlement the log does not bear out refuses
 // the reading by name. The owner's statement is never silently dropped.
+//
+// An open-order listing recorded after the release of an incident sale or a
+// settled order that does not identify every row it lists could name that
+// order, so it refuses the reading by name, whatever follows it (ADR 0019,
+// amended 2026-10-17, reading 4; fail closed, AGENTS.md).
 //
 // The result includes the attempt's client order ID when sent, the settlements
 // that retired incident sales and the retirement count. This counts retirements
@@ -668,8 +676,9 @@ func (a *ambiguousListing) Error() string { return "the open-order listing " + a
 // snapshot's account and the row's client order ID and instrument, each
 // stated once as a nonempty, unpadded string that decodes losslessly. The
 // listing must be stated as a list and not declared unreadable, under a
-// declaration of recognised components in strictly ascending order, and
-// each row must decode as a broker order. Anything less may hide the order
+// declaration of recognised components in strictly ascending order, each
+// row must decode as a broker order, and no field the reading relies on may
+// be stated in another case. Anything less may hide the order
 // it lists (ADR 0019, amended 2026-10-17, reading 4; fail closed,
 // AGENTS.md).
 //
@@ -681,6 +690,9 @@ func listingAmbiguity(raw json.RawMessage) string {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(raw, &top) != nil || top == nil {
 		return "is in no snapshot object"
+	}
+	if reason := aliasedKey("the snapshot", top, "account_id", "unreadable", "open_orders"); reason != "" {
+		return "is ambiguous: " + reason
 	}
 	if reason := identityAmbiguity("the snapshot's account_id", top["account_id"]); reason != "" {
 		return "has no identified account: " + reason
@@ -727,9 +739,30 @@ func listingAmbiguity(raw json.RawMessage) string {
 		case json.Unmarshal(row, &order) != nil:
 			return fmt.Sprintf("has a row %d that does not decode as a broker order", i+1)
 		}
+		if reason := aliasedKey(fmt.Sprintf("row %d", i+1), fields, "client_order_id", "instrument_id"); reason != "" {
+			return "is ambiguous: " + reason
+		}
 		for _, field := range []string{"client_order_id", "instrument_id"} {
 			if reason := identityAmbiguity(field, fields[field]); reason != "" {
 				return fmt.Sprintf("has a row %d with no identified order: %s", i+1, reason)
+			}
+		}
+	}
+	return ""
+}
+
+// aliasedKey says why object, named where, states one of names under
+// another case, or returns "" when it states none. encoding/json matches a
+// field name case-insensitively, so the engine reads such a key as the
+// field while an exact lookup misses it; an unreadable declaration missed
+// this way would leave the listing read as clear (ADR 0019, amended
+// 2026-10-17, reading 4; fail closed, AGENTS.md).
+func aliasedKey(where string, object map[string]json.RawMessage, names ...string) string {
+	keys := slices.Sorted(maps.Keys(object))
+	for _, key := range keys {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return fmt.Sprintf("%s: key %q states %s in another case", where, key, name)
 			}
 		}
 	}
@@ -818,7 +851,10 @@ func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) boo
 // refuses the approval (fail closed, AGENTS.md). The owner may state a hand
 // sale the log does not record. Even then, or when clearing the incident,
 // the attempt must be readable, including its refusal marks (ADR 0027,
-// note of 2026-12-17, "a refused venue report is marked in the log").
+// note of 2026-12-17, "a refused venue report is marked in the log"), and
+// no open-order listing after the release of an incident sale or a settled
+// order may leave a row unidentified (ADR 0019, amended 2026-10-17,
+// reading 4).
 // logName names the approved log in a refusal.
 func CheckSaleAttempt(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	in := approval.IncidentInForce

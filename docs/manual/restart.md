@@ -127,8 +127,11 @@ open-order listing that:
 - has a row that is not an object or does not decode as a broker order;
 - has no account, or a row without a client order ID or instrument, or one
   that is empty, blank or has spaces around it;
-- states the account, the list or a row's field twice, even in another
-  case; or
+- states any field of the snapshot, or of a row, twice, even in another
+  case;
+- spells the account, the `unreadable` declaration, the list, or a row's
+  client order ID or instrument in another case (such as `Unreadable`),
+  which the engine would still read as that field; or
 - holds an account, client order ID or instrument that does not decode
   exactly (invalid UTF-8, a lone surrogate escape, or the replacement
   character itself).

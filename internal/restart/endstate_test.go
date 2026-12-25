@@ -1089,13 +1089,13 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	}
 }
 
-// TestARecordTheReporterCannotDecodeNamesNoOrder: a release that does not
+// TestARecordTheReporterCannotDecodeFreesNoOrder: a release that does not
 // decode leaves the order's retirement not applied. A listing that does not
 // decode, like a venue's report or execution, may be about any order
 // released before it, so their retirements are not applied either (ADR 0019,
 // amended 2026-10-17, reading 4; event.VenueReportNames; fail closed,
 // AGENTS.md).
-func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
+func TestARecordTheReporterCannotDecodeFreesNoOrder(t *testing.T) {
 	const sale = "joint-sale-1"
 	var p event.OrderRetiredPayload
 	if err := json.Unmarshal(retiredEntry(t, sale).Envelope.Payload, &p); err != nil {
