@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -52,8 +53,6 @@ func TestUnreadableDeliveryStateStopsTheFiring(t *testing.T) {
 		"null send time":            `{"keys":[],"sent":{"ntfy|old":null}}`,
 		"null count":                `{"keys":[],"repeats":{"ntfy|old":null}}`,
 		"non-integer count":         `{"keys":[],"repeats":{"ntfy|old":"1"}}`,
-		"negative count":            `{"keys":["ntfy|old"],"repeats":{"ntfy|old":-1}}`,
-		"count overflows on repeat": fmt.Sprintf(`{"keys":["ntfy|old"],"repeats":{"ntfy|old":%d}}`, math.MaxInt),
 		"count overflows on load":   fmt.Sprintf(`{"keys":["ntfy|old"],"repeats":{"ntfy|old":%d}}`, uint(math.MaxInt)+1),
 		"bad baseline":              `{"keys":[],"baselines":{"ntfy":"invalid"}}`,
 	} {
@@ -101,8 +100,24 @@ func TestDeliveryDecodeErrorOmitsStateContents(t *testing.T) {
 	}
 }
 
+// The other readers of a delivery state (the unit-failure record, the
+// Gateway's record) still refuse a count out of range as an unreadable state.
+func TestLoadStateStillRefusesAnOutOfRangeCount(t *testing.T) {
+	for _, count := range []int{-1, math.MaxInt} {
+		path := filepath.Join(t.TempDir(), "unit-failures.json")
+		if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"keys":["ntfy|old"],"repeats":{"ntfy|old":%d}}`, count)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, _, err := loadState(path); err == nil || !strings.Contains(err.Error(), "the state file is unreadable") || !strings.Contains(err.Error(), "repeat count out of range") {
+			t.Errorf("count %d: want an unreadable state, got %v", count, err)
+		}
+	}
+}
+
 // A negative count would turn a due repeat into a first delivery, leaving
-// the open issue without its reminder (ADR 0019, "Alerting").
+// the open issue without its reminder (ADR 0019, "Alerting"). The count is
+// refused and not trusted, so the reminder is still posted on the open issue,
+// and the refusal is returned after delivery.
 func TestInvalidCountStopsDueGitHubRepeat(t *testing.T) {
 	b, dir := newAsideBench(t), t.TempDir()
 	path := filepath.Join(dir, "boost.reporter.json")
@@ -114,6 +129,7 @@ func TestInvalidCountStopsDueGitHubRepeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.want(t, "first delivery", "engine halted", true)
+	before := len(b.issues("engine halted")[0].comments)
 	seen, sent, counts, starts, err := loadState(path)
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +142,56 @@ func TestInvalidCountStopsDueGitHubRepeat(t *testing.T) {
 	if err := saveState(path, seen, sent, counts, starts); err != nil {
 		t.Fatal(err)
 	}
-	if err := fire(t0.Add(defaultRepeatInterval)); err == nil || !strings.Contains(err.Error(), "state file is unreadable") {
-		t.Fatalf("want unreadable state at repeat time, got %v", err)
+	if err := fire(t0.Add(defaultRepeatInterval)); err == nil || !strings.Contains(err.Error(), "repeat count out of range") {
+		t.Fatalf("want the out-of-range count refused at repeat time, got %v", err)
+	}
+	b.want(t, "repeat", "engine halted", true)
+	if after := len(b.issues("engine halted")[0].comments); after <= before {
+		t.Fatalf("%d comments after the repeat, %d before: the reminder was not posted", after, before)
+	}
+}
+
+// A repeat count out of range (negative, or one that would overflow on the
+// next repeat) is refused, but never withholds a page (ADR 0019,
+// "Alerting"): the Halted page is still delivered, the refused record is
+// kept in the saved state, and the refusal, which never prints the key, is
+// returned after delivery (alerts-and-dashboard.md, "The delivery rules").
+func TestAnOutOfRangeCountWithholdsNoPage(t *testing.T) {
+	withBaseline(t)
+	journal := writeJournal(t, t.TempDir())
+	now := func() time.Time { return t0.Add(time.Hour) }
+	const key = "ntfy|reconciliation:DUFAKE123"
+	for name, count := range map[string]int{"negative": -1, "maximum": math.MaxInt} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "boost.reporter.json")
+			raw := fmt.Sprintf(`{"keys":[%q],"repeats":{%q:%d}}`, key, key, count)
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r := &relay{sent: map[string][]string{}}
+			args := []string{"-journal", journal, "-state", path, "-channel", "ntfy"}
+			err := run(args, twoChannels(), now, io.Discard, &http.Client{Transport: r})
+			if err == nil || !strings.Contains(err.Error(), "repeat count out of range") || strings.Contains(err.Error(), "DUFAKE123") {
+				t.Fatalf("want the out-of-range count refused without its key, got %v", err)
+			}
+			if n := len(r.to("ntfy.private.test")); n == 0 {
+				t.Fatal("the Halted page was withheld")
+			}
+			saved, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var d delivered
+			if err := json.Unmarshal(saved, &d); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := d.Repeats[key]; !ok || got != count {
+				t.Fatalf("saved count %d (kept %v), want the refused %d kept", got, ok, count)
+			}
+			if !slices.ContainsFunc(d.Keys, func(k string) bool { return strings.HasPrefix(k, "ntfy|engine-state:") }) {
+				t.Fatalf("keys %v: the Halted page's delivery was not recorded", d.Keys)
+			}
+		})
 	}
 }
 
