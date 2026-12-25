@@ -187,10 +187,10 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 				failures = append(failures, shadow.LogReport{Name: arg, Failure: "the log is not a regular file"})
 				continue
 			}
-			visit(shadowListedLog{arg, info})
+			visit(shadowListedLog{path: arg, info: info})
 			continue
 		}
-		entries, err := os.ReadDir(arg)
+		folder, entries, err := listShadowFolder(arg)
 		if err != nil {
 			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the folder cannot be read: %v", err)})
 			continue
@@ -218,19 +218,44 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 			case !entryInfo.Mode().IsRegular():
 				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
 			default:
-				visit(shadowListedLog{path, entryInfo})
+				visit(shadowListedLog{path: path, info: entryInfo, folderPath: arg, folder: folder})
 			}
 		}
 	}
 	return failures
 }
 
+// listShadowFolder lists the folder at path through one open of it and
+// returns that open folder's stat with its entries, so the stat is of the
+// very folder listed; the folder is closed before it returns.
+func listShadowFolder(path string) (folderInfo os.FileInfo, entries []os.DirEntry, err error) {
+	folder, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = folder.Close() }()
+	folderInfo, err = folder.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err = folder.ReadDir(-1)
+	if err != nil {
+		return nil, nil, err
+	}
+	return folderInfo, entries, nil
+}
+
 // shadowListedLog is a durable log as visitShadowLogs found it: its path
 // and the stat of the regular file found there, which the file opened to
-// read it must be (openShadowLog).
+// read it must be (openShadowLog), and the size and modification time it
+// must still have when it has been read (readShadowLog). A log listed from a
+// folder also carries the folder's path as given and the stat of the folder
+// opened to list it, which that path must still name once the log is open.
 type shadowListedLog struct {
-	path string
-	info os.FileInfo
+	path       string
+	info       os.FileInfo
+	folderPath string
+	folder     os.FileInfo
 }
 
 // openShadowLog opens the log at path for reading and returns the open file
@@ -246,12 +271,20 @@ type shadowListedLog struct {
 // (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
 // It opens non-blocking, so a named pipe cannot hang the open before those
 // checks; the flag changes nothing in reading a regular file. The log is
-// then read only through the file returned, which the caller closes.
+// then read only through the file returned, which the caller closes; on
+// every other way out, a test hook that never returns included, the file is
+// closed here.
 func openShadowLog(path string, listed os.FileInfo) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("the log cannot be read: %w", err)
 	}
+	returned := false
+	defer func() {
+		if !returned {
+			_ = file.Close()
+		}
+	}()
 	info, err := file.Stat()
 	switch {
 	case err != nil:
@@ -275,9 +308,9 @@ func openShadowLog(path string, listed os.FileInfo) (*os.File, error) {
 		}
 	}
 	if err != nil {
-		_ = file.Close()
 		return nil, err
 	}
+	returned = true
 	return file, nil
 }
 
@@ -533,18 +566,42 @@ func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 // never opening it for writing, through the one file openShadowLog checked,
 // and closes it before returning, so a replay holds one log open at a time.
 // A damaged log is refused whole (ADR 0027 §5); a torn tail is reported to
-// the caller.
+// the caller. A log listed from a folder is refused unread unless, once it
+// is open, the folder's path still names the folder listed (os.SameFile), so
+// a link pointed at another folder after the listing cannot substitute that
+// folder's logs. A log whose size or modification time, read from the open
+// file once recovery ends, differs from those it was listed with is refused
+// whatever recovery made of it: a log cut in place to an earlier commit reads
+// as a whole shorter run, and would otherwise pass with committed sessions
+// lost (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
+// it").
 func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 	file, err := openShadowLog(log.path, log.info)
 	if err != nil {
 		return journal.Recovery{}, err
 	}
 	defer func() { _ = file.Close() }()
+	if log.folder != nil {
+		atPath, err := os.Stat(log.folderPath)
+		switch {
+		case err != nil:
+			return journal.Recovery{}, fmt.Errorf("the folder cannot be read: %w", err)
+		case !os.SameFile(log.folder, atPath):
+			return journal.Recovery{}, errors.New("the folder was replaced since it was listed; copy the logs again into a folder nothing else changes, name that folder itself, and re-run")
+		}
+	}
 	if shadowLogOpened != nil {
 		shadowLogOpened(log.path)
 	}
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
+	ended, statErr := file.Stat()
+	switch {
+	case statErr != nil:
+		return journal.Recovery{}, fmt.Errorf("the log cannot be read: %w", statErr)
+	case ended.Size() != log.info.Size() || !ended.ModTime().Equal(log.info.ModTime()):
+		return journal.Recovery{}, fmt.Errorf("the log changed while it was read (listed at %d byte(s), %d byte(s) when read); copy the logs again and re-run with nothing changing them", log.info.Size(), ended.Size())
+	}
 	var damage *journal.LogDamageError
 	switch {
 	case err == nil:

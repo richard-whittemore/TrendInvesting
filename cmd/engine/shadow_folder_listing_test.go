@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -242,13 +244,27 @@ func descriptorBaseline(t *testing.T) int {
 }
 
 // TestAReplayHoldsOneLogOpenAtATime: each log is closed before the next is
-// opened, so a replay of many logs holds one descriptor at a time and is
-// never capped by the descriptor limit (the shadow-replay manual, "Running
-// it").
+// opened, so a replay of many logs, each read, verified, re-decided and
+// compared in full, holds one descriptor at a time and is never capped by the
+// descriptor limit (the shadow-replay manual, "Running it").
 func TestAReplayHoldsOneLogOpenAtATime(t *testing.T) {
+	const logs = 64
+	// heldPerLog is what the replay may hold open beyond the baseline while
+	// a log is replayed: that log's file alone. The folder is closed once it
+	// is listed.
+	const heldPerLog = 1
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(t.TempDir(), "logs")
-	for i := 0; i < 64; i++ {
-		writeListed(t, dir, fmt.Sprintf("run-%02d.log", i))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < logs; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("run-%02d.log", i)), recorded, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	before := descriptorBaseline(t)
 	most, opens := 0, 0
@@ -262,9 +278,15 @@ func TestAReplayHoldsOneLogOpenAtATime(t *testing.T) {
 		most = max(most, n-before)
 	}
 	t.Cleanup(func() { shadowLogOpened = nil })
-	failures := visitShadowLogs([]string{dir}, func(log shadowListedLog) { shadowLog(t.Context(), log, candidateBuild) })
+	var reports []shadow.LogReport
+	failures := visitShadowLogs([]string{dir}, func(log shadowListedLog) { reports = append(reports, shadowLog(t.Context(), log, candidateBuild)) })
 	if len(failures) != 0 {
-		t.Fatalf("listing 64 logs: failures %+v, want none", failures)
+		t.Fatalf("listing %d logs: failures %+v, want none", logs, failures)
+	}
+	for _, r := range reports {
+		if r.Failure != "" || r.Run.Records != 154 || len(r.Run.Differences) != 0 || r.Run.Stopped != "" {
+			t.Fatalf("%s: failure %q, %d record(s), %d difference(s), stopped %q, want all 154 records replayed and matched", r.Name, r.Failure, r.Run.Records, len(r.Run.Differences), r.Run.Stopped)
+		}
 	}
 	if countErr != nil {
 		t.Fatalf("counting open descriptors during the replay: %v", countErr)
@@ -273,8 +295,8 @@ func TestAReplayHoldsOneLogOpenAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("counting open descriptors after the replay: %v", err)
 	}
-	if opens != 64 || most > 4 || after-before > 0 {
-		t.Fatalf("replaying 64 logs: %d opened, up to %d descriptor(s) held, %d left open, want 64 opened one at a time and none left", opens, most, after-before)
+	if len(reports) != logs || opens != logs || most != heldPerLog || after-before > 0 {
+		t.Fatalf("replaying %d logs: %d replayed, %d opened, up to %d descriptor(s) held, %d left open, want each opened and replayed alone, holding %d, and none left", logs, len(reports), opens, most, after-before, heldPerLog)
 	}
 }
 
@@ -449,5 +471,138 @@ func TestALogReplacedWhileItIsOpenedIsRefused(t *testing.T) {
 	report := shadowLog(t.Context(), log, candidateBuild)
 	if !strings.Contains(report.Failure, "replaced while it was opened") || report.Run.Records != 0 {
 		t.Fatalf("failure = %q, records = %d, want it refused as replaced while it was opened", report.Failure, report.Run.Records)
+	}
+}
+
+// shadowCommittedPrefix is the length of recorded up to and including the commit
+// line nearest its middle: a shorter log that recovery reads as whole, with
+// no torn tail, holding fewer sessions.
+func shadowCommittedPrefix(t *testing.T, recorded []byte) int {
+	t.Helper()
+	end := 0
+	for offset := 0; offset < len(recorded); {
+		next := bytes.IndexByte(recorded[offset:], '\n')
+		if next < 0 {
+			break
+		}
+		line := recorded[offset : offset+next+1]
+		offset += next + 1
+		if bytes.Contains(line, []byte(`"commit":`)) {
+			end = offset
+			if end >= len(recorded)/2 {
+				break
+			}
+		}
+	}
+	if end == 0 || end == len(recorded) {
+		t.Fatalf("the fixture log holds no commit before its end (%d of %d bytes)", end, len(recorded))
+	}
+	return end
+}
+
+// TestALogTruncatedInPlaceDuringTheReplayIsRefused: a listed log cut in
+// place to a valid committed prefix after it is listed reads as a whole,
+// shorter run, so the replay compares its size and modification time when
+// recovery ends with those it was listed with, and refuses it on any change,
+// never passing with committed sessions lost (fail closed, AGENTS.md rule 5;
+// the shadow-replay manual, "Running it").
+func TestALogTruncatedInPlaceDuringTheReplayIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := shadowCommittedPrefix(t, recorded)
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "run.log")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shadowLogOpened = func(p string) {
+		if err := os.Truncate(p, int64(prefix)); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened = nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{dir}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
+		t.Fatalf("replay = %v, want the truncated log refused as changed while it was read, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestAFolderRetargetedAfterItIsListedIsRefused: a folder named through a
+// symbolic link is listed from the folder it opened, and each of its logs
+// must still be read from that folder: a link pointed at another folder
+// holding logs of the same names after the listing is refused, never read as
+// the listed folder's logs (fail closed, AGENTS.md rule 5; the shadow-replay
+// manual, "Running it").
+func TestAFolderRetargetedAfterItIsListedIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	listed, other := filepath.Join(root, "listed"), filepath.Join(root, "other")
+	for _, dir := range []string{listed, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"a.log", "b.log"} {
+			if err := os.WriteFile(filepath.Join(dir, name), recorded, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := filepath.Join(root, "logs")
+	if err := os.Symlink(listed, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	// While a.log is replayed the link is pointed at the other folder, so
+	// b.log, reached next through the link, would be the other folder's.
+	shadowLogOpened = func(p string) {
+		if filepath.Base(p) != "a.log" {
+			return
+		}
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(other, link); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened = nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{link}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "the folder was replaced since it was listed") {
+		t.Fatalf("replay = %v, want b.log refused as read from a folder replaced since it was listed, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestATestHookFailingInsideTheOpenLeavesNothingOpen: openShadowLog closes
+// its file on every way out but returning it, so a test failing in the hook
+// it calls while the file is open leaves no descriptor behind.
+func TestATestHookFailingInsideTheOpenLeavesNothingOpen(t *testing.T) {
+	path := writeListed(t, filepath.Join(t.TempDir(), "logs"), "run.log")
+	log := listedLog(t, path)
+	shadowLogDescriptorChecked = func(string) { runtime.Goexit() }
+	t.Cleanup(func() { shadowLogDescriptorChecked = nil })
+	before := descriptorBaseline(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if file, err := openShadowLog(log.path, log.info); err == nil {
+			_ = file.Close()
+		}
+	}()
+	<-done
+	after, err := openDescriptors()
+	if err != nil {
+		t.Fatalf("counting open descriptors after the open: %v", err)
+	}
+	if leaked := after - before; leaked > 0 {
+		t.Fatalf("%d descriptor(s) left open by a hook that exited inside the open", leaked)
 	}
 }
