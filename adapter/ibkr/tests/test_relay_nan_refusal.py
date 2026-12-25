@@ -174,7 +174,7 @@ class ResolveRefusalTests(unittest.TestCase):
         self.assertEqual(snapshot(folder), before)
 
     def test_a_retry_met_by_a_pending_file_holding_nan_says_the_file_holds_it(self):
-        second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)
+        self.loops.left_waiting_by_the_first_run("session:1", commits=True)
         self.hand_edit_to_hold_nan()
         pending = PendingInput(self.loops.pending)
         with self.assertRaises(ValueError) as caught:
