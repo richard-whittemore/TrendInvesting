@@ -415,3 +415,18 @@ func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
 		t.Fatal("a lock that cannot be opened was skipped as held; want the firing failed")
 	}
 }
+
+// TestTheSelfResolveFailsOnAnUnreadableRecord: a record that cannot be read
+// under the lock is never taken for a held lock, so the self-resolve fails the
+// firing rather than skipping it on every firing (fail closed;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
+	shortUnitLockWait(t)
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := os.WriteFile(path, []byte("{not the record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
+		t.Fatal("an unreadable record was skipped as a held lock; want the firing failed")
+	}
+}
