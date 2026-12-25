@@ -11,10 +11,13 @@ import (
 )
 
 // corpusShape is a committed log's opening configuration shape: its
-// strategy and the schema version it was recorded at.
+// strategy, run mode, whether it sets a cash buffer, and the schema version
+// it was recorded at.
 type corpusShape struct {
-	strategy string
-	schema   uint32
+	strategy   string
+	mode       string
+	cashBuffer bool
+	schema     uint32
 }
 
 // TestPreviousRunCorpusAcceptsEveryCommittedLog: every engine-written log
@@ -43,6 +46,9 @@ func TestPreviousRunCorpusAcceptsEveryCommittedLog(t *testing.T) {
 			if err != nil {
 				t.Fatalf("recover %s: %v", name, err)
 			}
+			if recovery.Torn != nil {
+				t.Fatalf("%s has a torn tail of %d bytes after its last commit", name, recovery.Torn.Length)
+			}
 			if len(recovery.Entries) == 0 {
 				t.Fatalf("%s holds no entry", name)
 			}
@@ -58,17 +64,23 @@ func TestPreviousRunCorpusAcceptsEveryCommittedLog(t *testing.T) {
 			if want, _, _ := strings.Cut(name, "-"); strategy != want {
 				t.Fatalf("%s is accepted as strategy %q, but its file name names %q", name, strategy, want)
 			}
-			seen[corpusShape{strategy, opening.SchemaVersion}]++
+			seen[corpusShape{strategy, cfg.Mode, cfg.Execution.CashBufferFraction != nil, opening.SchemaVersion}]++
 		})
 	}
-	// A corpus that silently lost a shape would leave it unguarded.
-	for _, want := range []corpusShape{
-		{event.TargetWeightStrategyBoost, 7},
-		{event.TargetWeightStrategyMomentum, 7},
-		{event.TargetWeightStrategyMomentum, 8},
+	// A corpus that lost a shape, or logs of one, would guard less than it
+	// claims. Each floor is today's count of that shape: it is raised when
+	// logs are added and never lowered, since committed evidence is never
+	// deleted (AGENTS.md rule 6).
+	for _, want := range []struct {
+		shape corpusShape
+		min   int
+	}{
+		{corpusShape{event.TargetWeightStrategyBoost, event.TradingModeDryRun, false, 7}, 38},
+		{corpusShape{event.TargetWeightStrategyMomentum, event.TradingModeDryRun, true, 7}, 20},
+		{corpusShape{event.TargetWeightStrategyMomentum, event.TradingModeDryRun, true, 8}, 4},
 	} {
-		if seen[want] == 0 {
-			t.Errorf("no accepted committed log of strategy %q at schema version %d", want.strategy, want.schema)
+		if got := seen[want.shape]; got < want.min {
+			t.Errorf("%d accepted committed logs of shape %+v, want at least %d", got, want.shape, want.min)
 		}
 	}
 	t.Logf("accepted shapes: %v", seen)
