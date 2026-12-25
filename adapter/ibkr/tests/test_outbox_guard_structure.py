@@ -255,6 +255,18 @@ class StructureCases:
                 self.assertNotIn("DU1234567", str(caught.exception))
                 expected = relay._shown_name(value) if isinstance(value, str) else shown(value)
                 self.assertIn(f"(excess_liquidity is {expected})", str(caught.exception))
+        for value in (HIDDEN, [HIDDEN], {"a": HIDDEN}, HIDDEN + "9" * 60):
+            with self.subTest(value=value, where="schema version"):
+                entry = snapshot()
+                entry["schema_version"] = value
+                self.prepare()
+                self.loop.outbox.append(entry)
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    self.advance()
+                self.assertNotIn("DU1234567", str(caught.exception))
+                self.assertNotIn("9" * 60, str(caught.exception))
+                expected = relay._shown_name(value) if isinstance(value, str) else shown(value)
+                self.assertIn(f"unknown schema_version {expected} for", str(caught.exception))
 
     def test_unreadable_must_be_a_list_of_strings(self):
         for names in (None, {}, [1]):

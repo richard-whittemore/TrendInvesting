@@ -179,7 +179,7 @@ def margin_pair(item, where, zero_rule=True):
     else:
         return None
     if type(version) is not int or version not in versions:
-        raise CannotJudge(f"unknown schema_version {version!r} for {kind}")
+        raise CannotJudge(f"unknown schema_version {_shown_value(version)} for {kind}")
     if not isinstance(payload, dict):
         raise CannotJudge("payload must be a JSON object")
     # Fail closed (AGENTS.md): the engine matches a payload's field names in
