@@ -173,10 +173,10 @@ def _no_duplicates(pairs):
     # Last-value-wins decoding would drop the earlier evidence unseen, and
     # Go's encoding/json matches field names regardless of case, so keys
     # are compared case-folded, in every object at every level. Any
-    # non-ASCII key is refused outright: Go folds some non-ASCII letters
-    # (the dotless i, the dotted capital I) to ASCII ones that Python's
-    # casefold keeps apart, so such a key could be a duplicate Go reads
-    # and this check misses (fail closed, AGENTS.md rule 5). The key is
+    # non-ASCII key is refused outright: Go and Python fold some non-ASCII
+    # letters differently (Python's casefold turns U+00DF into "ss", Go
+    # does not), so such a key could be a duplicate Go reads and this
+    # check misses, or the reverse (fail closed, AGENTS.md rule 5). The key is
     # shown escaped (!a) so an ASCII-only output stream can print it.
     out, seen = {}, set()
     for k, v in pairs:
@@ -220,7 +220,7 @@ def _one(body, name, where, absent=None):
     # AGENTS.md rule 5).
     lookalike = [k for k in body if not k.isascii() and k.casefold() == name.casefold()]
     if lookalike:
-        raise InputError("{}: field {!r} is not an ASCII spelling of {}".format(where, lookalike[0], name))
+        raise InputError("{}: field {!a} is not an ASCII spelling of {}".format(where, lookalike[0], name))
     present = [k for k in body if k.isascii() and k.lower() == name.lower()]
     if len(present) > 1:
         raise InputError("{}: both {} and {}".format(where, *present[:2]))
@@ -270,7 +270,7 @@ def orders_of(body, where):
         oid = o.get("id") if isinstance(o, dict) else None
         if type(oid) is not int or not 0 < oid <= MAX_ID or not isinstance(o.get("tag"), str):
             raise InputError("{}: an order without a positive integer id and a text tag: {}".format(
-                where, str(o)[:80]))
+                where, ascii(o)[:80]))
         if oid in by_id:
             raise InputError("{}: order {} twice".format(where, oid))
         by_id[oid] = o
@@ -286,7 +286,7 @@ def orders_of(body, where):
         for e in listed:
             oid = e.get("orderId")
             if type(oid) is not int or oid not in by_id:
-                raise InputError("{}: an event for order {!r}, which is not listed".format(where, oid))
+                raise InputError("{}: an event for order {!a}, which is not listed".format(where, oid))
             attached.setdefault(oid, []).append(e)
         by_id = {oid: dict(o, events=attached.get(oid)) for oid, o in by_id.items()}
     return [dict(by_id[oid], events=_events(oid, by_id[oid].get("events"), where)) for oid in sorted(by_id)]
@@ -301,7 +301,7 @@ def _statistic(body, name, form, where):
         raise InputError("{}: no {} reading".format(where, name))
     m = form.fullmatch(value)
     if m is None:
-        raise InputError("{}: {} {!r} is not in the form the template writes".format(where, name, value))
+        raise InputError("{}: {} {!a} is not in the form the template writes".format(where, name, value))
     return value, [int(x) for x in m.groups()]
 
 
@@ -324,7 +324,7 @@ def ira_records(orders, where):
             # above; this check is kept as a second guard.
             odd = [k for k in record if not k.isascii()]
             if odd:
-                raise InputError("{}: order {}'s IRA record has a non-ASCII field {!r}".format(where, o["id"], odd[0]))
+                raise InputError("{}: order {}'s IRA record has a non-ASCII field {!a}".format(where, o["id"], odd[0]))
             records.append(record)
     return records
 
@@ -381,7 +381,7 @@ def settings_differ(records, want):
             got = record.get(k)
             if type(got) is bool or got is None or type(got) is not type(v) and not (
                     isinstance(v, float) and type(got) is int) or got != v:
-                return "month {} has {}={!r}, the variant {!r}".format(record.get("month"), k, got, v)
+                return "month {} has {}={!a}, the variant {!r}".format(record.get("month"), k, got, v)
         extra = sorted(k for k in _D7F_FIELDS if k in record and k not in want)
         if extra:
             return "month {} has D7-F fields {} on a whole-share run".format(record.get("month"), ", ".join(extra))
@@ -408,7 +408,7 @@ def read_runs(directory, runs):
             continue
         m = _RUN_LINE.fullmatch(line)
         if m is None:
-            raise InputError("{}: not in the form 'DATE RUN BACKTEST_ID STATUS': {!r}".format(path, line))
+            raise InputError("{}: not in the form 'DATE RUN BACKTEST_ID STATUS': {!a}".format(path, line))
         date, run, backtest, status = m.groups()
         try:
             datetime.date.fromisoformat(date)
@@ -528,13 +528,13 @@ def _read_all(directory, pairs):
             if not isinstance(named, str) or not named:
                 raise InputError("{}: no backtestId (the file cannot be bound to its run)".format(path))
             if named != provenance[run][1]:
-                raise InputError("{}: backtest {!r}, not the {} recorded".format(path, named, provenance[run][1]))
+                raise InputError("{}: backtest {!a}, not the {} recorded".format(path, named, provenance[run][1]))
             records = ira_records(orders, path)
             fundamentals, (reads, hits) = _statistic(body, "Fundamentals", _FUNDAMENTALS, path)
             # A Momentum run reads fundamentals; each read gives at most two
             # hits (momentum/ira_parity_log.py, its fundamentals read).
             if reads == 0 or hits > 2 * reads:
-                raise InputError("{}: Fundamentals {!r} is not a possible reading".format(path, fundamentals))
+                raise InputError("{}: Fundamentals {!a} is not a possible reading".format(path, fundamentals))
             ira, counts = _statistic(body, "IraParity", _IRA_PARITY, path)
             want = expected_settings(run)
             differ = settings_differ(records, want)

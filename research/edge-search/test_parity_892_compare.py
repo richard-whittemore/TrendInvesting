@@ -718,10 +718,9 @@ class CompareTest(unittest.TestCase):
             self._orders_of("IRA_PARITY")
 
     def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
-        # Python's casefold leaves the dotless i and dotted capital I apart
-        # from i, while Go's encoding/json folds them together: a key such
-        # as an order's second id would pass the duplicate check here and
-        # be decoded by cmd/parity unchecked. Every non-ASCII key is refused.
+        # Go and Python fold some non-ASCII letters differently, so a
+        # case-folded duplicate check cannot be trusted for them. Every
+        # non-ASCII key is refused, whichever letter it contains.
         def order_id(orders):
             orders["1"]["\u0131d"] = 6
 
@@ -765,16 +764,59 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("non-ASCII key 'orderEvent\\u017f'", raw.getvalue().decode("ascii"))
 
+    def test_a_non_ascii_value_is_reported_escaped_on_an_ascii_only_stream(self):
+        # Every refusal that prints a value read from a file must escape it:
+        # an ASCII-only output stream raises on a printable non-ASCII
+        # character, which would exit 1 instead of the documented 2.
+        odd = "caf\u00e9"
+
+        def order_id():
+            self._results("IRA_PARITY", orders=[{"id": odd, "tag": "x"}])
+
+        def statistic():
+            self._results("IRA_PARITY", stats={"Fundamentals": odd, "IraParity": _STATS["IraParity"]})
+
+        def runs_line():
+            self._runs(odd + "\n")
+
+        def backtest_id():
+            self._results("IRA_PARITY", extra={"backtestId": odd})
+
+        for name, setup in (("order id", order_id), ("statistic", statistic),
+                            ("runs line", runs_line), ("backtest id", backtest_id)):
+            with self.subTest(name=name):
+                self._pair()
+                self._runs(_RUNS)
+                setup()
+                raw = io.BytesIO()
+                out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+                code = c.compare(self.dir, "is", self.calendar, _Runner({}), out)
+                out.flush()
+                self.assertEqual(code, 2)
+                self.assertIn("caf\\xe9", raw.getvalue().decode("ascii"))
+
     def test_a_non_ascii_key_in_ignored_results_metadata_is_an_input_error(self):
         # A chart or series name the comparison never reads is still refused:
         # the whole file is decoded under the same rule.
+        for name in ("Equity\u017f", "Equity\u0131"):
+            with self.subTest(name=name):
+                self._pair()
+                self._results("IRA_PARITY", extra={"charts": {name: {"series": {}}}})
+                runner = _Runner({})
+                code, out = self._compare("is", runner)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(runner.calls, [])
+                self.assertIn("non-ASCII key " + ascii(name), out)
+
+    def test_a_non_ascii_value_in_ignored_metadata_or_under_an_ascii_key_is_not_refused(self):
+        # Only field names are refused; values are never read for their
+        # letters, so a non-ASCII value (and a name's neighbours) pass.
         self._pair()
-        self._results("IRA_PARITY", extra={"charts": {"Equity\u017f": {"series": {}}}})
-        runner = _Runner({})
-        code, out = self._compare("is", runner)
-        self.assertEqual(code, 2, out)
-        self.assertEqual(runner.calls, [])
-        self.assertIn("non-ASCII key 'Equity\\u017f'", out)
+        self._results("IRA_PARITY", extra={"charts": {"Equity": {"series": {"name": "caf\u00e9 \u0131"}}},
+                                           "note": "\u0131\u0130\u017f"})
+        body = c._load(self._path("IRA_PARITY"))
+        self.assertEqual(body["note"], "\u0131\u0130\u017f")
+        self.assertEqual(self._orders_of("IRA_PARITY")[0]["id"], 1)
 
     def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
         self._pair()
