@@ -55,9 +55,9 @@ func (w *rewritingWriter) Write(p []byte) (int, error) {
 //
 // The writer rewrites one byte of the last held payload on the journal's
 // first flush, which comes before the last record is encoded; the journal
-// shows the rewritten byte only if it was read from the held payload. This
-// replaces a comparison of allocation counts, which the race detector makes
-// noisy.
+// shows the rewritten byte only if it was read from the held payload. It
+// checks the bytes themselves rather than counting allocations, so the race
+// detector's pool drops cannot change its result.
 func TestWriteJournalWritesFromTheHeldPayloads(t *testing.T) {
 	t.Parallel()
 
