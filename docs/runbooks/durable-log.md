@@ -31,8 +31,10 @@ procedure. An upgrade is always a new run.
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
    **If the build changes Boost's rules version**, read
-   [restart](../manual/restart.md), "Before installing a build that changes
-   Boost's rules version". The new build refuses every Boost log whose
+   [restart](../manual/restart.md), "The recoverable list" and "Before
+   installing a build that changes Boost's rules version". Unless the
+   rules-bump change listed the old version in `BoostRecoverableRules`
+   (no build lists one today), the new build refuses every Boost log whose
    approval was recorded under the old rules, so `operator approve -log`
    (step 7) writes nothing for Boost, and an approval the old build wrote
    before the install is refused by the new engine's own start check. Boost
@@ -62,6 +64,11 @@ procedure. An upgrade is always a new run.
    prints.
 
    3a. **For Boost after a rules version change, check before installing.**
+   If the new build lists the old rules version as recoverable (none does
+   today), skip only the first-run steps (the first-run approval and the
+   quarantine move of step 7); the pending cash check, the adapter steps,
+   the IBKR holdings and open-order checks and the kill switch check below
+   still apply, and step 7 approves the latest log as for any fresh run.
    With the old build still installed, hold the install unless every one
    of these holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),

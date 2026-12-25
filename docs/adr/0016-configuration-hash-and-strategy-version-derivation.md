@@ -60,3 +60,19 @@ the `turtle-baseline` example, `strategy.NewReducer` and
 live strategy declares its own rules version. The stability test's pinned
 fixture moves to a live strategy's configuration in the change that removes
 the reducer.
+
+## Note (2026-12-25, owner): recovery across a Boost rules bump
+
+A Boost rules bump states whether recovery may read the previous version's state. A version joins BoostRecoverableRules only with a written statement that the four restart readers (ReadEndState, CheckApprovedLatch, CheckIncidentInForce, CheckSaleAttempt) give the same result under the new rules. Unknown, newer and unlisted versions refuse as today.
+
+The list is `targetweight.BoostRecoverableRules`, next to `RulesVersion`, and is **empty**: with it empty every restart reader refuses exactly as before the list existed, refusal message included. Adding a version is its own reviewed change, recorded in that rules-bump PR's checklist. Everything else stays strict for a listed version: strict decode at the recorded schema, matching approval and configuration stamps including the build, the approval at input sequence 2, and the two-approval refusal. The install hold of `docs/manual/restart.md` stays for every unlisted version.
+
+Listing prerequisites (stricter notes ratified by the supervisor under the standing permission). A listing change that cannot meet every one of them does not list, and the case stays refused and stops for a person:
+
+1. **Quarantine guard.** No Boost version is listed until a guard in code refuses any Boost start (an engine fresh `-approval`, a `-resume` of a pending or crashed start, a `-first-run` including the account's first, `operator approve -log` and `-first-run`) while the state directory's quarantine/ holds a log of that account that ends latched, has an incident in force, has an undecided pending cash difference, or cannot be read (its account or its end), until the owner records a clearance. A guard refusing any quarantined log until cleared meets this.
+2. **Old incident chains.** The listing change refuses in code, or recovers, an incident whose carrying chain passed through an approval below the current schema, including a current-schema descendant of an older carrier.
+3. **Re-review.** Every rules bump, and every change to a restart reader or to anything a reader decodes or decides through (event payload types and versions, the journal, the target-weight types and helpers the readers fold, such as a withhold's attempt flag or a retirement verdict), re-reviews every retained entry against the new readers and reruns its recorded fixture; an entry that cannot be restated is removed and the install hold applies.
+4. **Evidence.** The listing change carries a real log recorded under the listed version, its golden end state, and positive command tests on the production list, and its statement establishes the same result for every recording build the entry admits (the check compares rules only), or the version stays unlisted.
+5. **Predecessor identity.** The engine binds the predecessor log's account and strategy to the new start on every path, including the earlier run it reads behind a cut-short start, and checks the predecessor's opening records against its durable header (rules, build and configuration hash), or the owner records an explicit resolution.
+6. **Superseded state source.** The engine refuses a state-bearing log that another run's approval demonstrably supersedes (a restored ancestor whose file time makes it look latest), until the ordering discrepancy is resolved.
+7. **Settlement binding.** Carried never-sent settlement evidence must name the state-bearing log consistently with the run it identifies, or settlements are refused when the approved log and the state-bearing log differ.

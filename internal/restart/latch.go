@@ -136,13 +136,21 @@ func approvalIndex(entries []journal.Entry, logName string) (int, *event.Operato
 	return first, approval, nil
 }
 
+// recoverableBoostRules is the list of earlier Boost rules versions the
+// readers may read as current (ADR 0016, note of 2026-12-25). It is assigned
+// only here; tests swap it through export_test.go.
+var recoverableBoostRules = targetweight.BoostRecoverableRules
+
 // checkBoostApproval applies the current Boost handler's schema, payload
 // and account checks only when the approval and opening configuration
 // share the exact strategy version, including the build, under current
-// Boost rules (ADR 0015, ADR 0016, docs/manual/restart.md, "What the approval says").
+// Boost rules or an earlier version listed as recoverable (ADR 0015, ADR
+// 0016 and its note of 2026-12-25, docs/manual/restart.md, "What the
+// approval says"). The refusal reads as before the list existed.
 func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName string) (*event.OperatorRunApprovedPayload, error) {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
-	if err != nil || strategy != event.TargetWeightStrategyBoost || rules != targetweight.RulesVersion {
+	if err != nil || strategy != event.TargetWeightStrategyBoost ||
+		(rules != targetweight.RulesVersion && !slices.Contains(recoverableBoostRules(), rules)) {
 		return nil, fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.RulesVersion)
 	}
 	if configVersion := entries[0].Envelope.StrategyVersion; configVersion != env.StrategyVersion {

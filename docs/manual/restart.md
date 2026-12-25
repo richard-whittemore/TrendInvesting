@@ -395,13 +395,34 @@ writes it, so no stated cash, holding or latch can hide behind a second
 spelling.
 
 The approval's `strategy_version` must name Boost and the current rules
-version, and must equal the opening configuration's `strategy_version`
+version, or an earlier version listed as recoverable (none is listed in
+this build; see "The recoverable list" below), and must equal the opening configuration's `strategy_version`
 exactly, build included (ADR 0016). A different build with the same rules
 passes this check, provided both records carry that build, as every run
 the engine records does. A log without an approval needs no such check.
 
-**If the approval was recorded under another Boost rules version,
-recovery stops.** The refusal names the log and approval ID. Every Boost
+**The recoverable list.** The program carries a hand-maintained list of
+earlier Boost rules versions whose recorded latch, incident and sale
+attempt a restart may read (`BoostRecoverableRules`, next to Boost's rules
+version in the code). **No version is listed in this build**, so
+everything below about another rules version applies to every earlier
+version. A version joins the list only by its own reviewed change, never
+by a setting, and only with a written statement that the four restart
+readers (`ReadEndState`, `CheckApprovedLatch`, `CheckIncidentInForce`,
+`CheckSaleAttempt`) give the same result under the new rules (ADR 0016,
+note of 2026-12-25). That change must also meet the note's listing
+prerequisites first, among them a guard that refuses any Boost start while
+the state directory's quarantine/ holds a latched, incident-bearing or
+unreadable log of the account. A listed version changes only the rules
+check: the stamps must still match exactly, build included, the approval
+must still decode strictly at its recorded schema, sit at input sequence
+2, and be the run's only approval. Unknown, newer and unlisted versions
+refuse as below. To tell whether a version is listed, read the release
+notes of the build's rules-bump change: it says whether the previous
+version joined the list. When it did not, the install hold below applies.
+
+**If the approval was recorded under another Boost rules version that is
+not listed, recovery stops.** The refusal names the log and approval ID. Every Boost
 run after the account's first starts from an approval, so after a build
 that changes Boost's rules version the joint account's latest log, and
 every earlier one, is refused this way: `operator approve -log` on the new
@@ -413,7 +434,8 @@ the boost not latched and no incident.
 
 **Before installing a build that changes Boost's rules version** (its
 Boost strategy version names a different rules version from the
-`strategy_version` the latest log records), the supervisor checks the joint
+`strategy_version` the latest log records) and does not list that version
+as recoverable (no build lists one today), the supervisor checks the joint
 account. The durable log runbook, "Upgrading the build", has the steps:
 
 1. Before stopping anything, with the old engine still running, check
@@ -654,7 +676,16 @@ IBKR cannot tell you the latch.
   checked. The engine checks the latch and incident against that run, or
   the latest earlier run with more than a configuration if the start was
   cut short. After a build that changed Boost's rules version, every
-  remaining run is refused the same way, so none can be approved.
+  remaining run holding a Boost approval of an unlisted version (none is
+  listed today) is refused the same way, so none can be approved.
+- The engine can still technically accept a remaining run without an
+  approval, a cut-short start or a first run after a log was set aside.
+  That acceptance does **not** establish the set-aside log's latch or
+  incident: the engine does not read quarantine/. The install hold is a
+  procedure; what the rules check enforces is only that a recorded Boost
+  approval names the current rules (or a listed version). No version will
+  be listed until a guard in code refuses any start while quarantine/
+  holds such a log (ADR 0016, note of 2026-12-25).
 - If no run remains, `operator approve -first-run` requires the checked
   starting book, Boost unlatched and no incident.
 

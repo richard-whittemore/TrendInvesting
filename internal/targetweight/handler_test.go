@@ -3,6 +3,8 @@ package targetweight_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -221,4 +223,81 @@ func reencode(t *testing.T, e event.Envelope, p event.TargetsDecidedPayload) eve
 	out := s.envelope(t, e.Type, e.SchemaVersion, e.ID, e.EventTime, p)
 	out.Source = e.Source
 	return out
+}
+
+// No earlier Boost rules version is listed as recoverable until a reviewed
+// listing change meets the ADR 0016 note of 2026-12-25.
+func TestBoostRecoverableRulesListsNoVersion(t *testing.T) {
+	if got := targetweight.BoostRecoverableRules(); len(got) != 0 {
+		t.Fatalf("BoostRecoverableRules() = %v, want none listed", got)
+	}
+}
+
+// Every listed entry is an earlier Boost rules version: dot-separated
+// numbers below RulesVersion, never Momentum's 1.48.0, and listed once
+// (ADR 0016, note of 2026-12-25).
+func TestBoostRecoverableRulesAreEarlierBoostVersions(t *testing.T) {
+	if err := validRecoverable(targetweight.BoostRecoverableRules()); err != nil {
+		t.Fatalf("production list: %v", err)
+	}
+	if err := validRecoverable([]string{"1.47.0", "1.9.0", "1.46.0"}); err != nil {
+		t.Errorf("valid synthetic list refused: %v", err)
+	}
+	for _, bad := range [][]string{
+		{targetweight.RulesVersion}, {"1.48.0"}, {"999.0.0"}, {"1.47"}, {"1.47.0", "1.47.0"}, {"1.x.0"}, {""},
+	} {
+		if validRecoverable(bad) == nil {
+			t.Errorf("%v accepted, want refused", bad)
+		}
+	}
+}
+
+func validRecoverable(list []string) error {
+	current, err := numbers(targetweight.RulesVersion)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, v := range list {
+		n, err := numbers(v)
+		if err != nil {
+			return err
+		}
+		if seen[v] {
+			return fmt.Errorf("%s listed twice", v)
+		}
+		seen[v] = true
+		if v == "1.48.0" {
+			return fmt.Errorf("1.48.0 is Momentum's rules version")
+		}
+		if !less(n, current) {
+			return fmt.Errorf("%s is not below the current rules %s", v, targetweight.RulesVersion)
+		}
+	}
+	return nil
+}
+
+func numbers(v string) ([3]int, error) {
+	var out [3]int
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return out, fmt.Errorf("%q is not three dot-separated numbers", v)
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || strconv.Itoa(n) != p {
+			return out, fmt.Errorf("%q is not three dot-separated numbers", v)
+		}
+		out[i] = n
+	}
+	return out, nil
+}
+
+func less(a, b [3]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
 }
