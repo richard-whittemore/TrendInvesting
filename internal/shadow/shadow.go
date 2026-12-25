@@ -296,10 +296,10 @@ func refusalEvidenced(committed journal.Committed, marks map[int]journal.Refusal
 }
 
 // strictMarks reports whether every version 1 refusal mark among entries
-// decodes strictly, stating no field twice: journal.Refusals reads a mark
-// leniently, keeping the last copy of a duplicated field, so a mark naming
-// another input first could pass as its own. Such a mark is ambiguous and
-// never evidence (ADR 0015; fail closed, AGENTS.md).
+// decodes strictly and states exactly the mark's own fields, each once.
+// journal.Refusals already refuses a repeated field; this also refuses an
+// unknown or missing one. Such a mark is ambiguous and never evidence
+// (ADR 0015; fail closed, AGENTS.md).
 func strictMarks(entries []journal.Entry) bool {
 	for _, entry := range entries {
 		e := entry.Envelope

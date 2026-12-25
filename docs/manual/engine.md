@@ -554,8 +554,13 @@ strategies do. The refusal still reaches the adapter, which still stops.
   a report so marked, with one exception: in the adapter's check of those buys,
   a marked rejection or retirement still ends the sell, so a later fill of it
   refuses the buys. If a record is damaged, they can't tell whether the engine
-  counted the report. For the Traditional IRA, `operator approve` refuses
-  a log it cannot read back.
+  counted the report. A mark that states a field twice (two `reason`s, say,
+  or one in capitals beside one in lower case) is damaged for every one of
+  them, and for the engine's own start check, whichever copy would read; a
+  processing failure's mark so damaged, every copy of it naming its own
+  report, still says the engine counted that report, so no page asks for
+  shares already sold to be sold again. For
+  the Traditional IRA, `operator approve` refuses a log it cannot read back.
 - **For Boost, `operator approve` checks the evidence for a sale.**
   When the log ended in an incident, the command checks its sales even if
   you clear the incident or state the sale attempted. It also checks any

@@ -51,6 +51,14 @@
       "reason": "encodeLine of the commit line this function has just built: a uint64 and a string, neither of which has a failing JSON encoding. The record lines before it, which carry timestamps, are the encoding that can fail, and TestAppendReturnsTimestampEncodingErrorsWithoutWriting covers that branch."
     },
     {
+      "file": "internal/journal/refusals.go",
+      "function": "namesOnly",
+      "statement": "return false",
+      "occurrence": 2,
+      "category": "unreachable-by-invariant",
+      "reason": "The member guard runs only after json.Valid has accepted payload as one whole JSON value whose first token is an object's opening brace, so the decoder yields every member as a string key followed by a value that decodes. It stays so that a decoder ever breaking that contract fails closed (ADR 0015) rather than reading a mark as counted."
+    },
+    {
       "file": "internal/targetweight/handler.go",
       "function": "(*Handler).applyApproval",
       "statement": "return fmt.Errorf(\"targetweight: approval %s: %w\", in.ID, err)",
