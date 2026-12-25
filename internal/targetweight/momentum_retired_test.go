@@ -293,11 +293,11 @@ func TestMomentumChecksTheOriginalListingBeforeObservation(t *testing.T) {
 		{"empty", iraAccount, `"client_order_id":""`, ""},
 		{"upper case", iraAccount, `"client_order_id":"TW-old"`, ""},
 		{"space", iraAccount, `"client_order_id":" tw-old"`, ""},
-		{"hidden", iraAccount, `"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, `open order 1: key "CLIENT_ORDER_ID"`},
-		{"reverse", iraAccount, `"client_order_id":"hand","client_order_\u0069d":"tw-old"`, `open order 1: key "client_order_id"`},
-		{"identical", iraAccount, `"instrument_id":"OTHER"`, `open order 1: key "instrument_id"`},
-		{"conflicting", iraAccount, `"Instrument_ID":"AAA"`, `open order 1: key "Instrument_ID"`},
-		{"boost", "joint", `"client_order_id":"tw-old","client_order_id":"tw-old"`, ""},
+		{"hidden", iraAccount, `"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, `account.broker.snapshot payload: a key is stated more than once, at <a key>[0].<a key>`},
+		{"reverse", iraAccount, `"client_order_id":"hand","client_order_\u0069d":"tw-old"`, `account.broker.snapshot payload: key "client_order_id" is stated more than once, at <a key>[0].client_order_id`},
+		{"identical", iraAccount, `"instrument_id":"OTHER"`, `account.broker.snapshot payload: key "instrument_id" is stated more than once, at <a key>[0].instrument_id`},
+		{"conflicting", iraAccount, `"Instrument_ID":"AAA"`, `account.broker.snapshot payload: a key is stated more than once, at <a key>[0].<a key>`},
+		{"boost", "joint", `"client_order_id":"tw-old","client_order_id":"tw-old"`, `account.broker.snapshot payload: key "client_order_id" is stated more than once, at <a key>[0].client_order_id`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, s := momentumHandler(t)
@@ -314,6 +314,33 @@ func TestMomentumChecksTheOriginalListingBeforeObservation(t *testing.T) {
 				return
 			}
 			mustRefuse(t, h, in, tc.want)
+		})
+	}
+}
+
+// CheckMomentumListings still refuses an ambiguous open-order row itself:
+// the restart path's listing check reads a snapshot no live refusal
+// stopped (ADR 0026, points 2 and 5).
+func TestCheckMomentumListingsRefusesAnAmbiguousRow(t *testing.T) {
+	for _, tc := range []struct{ name, fields, want string }{
+		{"hidden", `"client_order_id":"tw-old","CLIENT_ORDER_ID":"hand"`, `open order 1: key "CLIENT_ORDER_ID"`},
+		{"reverse", `"client_order_id":"hand","client_order_\u0069d":"tw-old"`, `open order 1: key "client_order_id"`},
+		{"identical", `"instrument_id":"OTHER"`, `open order 1: key "instrument_id"`},
+		{"conflicting", `"Instrument_ID":"AAA"`, `open order 1: key "Instrument_ID"`},
+		{"clean", `"note":"hand"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"open_orders":[{"broker_order_id":"broker","instrument_id":"OTHER","status":"cancel-pending",` + tc.fields + `}]}`)
+			err := targetweight.CheckMomentumListings(event.NewOrderReports(), event.BrokerSnapshotPayload{}, raw)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("clean row: %v, want it passed", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want one mentioning %q", err, tc.want)
+			}
 		})
 	}
 }
