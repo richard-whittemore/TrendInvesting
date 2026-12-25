@@ -49,6 +49,9 @@ func TestTheApprovalHelpStatesTheCutShortResume(t *testing.T) {
 			t.Errorf("-approval help = %q, want it to say %q", approval, want)
 		}
 	}
+	if !strings.Contains(approval, "or the IBKR adapter feeds it") {
+		t.Errorf("-approval help = %q, want the cut-short resume to need the approval when the IBKR adapter feeds the run", approval)
+	}
 	if resume := flagHelp(t, "resume"); !strings.Contains(resume, "cut short before its approval was recorded") {
 		t.Errorf("-resume help = %q, want it to name the cut-short resume that takes -approval", resume)
 	}
