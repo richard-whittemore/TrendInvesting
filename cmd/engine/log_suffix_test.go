@@ -90,19 +90,23 @@ func listFolder(t *testing.T, dir string) string {
 // can never sit where a later start lists durable logs and be read as one
 // (ADR 0027; fail closed, AGENTS.md). Nothing is created.
 func TestLogSuffixAJournalNamedAsADurableLogIsRefused(t *testing.T) {
-	dir := t.TempDir()
-	opts := boostOptions(t, dir)
-	opts.logPath = filepath.Join(dir, "B.log")
-	opts.outPath = filepath.Join(dir, "B.journal.log")
-	before := listFolder(t, dir)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	err := run(ctx, opts, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "-out") || !strings.Contains(err.Error(), "ends in "+durableLogSuffix) {
-		t.Fatalf("run = %v, want -out refused for ending in %s", err, durableLogSuffix)
-	}
-	if after := listFolder(t, dir); after != before {
-		t.Fatalf("the refused start changed the folder from [%s] to [%s]", before, after)
+	for _, name := range []string{"B.journal.log", "B.journal.LOG", "B.journal.LoG"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := boostOptions(t, dir)
+			opts.logPath = filepath.Join(dir, "B.log")
+			opts.outPath = filepath.Join(dir, name)
+			before := listFolder(t, dir)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			err := run(ctx, opts, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "-out") || !strings.Contains(err.Error(), "ends in "+durableLogSuffix) {
+				t.Fatalf("run = %v, want -out refused for ending in %s, in any case", err, durableLogSuffix)
+			}
+			if after := listFolder(t, dir); after != before {
+				t.Fatalf("the refused start changed the folder from [%s] to [%s]", before, after)
+			}
+		})
 	}
 }
 
