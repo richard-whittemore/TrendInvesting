@@ -254,6 +254,187 @@ class FeedMonthTest(unittest.TestCase):
         server.close()
 
 
+class RepeatedKeyTest(unittest.TestCase):
+    """A log line or configuration that states a key twice is ambiguous, so the feed refuses it before it connects.
+
+    json.loads keeps a repeated key's last copy, so a configuration payload holding mode paper then dry-run would
+    read as dry-run and pass the dry-run check (AGENTS.md rule 5). The feed reads every line strictly by the durable
+    log's key rule (ADR 0027; docs/runbooks/durable-log.md): within one object, two keys equal after ASCII case
+    folding repeat, and a key holding a code point at or above U+0080 is refused, at every depth.
+    """
+
+    HEADER = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1.26.0+x"}'
+    CONFIGURATION = ('{"record":{"sequence":1,"kind":"input","envelope":{"id":"configuration:sha256:cfg",'
+                     '"type":"strategy.target-weight.configuration","payload":%s}}}')
+    PAYLOAD = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run"}'
+    CONFIG = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run"}'
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=os.environ.get("TI_TEST_SOCKET_DIR") or "/tmp")
+        self.socket = os.path.join(self.dir, "engine.sock")
+        self.log = os.path.join(self.dir, "run.log")
+        self.config = os.path.join(self.dir, "trad-ira.config")
+
+    def tearDown(self):
+        for name in os.listdir(self.dir):
+            os.remove(os.path.join(self.dir, name))
+        os.rmdir(self.dir)
+
+    def refuse(self, lines, config=CONFIG):
+        """Feed a log of lines with config; assert it stops before any socket is made and return the message."""
+        with open(self.log, "w") as f:
+            f.write("".join(line + "\n" for line in lines))
+        with open(self.config, "w") as f:
+            f.write(config)
+        with mock.patch.object(feed_month.socket, "socket") as made:
+            with self.assertRaises(SystemExit) as stop:
+                feed_month.feed(self.socket, self.log, self.config, MONTH, first_sequence=2)
+        made.assert_not_called()
+        message = str(stop.exception)
+        self.assertTrue(message.startswith("feed-month: "), message)
+        self.assertNotIn("DUTEST0001", message)
+        return message
+
+    def test_a_log_line_that_repeats_a_key_is_refused(self):
+        config = self.CONFIGURATION % self.PAYLOAD
+        cases = {
+            "header, exact": ['{"log_version":1,"configuration_hash":"sha256:cfg","configuration_hash":"sha256:x",'
+                              '"strategy_version":"momentum/1.26.0+x"}', config],
+            "header, case differs": ['{"log_version":1,"configuration_hash":"sha256:cfg",'
+                                     '"strategy_version":"momentum/1.26.0+x","Strategy_Version":"momentum/0"}', config],
+            "configuration mode paper then dry-run": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"paper","mode":"dry-run"}')],
+            "configuration mode case differs": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","MODE":"paper","mode":"dry-run"}')],
+            "record envelope type twice": [self.HEADER, config.replace(
+                '"type":', '"type":"strategy.target-weight.configuration","Type":', 1)],
+            "array element of an earlier line": [self.HEADER, '{"record":{"sequence":0,"kind":"decision","envelope":'
+                                                 '{"type":"x","payload":{"rows":[{"a":1},{"a":1,"A":2}]}}}}', config],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines)
+                self.assertIn(self.log, message)
+                self.assertIn("repeats a key", message)
+
+    def test_a_log_line_with_a_key_outside_ascii_is_refused_as_such(self):
+        # A single such key repeats nothing, so the message says what is wrong without claiming a repeat.
+        cases = {
+            "non-ASCII key": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\uff4dode":"paper"}')],
+            "non-ASCII key folding to ASCII": [self.HEADER, self.CONFIGURATION % (
+                '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","\u212a":"paper"}')],
+            "only key": [self.HEADER, self.CONFIGURATION % '{"m\u00f6de":"dry-run"}'],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines)
+                self.assertIn(self.log, message)
+                self.assertIn("outside ASCII", message)
+                self.assertNotIn("repeats a key", message)
+                self.assertNotIn("\uff4d", message)
+                self.assertNotIn("\u00f6", message)
+
+    def test_a_log_line_with_a_nonstandard_number_constant_is_refused(self):
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
+            header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % constant
+            cases = {"header": [header, self.CONFIGURATION % self.PAYLOAD],
+                     "record": [self.HEADER, self.CONFIGURATION % payload]}
+            for name, lines in cases.items():
+                with self.subTest(constant=constant, where=name):
+                    message = self.refuse(lines)
+                    self.assertIn(self.log, message)
+                    self.assertNotIn(constant, message)
+
+    def test_a_configuration_with_a_nonstandard_number_constant_is_refused(self):
+        lines = [self.HEADER, self.CONFIGURATION % self.PAYLOAD]
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                config = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
+                message = self.refuse(lines, config)
+                self.assertIn(self.config, message)
+                self.assertNotIn(constant, message)
+
+    def test_a_number_too_large_to_hold_is_refused_in_the_configuration_and_the_log(self):
+        for literal in ("1e400", "-1e400", "1E+999", "-1.5e400"):
+            payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % literal
+            header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % literal
+            with self.subTest(literal=literal, where="configuration"):
+                message = self.refuse([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload)
+                self.assertIn(self.config, message)
+                self.assertNotIn(literal, message)
+            with self.subTest(literal=literal, where="header"):
+                message = self.refuse([header, self.CONFIGURATION % self.PAYLOAD])
+                self.assertIn(self.log, message)
+                self.assertNotIn(literal, message)
+            with self.subTest(literal=literal, where="record"):
+                message = self.refuse([self.HEADER, self.CONFIGURATION % payload])
+                self.assertIn(self.log, message)
+                self.assertNotIn(literal, message)
+
+    def test_an_integer_beyond_the_conversion_limit_is_refused_in_the_configuration_and_the_log(self):
+        digits = "9" * 5000
+        payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % digits
+        header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % digits
+        cases = {"configuration": ([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload, self.config),
+                 "header": ([header, self.CONFIGURATION % self.PAYLOAD], self.CONFIG, self.log),
+                 "record": ([self.HEADER, self.CONFIGURATION % payload], self.CONFIG, self.log),
+                 "truncated after it": ([self.HEADER, '{"record":{"x":' + digits], self.CONFIG, self.log)}
+        for name, (lines, config, path) in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines, config)
+                self.assertIn(path, message)
+                self.assertNotIn("99999", message)
+
+    def test_truncated_json_is_refused_naming_the_path_only(self):
+        full = self.CONFIGURATION % self.PAYLOAD
+        cases = {"header": ([self.HEADER[:-20], full], self.CONFIG, self.log),
+                 "record": ([self.HEADER, full[:-30]], self.CONFIG, self.log),
+                 "record ending after a colon": ([self.HEADER, '{"record":'], self.CONFIG, self.log),
+                 "configuration": ([self.HEADER, full], '{"strategy_id":"momentum","mode":', self.config)}
+        for name, (lines, config, path) in cases.items():
+            with self.subTest(name):
+                message = self.refuse(lines, config)
+                self.assertIn(path, message)
+                self.assertNotIn("momentum", message)
+                self.assertNotIn("sha256", message)
+
+    def test_a_log_line_nested_too_deep_is_refused(self):
+        message = self.refuse([self.HEADER, '{"record":' + "[" * 200000 + "]" * 200000 + "}",
+                               self.CONFIGURATION % self.PAYLOAD])
+        self.assertIn(self.log, message)
+
+    def test_a_configuration_that_repeats_a_key_is_refused(self):
+        lines = [self.HEADER, self.CONFIGURATION % self.PAYLOAD]
+        for config in ('{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"paper","mode":"dry-run"}',
+                       '{"strategy_id":"momentum","account_id":"DUTEST0001","Mode":"paper","mode":"dry-run"}',
+                       '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","m\u00f6de":"paper"}'):
+            with self.subTest(config=config):
+                message = self.refuse(lines, config)
+                self.assertIn(self.config, message)
+                if "\u00f6" in config:
+                    self.assertIn("outside ASCII", message)
+                    self.assertNotIn("repeats a key", message)
+                else:
+                    self.assertIn("repeats a key", message)
+
+    def test_the_same_key_in_different_objects_still_feeds(self):
+        # Only a key twice within one object is a repeat: a key at two levels, or in two array elements, is not.
+        with open(self.log, "w") as f:
+            f.write(self.HEADER + "\n")
+            f.write(self.CONFIGURATION % ('{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run",'
+                                          '"rows":[{"mode":"a"},{"mode":"b"}],"inner":{"mode":"c","type":"d"}}') + "\n")
+        with open(self.config, "w") as f:
+            f.write(self.CONFIG)
+        engine = StandIn(self.socket)
+        engine.start()
+        lines = feed_month.feed(self.socket, self.log, self.config, MONTH, first_sequence=2)
+        engine.join(5)
+        engine.server.close()
+        self.assertIn("withheld histories-missing", "\n".join(lines))
+
+
 class RehearsalExpectationTest(unittest.TestCase):
     """The rehearsal requires exactly the decision the manual documents for the synthetic month.
 
