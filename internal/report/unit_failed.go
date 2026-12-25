@@ -172,7 +172,8 @@ var (
 	reasonURL = regexp.MustCompile(`https?://\S+`)
 	// reasonAccount is a second account shape the reason masks after the
 	// shared rule of internal/accountid, for the shapes only it covers (three
-	// capitals and six digits, ten or more digits), so no number either rule
+	// capitals and six or more digits; one or two capitals other than U or
+	// DU and ten or more digits), so no number either rule
 	// finds reaches a channel (docs/live-trading/lessons-2026-10.md L12).
 	reasonAccount = regexp.MustCompile(`\b[A-Z]{1,3}\d{6,}\b`)
 )
