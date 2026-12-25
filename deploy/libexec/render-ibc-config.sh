@@ -72,9 +72,11 @@ fi
 # "The Traditional IRA's Gateway"). An unset override preserves the template.
 # Fail closed: the override must be a port the host guard covers, 4001-4004
 # (deploy/etc/nftables/ti-gateway-guard.nft; server.md, "The server's own
-# guard on the Gateway's ports"); keep both ranges the same. An instance must
-# not take the joint Gateway's ports, 4001 live and 4002 paper (server.md,
-# "The Traditional IRA's Gateway").
+# guard on the Gateway's ports"); the guard, this check and
+# check-adapter-port.py must keep the same range. An instance must not take
+# the joint Gateway's ports, 4001 live and 4002 paper, and the joint Gateway
+# must not take an instance's, 4003 or 4004 (server.md, "The Traditional IRA's
+# Gateway").
 if test -n "${TI_GATEWAY_API_PORT:-}"; then
   if ! [[ $TI_GATEWAY_API_PORT =~ ^[0-9]{1,5}$ ]] ||
      (( 10#$TI_GATEWAY_API_PORT < 1 || 10#$TI_GATEWAY_API_PORT > 65535 )); then
@@ -87,6 +89,10 @@ if test -n "${TI_GATEWAY_API_PORT:-}"; then
   fi
   if test -n "${TI_GATEWAY_INSTANCE:-}" && (( 10#$TI_GATEWAY_API_PORT <= 4002 )); then
     echo "render-ibc-config: API port $((10#$TI_GATEWAY_API_PORT)) is the joint Gateway's (4001 live, 4002 paper); a Gateway instance needs its own; see docs/manual/server.md, \"The Traditional IRA's Gateway\"" >&2
+    exit 64
+  fi
+  if test -z "${TI_GATEWAY_INSTANCE:-}" && (( 10#$TI_GATEWAY_API_PORT > 4002 )); then
+    echo "render-ibc-config: API port $((10#$TI_GATEWAY_API_PORT)) belongs to a Gateway instance; the joint Gateway's are 4001 live and 4002 paper; see docs/manual/server.md, \"The Traditional IRA's Gateway\"" >&2
     exit 64
   fi
   export IBC_V_OverrideTwsApiPort=$TI_GATEWAY_API_PORT

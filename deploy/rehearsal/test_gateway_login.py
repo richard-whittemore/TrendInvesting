@@ -1001,7 +1001,7 @@ export TI_REHEARSAL_SKIP_INSTALLER=0
         self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
         self.login()
         self.assertEqual(self.stage().returncode, 0)
-        cases = [(None, port) for port in ("4001", "4002", "4003", "4004")]
+        cases = [(None, port) for port in ("4001", "4002")]
         cases += [("trad-ira", "4003"), ("roth-ira", "4004")]
         for instance, port in cases:
             with self.subTest(instance=instance, port=port):
@@ -1023,6 +1023,55 @@ export TI_REHEARSAL_SKIP_INSTALLER=0
                 self.assertIn("joint Gateway", result.stderr)
                 self.assertIn("docs/manual/server.md", result.stderr)
                 self.assertFalse((self.run / "config.ini").exists())
+
+    def test_joint_refuses_instance_port(self):
+        # The joint Gateway may override only to its own 4001 or 4002 (docs/
+        # manual/server.md, "The Traditional IRA's Gateway"); 4003 and 4004
+        # belong to the instances.
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        for port in ("4003", "4004"):
+            with self.subTest(port=port):
+                result = self.render_port(port)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("joint Gateway", result.stderr)
+                self.assertIn("4001", result.stderr)
+                self.assertIn("4002", result.stderr)
+                self.assertIn("docs/manual/server.md", result.stderr)
+                self.assertFalse((self.run / "config.ini").exists())
+
+    def test_both_checks_follow_the_guard_range(self):
+        # The guard's `tcp dport A-B` and both startup checks must cover the
+        # same ports (docs/manual/server.md, "The server's own guard on the
+        # Gateway's ports"); a narrowed or widened guard fails here.
+        import json
+        guard = (DEPLOY / "etc/nftables/ti-gateway-guard.nft").read_text()
+        match = re.search(r"tcp dport (\d+)-(\d+)", guard)
+        self.assertIsNotNone(match)
+        low, high = int(match[1]), int(match[2])
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        script = DEPLOY / "libexec/check-adapter-port.py"
+        settings = self.etc / "gateway-trad-ira.env"
+        config = self.etc / "trad-ira.json"
+        # The joint Gateway takes the guard's two lowest ports, instances the rest.
+        for port in range(low - 1, high + 2):
+            inside = low <= port <= high
+            joint = port in (low, low + 1)
+            for instance in (None, "trad-ira"):
+                with self.subTest(check="render", instance=instance, port=port):
+                    result = self.render_port(str(port), instance)
+                    ok = inside and (joint if instance is None else not joint)
+                    self.assertEqual(result.returncode, 0 if ok else 64, result.stderr)
+                    (self.run / "config.ini").unlink(missing_ok=True)
+            with self.subTest(check="adapter", port=port):
+                settings.write_text(f"TI_GATEWAY_API_PORT={port}\n")
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), str(settings)],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0 if inside and not joint else 64, result.stderr)
 
     def test_adapter_port_check_refuses_port_outside_guard(self):
         import json

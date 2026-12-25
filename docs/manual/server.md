@@ -1560,10 +1560,13 @@ between services, so instances must use distinct fixed numbers.
 Instances also require a valid `TI_GATEWAY_API_PORT`. It must be one of the
 guarded ports **4001–4004** ("The server's own guard on the Gateway's ports",
 below), and an instance must not use the joint Gateway's own ports, 4001 (live)
-or 4002 (paper): the Traditional IRA uses 4003 and the Roth reserves 4004. Any
+or 4002 (paper): the Traditional IRA uses 4003 and the Roth reserves 4004. The
+joint Gateway, when it overrides its port at all, must use 4001 or 4002, never
+an instance's 4003 or 4004. Any
 other value stops the Gateway before it starts: `journalctl -u
 ti-gateway@trad-ira` shows `render-ibc-config: API port … is outside the
-guarded ports 4001-4004` or `… is the joint Gateway's (4001 live, 4002 paper)`.
+guarded ports 4001-4004`, `… is the joint Gateway's (4001 live, 4002 paper)`, or
+`… belongs to a Gateway instance` for the joint Gateway.
 Set the port back to 4003 by rerunning `sudo deploy/provision.sh services`,
 which rewrites the file.
 
@@ -2434,8 +2437,9 @@ ports 4001–4004 unless it arrives on loopback (`lo`). This covers IPv4 and
 IPv6, independently of Tailscale's access policy and IBC's
 `AcceptIncomingConnectionAction=reject`, which stays in place.
 
-The guard covers only 4001–4004, so a Gateway or adapter set to any other
-port would be open to the network. Both refuse to start instead: the
+The guard covers only 4001–4004, so a Gateway on any other port would be open
+to the network, and an adapter pointed at one would be talking to an unguarded
+Gateway. Both refuse to start instead: the
 Gateway's settings step stops with `render-ibc-config: API port … is outside
 the guarded ports 4001-4004`, and an IRA adapter's port check with `adapter
 port check: … is outside the guarded ports 4001-4004`. The remedy is to put
