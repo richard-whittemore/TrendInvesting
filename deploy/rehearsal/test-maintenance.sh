@@ -156,6 +156,81 @@ run $t0 end --id "$id" >/dev/null || fail "end --id failed"
 test ! -e "$TI_MAINTENANCE_FILE" || fail "end --id left its own window"
 run $t0 end --id "$id" >/dev/null || fail "end --id with no window failed"
 if run $t0 end --id >/dev/null 2>&1; then fail "end --id with no id was accepted"; fi
+# end --id closes a window only when it can confirm the marker
+# (docs/manual/server.md, "Installing a release"). The case table:
+#   marker entry                      lookup        exit  message
+#   regular file, this id             ok            0     window closed
+#   regular file, another id/layout   ok            0     left as it is
+#   none, folder there                not found     0     left as it is
+#   none, folder missing too          not found     0     left as it is
+#   symlink, folder, FIFO, other      ok            1     could not look up ... to close window
+#   anything                          other error   1     could not look up ... to close window
+# Each refused case leaves the entry exactly where it was.
+refused() { # refused NAME FILE: end --id must exit 1 with the refusal and touch nothing
+  local s=0
+  TI_MAINTENANCE_FILE=$2 run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+  expect "$1: end --id exit status" 1 "$s"
+  grep -q "could not look up .* to close window $id" "$work/out" || fail "$1: the refusal does not say it could not look up the marker: $(cat "$work/out")"
+}
+run $t0 start --replace 5m >"$work/out"
+id=$(sed -n 's/^id //p' "$work/out")
+# A link to a marker for this very window is not the marker: refused, and kept.
+mv "$TI_MAINTENANCE_FILE" "$work/linked"
+ln -s "$work/linked" "$TI_MAINTENANCE_FILE"
+refused "a symlink at the marker" "$TI_MAINTENANCE_FILE"
+test -L "$TI_MAINTENANCE_FILE" || fail "end --id removed a symlink at the marker"
+test -s "$work/linked" || fail "end --id removed the file a symlink at the marker points to"
+rm -f "$TI_MAINTENANCE_FILE" "$work/linked"
+# A folder at the marker: refused, and kept.
+mkdir "$TI_MAINTENANCE_FILE"
+refused "a folder at the marker" "$TI_MAINTENANCE_FILE"
+test -d "$TI_MAINTENANCE_FILE" || fail "end --id removed a folder at the marker"
+rmdir "$TI_MAINTENANCE_FILE"
+# A FIFO at the marker: refused without being opened. The stand-in writer
+# below opens the FIFO once per reader, so a script that does read it still
+# finishes; afterwards this shell opens it read-write (which never blocks) so
+# the writer's pending open completes and it ends by itself. No signal is sent
+# (docs/development.md, "Ending processes").
+mkfifo "$TI_MAINTENANCE_FILE"
+( while ! test -e "$work/fifo-done"; do : >"$TI_MAINTENANCE_FILE"; done ) &
+writer=$!
+refused "a FIFO at the marker" "$TI_MAINTENANCE_FILE"
+test -p "$TI_MAINTENANCE_FILE" || fail "end --id removed a FIFO at the marker"
+: >"$work/fifo-done"
+exec 7<>"$TI_MAINTENANCE_FILE"
+wait "$writer"
+exec 7<&-
+rm -f "$TI_MAINTENANCE_FILE" "$work/fifo-done"
+# A lookup that fails for any reason but "not found" confirms nothing: a loop
+# of links in the path (ELOOP), a name too long (ENAMETOOLONG), a file where
+# the folder should be (ENOTDIR) and a folder this user may not search
+# (EACCES; root may search any folder, so that case runs only as another user).
+ln -s "$work/loop" "$work/loop"
+refused "a loop of links in the marker's path" "$work/loop/maintenance.json"
+rm -f "$work/loop"
+refused "a marker name too long to look up" "$work/$(printf 'm%.0s' {1..300}).json"
+: >"$work/notdir"
+refused "a file where the marker's folder should be" "$work/notdir/maintenance.json"
+rm -f "$work/notdir"
+if test "$(id -u)" -ne 0; then
+  mkdir "$work/shut"
+  : >"$work/shut/maintenance.json"
+  chmod 000 "$work/shut"
+  refused "a marker folder that cannot be searched" "$work/shut/maintenance.json"
+  chmod 755 "$work/shut"
+  test -e "$work/shut/maintenance.json" || fail "end --id removed a marker it could not look up"
+  rm -rf "$work/shut"
+fi
+# A missing marker, or a missing marker folder, is proof there is no marker:
+# nothing to close, and nothing is created.
+s=0
+run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id with no marker" 0 "$s"
+s=0
+TI_MAINTENANCE_FILE=$work/gone/maintenance.json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id when the marker's folder is missing" 0 "$s"
+if grep -q "could not look up" "$work/out"; then fail "a missing marker folder was called a failed lookup: $(cat "$work/out")"; fi
+test ! -e "$work/gone" || fail "end --id created the missing marker folder"
 run $t0 start --replace 5m >/dev/null
 # A new marker is always in a folder that exists afterwards.
 rm -rf "$work/sub"
