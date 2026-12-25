@@ -972,6 +972,152 @@ export TI_REHEARSAL_SKIP_INSTALLER=0
             result = subprocess.run(["bash", str(DEPLOY / "libexec/render-ibc-config.sh")], env=env, capture_output=True)
             self.assertEqual(result.returncode, 64)
 
+    def render_port(self, port, instance=None):
+        env = {**os.environ, "RUNTIME_DIRECTORY": str(self.run), "IBC_TEMPLATE": str(self.template),
+               "TI_GATEWAY_API_PORT": port}
+        env.pop("TI_GATEWAY_INSTANCE", None)
+        if instance is not None:
+            env["TI_GATEWAY_INSTANCE"] = instance
+        return subprocess.run(["bash", str(DEPLOY / "libexec/render-ibc-config.sh")],
+                              env=env, text=True, capture_output=True)
+
+    def test_renderer_refuses_port_outside_guard(self):
+        # The host guard drops non-loopback traffic only for 4001-4004
+        # (deploy/etc/nftables/ti-gateway-guard.nft; docs/manual/server.md,
+        # "The server's own guard on the Gateway's ports").
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        for instance in (None, "trad-ira"):
+            for port in ("1", "4000", "4005", "5000", "65535"):
+                with self.subTest(instance=instance, port=port):
+                    result = self.render_port(port, instance)
+                    self.assertEqual(result.returncode, 64, result.stderr)
+                    self.assertIn("4001-4004", result.stderr)
+                    self.assertIn("docs/manual/server.md", result.stderr)
+                    self.assertFalse((self.run / "config.ini").exists())
+
+    def test_renderer_accepts_guarded_ports(self):
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        cases = [(None, port) for port in ("4001", "4002")]
+        cases += [("trad-ira", "4003"), ("roth-ira", "4004")]
+        for instance, port in cases:
+            with self.subTest(instance=instance, port=port):
+                result = self.render_port(port, instance)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"OverrideTwsApiPort={port}\n", (self.run / "config.ini").read_text())
+
+    def test_instance_refuses_joint_gateway_port(self):
+        # The joint Gateway keeps IB Gateway's own ports, 4001 live and 4002
+        # paper (docs/manual/server.md, "The server's own guard on the
+        # Gateway's ports"); an instance must not take either.
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        for port in ("4001", "4002"):
+            with self.subTest(port=port):
+                result = self.render_port(port, "trad-ira")
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("joint Gateway", result.stderr)
+                self.assertIn("docs/manual/server.md", result.stderr)
+                self.assertFalse((self.run / "config.ini").exists())
+
+    def test_joint_refuses_instance_port(self):
+        # The joint Gateway may override only to its own 4001 or 4002 (docs/
+        # manual/server.md, "The Traditional IRA's Gateway"); 4003 and 4004
+        # belong to the instances.
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        for port in ("4003", "4004"):
+            with self.subTest(port=port):
+                result = self.render_port(port)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("joint Gateway", result.stderr)
+                self.assertIn("4001", result.stderr)
+                self.assertIn("4002", result.stderr)
+                self.assertIn("docs/manual/server.md", result.stderr)
+                self.assertFalse((self.run / "config.ini").exists())
+
+    def test_both_checks_follow_the_guard_range(self):
+        # The guard's `tcp dport A-B` and both startup checks must cover the
+        # same ports (docs/manual/server.md, "The server's own guard on the
+        # Gateway's ports"); a narrowed or widened guard fails here.
+        import json
+        guard = (DEPLOY / "etc/nftables/ti-gateway-guard.nft").read_text()
+        match = re.search(r"tcp dport (\d+)-(\d+)", guard)
+        self.assertIsNotNone(match)
+        low, high = int(match[1]), int(match[2])
+        self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=\n")
+        self.login()
+        self.assertEqual(self.stage().returncode, 0)
+        script = DEPLOY / "libexec/check-adapter-port.py"
+        settings = self.etc / "gateway-trad-ira.env"
+        config = self.etc / "trad-ira.json"
+        # The joint Gateway takes the guard's two lowest ports, instances the rest.
+        for port in range(low - 1, high + 2):
+            inside = low <= port <= high
+            joint = port in (low, low + 1)
+            for instance in (None, "trad-ira"):
+                with self.subTest(check="render", instance=instance, port=port):
+                    result = self.render_port(str(port), instance)
+                    ok = inside and (joint if instance is None else not joint)
+                    self.assertEqual(result.returncode, 0 if ok else 64, result.stderr)
+                    (self.run / "config.ini").unlink(missing_ok=True)
+            with self.subTest(check="adapter", port=port):
+                settings.write_text(f"TI_GATEWAY_API_PORT={port}\n")
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), str(settings)],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0 if inside and not joint else 64, result.stderr)
+
+    def test_adapter_port_check_refuses_port_outside_guard(self):
+        import json
+        settings = self.etc / "gateway-trad-ira.env"
+        config = self.etc / "trad-ira.json"
+        script = DEPLOY / "libexec/check-adapter-port.py"
+        for port in (1, 4000, 4005, 5000, 65535):
+            with self.subTest(port=port):
+                settings.write_text(f"TI_GATEWAY_API_PORT={port}\n")
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), str(settings)],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("4001-4004", result.stderr)
+                self.assertIn("docs/manual/server.md", result.stderr)
+        for port in (4001, 4002):
+            with self.subTest(port=port):
+                settings.write_text(f"TI_GATEWAY_API_PORT={port}\n")
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), str(settings)],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("joint Gateway", result.stderr)
+                self.assertIn("docs/manual/server.md", result.stderr)
+        for port in (4003, 4004):
+            with self.subTest(port=port):
+                settings.write_text(f"TI_GATEWAY_API_PORT={port}\n")
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), str(settings)],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_adapter_port_check_mac_mini_literal_gateway(self):
+        # The Mac mini's unit passes the external Gateway's port, 4002, in
+        # place of an instance file (docs/manual/server.md, "The Traditional
+        # IRA's Gateway").
+        import json
+        config = self.etc / "trad-ira.json"
+        script = DEPLOY / "libexec/check-adapter-port.py"
+        for port, status in ((4002, 0), (4003, 64)):
+            with self.subTest(port=port):
+                config.write_text(json.dumps({"port": port}))
+                result = subprocess.run([sys.executable, str(script), str(config), "4002"],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+
     def test_adapter_port_guard(self):
         import json
         settings = self.etc / "gateway-trad-ira.env"

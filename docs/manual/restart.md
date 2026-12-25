@@ -69,14 +69,25 @@ Each top-level payload field must appear exactly once. The mark's `input_id` and
 this check too. The adapter stops as soon as the group commits, regardless
 of which other inputs appear before or after it.
 
-**A committed line that repeats a key also stops both starts for a person**,
-whatever record it holds. Every line of the log must be exactly one JSON
-object, with nothing after it, stating each key once: in the line, in its
-record or commit, and in the record's envelope (the engine also treats a
-key in another case as a repeat). A repeated key can leave the record
-readable and its chain intact while an earlier copy says otherwise, a
-refusal type among them, so the starts refuse the line rather than read
-the last copy. The message names the record `inspect ambiguous record`.
+**A log with a complete line that repeats a key stops both starts for a person**,
+whatever record the line holds. Every log in the folder is read in full
+first, and the reader refuses the whole log when any object in a complete
+line, at any depth and inside lists too, states a key twice. That covers a
+key in another letter case, an escaped spelling of the same key, and any key
+outside ASCII. The line can be committed or not. A repeated key can leave
+the record readable and its chain intact while an earlier copy says
+otherwise, so the reader refuses the log instead of reading the last copy.
+The message names the log, the line and where the key is, never a value,
+and says to stop for a person, keep the log unchanged where it is, and not
+quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
+"A log that repeats a key"). Not covered yet: there is no general recursive
+check on live inputs, so a live input whose payload repeats a nested key is
+still decided, on whichever copy the decoder keeps (the later one, an earlier
+one, or the two merged), and only the next start refuses its log. The
+one existing exception is the Momentum open-order check above: from Momentum
+1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
+a field, and stops. Bytes the reader never decodes (an incomplete header,
+an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
@@ -132,8 +143,9 @@ it. The listing refuses when it:
 - is in a snapshot at a schema version this engine does not read, even one
   that looks clear;
 - does not decode (a number where an account, client order ID or
-  instrument belongs, or a list that is not a list), or has a row that is
-  not an object or does not decode as a broker order;
+  instrument belongs, a list that is not a list, or a row that is a
+  number, text, `true`, `false` or a list instead of an object), or has a
+  `null` row or one that does not decode as a broker order;
 - has no account, or a row without a client order ID or instrument, or one
   that is empty, blank or has spaces around it;
 - states any field of the snapshot, or of a row, twice, even in another
@@ -155,8 +167,9 @@ recorded before the sale's release does not refuse the log, and nor does
 one in a log with no incident and no `-never-sent` file. One exception:
 in a log that is checked, a snapshot that does not decode as a broker
 snapshot at all (a number where an account, client order ID or instrument
-belongs, or a list that is not a list) refuses the log even before the
-release, with the decode error as the reason.
+belongs, a list that is not a list, or a row that is a number, text,
+`true`, `false` or a list, as in `"open_orders":[1]`) refuses the log even before the release, with the
+decode error as the reason.
 
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
 pending input and any `.never-sent` file in place. Check IBKR's open

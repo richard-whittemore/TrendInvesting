@@ -285,7 +285,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		return m
 	}
 	const good = `{"input_id":"fill","input_type":"execution.fill","reason":"bad"}`
-	var checkStopsFor func(t *testing.T, valid bool, path, want string)
+	var checkStopsFor func(t *testing.T, valid, repeat bool, path, want string)
 	writeLog := func(t *testing.T, entries ...journal.Entry) string {
 		t.Helper()
 		log := journal.Recovery{Header: logHeader(comp), Entries: append([]journal.Entry{{Kind: journal.KindInput, Envelope: comp.configEnvelope}}, entries...)}
@@ -294,12 +294,35 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		}
 		return rewriteLog(t, "first.log", log, log.Header, nil, nil)
 	}
-	checkStarts := func(t *testing.T, valid bool, path string) {
+	checkStarts := func(t *testing.T, valid, repeat bool, path string) {
 		t.Helper()
-		checkStopsFor(t, valid, path, "inspect invalid mark")
+		checkStopsFor(t, valid, repeat, path, "inspect invalid mark")
 	}
-	checkStopsFor = func(t *testing.T, valid bool, path, want string) {
+	// repeat is whether the log states a key twice: the shared reader then
+	// refuses it before either start reads it, and every start stops for a
+	// person naming the key and its line, never quarantining the log
+	// (ADR 0027, "How it is read"; docs/runbooks/durable-log.md, "A log that
+	// repeats a key").
+	checkStopsFor = func(t *testing.T, valid, repeat bool, path, want string) {
 		t.Helper()
+		var repeated *journal.RepeatedKeyError
+		_, err := recoverLogFile(path)
+		switch found := errors.As(err, &repeated); {
+		case found && !repeat:
+			t.Errorf("an unexpected repeat refused: %v", err)
+			return
+		case !found && repeat:
+			t.Errorf("recoverLogFile = %v, want a repeated-key refusal", err)
+			return
+		case found:
+			_, _, err := readLogs(options{logPath: filepath.Join(filepath.Dir(path), "next.log")})
+			var stop *journal.RepeatedKeyError
+			if !errors.As(err, &stop) || stop.Key != repeated.Key || stop.Line != repeated.Line ||
+				!strings.Contains(err.Error(), "stop for a person") || strings.Contains(err.Error(), filepath.Join(filepath.Dir(path), quarantineFolder)) {
+				t.Errorf("readLogs = %v, want the stop for a person naming %q at line %d, not quarantined", err, repeated.Key, repeated.Line)
+			}
+			return
+		}
 		recovered := recoverFile(t, path)
 		dir := filepath.Dir(path)
 		opts := boostOptions(t, dir)
@@ -320,11 +343,11 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			}
 		}
 	}
-	check := func(t *testing.T, valid bool, entries ...journal.Entry) {
+	check := func(t *testing.T, valid, repeat bool, entries ...journal.Entry) {
 		t.Helper()
-		checkStarts(t, valid, writeLog(t, entries...))
+		checkStarts(t, valid, repeat, writeLog(t, entries...))
 	}
-	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, fill, mark(good, "fill", 1)) })
+	t.Run("ordinary refusal", func(t *testing.T) { check(t, true, false, fill, mark(good, "fill", 1)) })
 	for _, test := range []struct{ name, cause, field, extra string }{
 		{"matching causation last", "fill", `"causation_id":"fill"`, `"causation_id":"obs"`},
 		{"matching causation first", "obs", `"causation_id":"obs"`, `"causation_id":"fill"`},
@@ -344,7 +367,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, path, "inspect ambiguous record mark")
+			checkStopsFor(t, false, true, path, "") // a repeat is checked by key and line, not by want
 		})
 	}
 	// Every line is one JSON object stating each key once, at every level
@@ -393,7 +416,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			checkStopsFor(t, false, path, "inspect ambiguous record")
+			checkStopsFor(t, false, true, path, "") // a repeat is checked by key and line, not by want
 		})
 	}
 	t.Run("a second value after the line's object", func(t *testing.T) {
@@ -433,7 +456,8 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 		"wrong outcome":     mark(`{"outcome":"wrong",`+good[1:], "fill", 2),
 		"duplicate outcome": mark(`{"outcome":"wrong","outcome":"processing_failed",`+good[1:], "fill", 2),
 	} {
-		t.Run(name, func(t *testing.T) { check(t, false, fill, m) })
+		// Each case named "duplicate" states a key twice in the mark.
+		t.Run(name, func(t *testing.T) { check(t, false, strings.HasPrefix(name, "duplicate"), fill, m) })
 	}
 	for _, kind := range []string{event.BrokerSnapshotEventType, event.ReconciliationEventType} {
 		obs := input("obs", kind)
@@ -456,7 +480,7 @@ func TestInvalidRefusalStopsResumeAndApproval(t *testing.T) {
 			"duplicate type first":       {obs, fill, mark(`{"input_type":"`+kind+`",`+good[1:], "fill", 1)},
 			"duplicate type last":        {obs, fill, mark(good[:len(good)-1]+`,"input_type":"`+kind+`"}`, "fill", 1)},
 		} {
-			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, entries...) })
+			t.Run(kind+"/"+name, func(t *testing.T) { check(t, false, strings.HasPrefix(name, "duplicate"), entries...) })
 		}
 	}
 }
@@ -698,10 +722,25 @@ func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
 	if !errors.As(guard.failure(), &failed) {
 		t.Errorf("run stop = %v, want processing failure", guard.failure())
 	}
-	log := recoverFile(t, path)
+	// The writer is unchanged, so the snapshot and its refusal are committed
+	// as evidence; the raw lines show it, since the reader now refuses the
+	// log whole for the snapshot's repeated key (ADR 0027, "How it is read").
+	log, commit := committedFromRawLines(t, path)
 	if len(log.Entries) != 3 || log.Entries[1].Envelope.ID != in.ID || log.Entries[2].Envelope.CausationID != in.ID || !strings.Contains(journal.Refusals(log.Entries)[1].Reason, "excess_liquidity") {
 		t.Errorf("got %d entries, want only configuration, snapshot and its refusal", len(log.Entries))
 	}
+	if commit.Sequence != 3 || commit.RecordHash != commit.closes {
+		t.Errorf("the last commit names record %d (%s), want record 3 (%s)", commit.Sequence, commit.RecordHash, commit.closes)
+	}
+	var repeated *journal.RepeatedKeyError
+	if _, err := recoverLogFile(path); !errors.As(err, &repeated) || repeated.Key != "excess_liquidity" {
+		t.Errorf("recoverLogFile = %v, want the log refused naming excess_liquidity", err)
+	}
+	// Both starts read every log through readLogs before anything else.
+	if _, _, err := readLogs(options{logPath: filepath.Join(filepath.Dir(path), "next.log")}); !errors.As(err, &repeated) || repeated.Key != "excess_liquidity" || strings.Contains(err.Error(), quarantineFolder+" and start again") {
+		t.Errorf("readLogs = %v, want the stop for a person naming excess_liquidity", err)
+	}
+	// Were the log read, resuming from it would still stop on the refusal.
 	if err := checkResumable(log, log.Header, config); err == nil || !strings.Contains(err.Error(), "excess_liquidity") {
 		t.Errorf("resume preflight = %v, want the refusal before creating a log", err)
 	}
@@ -709,4 +748,50 @@ func TestARefusedBrokerSnapshotStopsRedeliveryAndResume(t *testing.T) {
 	if !errors.As(err, &failed) || failed.InputID != in.ID {
 		t.Errorf("resumed with %v, want the reproduced stop", err)
 	}
+}
+
+// rawCommit is a durable log's commit line, with the hash of the record
+// before it, the one it must close.
+type rawCommit struct {
+	Sequence   uint64 `json:"sequence"`
+	RecordHash string `json:"record_hash"`
+	closes     string
+}
+
+// committedFromRawLines decodes path's lines without the reader's checks:
+// its header and its committed entries, and its last commit.
+func committedFromRawLines(t *testing.T, path string) (journal.Recovery, rawCommit) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var recovery journal.Recovery
+	if err := json.Unmarshal([]byte(lines[0]), &recovery.Header); err != nil {
+		t.Fatal(err)
+	}
+	var pending []journal.Entry
+	var commit rawCommit
+	last := ""
+	for _, line := range lines[1:] {
+		var parsed struct {
+			Record *journal.Record `json:"record"`
+			Commit *rawCommit      `json:"commit"`
+		}
+		if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case parsed.Record != nil:
+			pending = append(pending, journal.Entry{Kind: parsed.Record.Kind, Envelope: parsed.Record.Envelope})
+			last = parsed.Record.RecordHash
+		case parsed.Commit != nil:
+			recovery.Entries = append(recovery.Entries, pending...)
+			pending = nil
+			commit = *parsed.Commit
+			commit.closes = last
+		}
+	}
+	return recovery, commit
 }

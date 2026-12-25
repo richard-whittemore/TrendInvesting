@@ -208,10 +208,12 @@ a mark naming another input, or whose envelope names no causing input or
 another (the engine always records the input it follows),
 two marks on one input, a mark with no reason, a mark with any field its
 version does not declare (exactly `input_id`, `input_type` and `reason`, and
-`outcome` at version 2, in that letter case) or stating one twice, or one
-recorded as an input. The diagnostic locates the mark and, for a decision
+`outcome` at version 2, in that letter case), or one recorded as an input.
+The diagnostic locates the mark and, for a decision
 that follows an input, the preceding input. It cannot establish whether the
-engine counted the report.
+engine counted the report. A mark stating a field twice never gets this far:
+the whole file is refused at load, and that refusal names only the offending
+line ([What it reads, and what it does not](#what-it-reads-and-what-it-does-not)).
 
 If the records otherwise pass validation, `fills` still lists the file. Every fill's
 values are withheld. Unmarked fills and fills beside damaged marks show
@@ -231,9 +233,8 @@ Neither the engine nor the adapter will start on that log.
 Under `-account`, `refusals` lists a refused broker snapshot or
 reconciliation by the `account_id` its input names, even when the rest of
 that input is invalid, and never as the journal's own account. When the
-account cannot be read for certain (the input states no `account_id`,
-states it twice in any letter case, or states it as anything but a
-non-empty string), the row is kept under every `-account` filter, since it
+account cannot be read for certain (the input states no `account_id`, or
+states it as anything but a non-empty string), the row is kept under every `-account` filter, since it
 may be any account's. Either way its account cell still reads
 `(withheld)`, so read the account from the file's own line.
 
@@ -561,16 +562,16 @@ cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 positions, is passed over by design, but aggregations refuse a nonzero
 `quantity_scale` on that schema. `totals`, `positions` and `reconcile` refuse
 any record stating a `quantity_scale` other than 0 or 10000
-(`unsupported quantity scale`), or stating `quantity_scale` more than once in
-any letter case, even one of a type they pass over.
+(`unsupported quantity scale`), even one of a type they pass over; a record
+stating `quantity_scale` twice is refused with its whole file at load, as
+below.
 
-Every payload it reads (each type above) is refused if any object in it, at
-any depth and inside lists too (a snapshot's position, say), states a key
-twice in any letter case (`key "..." is stated more than once`), since the
-decoder would keep whichever copy came last. So is a record whose line or
-envelope states a key twice (two `payload` objects, say), in either format,
-and a file whose header line states a key twice at any depth is refused
-whole (`refused, the header states a key twice`). Every error about a record
+A file is refused whole if any line in it, in a payload at any depth and
+inside lists too (a snapshot's position, say), in an envelope or in the line
+itself (two `payload` objects, say), states a key twice in any letter case,
+in either format, since which copy the decoder would keep cannot be told from the line (the later one, an earlier one, or the two merged); a
+file whose header line states a key twice at any depth is refused whole
+with its own message (`refused, the header states a key twice`). Every error about a record
 masks any IBKR account number in it to its last two characters
 (`<account …67>`): `unsupported quantity scale`, `mixed quantity scales`,
 `cannot upcast whole-share quantity`, the two split errors in `positions`
@@ -578,12 +579,17 @@ and `reconcile`, and an invalid payload's own validation text (an approval's,
 say). The number is masked even when the recorded id begins with a tab, a
 control character or an invisible one that the error prints as an escape
 (`"\t<account …67>"`), and when text the error prints as recorded, a record's
-type or an instrument id, puts a backslash before it (`\<account …67>`). In
-a file with a refusal mark these errors give only the line and a fixed
-explanation, as every payload error there does: `line N: invalid record payload (withheld)` for a field stated twice,
-`line N: ambiguous record (withheld)` for a line or envelope stating a key
-twice, `line N: invalid quantity metadata (withheld)` for a repeated scale,
-and the error's own summary (`line N: unsupported quantity scale
+type or an instrument id, puts a backslash before it (`\<account …67>`). A line
+that states a key twice at any depth, in a payload, an envelope, the line
+itself or a durable log's header, is now refused first by the journal
+package's own reader, so the whole file is refused at load with only its
+line and a fixed explanation, marked or not: `refused, line N states a key
+twice (withheld)`, or `refused, line N states a key outside ASCII
+(withheld)` when the line holds one key outside ASCII, which the decoder can
+match to another key. The header check above still comes first and keeps its
+own message. In a file with a refusal mark the other errors give only the
+line and a fixed explanation, as every payload error there does, and the
+error's own summary (`line N: unsupported quantity scale
 (withheld)`, say) for the others.
 
 It does not report the broker snapshots, the margin readings and alarms, the marks, the bars, deposits,

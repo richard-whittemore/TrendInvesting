@@ -97,3 +97,19 @@ func TestAMarkWhosePayloadDoesNotReadIsNotReadStrictly(t *testing.T) {
 		}
 	}
 }
+
+// TestAMarkThatStatesADeclaredFieldTwiceIsNotReadStrictly: UndeclaredMark
+// takes an envelope from any caller, not only the shared reader, so a
+// known-version mark stating a declared field twice is named as such in
+// both mark versions (fail closed, ADR 0027, "How it is read").
+func TestAMarkThatStatesADeclaredFieldTwiceIsNotReadStrictly(t *testing.T) {
+	for version, payload := range map[uint32]string{
+		event.InputRefusedSchemaVersion:    `{"input_id":"in","input_type":"t","reason":"a","reason":"b"}`,
+		event.InputProcessingFailedVersion: `{"input_id":"in","input_type":"t","outcome":"o","reason":"a","outcome":"p"}`,
+	} {
+		mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: version, CausationID: "in", Payload: json.RawMessage(payload)}
+		if why := journalquery.UndeclaredMark(mark, "in"); why != "states a field twice" {
+			t.Errorf("version %d: UndeclaredMark = %q, want states a field twice", version, why)
+		}
+	}
+}
