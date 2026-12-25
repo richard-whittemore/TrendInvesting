@@ -148,6 +148,7 @@ def run_units(units, workers, args, work):
         while waiting or running:
             check_interrupted()
             while waiting and len(running) < workers:
+                check_interrupted()  # between one start and the next, so a signal starts no further child
                 unit = waiting.pop(0)
                 running.append(unit)  # before it starts, so an interruption in between still ends it
                 print("start {:21}{}".format("", unit.name), flush=True)

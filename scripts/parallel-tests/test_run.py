@@ -3,6 +3,7 @@ test ran once and passed (docs/development.md, "Parallel Python suites"). Each t
 it writes itself."""
 import fcntl
 import os
+import re
 import signal
 from pathlib import Path
 import subprocess
@@ -290,6 +291,31 @@ class RunTest(unittest.TestCase):
         self.assertIn("ending test_a", done.stdout)
         self.assertIn("ending test_b", done.stdout)
         self.assertEnded("test_a", "test_b")
+
+    def test_an_interrupt_while_children_start_starts_no_more(self):
+        # The run ends at its own check between one Popen call and the next (docs/development.md, "Ending
+        # processes"): a signal recorded as the first test child starts must stop the start loop before the
+        # second.
+        self.write_hanging("test_a", "test_b")
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, sys
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+            start = run.Unit.start
+            def signalled_start(self, *args):
+                start(self, *args)
+                if not self.listing:
+                    signal.raise_signal(signal.SIGTERM)
+            run.Unit.start = signalled_start
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                              timeout=60)
+        self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
+        self.assertEqual(len(re.findall(r"(?m)^start +test_[ab]$", done.stdout)), 1, done.stdout)
 
     def test_a_signal_after_the_last_child_ended_still_fails_the_run(self):
         # The handler only records a signal, so one that arrives after every child has ended must still fail
