@@ -624,6 +624,18 @@ def _shown_name(name):
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 
 
+def _shown_id(ident):
+    """An input's ID as a stop message shows it (_shown_name), or "no usable ID" when it is not nonempty text.
+
+    A saved or logged ID is damage-prone text, and a refusal naming it can
+    reach the start's stop whole, so it is shown masked (ADR 0028), quoted,
+    escaped and cut: it can never break the stop into extra lines, bury its
+    reason in an unbounded line or carry an account number past the stop's
+    masking (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    return _shown_name(ident) if _is_text(ident) else "no usable ID"
+
+
 def _stated_once(pairs):
     """json's object_pairs_hook: the object as a dict, unless it states one name twice (_StatedTwice).
 
@@ -2474,7 +2486,8 @@ def _earlier_logs(pending, engine_log_path, waiting):
         raise ResolveRefused(
             "the input awaiting its reply in {} ({}) has no recorded_at that can be read (a time with its zone), "
             "so the session it was recorded in, and the earlier run it may belong to, cannot be found: the pending "
-            "file is not as the adapter writes it; check it before starting".format(pending.path, waiting.get("id")))
+            "file is not as the adapter writes it; check it before starting".format(pending.path,
+                                                                                   _shown_id(waiting.get("id"))))
     return run_logs(engine_log_path, since, settled=pending.settled_orders())[1:]
 
 
@@ -3079,7 +3092,7 @@ def _mark(path, group, conflict_stops=False):
             detail = "invalid {} mark for this group's input".format(REFUSED_TYPE)
         elif source["type"] in OBSERVATIONS:
             detail = ("the engine counted {} {} and then failed" if failed else "the engine refused {} {}").format(
-                source["type"], source["id"])
+                source["type"], _shown_id(source["id"]))
         else:
             marks.append((at, failed, payload["reason"]))
             continue
@@ -3099,7 +3112,7 @@ def _mark(path, group, conflict_stops=False):
     if failed:
         return None, str(_unreadable(path, at, "its state needs investigation: the engine counted {} {} and then "
                                      'failed: {} (docs/manual/engine.md, "A report counted before the engine failed")'
-                                     .format(source["type"], source["id"], reason)))
+                                     .format(source["type"], _shown_id(source["id"]), reason)))
     return reason, None
 
 

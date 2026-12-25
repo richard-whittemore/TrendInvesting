@@ -563,6 +563,102 @@ class EngineLogTest(unittest.TestCase):
 
 
 class WarmUpTest(unittest.TestCase):
+    def test_warm_up_syncs_the_chain_left_by_a_failed_write_on_install_and_reuse(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            args = after_settle(WARM), "--backfill-from", BASE.isoformat()
+            with mock.patch.object(encode, "write_stream", side_effect=OSError("write failed")):
+                status, _, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertIn("write failed", err)
+            self.assertTrue(directory.is_dir())
+            self.assertFalse(stream.exists())
+
+            for firing in ("install", "reuse"):
+                with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
+                    status, out, err = job.main(*args)
+                    self.assertEqual(status, 0, err)
+                    self.assertEqual(out.strip(), str(stream))
+                    self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
+                                     [directory, directory.parent, job.streams, job.data])
+
+    def test_a_failed_parent_sync_on_reuse_exits_1_and_keeps_the_stream(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            args = after_settle(WARM), "--backfill-from", BASE.isoformat()
+            status, _, err = job.main(*args)
+            self.assertEqual(status, 0, err)
+            before = stream.read_bytes()
+
+            def sync(path):
+                if Path(path) == directory.parent:
+                    raise OSError(5, "EIO")
+
+            with mock.patch.object(record, "_sync_dir", side_effect=sync):
+                status, out, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertEqual(out, "")
+            self.assertEqual(stream.read_bytes(), before)
+
+    def test_a_streams_folder_whose_parent_is_missing_is_refused_before_any_folder_is_made(self):
+        # Only the streams folder itself may be created: its parent is the last folder synced (ADR 0018).
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            missing = job.root / "missing"
+            job.streams = missing / "streams"
+            status, out, err = job.main(after_settle(WARM), "--backfill-from", BASE.isoformat())
+            self.assertEqual(status, 1, err)
+            self.assertEqual(out, "")
+            self.assertIn("{} does not exist".format(missing), err)
+            self.assertFalse(missing.exists())
+
+    def test_first_warm_up_syncs_new_stream_directories_innermost_first_after_the_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            synced = []
+
+            def sync(path):
+                if stream.exists():
+                    synced.append(Path(path))
+
+            with mock.patch.object(record, "_sync_dir", side_effect=sync):
+                status, _, err = job.main(after_settle(WARM), "--backfill-from", BASE.isoformat())
+            self.assertEqual(status, 0, err)
+            self.assertEqual(synced, [directory, directory.parent, job.streams, job.data])
+
+    def test_first_warm_up_parent_sync_failure_takes_precedence_over_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            directory.parent.mkdir(parents=True)
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            removal = OSError(13, "EACCES")
+
+            def remove(path, original=os.remove):
+                if Path(path).parent == directory:
+                    raise removal
+                original(path)
+
+            def sync(path):
+                if Path(path) == directory.parent:
+                    raise OSError(5, "EIO")
+
+            with mock.patch.object(os, "remove", side_effect=remove), \
+                    mock.patch.object(record, "_sync_dir", side_effect=sync):
+                with self.assertRaises(record.NotDurable) as caught:
+                    tidata.run(str(job.data), str(job.streams), str(job.config), str(job.log), SYNTHETIC_VALUE,
+                               lambda: after_settle(WARM), tidata.steps.SETTLE, backfill_from=BASE,
+                               client_factory=job.factory)
+            self.assertEqual(Path(caught.exception.path), stream)
+            self.assertIs(caught.exception.__cause__, removal)
+            self.assertTrue(job.envelopes(WARM))
+
     def test_bad_action_page_leaves_no_coverage_or_stream_and_the_retry_fetches_again(self):
         with tempfile.TemporaryDirectory() as root:
             job = Job(root)

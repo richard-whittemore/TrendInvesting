@@ -208,7 +208,7 @@ from outbox_guard import check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   released_orders, released_quantity, run_logs)
+                   _shown_name, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
 import report_versions
@@ -2575,7 +2575,10 @@ class AdapterLoop:
         commission posting is matched against every journalled fill (ADR
         0019, amendment of 2026-12-04, "Commissions"), and a fill counts
         towards this account's book only when it names this account
-        (docs/manual/ibkr-adapter.md, "The book basis").
+        (docs/manual/ibkr-adapter.md, "The book basis"). A committed or queued
+        fill naming the execution of another committed or queued fill under a
+        different input ID stops them too (ResolveRefused): it would be
+        counted twice.
         """
         if inputs is None:
             inputs = read_engine_log(self._engine_log_path).inputs
@@ -2602,7 +2605,7 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares, cash and commission are never counted towards this account's book; check it against "
                     "IBKR before starting (docs/manual/redelivery.md)".format(item.id, self._engine_log_path))
-        committed = {i.id for i in inputs}
+        committed = {i.id: i for i in inputs}
         fills = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE]
         # Every queued fill is checked before the committed IDs are set
         # aside: a copy under a committed ID is never left unchecked
@@ -2626,7 +2629,43 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares and cash are never counted towards this account's book; check it against IBKR before "
                     "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
+            # A queued copy is set aside below only as the very input the
+            # engine committed under its ID, as the drain strikes one off
+            # (AGENTS.md: fail closed).
+            held = committed.get(entry["id"])
+            if held is not None and (held.event_type, held.schema_version, held.payload) != (
+                    entry["event_type"], entry["schema_version"], entry["payload"]):
+                raise ResolveRefused(
+                    "the fill {} in {} carries other content than the input {} commits under that ID, so which "
+                    "of them counts towards this account's book is unknown; check it against IBKR before starting "
+                    "(docs/manual/paper-trading.md)".format(
+                        _shown_name(entry["id"]), self.outbox.path, self._engine_log_path))
         pending = [e["payload"] for e in fills if e["id"] not in committed]
+        # A queued copy under a committed input ID is set aside above; one
+        # execution (its fill_id, IBKR's execution ID) under two different
+        # input IDs, both committed in this run's log, one committed and one
+        # queued, or both queued, would have its shares, cash and commission
+        # counted twice, and so would a correction of it, which keeps its
+        # base (reports._exec_base) and is never another fill, so the
+        # reading and the start stop for a person
+        # rather than guess which copy is the engine's
+        # (docs/manual/ibkr-adapter.md, "The book basis"; AGENTS.md: fail
+        # closed). IDs are shown by relay's display form, masked and bounded:
+        # the message reaches logs and pages.
+        copies = [(i.id, i.payload["fill_id"], self._engine_log_path) for i in inputs if i.event_type == FILL_TYPE]
+        copies += [(e["id"], e["payload"]["fill_id"], self.outbox.path) for e in fills if e["id"] not in committed]
+        holders = {}
+        for ident, execution, where in copies:
+            # An execution with no base, which the reporter never records
+            # (reports._exec_base), is compared whole.
+            base = execution.rpartition(".")[0] or execution
+            held = holders.setdefault(base, (ident, where, execution))
+            if held[0] != ident:
+                raise ResolveRefused(
+                    "the fill {} in {} and the fill {} in {} name the same execution {}, so its shares, cash and "
+                    "commission would be counted twice towards this account's book; check it against IBKR before "
+                    "starting (docs/manual/ibkr-adapter.md, \"The book basis\")".format(
+                        _shown_name(held[0]), held[1], _shown_name(ident), where, _shown_name(held[2])))
         # The kept file is only refreshed, never evidence: every required log
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
@@ -2663,9 +2702,9 @@ class AdapterLoop:
         and so does a basis that cannot be compared with (Basis.refused).
         A fill committed in this run's log or queued in the outbox at a
         version this build does not read, not a fill as the adapter records
-        one, or one of another account than the one configured, stops the
-        reading as it stops the start (_book_bases: ReportRecordInvalid,
-        ResolveRefused).
+        one, or one of another account than the one configured, or a fill
+        naming another input's execution, stops the reading as it stops
+        the start (_book_bases: ReportRecordInvalid, ResolveRefused).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor

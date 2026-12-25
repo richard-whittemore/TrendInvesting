@@ -1,0 +1,141 @@
+"""One execution under two input IDs stops the post-close reading and the start (docs/manual/ibkr-adapter.md, "The book basis").
+
+The reading and the start take this run's committed fills and the outbox's
+queued fills together (AdapterLoop._book_bases). A queued copy under a
+committed input ID is the same input and is counted once; but one execution
+(one fill_id, IBKR's execution ID) under two different input IDs, both
+committed, one committed and one queued, or both queued, would be counted twice: its shares in the holdings and its cash and commission in the
+book. Rather than guess which copy is the engine's, the adapter stops for a
+person, naming both input IDs as relay._shown_name shows a name (masked,
+quoted, escaped, bounded) and never the account (AGENTS.md: fail closed).
+
+Synthetic figures only; nothing here reaches IBKR.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+tests_dir = Path(__file__).resolve().parent
+if str(tests_dir) not in sys.path:
+    sys.path.insert(0, str(tests_dir))
+
+from fake_tws import ACCOUNT
+from test_delivery import commit
+import test_post_close as post_close
+from relay import ResolveRefused, _shown_name
+from reports import FILL_TYPE, FILL_VERSION
+
+AT = "2027-01-14T15:00:00Z"
+# One buy of 1 SPY at $1 with $1 commission: the starting book's 147 SPY
+# and $100,000 become 148 SPY and $99,998 when it is counted once.
+FILL = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+        "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": AT}
+
+
+class DuplicateExecutionTests(unittest.TestCase):
+    # The post-close tests' fixtures, borrowed rather than inherited (nor
+    # imported by name) so that their own tests do not run again here.
+    setUp = post_close.PostCloseTests.setUp
+    loop = post_close.PostCloseTests.loop
+    comparison = post_close.PostCloseTests.comparison
+
+    def assert_stops_both(self, loop, shares, cash, *input_ids):
+        for row, run in (("the reading", lambda: self.comparison(loop, shares, cash)),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                for input_id in input_ids:
+                    self.assertIn(_shown_name(input_id), message)
+                self.assertIn(_shown_name(FILL["fill_id"]), message)
+                self.assertIn("the same execution", message)
+                self.assertIn("docs/manual/ibkr-adapter.md", message)
+                self.assertNotIn(ACCOUNT, message)
+                self.assertNotIn(ACCOUNT[2:], message)
+
+    def test_one_execution_committed_under_one_id_and_queued_under_another_stops_both(self):
+        loop = self.loop()
+        commit(self.engine, "fill-committed", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill-queued")
+        # Counted once the account would match (148 SPY, $99,998); the
+        # refusal comes first, so it never matches by chance either way.
+        self.assert_stops_both(loop, 148, "99998", "fill-committed", "fill-queued")
+        loop.close()
+
+    def test_one_execution_committed_under_two_ids_stops_both(self):
+        # Both copies already in this run's log: the engine took the second
+        # as a redelivery of the execution, but the book basis would count
+        # it twice, so the reading and the start stop as for a queued copy.
+        loop = self.loop()
+        commit(self.engine, "fill-first", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        commit(self.engine, "fill-second", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.assert_stops_both(loop, 148, "99998", "fill-first", "fill-second")
+        loop.close()
+
+    def test_one_execution_queued_under_two_ids_stops_both(self):
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill-first")
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill-second")
+        self.assert_stops_both(loop, 148, "99998", "fill-first", "fill-second")
+        loop.close()
+
+    def test_a_correction_of_a_committed_execution_queued_under_another_id_stops_both(self):
+        # IBKR keeps an execution's base (every segment of its ID but the
+        # last) in a correction of it, which is never another fill
+        # (reports._exec_base): counted beside the original, its shares
+        # and cash would be counted twice.
+        loop = self.loop()
+        commit(self.engine, "fill-original", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.01.02"), AT,
+                    input_id="fill-correction")
+        self.assert_stops_both(loop, 149, "99996", "fill-original", "fill-correction")
+        loop.close()
+
+    def test_a_queued_fill_under_a_committed_id_with_other_content_stops_both(self):
+        # A queued copy is set aside only as the very input committed under
+        # its ID; other content under that ID is never left out unseen.
+        loop = self.loop()
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.02.01", quantity=2), AT,
+                    input_id="fill")
+        for row, run in (("the reading", lambda: self.comparison(loop, 148, "99998")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(_shown_name("fill"), message)
+                self.assertIn("other content", message)
+                self.assertNotIn(ACCOUNT, message)
+        loop.close()
+
+    def test_an_input_id_holding_an_account_number_is_shown_masked(self):
+        # The input IDs reach logs and pages: shown by the shared display
+        # form, an account number inside one is masked, never printed.
+        loop = self.loop()
+        committed = "fill-" + ACCOUNT
+        commit(self.engine, committed, kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill\nqueued")
+        self.assert_stops_both(loop, 148, "99998", committed, "fill\nqueued")
+        loop.close()
+
+    def test_control_a_queued_copy_under_its_committed_id_is_counted_once(self):
+        loop = self.loop()
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill")
+        self.assertEqual(self.comparison(loop, 148, "99998"), (0, 0, False, []))
+        loop._check_book_basis()
+        loop.close()
+
+    def test_control_two_executions_under_two_ids_are_each_counted(self):
+        loop = self.loop()
+        commit(self.engine, "fill-committed", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.02.01"), AT, input_id="fill-queued")
+        self.assertEqual(self.comparison(loop, 149, "99996"), (0, 0, False, []))
+        loop._check_book_basis()
+        loop.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

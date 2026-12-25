@@ -912,6 +912,7 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
             _verify(existing, data, cfg, identity, engine_log)
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
+            encode.sync_stream(path, streams=streams)
             return path
     if previous is None and backfill_from is None:
         raise Refused("run {} has no stream yet: run the warm-up once first, ti-data --backfill-from {}".format(
@@ -939,8 +940,10 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     # already delivered stops the job here.
     _verify(existing, data, cfg, identity, engine_log)
     envelopes = _encode(data, first, session, cfg, identity)
+    _require_streams_parent(streams)
     os.makedirs(directory, exist_ok=True)
-    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes)
+    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes,
+                               streams=streams)
 
 
 def _stream_base(path):
@@ -1191,6 +1194,18 @@ class Busy(Exception):
     """Another run of the instance's job holds its lock; this one writes nothing."""
 
 
+def _require_streams_parent(streams):
+    """Refuses a streams folder whose parent does not exist. The job creates
+    at most the streams folder itself above the instance folder, so the
+    parent of STREAMS, the last folder encode.sync_stream syncs, already
+    holds every name the job creates (ADR 0018: an installed file's name
+    survives a power cut). Fails closed before any folder is made."""
+    parent = os.path.dirname(os.path.abspath(streams))
+    if not os.path.isdir(parent):
+        raise Refused("{} does not exist: the job creates at most the streams folder {} inside it, so that every "
+                      "folder it creates is synced (ADR 0018); create it first".format(parent, streams))
+
+
 @contextlib.contextmanager
 def _instance_lock(streams, instance):
     """The instance's lock (STREAMS/<instance>/.ti-data.lock), held from the reading of the run's folder to the
@@ -1199,6 +1214,7 @@ def _instance_lock(streams, instance):
     it held writes nothing, quietly before the session's wait ends (quiet_until) and as a failure from then on
     (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
+    _require_streams_parent(streams)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, LOCK), "a") as f:
         try:
@@ -1640,6 +1656,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                                     reencode_all, now_set=snapshot)
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
+            encode.sync_stream(path, streams=streams)
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
             recent = [d for d in entry["without_universe"] if dt.date.fromisoformat(d) >= latest - dt.timedelta(days=7)]
@@ -1704,7 +1721,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
-    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans))
+    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans),
+                        streams=streams)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)

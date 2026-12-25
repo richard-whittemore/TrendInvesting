@@ -897,6 +897,41 @@ require_install_lock() {
   fi
 }
 
+# take_install_flock: both installers hold an exclusive kernel lock on one
+# file that is never removed, so its inode is stable, for the whole run
+# including the exit trap; the kernel drops it when the installer ends. A
+# second installer refuses at once, even after the pid folder is taken over
+# by hand; without flock(1) nothing is installed (server.md, Installing a
+# build). Keep provision.sh and release.sh in step.
+take_install_flock() {
+  local file=$releases/.install.flock rc=0
+  command -v flock >/dev/null 2>&1 || die "flock (util-linux) is required to take the install lock and is not installed; nothing installed"
+  test ! -L "$file" || die "$file is a symbolic link; leave it for the owner to check; nothing installed"
+  # Opening a FIFO or device could block or act, so refuse one before opening.
+  if test -e "$file" && test ! -f "$file"; then
+    die "$file exists but is not a regular file; leave it for the owner to check; nothing installed"
+  fi
+  (umask 077; : >>"$releases/.install.flock") || die "cannot create the install lock $file; nothing installed"
+  # Descriptor 8 stays open to the end; the rehearsals' bash 3.2 has no {var}.
+  exec 8>>"$releases/.install.flock" || die "cannot open the install lock $file; nothing installed"
+  test -f "$file" && test ! -L "$file" || die "$file is not a regular file; leave it for the owner to check; nothing installed"
+  # flock -n exits 1 only when another holder has the lock.
+  flock -n 8 || rc=$?
+  case $rc in
+    0) ;;
+    1) die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed" ;;
+    *) die "cannot take the kernel lock on $file (flock exit $rc); nothing installed" ;;
+  esac
+}
+
+# require_publish NAME: recheck ownership just before NAME replaces an
+# installed file, since a paused installer can resume after a takeover. The
+# loss is terminal: nothing more is changed and the exit trap leaves the lock
+# it no longer owns (server.md, Installing a build).
+require_publish() {
+  require_install_lock || die "lost the install lock before publishing $1; $1 unchanged. The install was taken over, so nothing further was changed; follow docs/runbooks/lightsail-deployment.md, Upgrading"
+}
+
 # Read a pointer exactly as ti-release writes it (server.md, Installing a
 # release). A failed read, even one that returned a plausible tag, is fatal.
 release_pointer() {
@@ -971,6 +1006,7 @@ publish_program() {
     fi
   fi
   sync -- "$stage" || die "could not sync staged $name; $name unchanged"
+  require_publish "$name"
   mv -f "$stage" "$bin/$name" || die "could not replace $name"
   staged_program=''
   sync -- "$bin" || die "could not sync installed $name"
@@ -999,6 +1035,7 @@ $busy"
   local current='' previous='' mark
   lock=$releases/.lock snapshot='' staged_program=''
   (umask 022; mkdir -p "$releases") || die "cannot create $releases; nothing installed"
+  take_install_flock
   mkdir "$lock" 2>/dev/null || die "cannot take $lock; check for ti-release or provision.sh with sudo ti-release --status; nothing installed"
   trap cleanup_services EXIT
   printf '%s\n' "$$" | tee "$lock/pid" >/dev/null || die "cannot record the holder of $lock; nothing installed"
@@ -1013,10 +1050,10 @@ $busy"
     current=$(release_pointer "$releases/current") || die "cannot verify releases/current; run sudo ti-release --status; nothing installed"
   fi
   if test -z "$current"; then
-    # An empty release tree (apart from our lock) is a first install.
+    # An empty release tree (apart from our locks) is a first install.
     # A missing pointer beside a saved release cannot mean first install.
     local other
-    other=$(find "$releases" -mindepth 1 -maxdepth 1 ! -name .lock -print -quit) ||
+    other=$(find "$releases" -mindepth 1 -maxdepth 1 ! -name .lock ! -name .install.flock -print -quit) ||
       die "cannot inspect $releases; nothing installed"
     test -z "$other" || die "missing releases/current but found $other; run sudo ti-release --status; nothing installed"
   elif test -e "$releases/previous" || test -L "$releases/previous"; then
@@ -1291,6 +1328,7 @@ CONF
         if test -f "$bin/ti-engine" && cmp -s "$bin/ti-engine" "$snapshot/ti-engine"; then
           printf '%s\n' "$new_build" | install -m 0644 /dev/stdin "$bin/.BUILD.new" || die "could not stage BUILD"
           sync -- "$bin/.BUILD.new" || die "could not sync staged BUILD"
+          require_publish BUILD
           mv -f "$bin/.BUILD.new" "$bin/BUILD" || die "could not replace BUILD"
           sync -- "$bin" || die "could not sync installed BUILD"
           chown root:root "$bin/ti-engine"
@@ -1325,14 +1363,18 @@ $busy"
         printf '%s\n' "$new_build" | install -m 0644 /dev/stdin "$bin/.BUILD.new" || die "could not stage BUILD"
         sync -- "$bin/.ti-engine.new" "$bin/.BUILD.new" || die "could not sync staged ti-engine and BUILD"
         if test "$backup" != none && ! test -e "$bin/$backup"; then
+          require_publish "the ti-engine backup"
           cp -p "$bin/ti-engine" "$bin/.ti-engine.bak.new" || die "could not back up ti-engine"
+          require_publish "the ti-engine backup"
           mv -f "$bin/.ti-engine.bak.new" "$bin/$backup" || die "could not publish ti-engine backup"
         fi
         # Persist recovery bytes before replacement (server.md, Installing a build).
         if test "$backup" != none; then
           sync -- "$bin/$backup" "$bin" || die "could not sync ti-engine backup"
         fi
+        require_publish ti-engine
         mv -f "$bin/.ti-engine.new" "$bin/ti-engine" || die "could not replace ti-engine"
+        require_publish BUILD
         mv -f "$bin/.BUILD.new" "$bin/BUILD" || die "could not replace BUILD"
         sync -- "$bin" || die "could not sync installed ti-engine and BUILD"
         log "installed ti-engine $new_build over $old_build (backup $backup)"
@@ -1537,7 +1579,9 @@ EOF
     fi
   fi
   trap - EXIT
+  # The pid folder and the kernel lock go together (server.md, Installing a build).
   cleanup_services
+  exec 8>&-
 }
 
 # Replaces the whole UFW rule set: `ufw --force reset` removes every existing

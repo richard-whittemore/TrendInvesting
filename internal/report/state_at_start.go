@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,13 +32,17 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // approval carried in force, taken only from the approval the engine applies,
 // appliedApproval), Boost's buys when two venue rejections in a
 // row stop them, with the latch it holds (from the latest Boost decision),
-// the kill switch when engaged, a pending cash
-// read the latest reconciliation left undecided, the margin-cushion alarm
-// when not clear, and every open alert (repeating and not acknowledged),
-// which follow it. A kill-switch record that does not read is named as
-// possibly engaged: the gate refuses every order while it is (ADR 0026,
-// point 3). ok is false when nothing is in force, since a page means an
-// incident: the alert then carries only its key and account.
+// the kill switch when engaged, every pending cash read, the margin-cushion
+// alarm when not clear, and every open alert (repeating and not acknowledged),
+// which follow it. It keeps pending cash reads in log order until a later
+// result for each read's own reconciliation input decides it (ADR 0019,
+// amended 2026-10-21). envelopes carry no journal kind, so a caller must
+// first pass the same entries through JournalAlerts, which refuses a
+// reconciliation result recorded as an input: only an engine decision
+// settles a pending cash read (ADR 0019). A kill-switch record that does
+// not read is named as possibly engaged: the gate refuses every order while
+// it is (ADR 0026, point 3). ok is false when nothing is in force, since a
+// page means an incident: the alert then carries only its key and account.
 // Its public text carries no figure (owner decision 2026-10-17,
 // docs/live-trading/plan.md section 7).
 func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool, error) {
@@ -46,6 +51,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		return Alert{}, false, err
 	}
 	var state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm []string // each the private line, then the public one
+	var pendingReads []pendingCashRead
 	var kills killSwitchOrder
 	var details stateDetails
 	headline := "Normal"
@@ -156,11 +162,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				return Alert{}, false, err
 			}
 			details.add(p)
-			pending = nil
-			if p.Action == event.ReconciliationActionAlert {
-				line := fmt.Sprintf("A pending cash read: reconciliation %s found the cash different from the book on a day the Flex reader has not covered.", p.ReconciliationID)
-				pending = []string{line, line}
-			}
+			pendingReads = updatePendingCash(pendingReads, p)
 		case event.MarginAlarmEventType:
 			var p event.MarginAlarmPayload
 			if err := read(e, marginAlarmVersions, &p); err != nil {
@@ -178,6 +180,14 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				alarm = []string{line + " " + detail + ".", line}
 			}
 		}
+	}
+	if len(pendingReads) > 0 {
+		lines := make([]string, len(pendingReads))
+		for i, r := range pendingReads {
+			lines[i] = fmt.Sprintf("A pending cash read: reconciliation %s found the cash different from the book on a day the Flex reader has not covered.", r.reconciliationID)
+		}
+		text := strings.Join(lines, "\n")
+		pending = []string{text, text}
 	}
 	var open []string
 	for _, a := range alerts {
@@ -224,6 +234,20 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		Body:       strings.Join(body, " ") + end,
 		PublicBody: strings.Join(public, " ") + end,
 	}, true, nil
+}
+
+type pendingCashRead struct{ inputID, reconciliationID string }
+
+// updatePendingCash keeps each read in log order until its input is decided
+// (ADR 0019, amended 2026-10-21). On a validated result only a pending cash
+// read has action alert.
+func updatePendingCash(reads []pendingCashRead, p event.ReconciliationResultPayload) []pendingCashRead {
+	if p.Action == event.ReconciliationActionAlert {
+		return append(reads, pendingCashRead{p.InputID, p.ReconciliationID})
+	}
+	return slices.DeleteFunc(reads, func(r pendingCashRead) bool {
+		return p.InputID != "" && r.inputID == p.InputID
+	})
 }
 
 // boostRejections counts the venue's rejections of Boost's orders by the

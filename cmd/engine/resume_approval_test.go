@@ -297,15 +297,24 @@ func TestACrashResumeRefusesAnAccountLogThatRecordsNoApproval(t *testing.T) {
 
 // A resume cut short before recording its approval must check the run
 // before that start, even when the resumed configuration matches (ADR 0027,
-// docs/manual/restart.md, "A previous run of another account").
+// docs/manual/restart.md, "A previous run of another account"), including
+// that its configuration hashes to the hash it records (ADR 0016).
 func TestCutShortResumeChecksPreviousRunIdentity(t *testing.T) {
-	for _, tc := range []struct{ account, want string }{
-		{"joint", ""},
-		{"other", `names account "other"`},
+	for _, tc := range []struct {
+		name, account, want string
+		foreignHash         bool
+	}{
+		{"joint", "joint", "", false},
+		{"other", "other", `names account "other"`, false},
+		{"another account's configuration hash", "joint", "not the configuration hash", true},
 	} {
-		t.Run(tc.account, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			comp := previousBoost(t, modeDryRun, tc.account, 0)
+			if tc.foreignHash {
+				other := previousBoost(t, modeDryRun, "other", 0)
+				comp.configurationHash, comp.configEnvelope.ConfigurationHash = other.configurationHash, other.configurationHash
+			}
 			previous := craftedLog(t, filepath.Join(dir, "previous.log"), comp)
 			resumed := boostOptions(t, dir)
 			resumed.asOf = laterAsOf
