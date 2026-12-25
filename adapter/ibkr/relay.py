@@ -1811,9 +1811,7 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
         raise ResolveRefused("decision {!r} is not one of {}".format(decision, ", ".join(map(repr, DECISIONS))))
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the decision")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "resolves an order")
     try:
         _resolve(pending, client_order_id, decision, reason, today or _session_today(), engine_log_path)
     finally:
@@ -2247,6 +2245,29 @@ def _refuse_unless_owner(user, owner, what):
                                  what, owner, user))
 
 
+def _lock_for_owner(pending, what):
+    """Check ownership before _lock can create a file (docs/manual/redelivery.md, "Who runs the commands").
+
+    After the pending input is cleared, the lock remains. Before either
+    exists, the adapter's directory identifies the owner.
+    """
+    for path in (pending.path, pending.lock_path, os.path.dirname(pending.path) or "."):
+        try:
+            owner = os.stat(path).st_uid
+            break
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            raise ResolveRefused("cannot determine the owner of {}: {}".format(path, err)) from err
+    else:
+        raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
+    _refuse_unless_owner(_effective_user(), owner, what)
+    held = _lock(pending.lock_path)
+    if held is None:
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    return held
+
+
 def retire(pending, client_order_id, by, reason, now=None, today=None):
     """The owner's retirement of the order the adapter stopped at because IBKR can never accept it as it stands.
 
@@ -2488,9 +2509,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the settlement")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "settles an earlier run's input")
     try:
         waiting = pending.load()
         if waiting is None:
@@ -3716,9 +3735,7 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
             "execution {} was never recorded as a fill in the engine's durable log, so there is no original fill for "
             "the engine to keep: the correction is not acknowledged. Reconcile the order's shares by hand "
             "(docs/runbooks/reconciliation.md) before the adapter starts again".format(corrects))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a correction")
     try:
         known = pending.acknowledged_corrections().get(exec_id)
         if known is not None and known != corrects:
@@ -3778,9 +3795,7 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     if exec_id in fills:
         raise ResolveRefused("execution {} is recorded as a fill in the engine's durable log: it is not a trade "
                              "after its order ended, so there is nothing to acknowledge".format(exec_id))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a late fill")
     try:
         if after not in ended and not _ends(pending.load(), after):
             raise ResolveRefused(

@@ -99,7 +99,8 @@ mid-rebalance", below.
    - **An order from step 1 is still open in the log:** go on only if each open
      order is one the adapter manual's rule lets you clear: never sent, or
      shown by IBKR as cancelled or expired with nothing filled, or with no
-     trace there after you settled it with `relay.py resolve`
+     trace there after you settled it with
+     `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve ...`
      ([IBKR adapter](../manual/ibkr-adapter.md), "The rule: a clearance may
      name only"). If any open order is not, or you cannot tell, do not clear:
      ask the developer.
