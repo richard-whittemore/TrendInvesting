@@ -909,5 +909,61 @@ class BookedFillsTests(unittest.TestCase):
         self.assertEqual(cash_change(unexplained.fills, unexplained.booked), Decimal("-1.01"))
 
 
+class StartupWalkTests(unittest.TestCase):
+    """The adapter's walk reads every required log itself, never a kept file (docs/manual/ibkr-adapter.md, "The book basis")."""
+
+    setUp = BookBasisTests.setUp
+    chain = BookBasisTests.chain
+
+    def test_K4_L2a_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
+        self.chain()
+        cache = str(self.root / "pending.json.basis")
+        previous_close(str(self.root / "b.log"), cache)
+        (self.root / "a.log").unlink()
+        with self.assertRaisesRegex(ResolveRefused, "names a[.]log, the run before it, but that log cannot be read"):
+            previous_close(str(self.root / "b.log"), cache, fresh=True)
+
+    def test_K2_a_fresh_walk_ignores_an_edited_kept_file_and_replaces_it(self):
+        self.chain()
+        cache = self.root / "pending.json.basis"
+        walked = previous_close(str(self.root / "b.log"), str(cache))
+        good = cache.read_text()
+        edited = json.loads(good)
+        edited["daily"]["cash"] = "12345"
+        cache.write_text(json.dumps(edited))
+        self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), fresh=True), walked)
+        self.assertEqual(json.loads(cache.read_text()), json.loads(good))
+
+    def test_K1_a_failed_refresh_names_the_kept_file_and_keeps_the_previous_one(self):
+        from unittest import mock
+        self.chain()
+        cache = self.root / "pending.json.basis"
+        previous_close(str(self.root / "b.log"), str(cache))
+        before = cache.read_bytes()
+        for target in ("json.dump", "os.fsync", "os.replace"):
+            with self.subTest(target), mock.patch(target, side_effect=OSError(5, "Input/output error")):
+                with self.assertRaises(OSError) as caught:
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                self.assertIn(str(cache), str(caught.exception))
+                self.assertIsInstance(caught.exception.__cause__, OSError)
+                self.assertEqual(cache.read_bytes(), before)
+
+    def test_D1_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=7)
+        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
+            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+        with self.assertRaisesRegex(ResolveRefused, "daily book in a[.]log, input b1:account[.]reconciliation has no "
+                                                    "readable total_cash [(]not an object[)]"):
+            previous_close(str(self.root / "a.log"), fresh=True)
+
+    def test_L5a_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
+        LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="bad\x00.log", previous_log_final_hash=final_hash(self.root / "a.log")))
+        with self.assertRaisesRegex(ResolveRefused, "names previous_log 'bad[\\\\]x00[.]log', not a log file name"):
+            previous_close(str(self.root / "b.log"), fresh=True)
+
+
 if __name__ == "__main__":
     unittest.main()

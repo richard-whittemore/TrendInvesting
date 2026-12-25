@@ -126,17 +126,39 @@ ambiguous capitalization of either field, stops selection. If the selected amoun
 is missing, null or listed as unreadable, or a snapshot has no matching
 reconciliation, selection stops. The adapter cannot use an older approval,
 the other basis or a live balance to fill the gap. A restart checks again
-at the next selection. Retrying a pending input or sending an already
-queued batch does not itself select a book.
+at the next selection.
+
+**At every start** the adapter makes the same walk under its lock, after
+the engine connection, the limits and the saved-reading checks, and before
+it retries a pending input, resumes a queued batch or sends anything. It
+stops for a person on any fault above, and also on a linked log that is
+missing, unreadable or changed, a broken record chain, a refusal mark, an
+outbox fill at a version this build never wrote or that is not a fill as
+the adapter records one, or a basis that cannot be compared with (such as
+a starting book in another currency). The adapter exits 1 and the unit's
+failure page fires. It runs this check even with no streams folder.
+
+**A first snapshot committed without its reconciliation.** If the engine
+committed the reading's account snapshot but its paired reconciliation is
+still queued (a crash between the two), the start stops with
+`... has no readable total_cash (unpaired)`. Leave the adapter stopped and
+keep the logs and queue as they are. Check IBKR's orders and executions.
+Follow the manual recovery in [re-delivery](redelivery.md), settling
+unsent orders where it applies, then approve a fresh run with the checked
+holdings and USD TotalCashValue. If an input awaits a reply, settle it
+against the fresh run with `relay.py resolve --run-ended PENDING_FILE
+INPUT_ID ...`, using the `id` in the pending file (the stop's message
+names the snapshot, which may not be the waiting input); skip that command
+when nothing awaits a reply. Then restart the adapter
+([restart](restart.md)).
 
 The adapter keeps the earlier runs' bases beside the pending file in
-`.basis` (version 6). It always reads the current log first. A missing
-file, older version or different approval causes a fresh walk. A malformed
-file, including a book object with missing or null `cash`, also logs
-`the kept bases file ... does not read`. A whole null cumulative slot
-means the walk found no such basis. Only a successful walk for both
-historical bases replaces the file. A matching cache can supply earlier
-books without reopening their logs.
+`.basis` (version 6), but never as evidence: the start and every new or
+retried reading walk every required log again. A successful walk for both
+historical bases then refreshes the file. A malformed file logs
+`the kept bases file ... does not read` and is replaced. A refresh that
+cannot be written, synced or renamed stops the adapter naming the file; the
+file before it stays in place, unused.
 
 ### How the balances are read
 

@@ -572,10 +572,10 @@ class MorningTests(unittest.TestCase):
         loop = self.archived_chain(snapshot_in_between=False)
         self.folder = self.streams / (RUN + "-3")
         write_stream(self.folder, THURSDAY, session_envelopes([THURSDAY], run=RUN + "-3"))
-        loop.start()
+        # The start walks the chain itself, before any resume or reading
+        # (docs/manual/ibkr-adapter.md, "The book basis").
         with self.assertRaises(ResolveRefused) as caught:
-            for _ in range(40):
-                loop.step()
+            loop.start()
         self.assertIn("engine.log", str(caught.exception))
         self.assertIn("put it back", str(caught.exception))
         self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [], "nothing is sent")

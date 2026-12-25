@@ -124,7 +124,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   or unreadable cash, or the snapshot lacks its paired reconciliation.
   A stated zero counts. A reconciliation must explicitly list which
   components were unreadable (`[]` if all were read).
-  An older approval cannot replace a defective book.
+  An older approval cannot replace a defective book. Every start makes
+  the same check first, walking every linked log afresh, and stops for a
+  person before any retry or resume; that includes a first snapshot
+  committed while its reconciliation is still queued
+  ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

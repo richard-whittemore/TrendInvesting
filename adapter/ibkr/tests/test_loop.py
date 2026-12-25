@@ -323,14 +323,58 @@ class LoopTests(unittest.TestCase):
         return loop
 
     def test_empty_approval_still_blocked(self):
+        # D1: the unpaired snapshot stops the adapter's start, before any
+        # resume or reading (docs/manual/ibkr-adapter.md, "The book basis").
         engine = self.restart_after_bad_close(None)
         for _ in range(2):
-            loop = self.start_fresh(engine)
+            loop = self.loop(engine=engine, engine_log=str(engine.path), streams=str(engine.path.parent / "streams"))
             with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]snapshot "
                                                         "has no readable total_cash [(]unpaired[)]"):
-                loop.step()
+                loop.start()
             self.assertEqual(engine.inputs(), [])
             loop.close()
+
+    def test_D9_a_starting_book_in_another_currency_stops_the_start(self):
+        engine = self.restart_after_bad_close(({}, 0))
+        engine_log = str(engine.path)
+        from book_basis import previous_close
+        from unittest import mock
+        refused = [b._replace(refused="the starting book is in 'CAD'") for b in previous_close(engine_log)]
+        with mock.patch("loop.previous_close", return_value=tuple(refused)):
+            loop = self.loop(engine=engine, engine_log=engine_log, streams=str(engine.path.parent / "streams"))
+            with self.assertRaisesRegex(ResolveRefused, "in 'CAD'"):
+                loop.start()
+        self.assertEqual(engine.inputs(), [])
+
+    def test_F3a_F6_an_outbox_fill_the_walk_cannot_read_stops_the_start_naming_the_outbox(self):
+        from reports import FILL_VERSION
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-q", "fill_id": "0001f4e8.queued.01.01", "instrument_id": "SPY",
+                "side": "buy", "quantity": 1, "price": 10.0, "commission": 1.0,
+                "filled_at": "2027-01-14T15:00:00Z"}
+        for case, version, payload, said in (
+                ("F3a", 1, fill, "version 1"),
+                ("F6 commission", FILL_VERSION, {k: v for k, v in fill.items() if k != "commission"}, "not a fill"),
+                ("F6 side", FILL_VERSION, dict(fill, side="sideways"), "not a fill")):
+            with self.subTest(case):
+                self.setUp()
+                engine = self.restart_after_bad_close(({}, 0))
+                outbox = self.pending + OUTBOX_SUFFIX
+                Outbox(outbox).append({"id": "ibkr:execution.fill:q", "event_type": "execution.fill",
+                                       "schema_version": version, "event_time": fill["filled_at"],
+                                       "payload": payload})
+                before = Path(outbox).read_bytes()
+                loop = self.loop(engine=engine, engine_log=str(engine.path),
+                                 streams=str(engine.path.parent / "streams"))
+                # A report at a version never written keeps its own error and
+                # guidance (ReportRecordInvalid); a fill that is not one stops
+                # as the walk's other faults do.
+                with self.assertRaises(ReportRecordInvalid if case == "F3a" else ResolveRefused) as caught:
+                    loop.start()
+                loop.close()
+                for part in (outbox, "ibkr:execution.fill:q", said):
+                    self.assertIn(part, str(caught.exception))
+                self.assertEqual(engine.inputs(), [])
+                self.assertEqual(Path(outbox).read_bytes(), before)
 
     def test_reapprove_zero(self):
         from book_basis import previous_close
@@ -2898,8 +2942,13 @@ class LoopTests(unittest.TestCase):
         for missing in ("ancient.log", "old.log"):
             with self.subTest(missing=missing):
                 self.setUp()
-                # ancient.log -> old.log (an earlier day, nothing open) ->
-                # engine.log (the run that ended) -> run-2.log (the fresh run).
+                # ancient.log (the account's first run, its starting book the
+                # adapter's start walks back to) -> old.log (an earlier day,
+                # nothing open) -> engine.log (the run that ended) -> run-2.log
+                # (the fresh run).
+                from engine_double import run_approval
+                LoggedEngine(str(Path(self.dir.name) / "ancient.log"),
+                             approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
                 self.fresh_run("ancient.log", "old.log", at="2026-10-09T14:00:00Z")
                 self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
                 second = self.left_waiting_by_the_first_run("session:1", commits=True)
@@ -2907,9 +2956,8 @@ class LoopTests(unittest.TestCase):
                 order = json.loads((TESTDATA / "paper_released.json").read_text())
                 retire_order(pending, order, "session over", "its session is over", "adapter",
                              datetime(2026, 10, 16, 20, 30, tzinfo=timezone.utc), SESSION, "session:1")
-                self.assertFalse((Path(self.dir.name) / "ancient.log").exists())
-                if missing == "old.log":
-                    (Path(self.dir.name) / "old.log").unlink()
+                # Only the subtest's log goes, just before the settlement.
+                (Path(self.dir.name) / missing).unlink()
                 before = [Outbox(self.pending + OUTBOX_SUFFIX).load(), pending.load(), pending.run_ended()]
                 code = relay_main(["resolve", "--run-ended", self.pending, "session:1", "--journal",
                                    str(second.path), "--reason", "a fresh run after a reboot"])

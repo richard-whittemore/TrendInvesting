@@ -700,7 +700,15 @@ class PostCloseTests(unittest.TestCase):
         approval = run_approval(ACCOUNT, starting_book=({"SPY": 147}, 100000.0))
         approval["starting_book"]["currency"] = "CAD"
         self.restart_engine(approval)
-        self.withheld(self.deliver, "'CAD'", "USD")
+        # D9: the start stops for a person, before any reading or send
+        # (docs/manual/ibkr-adapter.md, "The book basis").
+        from relay import ResolveRefused
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        with self.assertRaisesRegex(ResolveRefused, "'CAD'.*USD"):
+            loop.start()
+        loop.close()
+        self.assertEqual(self.engine.inputs(), [])
 
     # -- the start and reconnect reconciliation stops for a person ----------
     def cash_lost_after_the_reconnect(self):

@@ -214,6 +214,8 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
         reason = "unpaired"
+    elif not isinstance(reading, dict):
+        reason = "not an object"
     elif "total_cash" not in reading:
         reason = "missing"
     elif reading["total_cash"] is None:
@@ -489,12 +491,19 @@ def _kept(cache_path, key):
 def _keep(cache_path, key, bases):
     """Write bases, (daily, unexplained, later, complete), at cache_path under key, whole or not at all."""
     tmp = cache_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": CACHE_VERSION, "key": key, "daily": _to_json(bases[0]),
-                   "unexplained": _to_json(bases[1]), "later": bases[2], "complete": sorted(bases[3])}, f, separators=(",", ":"), allow_nan=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, cache_path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": CACHE_VERSION, "key": key, "daily": _to_json(bases[0]),
+                       "unexplained": _to_json(bases[1]), "later": bases[2], "complete": sorted(bases[3])}, f,
+                      separators=(",", ":"), allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, cache_path)
+    except OSError as err:
+        # Named, so a person knows which file failed; the one before it is
+        # left in place, never trusted, since every walk reads the logs
+        # itself (AGENTS.md: fail closed).
+        raise OSError(err.errno, "the kept bases file {} could not be written ({})".format(cache_path, err)) from err
 
 
 def _after(basis, later):
@@ -502,13 +511,17 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def previous_close(engine_log_path, cache_path=None, orders=()):
+def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
     cache_path, when given, is where the bases of the runs before this one
     are kept (see the module). Each basis's booked holds every fill of the
     orders its fills name, and of orders (client order IDs, those of fills
     still in the outbox), back to each order's release (see the module).
+    fresh walks every required log itself, never taking the kept file as
+    evidence, and only refreshes it: the adapter's start and every reading
+    walk so, so a log lost or changed since is found (ADR 0027; ADR 0019,
+    fail closed).
     """
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)
@@ -517,7 +530,7 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
     if daily is None or unexplained is None:
         # A kept pair belongs only to the earlier runs (ADR 0027).
         key = _key(path, approval) if cache_path else None
-        before = _kept(cache_path, key) if key else None
+        before = _kept(cache_path, key) if key and not fresh else None
         rest = _groups(runs, own=False)
         if before is None:
             found = _walk(rest, daily, unexplained)

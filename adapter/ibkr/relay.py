@@ -3202,7 +3202,9 @@ def run_chain(path):
         if name == "" and isinstance(payload.get("starting_book"), dict) and not payload.get(
                 "previous_log_final_hash"):
             return  # a first run's approval: no run before it
-        if not _is_text(name) or os.path.basename(name) != name or name in (".", ".."):
+        # A NUL byte names no file: refuse it here, named, before any path
+        # call meets it (AGENTS.md: fail closed).
+        if not _is_text(name) or os.path.basename(name) != name or name in (".", "..") or "\x00" in name:
             raise ResolveRefused("the Run approval in {} names previous_log {!r}, not a log file name in its "
                                  "directory".format(current, name))
         approved_hash = payload.get("previous_log_final_hash")
