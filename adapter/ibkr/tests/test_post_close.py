@@ -49,7 +49,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from engine_double import LoggedEngine, final_hash, run_approval
-from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
+from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, commit, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
@@ -615,6 +615,132 @@ class PostCloseTests(unittest.TestCase):
                 with self.assertRaises(stop) as caught:
                     self.comparison(loop, 148, "99999")
                 self.assertIn(loop.outbox.path, str(caught.exception))
+                loop.close()
+
+    def test_a_queued_fill_of_another_account_stops_the_reading_and_the_start(self):
+        # Another account's buy queued in the outbox never explains this
+        # account's extra share and cash debit: it stops the reading, and
+        # the start, by name, before any book is compared (ADR 0019;
+        # AGENTS.md: fail closed).
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": OTHER_ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 0, "filled_at": at}
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, fill, at, input_id="queued-other")
+        for row, run in (("the reading", lambda: self.comparison(loop, 148, "99999")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(loop.outbox.path, message)
+                self.assertIn("queued-other", message)
+                self.assertIn("another account", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
+
+    def test_a_queued_copy_of_another_account_under_a_committed_id_stops_the_reading_and_the_start(self):
+        # The outbox's copy of a committed fill is checked before the
+        # committed IDs are set aside: a copy naming another account under
+        # this account's committed ID stops the reading and the start by name,
+        # never left to a later drain to catch (ADR 0019; AGENTS.md: fail closed).
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 0, "filled_at": at}
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(fill, account_id=OTHER_ACCOUNT), at, input_id="fill-shared")
+        commit(self.engine, "fill-shared", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        for row, run in (("the reading", lambda: self.comparison(loop, 148, "99999")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(loop.outbox.path, message)
+                self.assertIn("fill-shared", message)
+                self.assertIn("another account", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
+
+    def test_a_fill_of_another_account_committed_before_both_bases_stops_the_reading_and_the_start(self):
+        # Every fill this run journalled names the fills a commission posting
+        # is matched to (_transfers), not only those since a basis: one of
+        # another account, committed before both bases the walk stops at,
+        # stops the reading and the start by name rather than take a
+        # posting of its own (ADR 0019, amended 2026-12-04; AGENTS.md: fail closed).
+        at = "2027-01-13T15:00:00Z"
+        fill = {"account_id": OTHER_ACCOUNT, "client_order_id": "tw-other", "fill_id": "0001f4e8.t.09.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": at}
+        self.engine.decisions = {"book:" + RECONCILIATION: [{"type": "risk.reconciliation.result", "payload": {
+            "classification": "matched", "cash_compared": True}}]}
+        commit(self.engine, "fill-other", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        self.paired_close("book", 3, 100000, [])
+        loop = self.loop()
+        for row, run in (("the reading", lambda: self.comparison(loop, 147, "100000")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(self.engine_log, message)
+                self.assertIn("fill-other", message)
+                self.assertIn("another account", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
+
+    def committed_before_both_bases(self, version, payload, posting=False):
+        """A loop whose engine log commits payload at version as fill-early before both bases the walk stops at,
+        with a commission posting under its execution ID when posting is set."""
+        self.engine.decisions = {"book:" + RECONCILIATION: [{"type": "risk.reconciliation.result", "payload": {
+            "classification": "matched", "cash_compared": True}}]}
+        if posting:
+            self.journal_cost(payload["fill_id"], "commission", -1.0, payload["filled_at"])
+        commit(self.engine, "fill-early", kind=FILL_TYPE, version=version, payload=payload)
+        self.paired_close("book", 3, 100000, [])
+        return self.loop()
+
+    def test_a_committed_fill_with_a_conflicting_case_account_key_stops_the_reading_and_the_start(self):
+        # The configured account_id beside a foreign ACCOUNT_ID is ambiguous:
+        # the engine's decoder reads the latter, so the fill is checked for its
+        # shape, as a queued one is, before its execution ID can take a
+        # commission posting (_transfers), and stops the reading and the start
+        # by name (ADR 0019, amended 2026-12-04; AGENTS.md: fail closed).
+        fill = {"account_id": ACCOUNT, "ACCOUNT_ID": OTHER_ACCOUNT, "client_order_id": "tw-other",
+                "fill_id": "0001f4e8.t.09.01", "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1,
+                "commission": 1, "filled_at": "2027-01-13T15:00:00Z"}
+        loop = self.committed_before_both_bases(FILL_VERSION, fill, posting=True)
+        for row, run in (("the reading", lambda: self.comparison(loop, 147, "100000")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(self.engine_log, message)
+                self.assertIn("fill-early", message)
+                self.assertIn("is not a fill as the adapter records one", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
+
+    def test_a_committed_fill_unread_or_malformed_is_reported_as_such_not_as_another_accounts(self):
+        # A committed fill is checked in the queued fills' order: its version
+        # first, with its own recovery guidance, then its shape, then its
+        # account, so neither fault is reported as another account's fill
+        # (docs/manual/order-lifecycle.md, "After a refused report"; ADR 0015).
+        fill = {"client_order_id": "tw-early", "fill_id": "0001f4e8.t.09.01", "instrument_id": "SPY",
+                "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": "2027-01-13T15:00:00Z"}
+        rows = (("an unlisted version", FILL_VERSION + 90, loop_module.ReportRecordInvalid, "cannot be read"),
+                ("no account named", FILL_VERSION, ResolveRefused, "is not a fill as the adapter records one"))
+        for row, version, stop, expected in rows:
+            with self.subTest(row):
+                self.setUp()
+                loop = self.committed_before_both_bases(version, fill)
+                for run in (lambda: self.comparison(loop, 147, "100000"), loop._check_book_basis):
+                    with self.assertRaises(stop) as caught:
+                        run()
+                    message = str(caught.exception)
+                    self.assertIn(self.engine_log, message)
+                    self.assertIn(expected, message)
+                    self.assertNotIn("another account", message)
                 loop.close()
 
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):

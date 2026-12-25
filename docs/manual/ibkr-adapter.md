@@ -138,14 +138,37 @@ order's release; an older log is not read. It stops for a person on any
 fault above, and also on a log it needs that is missing, unreadable or
 changed, a broken record chain, a refusal or failure mark on a
 reconciliation or broker snapshot, an invalid mark, or a report marked
-more than once in any log it reads, an outbox fill, or a fill committed
-in any log the walk reads, at a version this build never wrote or that is
-not a fill as the adapter records one, or a basis that cannot be compared
-with (such as a starting book in another currency). A single valid
+more than once in any log it reads, an outbox fill, a fill committed in
+this run's log, or a fill the walk reaches in an earlier run's log
+(including the history it reads to complete an order), at a version this
+build never wrote or that is not a fill as the adapter records one, or
+that names another account than the one the adapter is configured for,
+or a basis that cannot be
+compared with (such as a starting book in another currency). A single valid
 refusal or failure mark on a fill or another report does not stop it. The
 adapter exits 1 and the unit's failure page fires. It runs this check even
 with no streams folder. Every new or retried reading checks the outbox's
 fills the same way, and stops on the same faults.
+
+**A fill of another account.** A fill counts towards this account's book
+only when it names this account. A fill of another account never explains
+this account's shares, cash or commission. Every fill committed in this
+run's log is checked (its commission would otherwise be matched to it), in
+the order a queued fill is: its version, then its shape, then its account,
+so an unread version or a malformed fill stops with its own message, not
+this one. In an earlier run's log, every fill the walk reaches is checked,
+including the history it reads to complete an order; every fill queued in
+the outbox is checked too (a copy under an input ID the engine has already
+committed included). For a fill of another account the start or the reading stops with a
+message ending `... names another account than the one this adapter is
+configured for, ...`. It begins `the engine's durable log LOG cannot be
+read at line N: the fill INPUT_ID` for a fill the walk reaches, or `the
+fill INPUT_ID in FILE` for one in this run's log or the outbox, naming the
+file and the input ID. The message never names either account. Leave the adapter stopped and keep the
+logs and queue as they are. Check which account the fill belongs to and
+which adapter wrote it (each account has its own unit, log and queue),
+then check this account's holdings and cash in IBKR and follow the manual
+recovery in [re-delivery](redelivery.md).
 
 **A first snapshot committed without its reconciliation.** If the engine
 committed the reading's account snapshot but its paired reconciliation is
@@ -1069,11 +1092,16 @@ refusals).
   its exclusive close lock (that wiring is a later step). Two writes at the
   same moment would leave two lines with one number, and the file would
   then be refused for good: it fails closed, it does not guess.
-- **After a crash or a failed sync.** The line may already be in the file
-  even though the write was reported as failed. Writing the same decision
-  again as a first attempt is then refused, because the order already has
-  attempt 1. The file is kept as it is and a person reads it to decide what
-  happened; there is no automatic repair.
+- **After a crash or a failed sync or close.** The line may already be in
+  the file even though the write was reported as failed; after a failed
+  close it is, whole and saved to disk. Writing the same decision again as
+  a first attempt is then refused, because the order already has attempt
+  1. Writing it again as a resend, held retry or re-check is accepted, and
+  would count one decision as two attempts that the record cannot tell
+  apart. The record does not stop that resend, so the caller must not
+  retry until a person has read the file. The file
+  is kept as it is and a person reads it to decide what happened; there is
+  no automatic repair.
 - **Orders and attempts are counted apart.** A resend, a held retry and a
   re-check after a refusal each add a numbered attempt to the same order.
   A passed line is never proof an order was sent; when one order has more

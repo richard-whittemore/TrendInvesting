@@ -21,7 +21,7 @@ if str(tests_dir) not in sys.path:
 from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
 from relay import RELEASED, ResolveRefused, read_engine_log
 from engine_double import LoggedEngine, final_hash, run_approval
-from fake_tws import ACCOUNT
+from fake_tws import ACCOUNT, OTHER_ACCOUNT
 from test_delivery import commit
 
 FILL = {"account_id": ACCOUNT, "client_order_id": "tw-1", "fill_id": "f1", "instrument_id": "SPY", "side": "buy",
@@ -46,7 +46,7 @@ class BookBasisTests(unittest.TestCase):
     def test_a_first_runs_starting_book_is_the_basis_with_the_fills_since(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({"SPY": 1}, 500.0)))
         commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual((daily.positions, daily.cash, daily.fills, daily.own), ({"SPY": 1}, Decimal("500.0"), [FILL],
                                                                                  False))
         self.assertIn("starting book", daily.source)
@@ -59,7 +59,7 @@ class BookBasisTests(unittest.TestCase):
         commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
         item = read_engine_log(str(self.root / "a.log")).inputs[-1]
         self.assertIn("state needs investigation", item.damaged)
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual((daily.fills, unexplained.fills), ([FILL], [FILL]))
 
     def test_a_fresh_run_reads_back_to_the_earlier_runs_last_snapshot(self):
@@ -69,7 +69,7 @@ class BookBasisTests(unittest.TestCase):
         fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
         commit(fresh, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2"))
-        daily, unexplained = previous_close(str(self.root / "b.log"))
+        daily, unexplained = previous_close(str(self.root / "b.log"), account_id=ACCOUNT)
         self.assertEqual((daily.positions, daily.cash, len(daily.fills), daily.own), ({"SPY": 2}, Decimal("90.0"), 2,
                                                                                      False))
         self.assertIn("a.log", daily.source)
@@ -85,7 +85,7 @@ class BookBasisTests(unittest.TestCase):
                 LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
                                                           previous_log_final_hash=final_hash(first)))
                 for read in ("walked", "kept"):
-                    daily, unexplained = previous_close(fresh, cache)
+                    daily, unexplained = previous_close(fresh, cache, account_id=ACCOUNT)
                     self.assertEqual((daily.cashless, unexplained.cashless), (cashless, False), read)
 
     def cash_result(self, engine, ident, classification, compared):
@@ -122,7 +122,7 @@ class BookBasisTests(unittest.TestCase):
                     LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
                                                               previous_log_final_hash=final_hash(first)))
                     for read in ("walked", "kept"):
-                        self.assertEqual(previous_close(fresh, cache)[0].cashless, cashless, read)
+                        self.assertEqual(previous_close(fresh, cache, account_id=ACCOUNT)[0].cashless, cashless, read)
 
     def test_a_runs_own_cash_book_is_cashless_while_the_runs_before_it_verified_none(self):
         # The run now running holds its own snapshot, which states cash, but
@@ -146,13 +146,13 @@ class BookBasisTests(unittest.TestCase):
                                                                         previous_log_final_hash=final_hash(first)))
                     self.book_at(running, "own", 4)
                     for read in ("walked", "kept"):
-                        daily, _ = previous_close(fresh, cache)
+                        daily, _ = previous_close(fresh, cache, account_id=ACCOUNT)
                         self.assertEqual((daily.own, daily.cashless), (True, cashless), read)
 
     def test_the_runs_own_snapshot_is_its_book(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)
-        daily, _ = previous_close(str(self.root / "a.log"))
+        daily, _ = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertTrue(daily.own)
 
     def test_a_reconciliation_the_engine_explained_resets_the_unexplained_cash(self):
@@ -161,7 +161,7 @@ class BookBasisTests(unittest.TestCase):
                                                                          "payload": {"classification": "matched",
                                                                                      "cash_compared": True}}]})
         snapshot(engine, "b1", {"SPY": 2}, 90.0)
-        _, unexplained = previous_close(str(self.root / "a.log"))
+        _, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual((unexplained.cash, unexplained.own), (Decimal("90.0"), True))
         self.assertIn("explained", unexplained.source)
 
@@ -185,7 +185,7 @@ class BookBasisTests(unittest.TestCase):
             "as_of": "2027-01-13T15:00:00Z", "total_cash": 80.0, "unreadable": []})
         commit(engine, "r2", kind="account.reconciliation", payload={
             "as_of": "2027-01-14T15:00:00Z", "total_cash": 95.0, "unreadable": []})
-        return previous_close(str(self.root / "a.log"))[1]
+        return previous_close(str(self.root / "a.log"), account_id=ACCOUNT)[1]
 
     def test_a_pending_cash_read_does_not_reset_the_unexplained_cash(self):
         unexplained = self.transfer_log(None, "unexplained")
@@ -205,9 +205,9 @@ class BookBasisTests(unittest.TestCase):
 
     def test_a_chain_with_no_starting_book_takes_the_daily_basis_for_the_unexplained_cash(self):
         engine = LoggedEngine(str(self.root / "a.log"))
-        self.assertEqual(previous_close(str(self.root / "a.log")), (None, None))
+        self.assertEqual(previous_close(str(self.root / "a.log"), account_id=ACCOUNT), (None, None))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual((unexplained.cash, unexplained.fills, unexplained.source), (daily.cash, daily.fills,
                                                                                       daily.source))
 
@@ -225,13 +225,13 @@ class BookBasisTests(unittest.TestCase):
     def test_the_runs_before_this_one_are_read_once_and_the_basis_kept(self):
         fresh = self.chain()
         cache = str(self.root / "pending.json.basis")
-        walked = previous_close(str(self.root / "b.log"), cache)
+        walked = previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
         # The earlier run's log is never read again for this run: the basis
         # its walk found is kept beside the adapter's files.
         (self.root / "a.log").unlink()
-        self.assertEqual(previous_close(str(self.root / "b.log"), cache), walked)
+        self.assertEqual(previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT), walked)
         commit(fresh, "fill-3", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f3"))
-        daily, unexplained = previous_close(str(self.root / "b.log"), cache)
+        daily, unexplained = previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
         self.assertEqual((daily.positions, daily.cash, len(daily.fills)), ({"SPY": 2}, Decimal("90.0"), 3),
                          "this run's own log is read every time; only the runs before it are kept")
         self.assertEqual((unexplained.cash, len(unexplained.fills)), (Decimal("100.0"), 3))
@@ -239,10 +239,10 @@ class BookBasisTests(unittest.TestCase):
     def test_a_kept_basis_of_another_approval_is_walked_again(self):
         self.chain()
         cache = str(self.root / "pending.json.basis")
-        previous_close(str(self.root / "b.log"), cache)
+        previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
         LoggedEngine(str(self.root / "c.log"), approval=run_approval(
             ACCOUNT, previous_log="b.log", previous_log_final_hash=final_hash(self.root / "b.log")))
-        daily, _ = previous_close(str(self.root / "c.log"), cache)
+        daily, _ = previous_close(str(self.root / "c.log"), cache, account_id=ACCOUNT)
         self.assertEqual(len(daily.fills), 2, "a fresh run's chain is walked once for it, b.log's fill included")
         self.assertIn("a.log", daily.source)
 
@@ -250,13 +250,13 @@ class BookBasisTests(unittest.TestCase):
         self.chain()
         cache = self.root / "pending.json.basis"
         cache.write_text("{not json")
-        daily, _ = previous_close(str(self.root / "b.log"), str(cache))
+        daily, _ = previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT)
         self.assertEqual(daily.positions, {"SPY": 2})
 
     def test_a_kept_basis_whose_fields_are_malformed_is_logged_walked_again_and_replaced(self):
         self.chain()
         cache = self.root / "pending.json.basis"
-        walked = previous_close(str(self.root / "b.log"), str(cache))
+        walked = previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT)
         good = json.loads(cache.read_text())
         broken = {
             "a fill missing its fields": lambda kept: kept["daily"]["fills"].append({}),
@@ -278,6 +278,10 @@ class BookBasisTests(unittest.TestCase):
             "a time that is not text": lambda kept: kept["daily"].update(as_of=5),
             "a basis that is not an object": lambda kept: kept.update(daily=[]),
             "a booked fill missing its fields": lambda kept: kept["later"].append({}),
+            "a fill of another account": lambda kept: kept["daily"]["fills"].append(
+                dict(FILL, account_id=OTHER_ACCOUNT)),
+            "a booked fill of another account": lambda kept: kept["later"].append(
+                dict(FILL, account_id=OTHER_ACCOUNT)),
             "an order named by no text": lambda kept: kept["complete"].append(5),
             "no booked fills": lambda kept: kept.pop("later"),
         }
@@ -287,7 +291,7 @@ class BookBasisTests(unittest.TestCase):
                 spoil(kept)
                 cache.write_text(json.dumps(kept))
                 with self.assertLogs("ibkr", level="WARNING") as logged:
-                    self.assertEqual(previous_close(str(self.root / "b.log"), str(cache)), walked,
+                    self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT), walked,
                                      "a malformed kept file is walked again, never crashes a reading")
                 self.assertIn(str(cache), "\n".join(logged.output), "the file discarded is named")
                 self.assertEqual(json.loads(cache.read_text()), good, "and it is replaced")
@@ -295,11 +299,11 @@ class BookBasisTests(unittest.TestCase):
     def test_a_kept_basis_that_is_not_utf8_is_logged_walked_again_and_replaced(self):
         self.chain()
         cache = self.root / "pending.json.basis"
-        walked = previous_close(str(self.root / "b.log"), str(cache))
+        walked = previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT)
         good = cache.read_text()
         cache.write_bytes(b"\xff\xfe{\x80")
         with self.assertLogs("ibkr", level="WARNING") as logged:
-            self.assertEqual(previous_close(str(self.root / "b.log"), str(cache)), walked)
+            self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT), walked)
         self.assertIn(str(cache), "\n".join(logged.output), "the file discarded is named")
         self.assertEqual(cache.read_text(), good, "and it is replaced")
 
@@ -307,7 +311,7 @@ class BookBasisTests(unittest.TestCase):
         self.chain()
         (self.root / "a.log").unlink()
         with self.assertRaises(ResolveRefused) as caught:
-            previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"))
+            previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"), account_id=ACCOUNT)
         self.assertIn("a.log", str(caught.exception))
         self.assertIn("the run before it", str(caught.exception))
 
@@ -315,7 +319,7 @@ class BookBasisTests(unittest.TestCase):
         approval = run_approval(ACCOUNT, starting_book=({"SPY": 1}, 500.0))
         approval["starting_book"]["currency"] = "CAD"
         LoggedEngine(str(self.root / "a.log"), approval=approval)
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertIn("CAD", daily.refused)
         self.assertIn("USD", daily.refused)
         self.assertEqual(unexplained.refused, daily.refused)
@@ -328,7 +332,7 @@ class BookBasisTests(unittest.TestCase):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({"SPY": 9}, 500.0)))
         commit(engine, "fill", kind="execution.fill", version=5, payload=dict(FILL, filled_at="2026-10-17T13:59:59Z"))
         commit(engine, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2", filled_at="2026-10-17T14:00:00Z"))
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual([f["fill_id"] for f in daily.fills], ["f2"])
         self.assertEqual([f["fill_id"] for f in unexplained.fills], ["f2"])
 
@@ -337,7 +341,7 @@ class BookBasisTests(unittest.TestCase):
         snapshot(engine, "b1", {"SPY": 2}, 90.0)  # as of 2027-01-13T21:00:00Z
         commit(engine, "fill", kind="execution.fill", version=5, payload=dict(FILL, filled_at="2027-01-13T20:59:59Z"))
         commit(engine, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2"))
-        daily, _ = previous_close(str(self.root / "a.log"))
+        daily, _ = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual([f["fill_id"] for f in daily.fills], ["f2"])
 
     def test_fills_since_selects_by_the_books_and_the_readings_times(self):
@@ -359,9 +363,25 @@ class BookBasisTests(unittest.TestCase):
         self.assertNotEqual(tampered, text, "setup: the snapshot's record")
         a.write_text(tampered, encoding="utf-8")
         with self.assertRaises(ResolveRefused) as caught:
-            previous_close(str(self.root / "b.log"))
+            previous_close(str(self.root / "b.log"), account_id=ACCOUNT)
         self.assertIn("a.log", str(caught.exception))
         self.assertIn("record hash chain", str(caught.exception))
+
+    def test_a_committed_fill_of_another_account_stops_the_walk_naming_it(self):
+        # A fill is counted towards this account's book only when it names
+        # this account, as the report journal is seeded (reports.OrderReportJournal):
+        # another account's buy never explains this one's shares and cash
+        # (ADR 0019; AGENTS.md: fail closed).
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 4000.0)))
+        commit(engine, "fill-other", kind="execution.fill", version=5, payload=dict(
+            FILL, account_id=OTHER_ACCOUNT, fill_id="f-other"))
+        with self.assertRaises(ResolveRefused) as caught:
+            previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
+        message = str(caught.exception)
+        self.assertIn("a.log", message)
+        self.assertIn("fill-other", message)
+        self.assertIn("another account", message)
+        self.assertNotIn(OTHER_ACCOUNT, message)
 
     def test_fills_move_holdings_and_cash_as_ibkr_books_them(self):
         sell = dict(FILL, fill_id="f2", side="sell", quantity=2, price=10.005, commission=0.004)
@@ -386,7 +406,7 @@ class BookCashTests(unittest.TestCase):
         return LoggedEngine(str(self.root / name), approval=approval, approval_version=version)
 
     def bases(self, engine):
-        return previous_close(str(engine.path), str(self.cache))
+        return previous_close(str(engine.path), str(self.cache), account_id=ACCOUNT)
 
     def refused(self, engine, slot, name, ident, reason):
         before = self.cache.read_bytes() if self.cache.exists() else None
@@ -652,7 +672,7 @@ class BookCashTests(unittest.TestCase):
         self.assertTrue(self.bases(engine)[0].cashless)
         self.reading(engine, "Q", 80, self.result("Q", "matched"), at="2027-01-14T16:00:00Z")
         warm = self.bases(engine)
-        self.assertEqual(warm, previous_close(str(engine.path)))
+        self.assertEqual(warm, previous_close(str(engine.path), account_id=ACCOUNT))
         self.assertFalse(warm[0].cashless)
         self.assertEqual(warm[1].cash, Decimal(80))
 
@@ -820,7 +840,7 @@ class BookedFillsTests(unittest.TestCase):
         snapshot(engine, "b1", {"TLT": 1}, 98.99)  # as of 2027-01-13T21:00:00Z
         after = order_fill("tw-1", "exec-2", 0.004, 1)
         commit(engine, "fill-2", kind="execution.fill", version=5, payload=after)
-        daily, unexplained = previous_close(str(self.root / "a.log"))
+        daily, unexplained = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual(daily.fills, [after])
         self.assertEqual(daily.booked, [before, after])
         self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
@@ -833,7 +853,7 @@ class BookedFillsTests(unittest.TestCase):
         commit(engine, "fill-1", kind="execution.fill", version=5, payload=replayed)
         after = order_fill("tw-1", "exec-2", 0.004, 1)
         commit(engine, "fill-2", kind="execution.fill", version=5, payload=after)
-        daily, _ = previous_close(str(self.root / "a.log"))
+        daily, _ = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
         self.assertEqual(daily.fills, [after])
         self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
 
@@ -848,7 +868,7 @@ class BookedFillsTests(unittest.TestCase):
         after = order_fill("tw-1", "exec-2", 0.004, 1)
         commit(fresh, "fill-2", kind="execution.fill", version=5, payload=after)
         for _ in range(2):  # walked, then kept
-            daily, _ = previous_close(str(self.root / "b.log"), cache)
+            daily, _ = previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
             self.assertEqual(daily.fills, [after])
             self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
 
@@ -875,7 +895,7 @@ class BookedFillsTests(unittest.TestCase):
         x2 = order_fill("tw-X", "x2", 0.004, 1)
         commit(fresh, "fill-x2", kind="execution.fill", version=5, payload=x2)
         for _ in range(2):  # walked, then kept
-            daily, _ = previous_close(str(self.root / "b.log"), cache)
+            daily, _ = previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
             self.assertEqual([f["fill_id"] for f in daily.booked], ["x1", "y1", "x2"])
             self.assertEqual(cash_change([x2], daily.booked), Decimal("-1.01"))
 
@@ -885,7 +905,7 @@ class BookedFillsTests(unittest.TestCase):
         commit(engine, "fill-1", kind="execution.fill", version=5, payload=before)
         snapshot(engine, "b1", {"TLT": 1}, 98.99)
         pending = order_fill("tw-1", "exec-2", 0.004, 1)
-        daily, _ = previous_close(str(self.root / "a.log"), orders={"tw-1"})
+        daily, _ = previous_close(str(self.root / "a.log"), orders={"tw-1"}, account_id=ACCOUNT)
         self.assertEqual(daily.booked, [before])
         self.assertEqual(cash_change([pending], daily.booked + [pending]), Decimal("-1.01"))
 
@@ -906,7 +926,7 @@ class BookedFillsTests(unittest.TestCase):
         # Both bases are this run's, and the order was released in it: the
         # run before is never read.
         (self.root / "a.log").unlink()
-        daily, unexplained = previous_close(str(self.root / "b.log"))
+        daily, unexplained = previous_close(str(self.root / "b.log"), account_id=ACCOUNT)
         self.assertEqual(daily.booked, [before, after])
         self.assertEqual(cash_change(unexplained.fills, unexplained.booked), Decimal("-1.01"))
 
@@ -940,7 +960,7 @@ class StartupWalkTests(unittest.TestCase):
         fill = order_fill("tw-1", "exec-1", 0.004, 1)
         commit(fresh, "fill-1", kind="execution.fill", version=5, payload=fill)
         cache = self.root / "pending.json.basis"
-        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
         self.assertEqual((daily.cash, daily.fills, daily.booked), (Decimal("100.0"), [fill], [fill]))
         self.assertEqual(unexplained.cash, Decimal("100.0"))
         self.assertEqual(json.loads(cache.read_text())["complete"], [],
@@ -949,7 +969,7 @@ class StartupWalkTests(unittest.TestCase):
     def test_a_queued_fill_of_an_order_this_run_released_reads_no_older_log(self):
         self.inherited(released_in_b=True)
         cache = self.root / "pending.json.basis"
-        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), orders={"tw-1"}, fresh=True)
+        daily, unexplained = previous_close(str(self.root / "b.log"), str(cache), orders={"tw-1"}, fresh=True, account_id=ACCOUNT)
         self.assertEqual((daily.cash, daily.booked, unexplained.cash), (Decimal("100.0"), [], Decimal("100.0")))
         self.assertEqual(json.loads(cache.read_text())["complete"], [])
 
@@ -960,37 +980,37 @@ class StartupWalkTests(unittest.TestCase):
             with self.subTest(orders=orders), self.assertRaisesRegex(
                     ResolveRefused, "names z[.]log, the run before it, but that log cannot be read"):
                 previous_close(str(self.root / "b.log"), str(self.root / "pending.json.basis"), orders=orders,
-                               fresh=True)
+                               fresh=True, account_id=ACCOUNT)
 
     def test_a_fresh_walk_stops_on_a_missing_log_even_with_a_matching_kept_file(self):
         self.chain()
         cache = str(self.root / "pending.json.basis")
-        previous_close(str(self.root / "b.log"), cache)
+        previous_close(str(self.root / "b.log"), cache, account_id=ACCOUNT)
         (self.root / "a.log").unlink()
         with self.assertRaisesRegex(ResolveRefused, "names a[.]log, the run before it, but that log cannot be read"):
-            previous_close(str(self.root / "b.log"), cache, fresh=True)
+            previous_close(str(self.root / "b.log"), cache, fresh=True, account_id=ACCOUNT)
 
     def test_a_fresh_walk_ignores_an_edited_kept_file_and_replaces_it(self):
         self.chain()
         cache = self.root / "pending.json.basis"
-        walked = previous_close(str(self.root / "b.log"), str(cache))
+        walked = previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT)
         good = cache.read_text()
         edited = json.loads(good)
         edited["daily"]["cash"] = "12345"
         cache.write_text(json.dumps(edited))
-        self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), fresh=True), walked)
+        self.assertEqual(previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT), walked)
         self.assertEqual(json.loads(cache.read_text()), json.loads(good))
 
     def test_a_failed_refresh_names_the_kept_file_and_keeps_the_previous_one(self):
         from unittest import mock
         self.chain()
         cache = self.root / "pending.json.basis"
-        previous_close(str(self.root / "b.log"), str(cache))
+        previous_close(str(self.root / "b.log"), str(cache), account_id=ACCOUNT)
         before = cache.read_bytes()
         for target in ("json.dump", "os.fsync", "os.replace"):
             with self.subTest(target), mock.patch(target, side_effect=OSError(5, "Input/output error")):
                 with self.assertRaises(OSError) as caught:
-                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
                 self.assertIn(str(cache), str(caught.exception))
                 self.assertIsInstance(caught.exception.__cause__, OSError)
                 self.assertEqual(cache.read_bytes(), before)
@@ -1019,7 +1039,7 @@ class StartupWalkTests(unittest.TestCase):
 
         with self.subTest("flush"), mock.patch("book_basis.open", FlushFails, create=True):
             with self.assertRaises(OSError) as caught:
-                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
             self.assertIn(str(cache), str(caught.exception))
             self.assertIn("No space left on device", str(caught.exception))
             self.assertEqual(cache.read_bytes(), before)
@@ -1027,7 +1047,7 @@ class StartupWalkTests(unittest.TestCase):
         for target in ("json.dump", "os.fsync", "os.replace"):
             with self.subTest(target + " without an errno"), mock.patch(target, side_effect=OSError("disk gone")):
                 with self.assertRaises(OSError) as caught:
-                    previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                    previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
                 said = str(caught.exception)
                 self.assertIn(str(cache), said)
                 self.assertNotIn("Errno None", said)
@@ -1035,14 +1055,14 @@ class StartupWalkTests(unittest.TestCase):
                 self.assertEqual(cache.read_bytes(), before)
         with self.subTest("an errno is kept"), mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")):
             with self.assertRaises(OSError) as caught:
-                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
             self.assertEqual(caught.exception.errno, 5)
             self.assertFalse(tmp.exists(), "no temporary file is left behind")
         with self.subTest("a failed removal keeps the named error"), \
                 mock.patch("os.fsync", side_effect=OSError(5, "Input/output error")), \
                 mock.patch("os.unlink", side_effect=PermissionError(13, "Permission denied")):
             with self.assertRaises(OSError) as caught:
-                previous_close(str(self.root / "b.log"), str(cache), fresh=True)
+                previous_close(str(self.root / "b.log"), str(cache), fresh=True, account_id=ACCOUNT)
             said = str(caught.exception)
             self.assertIn("the kept bases file {} could not be written".format(cache), said)
             self.assertEqual(caught.exception.errno, 5)
@@ -1055,14 +1075,14 @@ class StartupWalkTests(unittest.TestCase):
             "as_of": "2027-01-13T21:00:00Z", "positions": []})
         with self.assertRaisesRegex(ResolveRefused, "daily book in a[.]log, input b1:account[.]reconciliation has no "
                                                     "readable total_cash [(]not an object[)]"):
-            previous_close(str(self.root / "a.log"), fresh=True)
+            previous_close(str(self.root / "a.log"), fresh=True, account_id=ACCOUNT)
 
     def test_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
         LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="bad\x00.log", previous_log_final_hash=final_hash(self.root / "a.log")))
         with self.assertRaisesRegex(ResolveRefused, "names previous_log 'bad[\\\\]x00[.]log', not a log file name"):
-            previous_close(str(self.root / "b.log"), fresh=True)
+            previous_close(str(self.root / "b.log"), fresh=True, account_id=ACCOUNT)
 
 
 if __name__ == "__main__":
