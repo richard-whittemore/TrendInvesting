@@ -194,8 +194,8 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
-                      nyse_calendar, run_name)
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, check_saved_keys,
+                      market_open, nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -808,6 +808,10 @@ class AdapterLoop:
         # entry, cleanup can drop it or the relay can retry it (ADR 0019,
         # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
         check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
+        # A saved data-job input is held to its stream line's field-name rule
+        # before anything is resumed or sent (docs/manual/market-data.md,
+        # "What happens to the file"; ADR 0015, fail closed).
+        check_saved_keys(self.pending, self.outbox, self.delivery)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
         # required log, mark, cash or fill that fails stops for a person,

@@ -412,7 +412,7 @@ account.
 | A momentum exit or reduction was skipped or cut because its shares are counted as already being sold, though no order of the run is known to be working: a sell placed by hand that IBKR lists, or one you cleared that IBKR never reported ended | urgent, repeated until acknowledged | order: one per month and instrument |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill is paged at once as a report the engine did not read (two rows down), so an order that is then never acknowledged gets both pages | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
-| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. If a report from IBKR in the log names the order, the notice does not say no venue received it: it says IBKR reported on it and to check IBKR, and that report pages as "venue report ... not read" (the row below). That corrected notice is a separate message, sent once even when the plain notice was already sent. A report from IBKR that cannot be read, names no readable client order ID, or states the client order ID twice or in another case, counts as naming every retired order in the log, so each gets the corrected notice (after the plain one, if that was already sent). A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order, and the corrected notice once more per order; it also answers an earlier unacknowledged-order page for it |
+| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. Only the Traditional IRA's plain notice says no venue received the order; Boost's, and one for a run whose strategy the reporter does not know, gives the reason code instead of the recorded detail, says the order may have reached IBKR and asks you to check IBKR open orders and executions by orderRef. If a report from IBKR in the log names the order, the notice does not say no venue received it, for either strategy, and gives the reason code, not the recorded detail: it says IBKR reported on it and to check IBKR, and that report pages as "venue report ... not read" (the row below). That corrected notice is a separate message, sent once even when the plain notice was already sent. A report from IBKR that cannot be read, names no readable client order ID, or states the client order ID twice or in another case, counts as naming every retired order in the log, so each gets the corrected notice (after the plain one, if that was already sent). A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order, and the corrected notice once more per order; it also answers an earlier unacknowledged-order page for it |
 | A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), does not match the order it names, or is marked in the log as refused, such as one that gives the order an IBKR order ID another order already carries ([order lifecycle](order-lifecycle.md)); in a Boost run, also every fill the engine refused, whether or not its order is acknowledged yet, once per fill, and every status report on an order you cleared as never sent or a dry run released, even one that matches the order, and, in a dry run, any report or fill. In every run, any report or fill recorded after its order was retired as never sent, whether or not it matches the order: IBKR received that order after all. If the report names Boost's automatic sale back to 98% released for sending, the warning tells you to check the order and its executions at IBKR before any sale by hand; if the log already shows that sale filled in full, it says instead that the risk is more shares sold than planned, not an unfilled sale | urgent | that report (its input ID) |
 | No sign of life from the engine | urgent | silence, keyed by the last activity |
 | The reporter cannot read the journal (its text says "The heartbeat is NOT checked" and why, whenever liveness is unmonitored) | urgent | account and problem |
@@ -776,7 +776,8 @@ the unit recovers: a repeated page, never one silently dropped.
 
 **The outside heartbeat.** With or without a window, a firing that finished
 without a fault pings unless it found a trading unit failed whose failure the
-window does not hold. A capital-safety unit failure is never held, so it stops
+window does not hold, or the unit-failure record shows a failure recorded
+during the firing ("The unit record at the ping", below). A capital-safety unit failure is never held, so it stops
 the ping; an otherwise clean firing with only held operational failures still
 pings. One firing judges whether a session is near once: from the moment it
 asks systemd for the units at its start, and it also counts as near when the
@@ -847,6 +848,58 @@ during the wait. No ping is sent either way, but the firing then ends as a
 failed reporter unit instead of a quiet withheld line, so you get the failed
 unit's page (`<host>: ti-reporter@<instance>.service failed`) and its journal
 shows the stop at the time limit, not `heartbeat withheld`.
+
+**The unit record at the ping.** Just before the ping, after the clock and
+the hold above, a firing that watches trading units (`-units`) looks once
+more at the unit-failure record (`unit-failures.json`), under its lock. It
+makes one try at the lock without waiting, and never retries, sleeps or
+waits; it never makes the lock file and never writes the record; it reads at
+most 64 KiB without blocking and lets the lock go before the ping is sent. A
+trading unit the firing sampled healthy that has an open failure in the
+record (the failure hook recorded it during the firing) withholds the ping;
+a unit the firing sampled failed is left to the hold above. Otherwise the
+ping goes. Each refusal logs the one fixed line
+`reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
+the firing still succeeds. The six reasons are: the unit-failure lock was
+busy; the unit-failure lock was replaced (removed and made again); the
+unit-failure lock could not be taken (it is missing, or cannot be opened or
+locked); the unit-failure record cannot be read (not a regular file,
+unreadable, or not the record's layout); the unit-failure record is larger
+than the ping's 64 KiB read limit; a trading unit sampled healthy has an open
+failure in the unit-failure record. None names a path, a unit or an error.
+The 64 KiB limit keeps the look's hold of the lock short; a record of exactly
+64 KiB is read, and one byte more is refused. The record is shared by the
+Boost and IRA reporters, so a record past the limit withholds the ping of
+each of them that watches trading units, at every firing until it shrinks,
+and Healthchecks pages after its grace (fail closed). If you see that line,
+check why `unit-failures.json` grew (an episode or receipt that is never
+dropped, or another writer) and fix the cause. A page is never withheld or skipped for this look: it comes
+after every delivery of the firing. The look's hold of the lock is one
+stat, open and read of at most 64 KiB; a failure hook that tries the lock
+during it meets it once and retries after its usual 50-millisecond step,
+within its 10-second lock wait, so the hook's page is delayed by at most that
+step. A stalled disk would stall the hook's own read of the same record
+anyway. The one exception is a hook whose last try, at or after the end of
+its 10-second wait (another holder kept the lock that long), lands on the
+look's hold: it gives up instead of retrying, so its page still goes on time
+but unrecorded, and may repeat later. A sibling reporter's unit check or
+all-clear that meets the hold on its last try the same way fails its firing,
+and that firing's own failure hook pages. A busy lock withholds only that firing's ping; the next
+firing, five minutes later, tries again. Healthchecks (period 5 minutes,
+grace 15 minutes) absorbs one or two withheld firings in a row, and a third
+in a row can page, since the fourth firing's ping lands at about the
+20-minute deadline. The Boost and IRA reporters fire at the same 5-minute
+marks on the same record, so a collision can repeat; a lock held at every
+firing pages, as any fault that persists does. A failure recorded with a
+time at or after each new sample (a clock stepped backward, or a hook whose
+clock ran ahead) withholds every firing until the clock passes it: that is
+fail closed by design, and the journal line names the reason. Known limits:
+a missing record is read as empty, as everywhere else, and the ping goes; a
+write after the lock is let go, a hold the hook wrote inside a valid window,
+a hook that paged unrecorded after its 10-second lock wait, and a hook with
+no working channel all leave nothing for this look to see, as before; and a
+hook failure dated before the sample that another reporter's clock step let
+the unit step resolve is not seen.
 
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends
@@ -2322,6 +2375,17 @@ equity section gives that line and then the comparison over the intact runs,
 <date>, time-weighted: ...", the same figures the card shows,
 and tells you of the break once, in a routine alert, "<account>: the history
 of earlier runs is unavailable".
+
+A log's own approval can break the chain too. The engine applies an approval
+only as the log's second record, straight after its configuration, and a run
+holds at most one ([restart](restart.md)). So a log holding an approval
+anywhere else, or more than one, or one that does not read, is a broken link
+at that log: the page and the daily summary say "history unavailable: the
+chain of runs is broken at <log>", and the log its approval names is never
+read into the history. The alert's sentence about restoring the named earlier
+log does not apply to such a break: no restore mends a log's own approval.
+Keep that log unchanged and stop for a person, as
+[restart](restart.md) says for a log holding a misplaced or second approval.
 
 The remedy: restore the named earlier log from a backup of it as the engine
 wrote it, beside the others, **keeping its modification time, and before any

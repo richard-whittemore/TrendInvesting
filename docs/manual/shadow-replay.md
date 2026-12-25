@@ -109,40 +109,62 @@ commit:
    opened, by a named pipe or a device, fails as `not a regular file`; by
    another file, as `the log was replaced since it was listed`, unless the
    file system gives the new file the old one's identity (its inode), when
-   it is read as the log then at that path. None of the refused files is
-   read, and the open never waits on a named pipe. A log replaced before it
+   it is read as the log then at that path; it is still checked once it
+   has been read, as every log is (below): its size and modification time
+   must be those listed and the bytes read must be that size, or it fails
+   as `the log changed while it was read`. None of the files refused at the
+   open is read, and a refusal at the folder's listing or open (a linked,
+   non-regular or unreadable entry, a folder replaced since it was named or
+   while it was listed, a folder that cannot be listed) or at the check
+   against the held folder (below) also leaves its files unread. The open
+   never waits on a named pipe. A log replaced before it
    is reached, while an earlier one is replayed, is read as the log then at
    that path.
 
    A log changed in place while it is replayed fails as `the log changed
    while it was read`: once it has been read, its size and modification
    time must still be those it was found with, and the bytes read must be
-   that size, so a log cut while it is read and restored before its end is
-   checked fails too. A copy cut back to an
-   earlier commit reads as a whole, shorter run, so without this it would
-   pass with its later sessions never compared. An edit that keeps both
-   the size and the modification time is not noticed, so copy the logs
-   into a folder nothing else writes.
+   that size. The log is then read a second time from the same open file,
+   and the two reads must hold the same bytes (their SHA-256 digests are
+   compared). So a log cut while it is read and restored also fails, even
+   one grown back to its length with zeros that would read as a torn tail.
+   A copy cut back to an earlier commit reads as a whole, shorter run, so
+   without these checks it would pass with its later sessions never
+   compared.
 
-   **Known limit.** A log cut back to an earlier commit while it is read,
-   grown back to its listed length with zeros, and then restored, contents
-   and modification time, before its end is checked can pass: the zeros
-   read as a torn tail, the bytes read are its listed size, and its later
-   sessions are never compared. Only someone deliberately tampering with
-   the log files mid-read can do this. Shadow replay is read-only
-   evidence, not a trading path: it never sends an order or changes a log.
-   The replay that gates an engine install reads the committed synthetic
-   logs in GitHub's runners (see [In the release and nightly on
+   **Known limit.** A log that passes was read whole twice with the same
+   bytes, and its size and modification time matched when it was found,
+   once both reads had ended. That is all the replay can show. A change
+   that neither read saw passes if the size and modification time are put
+   back by then. Examples: an edit present during both reads and undone
+   later, an edit made and undone between the two reads, or a log cut back,
+   grown back with zeros, and restored only after the second read. Copy
+   the logs into a folder nothing else writes, and do not change them
+   while the replay runs. Shadow replay is read-only evidence, not a
+   trading path: it never sends an order or changes a log. The replay that
+   gates an engine install reads the committed synthetic logs in GitHub's
+   runners (see [In the release and nightly on
    main](#in-the-release-and-nightly-on-main)), which nothing changes
    mid-read. The IRA dry-run gate replays one copy of the log in a private
    folder only the SSH user can write, and checks its hash before and after
-   the replay ([the runbook](../runbooks/missed-rebalance.md#replay-and-check-the-selected-run));
-   a hash cannot see a log cut and restored mid-read, so the limit matters
-   only if someone with write access tampers with the logs while they are
-   read and restores them.
+   the replay ([the runbook](../runbooks/missed-rebalance.md#replay-and-check-the-selected-run)).
+   These checks cannot see every change made while the logs are read,
+   whatever its cause: a program writing to the folder at the same time, or
+   an edit whose modification time falls within the filesystem's timestamp
+   resolution of the one listed, can leave the size and modification time
+   matching. Keeping the folder private and unchanged during the replay is
+   what rules those out.
 
    A folder named through a link is opened as a folder only (a named pipe
-   put in its place is refused at once, never waited on) and held open
+   put in its place is refused at once, never waited on), and the folder
+   opened must be the one the argument named when the replay looked it up:
+   a folder, or the link naming it, replaced between that look-up and the
+   open fails with `the folder cannot be read: the folder was replaced
+   since it was named`, and nothing in it is read, unless the file system
+   gives the new folder the old one's identity (its inode), when it is
+   listed as the folder then at that path; each of its logs is still
+   checked against the held folder, and read again once recovery has
+   read it to its listed size, as every log is. It is held open
    while its logs are read, so a replay holds that one folder and one log
    open at a time; its entries are read through a second open of the same
    path, which must be the same folder and is closed once they are read.
@@ -765,7 +787,7 @@ older-rules result. Together with `internal/shadow/refused_close_test.go`
 it checks that the report counts inputs, names each refused close date
 once and counts each affected log once.
 
-`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe, dangling link or link to a regular file fails, and a named pipe given directly as an argument fails the same way. `TestAReplayHoldsOneLogOpenAtATime` replays 64 recorded logs in full, each matching, and checks that exactly one descriptor is held while each is replayed, so each is closed before the next is opened, and none is left open; only its first count of open descriptors may skip it, where they cannot be counted at all. `TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed` replaces a later log while an earlier one is replayed, and the current log just after it is opened: the later log is read as the file then at its path, never refused against a stat taken earlier, and the current log is read whole from the file opened. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe. `TestALogTruncatedInPlaceDuringTheReplayIsRefused` cuts a listed log in place, just after it is opened, to a valid committed prefix: it is refused as changed while it was read, never PASS. `TestAFolderRetargetedAfterItIsListedIsRefused` points the link a folder was named through at another folder holding logs of the same names while the first log is replayed: the next log is refused as read from a folder replaced since it was listed, never PASS. `TestAFolderRetargetedWithLinkedEntriesIsRefused` swaps a listed log for a link to the same file while the first log is replayed and points the folder link, for good, at another folder whose entry is a hard link to that file: the log is refused as a symbolic link in the folder, never PASS. `TestALogCutAndRestoredWhileItIsReadIsRefused` cuts a listed log to a committed prefix once it is open and restores its contents and modification time exactly before its end is checked: it is refused by the count of bytes read, never PASS. `TestATestHookFailingInsideTheOpenLeavesNothingOpen` checks that the open closes its file on every way out but returning it.
+`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe, dangling link or link to a regular file fails, and a named pipe given directly as an argument fails the same way. `TestAReplayHoldsOneLogOpenAtATime` replays 64 recorded logs in full, each matching, and checks that exactly two descriptors are held while each is replayed, that log and the folder it was listed from, so each log is closed before the next is opened, and none is left open; only its first count of open descriptors may skip it, where they cannot be counted at all. `TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed` replaces a later log while an earlier one is replayed, and the current log just after it is opened: the later log is read as the file then at its path, never refused against a stat taken earlier, and the current log is read whole from the file opened. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe. `TestALogTruncatedInPlaceDuringTheReplayIsRefused` cuts a listed log in place, just after it is opened, to a valid committed prefix, and puts its modification time back: it is refused by the size found when read, never PASS. `cmd/engine/shadow_folder_identity_test.go` checks the held folder. `TestATestHookExitingWhileAFolderIsHeldLeavesNothingOpen` exits from a test hook while the folder is listed and while one of its logs is replayed: no descriptor is left open either way. `TestAFolderReplacedBetweenItsArgumentStatAndItsOpenIsRefused` points the link a folder is named through at another folder between the look-up of the argument and the folder's open: it is refused as replaced since it was named, and no descriptor is left open. `TestAFolderVisitRefusesAFolderReplacedSinceItsArgumentWasStated` does the same through the folder visit, given the stat taken of the argument before the link was re-pointed: the refusal is reported as the folder's failure and none of its logs is visited. `TestAFolderRetargetedAfterItIsListedIsRefused` points the link a folder was named through at another folder holding logs of the same names while the first log is replayed: the next log is refused as read from a folder replaced since it was listed, never PASS. `TestAFolderRetargetedWithLinkedEntriesIsRefused` swaps a listed log for a link to the same file while the first log is replayed and points the folder link, for good, at another folder whose entry is a hard link to that file: the log is refused as a symbolic link in the folder, never PASS. `TestALogCutAndRestoredWhileItIsReadIsRefused` cuts a listed log to a committed prefix once it is open and restores its contents and modification time exactly before its end is checked: it is refused by the count of bytes read, never PASS. `cmd/engine/shadow_digest_test.go` checks the second read. `TestALogCutZeroExtendedAndRestoredWhileItIsReadIsRefused` cuts a listed log to a committed prefix once it is open, grows it back to its size with zeros, and restores its contents and modification time before it is read again: it is refused as `its bytes differ when read again`, never PASS. `TestARunCutToItsHeaderZeroExtendedAndRestoredIsRefused` does the same with the cut at the end of the header, beside an untouched run: it is refused the same way, never reported as an abandoned start, and the replay fails. `TestALogEditedOnlyForTheSecondReadIsRefused` changes one committed byte after recovery, keeping the size and modification time: it is refused the same way and the replay fails. `TestAnUntouchedCrashedLogWithATornTailStillPasses` and `TestAHeaderOnlyLogWithATornTailIsStillAnAbandonedStart` check that an untouched crashed log still passes with its torn tail reported, and an untouched header with a fragment is still an abandoned start. `TestALogGrownWhileItIsReadAndRestoredIsRefusedByItsCount` grows a crashed log while it is read and restores it: it is refused by the count of bytes read, above the size listed. `TestALogGrownAfterRecoveryIsRefused`, `TestALogTouchedAfterRecoveryIsRefused` and `TestALogCutAfterRecoveryIsRefusedByItsSize` change a log after recovery and leave it changed: each is refused as changed while it was read, a cut by the size found when read. `TestALogDamagedEarlyIsRefusedAsDamaged` damages the first record of a full run: it is refused as damaged, never as changed while it was read. `TestSameBytesAgainAcceptsTheSameBytes`, `TestSameBytesAgainRefusesAShortRead`, `TestSameBytesAgainRefusesDifferentBytes`, `TestSameBytesAgainStopsAtTheListedSize` and `TestASecondReadErrorIsRefused` check the second read itself: the same bytes pass; a short read gives both counts; different bytes are refused; it never asks for a byte past the listed size; and a read error, also one returned with the last bytes, is refused as `the log cannot be read` with its cause, while the last bytes returned with the end of the file pass. `TestATestHookFailingInsideTheOpenLeavesNothingOpen` checks that the open closes its file on every way out but returning it.
 
 `cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
 the real engine (invented prices, never market data) and replays them: the
@@ -870,16 +892,17 @@ of the rules before holding a refused fill fails undeclared and passes with
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `cannot be replayed: the log cannot be read` | Fails the replay; reads nothing from that path | Check the path; copy the logs again |
+| `cannot be replayed: the log cannot be read` | Fails the replay; nothing read from that log is replayed. It can come after the log has been read once, when a second read of it fails | Check the path; copy the logs again |
 | `cannot be replayed: it is damaged, not as a crash leaves a log` | Fails the replay: the log does not follow its record hash chain, so nothing in it is trusted (ADR 0027 §5) | Copy it again from the server as the engine wrote it; never edit a log. If the server's copy is damaged too, follow "An unrecoverable log" in the [durable-log runbook](../runbooks/durable-log.md) |
 | `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
+| `cannot be replayed: the folder cannot be read: the folder was replaced since it was named` | Fails the replay: the folder opened is not the one the argument named when the replay looked it up (it, or the link naming it, was replaced in between); nothing in it is read | Find what is changing the link or folder and stop it; copy the logs again into a folder nothing else changes, name that folder itself rather than a link to it, and re-run |
 | `cannot be replayed: the folder cannot be read` | Fails the replay: the folder's entries cannot be listed | Check the folder's permissions and path; copy the logs again |
 | `cannot be replayed: the log is not a regular file` | Fails the replay: an entry named `*.log` in the folder is a folder, a named pipe or another special file, or an argument given directly is a named pipe or device; it is not opened, or, if it became one after it was listed, it is closed unread | Check what the path is (`ls -la` on the folder, or on the argument) and whether it should be a log; only then leave it out of the copy, or replace it with the log it should be |
 | `cannot be replayed: the log was replaced since it was listed` | Fails the replay: the file at the path when it was opened is not the one listed there; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `cannot be replayed: the log was replaced while it was opened` | Fails the replay: the file at the path just after it was opened is not the file opened; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `cannot be replayed: the log is a symbolic link in the folder` | Fails the replay: the entry of that name in the folder is a symbolic link, when the folder is listed or once the log is open; it is never read | Copy the log itself into the folder, not a link to it, and re-run |
-| `cannot be replayed: the log changed while it was read` | Fails the replay: the log's size or modification time, once read, is not what it was when the log was found, or fewer or more bytes were read than that size, so what was read may have lost committed sessions; the line gives both sizes | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
+| `cannot be replayed: the log changed while it was read` | Fails the replay: the log's size or modification time, once read, is not what it was when the log was found, or fewer or more bytes were read than that size, or a second read of the open log, after recovery, did not give the same bytes, so what was read may have lost committed sessions; the line gives the listed size and the size found when read, or the count of bytes read (or read again); when the log was read whole twice but the two reads differ, it says `its bytes differ when read again` and gives no sizes | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `cannot be replayed: the folder was replaced since it was listed` (alone, or after `the log opened is not the folder's:`), or `the log is no longer in the folder listed` | Fails the replay: once a log was opened, it was not the entry of its name in the folder held open since the listing, or that entry was gone (a link to it was pointed elsewhere, the folder was moved or replaced, or the entry was replaced inside it); that log is closed unread | Find what is changing the link or folder and stop it; copy the logs again into a folder nothing else changes, name that folder itself rather than a link to it, and re-run |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |

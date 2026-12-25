@@ -158,6 +158,9 @@ resume with the `-config` and `-as-of` the logged run started with.
 
 ## Restarting an engine
 
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
+
 systemd never restarts an engine (`Restart=no`), and a reboot leaves every
 engine stopped. Every start is this owner step. First decide which case it is
 (ADR 0027, amendment of 2026-10-17):
@@ -202,13 +205,16 @@ The engine reads its settings from
      below), or resume the crashed run's own log with `engine -resume`.
    - "cannot be matched to any run": the first run's log (or another log
      beside a stream folder) is missing its readable head, with or without
-     a folder of the new name. Restore the first run's log from the backup
-     as the engine wrote it; never run the data job's warm-up for the new
-     name. For an old run's log, move its folder and its log aside once its
-     run has ended.
+     a folder of the new name. Write nothing, stop every data timer, keep
+     the logs and folders as they are and bring it to the owner; never
+     restore a server snapshot for it (the only backup is the whole server,
+     server.md, "Backups"), and never run the data job's warm-up for the new
+     name. Only for an old run's log, once its run has ended, move its
+     folder and its log aside as "A crash resume" says.
    - "does not follow its record hash chain": a log compared was changed
-     after the engine wrote it. Restore it from the backup as the engine
-     wrote it; never edit it.
+     after the engine wrote it. Never edit it: write nothing, stop every
+     data timer, keep the log as the engine wrote it and bring it to the
+     owner; never restore a server snapshot for it.
    - "has more than one stream folder": a warm-up was run for the new name.
      Move that folder out of `streams/boost/`, keeping it.
    The full list is market-data.md, "A crash resume".
@@ -239,6 +245,9 @@ The engine reads its settings from
    cut-short log again, with the same approval.
 
 ### Start a fresh run after an earlier one
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 **Before a Momentum fresh run**, check IBKR for working orders with a client order ID
 starting with `tw-`. Cancel them or let them finish before the fresh run.
@@ -406,6 +415,9 @@ from it also means do not install.
 
 ## A log that cannot be read
 
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
+
 A log the engine cannot open or read (its owner or mode after a manual
 copy, or a disk fault) refuses every start with a message saying it "could
 not be read". The engine never skips it: until it is read, nothing tells
@@ -503,14 +515,17 @@ What to do:
 2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
 3. Leave the engine stopped until the owner decides.
 
-There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
+There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. The live engine now refuses such an input before reading it only for the types "The live path" below names, and only when the input is recorded; a new log can still hold a repeated key in a record of another type (an `account.margin.reading`, for example), which the engine decided from on whichever copy `encoding/json` kept. Do not infer from this log alone that nothing was acted on: the owner checks the account's orders and positions against IBKR.
 
 Known exceptions, not covered yet:
 
-- **The live path.** There is no general recursive check on live inputs yet: the engine refuses a repeated key on a live input only at the top level. The one existing exception is the Traditional IRA's broker snapshot: from Momentum 1.48.0 the engine refuses a snapshot whose open-order row repeats a field, checking each row's own fields, and stops ([restart](../manual/restart.md), "When the engine refuses a broker snapshot or reconciliation"). Any other input whose payload repeats a nested key is still decided and committed, and which copy counts is not known from the line alone: `encoding/json` may keep the later copy, keep an earlier one (a `null` after a number leaves the number), or merge two objects. The next start then refuses the log as above.
+- **The live path.** From Boost rules 1.50.0 and Momentum rules 1.51.0 the engine refuses, before any check reads it, an `account.broker.snapshot`, `account.reconciliation`, `execution.fill`, `execution.order.lifecycle`, `execution.order.retired` or `operator.rebalance.cleared` whose payload repeats a key at any depth, states a key outside ASCII, or nests deeper than 9997 levels. It commits the input with one `strategy.input.refused` mark and stops, and the next start refuses the log as above (a clearance from the operator inbox is refused earlier, by the inbox's own decoder: the run stops with `engine: operator record <file> cannot be decoded`, nothing of it is committed, and the file stays pending; keep it unchanged); so for these inputs the owner decides as in the steps above, from a log the engine stopped on rather than one it decided from. A payload deeper than 9997 levels that the engine's socket admits cannot be written to the durable log at all (its line would nest past what the reader walks), so neither it nor its mark is committed there: the run stops on a recording failure (`engine: recording failed, so the run stops; recover the log to see where it ends`), with no byte of the input in the durable log, and that log reads clean to its previous commit. The engine still writes its end-of-run journal on the way out, and a journal record encloses the payload in two objects rather than three, so a payload of 9998 levels can appear there with its mark; keep that journal unchanged. A payload of 10000 levels or more never reaches the check: the socket rejects the request as `invalid_frame`, past `encoding/json`'s nesting limit, records nothing and does not stop the engine, and the adapter stops on that reply with the input pending. The next start does not refuse the durable log by itself; the stop message, the adapter's pending input and any such journal are the evidence, and the stop sentence still applies. Builds before those versions checked only the top level, and decided on whichever copy `encoding/json` kept; a log they wrote is refused at the next start as above. Stop for a person ([restart](../manual/restart.md#the-stop-sentence)); the owner decides.
 - **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 Every `*.log` in the root of the account's state directory,
 `/var/lib/trend-investing/engines/<instance>/`, is read to find the latest
@@ -604,6 +619,9 @@ before that input, an abandoned resume attempt the engine skips from then on
    does not replay the crashed log, so it does not meet the divergence.
 
 ## A torn tail
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 A crash can interrupt the write of the last input, leaving a partial group
 after the last commit. A resume reports `left out a torn tail of N byte(s)`

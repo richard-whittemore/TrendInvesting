@@ -98,17 +98,20 @@ not, or its value is empty, `null`, contains any other character or
 differs from the page's ID, **stop and tell the supervisor before spending
 any credits**: the comparison would refuse every run's file with exit 2.
 
-Also check, on the same file, that no field name anywhere in it contains
-a non-ASCII character (the comparison refuses the whole file otherwise).
-In Terminal, with the file's path in place of `FILE`, this prints every
-such name, and prints nothing when there is none:
+Also run the comparison's own reader on the same file. It refuses the whole
+file for a field name with a non-ASCII character, for a name repeated in any
+letter case at any level, and for a `NaN` or `Infinity` anywhere, and each of
+those would make every run exit 2. In Terminal, from the repository folder
+(`cd ~/Desktop/Trend_Investing/TrendInvesting`), with the file's path in place
+of `FILE`, this prints `OK` when the file passes and the comparison's own
+refusal when it does not:
 
 ```
-python3 -c 'import json,sys; json.load(open(sys.argv[1]), object_pairs_hook=lambda p: [print(ascii(k)) for k,_ in p if not k.isascii()] and None or dict(p))' FILE
+python3 -I -c 'import sys; sys.path.insert(0, "research/edge-search"); import parity_892_compare as c; c._load(sys.argv[1]); print("OK")' FILE
 ```
 
-If it prints any name, **stop and tell the supervisor before spending any
-credits**.
+If it prints anything but `OK` (any traceback; its last line says what was
+refused), **stop and tell the supervisor before spending any credits**.
 
 ## Step 2: set up a project in QuantConnect (once per run)
 
