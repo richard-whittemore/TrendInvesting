@@ -74,6 +74,49 @@ if PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 6
   fail "a symlink at the output path was downloaded through"
 fi
 test "$(cat "$work/target")" = elsewhere || fail "the symlink's target was changed"
+test -L "$work/out" || fail "the refused symlink was removed"
+test "$(readlink "$work/out")" = "$work/target" || fail "the refused symlink now names another target"
+rm -f "$work/out"
+# A dangling symlink is refused too, and kept.
+ln -s "$work/nowhere" "$work/out"
+if PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a dangling symlink at the output path was downloaded through"
+fi
+test -L "$work/out" || fail "the refused dangling symlink was removed"
+test "$(readlink "$work/out")" = "$work/nowhere" || fail "the refused dangling symlink now names another target"
+test ! -e "$work/nowhere" || fail "a download through the dangling symlink created its target"
+rm -f "$work/out"
+# A curl that exits 0 after leaving a symlink (to a regular file) at the
+# output path does not pass the check after the download.
+mkdir -p "$work/linker"
+cat >"$work/linker/curl" <<STUB
+#!/bin/bash
+while test "\$#" -gt 0; do
+  if test "\$1" = -o; then ln -s "$work/target" "\$2"; fi
+  shift
+done
+exit 0
+STUB
+chmod +x "$work/linker/curl"
+if PATH="$work/linker:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a symlink left by curl at the output path was taken as a download"
+fi
+rm -f "$work/out"
+# A stale regular file that cannot be removed is a failure, and curl never
+# runs: it must not pass for the download.
+mkdir -p "$work/norm" "$work/calls"
+printf '#!/bin/bash\nexit 1\n' >"$work/norm/rm"
+cat >"$work/norm/curl" <<STUB
+#!/bin/bash
+echo called >>"$work/calls/curl"
+exit 0
+STUB
+chmod +x "$work/norm/rm" "$work/norm/curl"
+printf 'stale\n' >"$work/out"
+if PATH="$work/norm:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a stale file that could not be removed was taken as a download"
+fi
+test ! -e "$work/calls/curl" || fail "curl ran although the stale file could not be removed"
 rm -f "$work/out"
 # A directory at the output path is refused, not removed.
 mkdir "$work/out"
