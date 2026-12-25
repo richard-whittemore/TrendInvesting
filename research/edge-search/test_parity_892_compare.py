@@ -121,7 +121,7 @@ class CompareTest(unittest.TestCase):
         self._runs(_RUNS)
 
     def _runs(self, text, directory=None):
-        with open(os.path.join(directory or self.dir, "runs.txt"), "w") as f:
+        with open(os.path.join(directory or self.dir, "runs.txt"), "w", encoding="utf-8") as f:
             f.write(text)
 
     def tearDown(self):
@@ -973,6 +973,30 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("0 ", p.stdout)
         self.assertIn("done", p.stdout)
+        self.assertIn("caf\\xe9 \\\\xff done", p.stdout)
+
+    def _ascii_locale_child(self, body, fake):
+        # Runs body in a child with an ASCII locale and a fake tool first on
+        # PATH that prints a valid and an invalid UTF-8 byte sequence.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, fake)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nprintf 'caf\\303\\251 \\377 done'\nexit 0\n")
+            os.chmod(path, 0o755)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C",
+                       PATH=d + os.pathsep + os.environ.get("PATH", ""))
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\n" + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_git_output_is_read_with_undecodable_bytes_escaped(self):
+        out = self._ascii_locale_child("print(ascii(c._git(['status'])))\n", "git")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def test_go_build_output_is_read_with_undecodable_bytes_escaped(self):
+        out = self._ascii_locale_child("print(ascii(c._go_build('unused')))\n", "go")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
 
     def test_the_build_folder_is_removed_on_close(self):
         runner = c.GoRunner(build=_script("exit 0"))
