@@ -296,6 +296,14 @@ pages at once and stops the outside heartbeat, even inside a window
 A wider rule, no heartbeat ping while any capital-safety incident is open, is
 not built yet.
 
+**A release closes only a window it can confirm (built, not yet installed on
+the server).** `ti-maintenance end --id` reads the marker only when it is a
+regular file. A symlink, folder or FIFO there, or a lookup that fails for any
+reason but "not found", makes it refuse with "could not look up ... to close
+window" and fail, so `ti-release` says the window could not be closed instead
+of reporting success. No marker, or no marker folder, still means nothing to
+close ([server](docs/manual/server.md), "Installing a release").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under
