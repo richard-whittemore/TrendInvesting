@@ -363,14 +363,15 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	netBy := map[string]float64{}
 	// Close timestamps must match, not merely their dates: a reading stamped
 	// at read time cannot value the session (ADR 0026 point 1; ADR 0019,
-	// amendment of 2026-10-18). Only a stale-account-snapshot decision
-	// disproves a standing close; a withheld rebalance keeps it (manual,
-	// "Reading the figures"). netBy remains the dated cost denominator, which
-	// leaves out every failed reading (failedReadings).
+	// amendment of 2026-10-18). An unreadable paired broker record rules
+	// out the close. Of the decisions, only stale-account-snapshot disproves
+	// a standing close (manual, "Reading the figures"). netBy remains the
+	// dated cost denominator, which leaves out every failed reading.
 	closeNet := map[time.Time]float64{}
+	unreadablePairs := map[time.Time]bool{}
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
-	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unknown)
+	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unreadablePairs, unknown)
 	reading := s.cashCheckOf(envelopes, date)
 	failed := failedReadings(envelopes, account, strategy)
 	for i, e := range envelopes {
@@ -385,6 +386,12 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				continue // equity and cash only: no positions to show
 			}
 			p, cash, err := readSnapshot(e, strategy)
+			if err == nil && !later && p.AccountID == account && failed[i] == unreadableBroker {
+				// Flagged before the order checks, as pairEarlier does, so a
+				// refused retry at a close that stood reads the same after a
+				// restart.
+				unreadablePairs[p.AsOf.UTC()] = true
+			}
 			if err != nil || !s.snapshotFollows(p.AccountPositionsSnapshotPayload, cash) {
 				if err != nil && accountPointDate(e) < date {
 					unknown[accountPointDate(e)] = true
@@ -398,10 +405,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			if later {
 				continue // the session's own reading, shown at its time
 			}
-			if !failed[i] {
-				netBy[dateOf(p.AsOf)] = p.NetLiquidation
-			}
-			closeNet[p.AsOf.UTC()] = p.NetLiquidation
+			failed[i].recordNet(p.AsOf, p.NetLiquidation, netBy, closeNet, unreadablePairs)
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
@@ -542,7 +546,12 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	}
 	s.markRetired(orders, retirements, envelopes, end)
 	for d, c := range closes {
-		if net, ok := closeNet[c.at.UTC()]; ok && !unknown[d] && !withheld[c.at.UTC()] && c.split > 0 && net > 0 {
+		at := c.at.UTC()
+		net, ok := closeNet[at]
+		if unreadablePairs[at] {
+			unknown[d] = true
+		}
+		if ok && net > 0 && !withheld[at] && !unknown[d] && c.split > 0 {
 			points = append(points, equityPoint{date: d, net: net, benchmark: c.split})
 		}
 	}
@@ -561,15 +570,32 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	return s, nil
 }
 
-// pairEarlier adds to netBy and closes the net liquidation and benchmark
-// closes the earlier runs recorded before end, by the rules the current run
-// reads its own by: a snapshot names this account, is later than the last
-// taken and states cash as its own run's first did (a run begins at its
-// configuration). Unreadable snapshots or decisions leave their account point unknown
-// (ADR 0015; manual, "Reading the figures"). The current run's records then replace a date both hold. Close timestamps
-// and withheld decisions are kept too, for the same pairing as this run's
-// (ADR 0026 point 1; Boost lessons L11).
-func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld map[time.Time]bool, unknown map[string]bool) {
+// recordNet records net liquidation for costs and returns (ADR 0026 point 1,
+// manual, "Reading the figures"). Failed readings never enter netBy. A
+// read-time reading stays in closeNet for the exact-time and stale-decision
+// checks. An unreadable broker pair enters neither map, and its close is
+// unknown whatever another run read at that time, so the point is the same
+// before and after a restart.
+func (failure readingFailure) recordNet(asOf time.Time, net float64, netBy map[string]float64, closeNet map[time.Time]float64, unreadablePairs map[time.Time]bool) {
+	if failure == noReadingFailure {
+		netBy[dateOf(asOf)] = net
+	}
+	if failure != unreadableBroker {
+		closeNet[asOf.UTC()] = net
+	} else {
+		unreadablePairs[asOf.UTC()] = true
+	}
+}
+
+// pairEarlier collects net liquidation and benchmark closes before end from
+// earlier runs, by the rules the current run reads its own by: a snapshot
+// names this account, is later than the last taken and states cash as its
+// own run's first did (a run begins at its configuration). Unreadable
+// account snapshots or decisions, and an unreadable broker pair, leave the
+// point unknown (ADR 0015, manual, "Reading the figures"). The current run
+// can replace a shared date. Both paths pair by close timestamp and check
+// for stale decisions (ADR 0026 point 1, Boost lessons L11).
+func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld, unreadablePairs map[time.Time]bool, unknown map[string]bool) {
 	var last time.Time
 	taken := false
 	runTaken, runCash := false, false
@@ -586,6 +612,11 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			p, cash, err := readSnapshot(e, strategy)
+			if err == nil && p.AccountID == account && failed[i] == unreadableBroker {
+				// Flagged before the order checks, so the point is unknown
+				// whether or not an earlier run already read this close.
+				unreadablePairs[p.AsOf.UTC()] = true
+			}
 			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && cash != runCash) {
 				if err != nil {
 					unknown[accountPointDate(e)] = true
@@ -593,10 +624,7 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			taken, last, runTaken, runCash = true, p.AsOf, true, cash
-			if !failed[i] {
-				netBy[dateOf(p.AsOf)] = p.NetLiquidation
-			}
-			closeNet[p.AsOf.UTC()] = p.NetLiquidation
+			failed[i].recordNet(p.AsOf, p.NetLiquidation, netBy, closeNet, unreadablePairs)
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
 			if err := read(e, decidedVersions, &p); err != nil {
@@ -641,9 +669,10 @@ func accountPointDate(e event.Envelope) string {
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
 // snapshot and target decision (the standing-close rule needs both), every
-// broker snapshot that says why it could not stand for a close (the costs'
-// average leaves that reading out, failedReadings), of
-// every fill only its ID, commission, time and version, which
+// broker snapshot that cannot be read or says why it could not stand for
+// a close (failedReadings excludes the paired reading from the costs'
+// average and an unreadable pair from the closes too), of every fill
+// only its ID, commission, time and version, which
 // the costs block counts (earlierFillOf), and every bar of benchmark
 // (pairEarlier). A log holding nothing
 // past its configuration keeps that one record, so restart.CutShort reads it
@@ -662,7 +691,7 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 			keep = true
 		case env.Type == event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
-			if read(env, brokerSnapshotVersions, &p) == nil && p.NotAsOfClose != "" {
+			if read(env, brokerSnapshotVersions, &p) != nil || p.NotAsOfClose != "" {
 				keep = true
 			}
 		case env.Type == event.FillEventType:

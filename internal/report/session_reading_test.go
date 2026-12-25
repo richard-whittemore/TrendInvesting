@@ -244,6 +244,279 @@ func TestAFailedReadingMovesNoFigureOfTheDay(t *testing.T) {
 	}
 }
 
+func cachedReadingInputs(s *stream) []event.Envelope {
+	var recovery journal.Recovery
+	for _, e := range s.out {
+		recovery.Entries = append(recovery.Entries, journal.Entry{Kind: journal.KindInput, Envelope: e})
+	}
+	return envelopesOf(report.ForHistory(recovery, "SPY").Entries)
+}
+
+// Only the account snapshot of the unreadable broker snapshot's batch loses
+// its close and its place in the average (manual, "Reading the figures" and
+// "Costs: commissions, fees and interest").
+func TestBrokerSnapshotBatchInSummaryAndHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(*stream)
+		wantClose bool
+	}{
+		{"duplicate key", func(s *stream) {
+			i := len(s.out) - 1
+			s.rewrite(i, json.RawMessage(append([]byte(`{"market_open":false,`), s.out[i].Payload[1:]...)))
+		}, false},
+		{"malformed payload", func(s *stream) {
+			broker := &s.out[len(s.out)-1]
+			broker.Payload = []byte(`{"broken":`)
+			broker.PayloadHash = event.HashPayload(broker.Payload)
+		}, false},
+		{"equal-time retry in the same run", func(s *stream) {
+			s.rewrite(len(s.out)-1, nil)
+			s.accountSnapshot("retry:account.snapshot", day(1))
+		}, false},
+		{"standalone urgent snapshot", func(s *stream) {
+			s.duringSession("broker:10", day(1).Add(time.Minute))
+			s.rewrite(len(s.out)-1, nil)
+		}, true},
+		{"readable pair", func(*stream) {}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStream(t)
+			s.session(0, "")
+			s.bar(0, "SPY", 100)
+			s.reading("broker:1", "", day(1))
+			s.netOf("broker:1", 16001, 0)
+			tc.change(s)
+			s.bar(1, "SPY", 100)
+			s.mark(day(1))
+			s.closed(day(1), "")
+			onDay, _ := summaryOn(t, s, day(1))
+			if onDay.CashChecked != tc.wantClose {
+				t.Errorf("cash checked = %v, want %v", onDay.CashChecked, tc.wantClose)
+			}
+			s.session(2, "")
+			s.bar(2, "SPY", 100)
+			wantAverage, wantPoints := 12001.0, 3
+			var wantUnknown []string
+			if !tc.wantClose {
+				wantAverage, wantPoints = 10001, 2
+				wantUnknown = []string{day(1).Format(time.DateOnly)}
+			}
+			check := func(path string, got report.Summary) {
+				t.Helper()
+				if got.Costs.AverageNetLiquidation != wantAverage || len(got.Equity.Points) != wantPoints {
+					t.Errorf("%s: average %v, %d closes, want %v and %d", path, got.Costs.AverageNetLiquidation, len(got.Equity.Points), wantAverage, wantPoints)
+				}
+				if !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+					t.Errorf("%s: unknown account points %v, want %v", path, got.Equity.UnknownAccountPoints, wantUnknown)
+				}
+			}
+			got, _ := summaryOn(t, s, day(2))
+			check("current", got)
+			for name, earlier := range map[string][]event.Envelope{"whole history": s.out, "ForHistory": cachedReadingInputs(s)} {
+				got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, newStream(t).out, day(2).Format(time.DateOnly), "SPY")
+				if err != nil {
+					t.Fatal(err)
+				}
+				check(name, got)
+			}
+		})
+	}
+}
+
+// A close an earlier run's unreadable broker pair ruled out stays unknown,
+// whatever a later run read at that close, both while that run is current
+// and after the next restart (ADR 0015; manual, "Reading the figures").
+func TestUnreadablePairCloseStaysUnknownAcrossRestart(t *testing.T) {
+	unreadable := func(s *stream) {
+		s.reading("broker:1", "", day(1))
+		s.rewrite(len(s.out)-1, nil)
+	}
+	readable := func(s *stream) {
+		s.session(1, "")
+		s.netOf("broker:1", 16001, 0)
+	}
+	for scenario, order := range map[string][2]func(*stream){
+		"the earlier run's pair is unreadable": {unreadable, readable},
+		"the later run's pair is unreadable":   {readable, unreadable},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			stayUnknown(t, order[0], order[1])
+		})
+	}
+}
+
+// stayUnknown checks that close 1 is unknown with the second run current
+// and after it becomes earlier, for both history inputs.
+func stayUnknown(t *testing.T, firstClose, nextClose func(*stream)) {
+	t.Helper()
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	firstClose(first)
+	first.bar(1, "SPY", 100)
+	nextClose(next)
+	// Keep the current holdings and cash check identical across the restart.
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	wantUnknown := []string{day(1).Format(time.DateOnly)}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				if len(got.Equity.Points) != 2 || !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+					t.Errorf("%s: %d closes, unknown %v; want 2 and %v", path, len(got.Equity.Points), got.Equity.UnknownAccountPoints, wantUnknown)
+				}
+			}
+		})
+	}
+}
+
+// A second batch in the same run at a close that already stood, whose broker
+// snapshot is unreadable, makes that close's point unknown, and the answer is
+// the same before and after a restart (ADR 0015; manual, "Reading the
+// figures").
+func TestSameRunRetryWithUnreadablePairLeavesTheCloseUnknown(t *testing.T) {
+	run := func() *stream {
+		s := newStream(t)
+		s.session(0, "")
+		s.bar(0, "SPY", 100)
+		s.session(1, "")
+		s.reading("retry:1", "", day(1))
+		s.rewrite(len(s.out)-1, nil)
+		s.bar(1, "SPY", 100)
+		return s
+	}
+	lastSession := func(s *stream) *stream {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+		return s
+	}
+	summary := func(t *testing.T, earlier, current []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, current, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	wantUnknown := []string{day(1).Format(time.DateOnly)}
+	before := summary(t, nil, lastSession(run()).out)
+	for name, earlier := range map[string][]event.Envelope{
+		"whole history": run().out,
+		"ForHistory":    cachedReadingInputs(run()),
+	} {
+		after := summary(t, earlier, lastSession(newStream(t)).out)
+		for path, got := range map[string]report.Summary{"before restart": before, name + " after restart": after} {
+			if len(got.Equity.Points) != 2 || !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+				t.Errorf("%s: %d closes, unknown %v; want 2 and %v", path, len(got.Equity.Points), got.Equity.UnknownAccountPoints, wantUnknown)
+			}
+		}
+		if !reflect.DeepEqual(before.Equity, after.Equity) {
+			t.Errorf("%s: equity before restart %+v, after %+v; want the same", name, before.Equity, after.Equity)
+		}
+	}
+}
+
+// A later run's snapshot at a close an earlier run's readable snapshot
+// already stood for replaces nothing once both runs are earlier: snapshots
+// must advance across runs too (manual, "Reading the figures").
+func TestEarlierRunsKeepSnapshotOrder(t *testing.T) {
+	first, next, control, current := newStream(t), newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, control, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary := func(later *stream) report.Summary {
+				t.Helper()
+				got, err := report.SummarizeWithHistory(report.History{Earlier: append(inputs(first), inputs(later)...)}, current.out, day(2).Format(time.DateOnly), "SPY")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			got, want := summary(next), summary(control)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("a repeated close replaced the earlier run's: average %v, %d closes; want %v, %d", got.Costs.AverageNetLiquidation, len(got.Equity.Points), want.Costs.AverageNetLiquidation, len(want.Equity.Points))
+			}
+		})
+	}
+}
+
+func TestUnreadableBrokerSnapshotFailsOnlyItsOwnBatch(t *testing.T) {
+	s := newStream(t)
+	s.accountSnapshot("broker:1:account.snapshot", day(0))
+	s.accountSnapshot("broker:10:account.snapshot", day(1))
+	s.netOf("broker:10", 16000, 0)
+	s.add(event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, "broker:1", day(0), nil)
+	got, _ := summaryOn(t, s, day(1))
+	if got.Costs.AverageNetLiquidation != 16000 {
+		t.Errorf("average %v, want only the intervening batch's 16000", got.Costs.AverageNetLiquidation)
+	}
+}
+
+func TestReadableBrokerSnapshotForAnotherAccountCannotFailTheReading(t *testing.T) {
+	s := newStream(t)
+	s.failedAt("broker:1", openOrder, day(1))
+	i := len(s.out) - 1
+	var broker event.BrokerSnapshotPayload
+	if err := json.Unmarshal(s.out[i].Payload, &broker); err != nil {
+		t.Fatal(err)
+	}
+	broker.AccountID = "other"
+	s.rewrite(i, broker)
+	got, _ := summaryOn(t, s, day(1))
+	if got.RejectedInputs != 0 || got.Costs.AverageNetLiquidation != 10000 {
+		t.Errorf("rejected %d, average %v, want a readable record and the original 10000", got.RejectedInputs, got.Costs.AverageNetLiquidation)
+	}
+}
+
+func TestUnreadableBrokerSnapshotCannotFailAnotherRunsBatch(t *testing.T) {
+	first := newStream(t)
+	first.session(0, "")
+	next := newStream(t)
+	next.bar(1, "SPY", 100)
+	next.add(event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, "broker:0", day(1), nil)
+	for name, earlier := range map[string][]event.Envelope{
+		"whole history": append(first.out, next.out...),
+		"ForHistory":    append(cachedReadingInputs(first), cachedReadingInputs(next)...),
+	} {
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, newStream(t).out, day(1).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Costs.AverageNetLiquidation != 10000 {
+			t.Errorf("%s: average %v, want the first run's 10000", name, got.Costs.AverageNetLiquidation)
+		}
+	}
+}
+
 // TestAnEarlierRunsFailedReadingIsNotInTheAverage: nor is one of a run
 // before this one, also when that run's log is kept cut down to what the
 // history reads (ForHistory).
@@ -252,14 +525,7 @@ func TestAnEarlierRunsFailedReadingIsNotInTheAverage(t *testing.T) {
 		first.session(0, "")
 		first.session(1, openOrder)
 		first.netOf("broker:1", 50000, 0)
-		var recovery journal.Recovery
-		for _, e := range first.out {
-			recovery.Entries = append(recovery.Entries, journal.Entry{Kind: journal.KindInput, Envelope: e})
-		}
-		var kept []event.Envelope
-		for _, e := range report.ForHistory(recovery, "SPY").Entries {
-			kept = append(kept, e.Envelope)
-		}
+		kept := cachedReadingInputs(first)
 		current := &stream{t: t, account: first.account, out: first.out[:1:1]}
 		current.session(3, "")
 		for name, earlier := range map[string][]event.Envelope{"whole": first.out, "kept": kept} {

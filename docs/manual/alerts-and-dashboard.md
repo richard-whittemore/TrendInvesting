@@ -2562,6 +2562,11 @@ Z is the interest paid less the interest received. The dashboard's
 (`Month`, `Year` and `Since`, each with `Commissions`, `Fees`, `InterestPaid`
 and `InterestReceived`, and `Share` of `AverageNetLiquidation`).
 
+If the reporter cannot read a broker snapshot, it leaves the matching
+account snapshot out of both the average and the closing values used for
+returns. The IDs must match the same batch in the same run, so a standalone
+urgent snapshot leaves both figures unchanged.
+
 **Where the figures come from.** Commissions on trades come from the
 account's own record: IBKR reports each execution's commission, and the
 engine's log keeps it with the fill, so every fill from the account's first run
@@ -2766,8 +2771,15 @@ account or does not follow the last accepted snapshot replaces none of them.
   (including all-unaffordable, rebalance-in-progress or no-eligible-names)
   keeps its point when that snapshot stood; stale-account-snapshot excludes
   it. A reading stamped at read time is never used as a close. An unreadable
-  past decision or snapshot omits the session and says "account point unknown
-  for <date>". This also applies to earlier runs.
+  past decision or account snapshot omits the session and says "account point
+  unknown for <date>". An account snapshot stamped at the benchmark's close
+  whose paired broker snapshot is unreadable gives the same warning, whatever
+  another run read at that close, so the point reads the same before and
+  after a restart. A second batch in the same run at a close that already
+  stood, whose broker snapshot is unreadable, likewise makes that close's
+  point unknown, before and after a restart. One stamped at read time is
+  never a close, so its session is left out without that warning.
+  This also applies to earlier runs.
   When paired closes bracket a session with no account point, every deposit
   or withdrawal inside that gap is counted at the **end of the gap for the
   account's time-weighted return**, because there is no account point inside
