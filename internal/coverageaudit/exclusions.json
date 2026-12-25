@@ -59,6 +59,14 @@
       "reason": "The member guard runs only after json.Valid has accepted payload as one whole JSON value whose first token is an object's opening brace, so the decoder yields every member as a string key followed by a value that decodes. It stays so that a decoder ever breaking that contract fails closed (ADR 0015) rather than reading a mark as counted."
     },
     {
+      "file": "internal/restart/endstate.go",
+      "function": "statedIdentity",
+      "statement": "return ids, true, true",
+      "occurrence": 1,
+      "category": "unreachable-by-invariant",
+      "reason": "The member guard runs only after json.Valid has accepted payload as one whole JSON value whose first token is an object's opening brace, so the decoder yields every member as a string key followed by a value that decodes. It stays so that a decoder ever breaking that contract fails closed (ADR 0015): the mark is then read as having an unreadable, repeated identity, never as matching its group's input."
+    },
+    {
       "file": "internal/targetweight/handler.go",
       "function": "(*Handler).applyApproval",
       "statement": "return fmt.Errorf(\"targetweight: approval %s: %w\", in.ID, err)",
