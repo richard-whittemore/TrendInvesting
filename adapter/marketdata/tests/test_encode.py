@@ -902,6 +902,15 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(cli.main(["sectors", "--out", d, "--asof", "2026-11-30"]), 0)
             rec.assert_called_once_with(d, D(2026, 11, 30), settle=dt.timedelta(minutes=60))
 
+    def test_the_sectors_command_names_the_installed_file_when_its_temporary_file_stays(self):
+        installed = record.NotCleanedUp("/data/sectors-iwv_2026-11-27.json", "/data/tmp1.part", OSError(13, "EACCES"))
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("marketdata.sectors.record_sectors", side_effect=installed), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(cli.main(["sectors", "--out", d, "--asof", "2026-11-29", "--settle-minutes", "5"]), 1)
+        self.assertIn("marketdata failed: NotCleanedUp: /data/sectors-iwv_2026-11-27.json is recorded", err.getvalue())
+        self.assertIn("do not record or re-fetch it again", err.getvalue())
+
     def test_the_sectors_command_records_the_last_trading_day_on_or_before_asof(self):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch("marketdata.sectors.record_sectors", return_value=["p"]) as rec:
@@ -912,14 +921,16 @@ class ReplayTest(unittest.TestCase):
 class WriteStreamDurableTest(unittest.TestCase):
     """ADR 0018: once the stream is linked, its folder is synced even when removing the temporary file fails."""
 
-    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_is_raised(self):
+    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_names_the_installed_stream(self):
         with tempfile.TemporaryDirectory() as d:
             path, removal = os.path.join(d, "stream.jsonl"), OSError(13, "EACCES")
             with mock.patch.object(encode.os, "remove", side_effect=removal), \
                     mock.patch.object(record, "_sync_dir") as sync:
-                with self.assertRaises(OSError) as cm:
+                with self.assertRaises(record.NotCleanedUp) as cm:
                     encode.write_stream(path, [{"n": 1}])
-            self.assertIs(cm.exception, removal)
+            self.assertEqual(cm.exception.path, path)
+            self.assertIs(cm.exception.__cause__, removal)
+            self.assertIn(path + " is recorded and its directory synced", str(cm.exception))
             self.assertEqual([c.args[0] for c in sync.call_args_list], [d])
             self.assertEqual(Path(path).read_text(), '{"n":1}\n')
 

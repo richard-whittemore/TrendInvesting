@@ -246,7 +246,7 @@ def read_stream(path, run, configuration_hash, strategy_version):
     envelopes = []
     try:
         read = engine_log.read_stream(path, os.path.basename(path), run, configuration_hash, strategy_version, kinds,
-                                      nyse_calendar.NEW_YORK, envelopes.append)
+                                      nyse_calendar, envelopes.append)
     except engine_log.StreamFault as err:
         raise _refused(path, str(err)) from None
     return Stream(read.name, read.session, read.first, read.sha256, envelopes)

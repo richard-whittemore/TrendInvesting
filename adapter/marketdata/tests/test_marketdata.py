@@ -752,18 +752,27 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(record.read(path), self.rec())
             self.assertEqual(os.listdir(d), ["universe_2026-03-27.json"])
 
-    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_is_raised(self):
+    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_names_the_installed_recording(self):
         # ADR 0018: the name is durable only once its directory is synced, so
-        # the sync is not skipped when removing the temporary file fails.
+        # the sync is not skipped when removing the temporary file fails. The
+        # failure then names the installed recording, never only the stray
+        # temporary file, so it is not read as a write that failed.
         with tempfile.TemporaryDirectory() as d:
             removal = OSError(13, "EACCES")
             with mock.patch.object(record.os, "remove", side_effect=removal), \
                     mock.patch.object(record, "_sync_dir") as sync:
-                with self.assertRaises(OSError) as cm:
+                with self.assertRaises(record.NotCleanedUp) as cm:
                     record.write(d, self.rec())
-            self.assertIs(cm.exception, removal)
+            final = os.path.join(d, "universe_2026-03-27.json")
+            self.assertEqual(cm.exception.path, final)
+            self.assertTrue(cm.exception.temporary.startswith(d) and cm.exception.temporary.endswith(".part"))
+            self.assertIs(cm.exception.__cause__, removal)
+            self.assertEqual(str(cm.exception), (
+                "{} is recorded and its directory synced, but removing its temporary file {} failed: EACCES; keep "
+                "the recording, do not record or re-fetch it again (a second write to that name is refused), and "
+                "remove the temporary file by hand once the fault is fixed".format(final, cm.exception.temporary)))
             self.assertEqual([c.args[0] for c in sync.call_args_list], [d])
-            self.assertEqual(record.read(os.path.join(d, "universe_2026-03-27.json")), self.rec())
+            self.assertEqual(record.read(final), self.rec())
 
     def test_a_failed_temporary_removal_and_a_failed_sync_say_the_file_is_recorded(self):
         with tempfile.TemporaryDirectory() as d:
