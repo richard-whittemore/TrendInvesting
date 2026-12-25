@@ -36,7 +36,8 @@ SPLIT_FIELDS = ("ticker", "execution_date", "split_from", "split_to")
 
 
 class Gap(Exception):
-    """A trading day, or a day of an action range, has no recording."""
+    """A trading day, or a day of an action range, has no recording; or a
+    retracted day has a bar recording, which contradicts its retraction."""
 
 
 class ConflictingActions(Exception):
