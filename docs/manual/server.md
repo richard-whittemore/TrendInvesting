@@ -2092,13 +2092,18 @@ A new `ibkr adapter starting` restarts the three-hour detection clock.
 The Pushover page carries the title and instructions. The full message
 (ntfy and the alerts issue) also carries the evidence. The three-hour sentence
 appears only when a qualifying three-hour loss establishes the outage at that
-firing. With a current unrestored loss and IBC's newest login event a
-completed login, but no such firing, the body says an
-adapter reports a lost IBKR link that has not been restored and names the
-adapters. With no current loss evidence (a restoration, a rotated journal),
-it says only that the incident is still open, that IBKR's servers were
-reported unreachable earlier in it and that this check shows no IBC logout,
-plus any continuing failure to start; no adapter is named.
+firing with IBC's newest login event a completed login. With a current
+unrestored loss and IBC's newest login event a completed login, but no such
+firing, the body says an adapter reports a lost IBKR link that has not been
+restored and names the adapters. The same holds when IBC's login lines have
+rotated away (the journal holds no login event in the last 14 days) while a
+qualifying three-hour loss is current and the incident already carries the
+notice: the body says an adapter reports a lost link that has not been
+restored and names the adapters, without the three-hour sentence, since
+nothing then shows a completed login. With no current loss evidence (a
+restoration, a rotated journal), it says only that the incident is still open,
+that IBKR's servers were reported unreachable earlier in it and that this check
+shows no IBC logout, plus any continuing failure to start; no adapter is named.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
