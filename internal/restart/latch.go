@@ -90,13 +90,13 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 // even when the acceptance stands alone (AGENTS.md). Every reading of a
 // log's sale attempt, latch, incident and pending cash starts here, so here
 // a refusal mark recorded as an input refuses them: in a Momentum log any
-// such mark (checkRebalanceMarkAsInput), in a log of any other strategy,
+// such mark (checkAnyMarkAsInput), in a log of any other strategy,
 // missing or unknown, one beside a retirement, fill or order status
 // (checkBoostMarkAsInput).
 func approvalIndex(entries []journal.Entry, logName string) (int, *event.OperatorRunApprovedPayload, error) {
 	strategy, strategyErr := logStrategy(entries, logName)
 	if strategyErr == nil && strategy == event.TargetWeightStrategyMomentum {
-		if err := checkRebalanceMarkAsInput(entries, logName); err != nil {
+		if err := checkAnyMarkAsInput(entries, logName); err != nil {
 			return -1, nil, err
 		}
 		return acceptedApprovalIndex(entries, logName)

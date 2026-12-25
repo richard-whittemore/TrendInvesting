@@ -56,17 +56,21 @@ func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
 	return nil
 }
 
-// checkRebalanceMarkAsInput refuses a rebalance reading of entries over any
-// refusal mark recorded as an input, for a log of any strategy, as that
-// reading refuses every damaged mark: the report it was meant to refuse
-// would read as counted, so a sell the run held working could read as ended
-// and the rebalance as none in progress (ADR 0026, point 5; ADR 0027, note
-// of 2026-12-17, "a refused venue report is marked in the log"; fail
-// closed, AGENTS.md).
-func checkRebalanceMarkAsInput(entries []journal.Entry, logName string) error {
+// checkAnyMarkAsInput refuses a reading of entries that holds any refusal
+// mark recorded as an input, wherever it stands and whatever input ID it
+// states. It is the rebalance reading's check for a log of any strategy, as
+// that reading refuses every damaged mark, and every approval reader's
+// (sale attempt, latch, incident, pending cash) for a Momentum log
+// (approvalIndex): the report the mark was meant to refuse would read as
+// counted, so a sell the run held working could read as ended and the
+// rebalance as none in progress (ADR 0026, point 5; ADR 0027, note of
+// 2026-12-17, "a refused venue report is marked in the log"; fail closed,
+// AGENTS.md). Its refusal names logName, not the reading, as every reader
+// shares it.
+func checkAnyMarkAsInput(entries []journal.Entry, logName string) error {
 	mark, found := markAsInput(entries)
 	if !found {
 		return nil
 	}
-	return cannotReadBack(logName, describeMarkAsInput(mark))
+	return fmt.Errorf("engine: %s cannot be read back: %w", logName, describeMarkAsInput(mark))
 }

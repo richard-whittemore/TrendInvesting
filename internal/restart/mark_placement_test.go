@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -301,12 +302,38 @@ func TestIRAMarkRecordedAsAnInputRefusesTheReading(t *testing.T) {
 	mark.Kind = journal.KindInput
 	id := mark.Envelope.ID
 	_, err := restart.RebalanceAtEnd(entries, "run-1.log")
-	wantNamed(t, "RebalanceAtEnd", err, id)
+	wantReadBack(t, "RebalanceAtEnd", err, id)
 	_, err = restart.ReadEndState(entries, sells[1].AccountID, "run-1.log")
 	wantNamed(t, "ReadEndState", err, id)
 	none := event.OperatorRunApprovedPayload{AccountID: sells[1].AccountID, Momentum: &event.MomentumStateInForce{}}
-	wantNamed(t, "CheckRebalanceInProgress", restart.CheckRebalanceInProgress(entries, none, "run-1.log"), id)
-	wantNamed(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, none, "run-1.log"), id)
-	wantNamed(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, none, "run-1.log"), id)
-	wantNamed(t, "CheckPendingCash", restart.CheckPendingCash(entries, none, "run-1.log"), id)
+	wantReadBack(t, "CheckRebalanceInProgress", restart.CheckRebalanceInProgress(entries, none, "run-1.log"), id)
+	wantReadBack(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, none, "run-1.log"), id)
+	wantReadBack(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, none, "run-1.log"), id)
+	wantReadBack(t, "CheckPendingCash", restart.CheckPendingCash(entries, none, "run-1.log"), id)
+}
+
+// TestIRAMarkAsInputRefusesWithNoVenueRecord: in a Momentum log any refusal
+// mark recorded as an input refuses every reading of the log, wherever it
+// stands, so one naming a session input refuses even where the log records
+// no retirement, fill or order status, which a Boost log would read as
+// without the mark (docs/manual/restart.md, "A refusal mark recorded as an
+// input"; ADR 0026, point 5; fail closed, AGENTS.md).
+func TestIRAMarkAsInputRefusesWithNoVenueRecord(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	run.approve("approval", run.hash, december())
+	run.apply("calendar:1", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, run.hash, time.Date(2025, time.January, 2, 10, 0, 0, 0, time.UTC),
+		event.SessionCalendarPayload{Source: "fixture", Sessions: []string{"2025-01-02", "2025-01-03"}})
+	base := slices.Clone(run.recorder.Entries())
+	session := base[slices.IndexFunc(base, func(e journal.Entry) bool { return e.Envelope.ID == "calendar:1" })]
+	marked := append(slices.Clone(base), asInputMark(t, "mark:1", session))
+	approval := event.OperatorRunApprovedPayload{AccountID: iraLogAccount, Momentum: &event.MomentumStateInForce{RebalanceInProgress: december()}}
+	for name, check := range map[string]func([]journal.Entry, event.OperatorRunApprovedPayload, string) error{
+		"CheckSaleAttempt": restart.CheckSaleAttempt, "CheckIncidentInForce": restart.CheckIncidentInForce,
+		"CheckPendingCash": restart.CheckPendingCash, "CheckRebalanceInProgress": restart.CheckRebalanceInProgress,
+	} {
+		if err := check(base, approval, "run-1.log"); err != nil {
+			t.Fatalf("setup: %s without the mark = %v, want nil", name, err)
+		}
+		wantReadBack(t, name, check(marked, approval, "run-1.log"), "mark:1")
+	}
 }

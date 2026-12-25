@@ -224,7 +224,7 @@ func cannotReadBack(logName string, err error) error {
 // A record it must read and cannot decode or validate refuses, naming
 // logName: "cannot be read back", never nil. So does a refusal mark
 // recorded as an input, wherever it stands, whatever the log's strategy
-// (checkRebalanceMarkAsInput).
+// (checkAnyMarkAsInput).
 func RebalanceAtEnd(entries []journal.Entry, logName string) (*event.RebalanceInProgress, error) {
 	r, _, err := rebalanceOfAccount(entries, logName)
 	return r, err
@@ -237,7 +237,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	if err != nil {
 		return nil, "", err
 	}
-	if err := checkRebalanceMarkAsInput(entries, logName); err != nil {
+	if err := checkAnyMarkAsInput(entries, logName); err != nil {
 		return nil, "", err
 	}
 	reports := event.NewOrderReports()
