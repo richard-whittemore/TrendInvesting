@@ -522,7 +522,7 @@ func TestSaleSettlementAfterMissingListingInstrument(t *testing.T) {
 	// Each row that is not an object, except null, fails the listing's
 	// decode, so the log is refused even before the release; a null row
 	// decodes and is weighed only from the release on (docs/manual/restart.md,
-	// "an undecodable listing").
+	// "A listing that could name the sale").
 	for name, rows := range map[string]string{"a text row": `["x"]`, "a true row": `[true]`, "a false row": `[false]`, "a list row": `[[]]`} {
 		t.Run("before the release, "+name, func(t *testing.T) {
 			entries := append([]journal.Entry{listingInput(`{"account_id":"joint","open_orders":` + rows + `}`)}, endedWithAnUnsentSale(t)...)
