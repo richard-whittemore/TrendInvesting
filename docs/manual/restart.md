@@ -107,11 +107,17 @@ three objects deeper, a later start can read back; a deeper one the socket
 admits is not written to the durable log at all, so neither it nor its mark
 is committed there: the run stops on the recording failure, the durable log
 reads clean to its previous commit, and the next start does not refuse it by
-itself. The end-of-run journal, whose records enclose the payload in two
-objects, can still hold a payload of 9998 levels and its mark; keep it
-unchanged. A payload of 10000 levels or more is rejected by the socket as
-`invalid_frame` before the check, records nothing and does not stop the
-engine; the adapter stops on that reply. The stop sentence below still
+itself. The end-of-run journal's records enclose the payload in two
+objects, so what it holds depends on the depth: at 9998 levels the journal
+is written and holds the input and its version 1 mark (keep it unchanged);
+at 9999 levels, the deepest the socket admits, the journal write fails
+too, no journal is installed, and the stop error adds `the journal was not
+written; this run's decisions are not on disk`. A payload of 10000 levels
+or more is rejected by the socket as `invalid_frame` before the check,
+records nothing and does not stop the engine; only the adapter stops on
+that reply. Stopping the engine then is a clean stop, which writes the
+journal and appends the clean-stop mark to the log: an expected change,
+not tampering. The stop sentence below still
 applies, with the stop message, the adapter's pending input and any such
 journal as the evidence.
 Bytes the reader never decodes (an incomplete header,
