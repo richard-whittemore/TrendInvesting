@@ -387,6 +387,52 @@ func stayUnknown(t *testing.T, firstClose, nextClose func(*stream)) {
 	}
 }
 
+// A second batch in the same run at a close that already stood, whose broker
+// snapshot is unreadable, makes that close's point unknown, and the answer is
+// the same before and after a restart (ADR 0015; manual, "Reading the
+// figures").
+func TestSameRunRetryWithUnreadablePairLeavesTheCloseUnknown(t *testing.T) {
+	run := func() *stream {
+		s := newStream(t)
+		s.session(0, "")
+		s.bar(0, "SPY", 100)
+		s.session(1, "")
+		s.reading("retry:1", "", day(1))
+		s.rewrite(len(s.out)-1, nil)
+		s.bar(1, "SPY", 100)
+		return s
+	}
+	lastSession := func(s *stream) *stream {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+		return s
+	}
+	summary := func(t *testing.T, earlier, current []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, current, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	wantUnknown := []string{day(1).Format(time.DateOnly)}
+	before := summary(t, nil, lastSession(run()).out)
+	for name, earlier := range map[string][]event.Envelope{
+		"whole history": run().out,
+		"ForHistory":    cachedReadingInputs(run()),
+	} {
+		after := summary(t, earlier, lastSession(newStream(t)).out)
+		for path, got := range map[string]report.Summary{"before restart": before, name + " after restart": after} {
+			if len(got.Equity.Points) != 2 || !reflect.DeepEqual(got.Equity.UnknownAccountPoints, wantUnknown) {
+				t.Errorf("%s: %d closes, unknown %v; want 2 and %v", path, len(got.Equity.Points), got.Equity.UnknownAccountPoints, wantUnknown)
+			}
+		}
+		if !reflect.DeepEqual(before.Equity, after.Equity) {
+			t.Errorf("%s: equity before restart %+v, after %+v; want the same", name, before.Equity, after.Equity)
+		}
+	}
+}
+
 // A later run's snapshot at a close an earlier run's readable snapshot
 // already stood for replaces nothing once both runs are earlier: snapshots
 // must advance across runs too (manual, "Reading the figures").

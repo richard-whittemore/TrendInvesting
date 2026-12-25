@@ -2751,8 +2751,10 @@ account or does not follow the last accepted snapshot replaces none of them.
   unknown for <date>". An account snapshot stamped at the benchmark's close
   whose paired broker snapshot is unreadable gives the same warning, whatever
   another run read at that close, so the point reads the same before and
-  after a restart. One stamped at read time is never a close, so its
-  session is left out without that warning.
+  after a restart. A second batch in the same run at a close that already
+  stood, whose broker snapshot is unreadable, likewise makes that close's
+  point unknown, before and after a restart. One stamped at read time is
+  never a close, so its session is left out without that warning.
   This also applies to earlier runs.
   When paired closes bracket a session with no account point, every deposit
   or withdrawal inside that gap is counted at the **end of the gap for the

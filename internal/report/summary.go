@@ -386,6 +386,12 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				continue // equity and cash only: no positions to show
 			}
 			p, cash, err := readSnapshot(e, strategy)
+			if err == nil && !later && p.AccountID == account && failed[i] == unreadableBroker {
+				// Flagged before the order checks, as pairEarlier does, so a
+				// refused retry at a close that stood reads the same after a
+				// restart.
+				unreadablePairs[p.AsOf.UTC()] = true
+			}
 			if err != nil || !s.snapshotFollows(p.AccountPositionsSnapshotPayload, cash) {
 				if err != nil && accountPointDate(e) < date {
 					unknown[accountPointDate(e)] = true
