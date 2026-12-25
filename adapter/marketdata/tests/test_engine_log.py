@@ -25,20 +25,25 @@ class Log:
         with open(path, "w", encoding="utf-8") as f:
             f.write(json.dumps(header, separators=(",", ":")) + "\n")
 
-    def group(self, input_id, decisions=0, committed=True, payload=None):
+    def group(self, input_id, decisions=0, committed=True, payload=None, decision_payload=None):
         """Append one input with its decisions, closed by its commit unless committed is false.
 
-        payload, if given, is the input's payload text exactly as written."""
+        payload, if given, is the input's payload text exactly as written; decision_payload, if given, is each
+        decision's, and each decision then names its input as causation_id, as the engine writes one."""
         lines, last = [], None
         for k in range(decisions + 1):
             self.sequence += 1
             kind = engine_log.LOG_DECISION if k else engine_log.LOG_INPUT
             raw = json.dumps({"n": self.sequence}, separators=(",", ":")) if k or payload is None else payload
+            if k and decision_payload is not None:
+                raw = decision_payload
             envelope = {"id": input_id if not k else "{}:decision:{}".format(input_id, k), "type": "test.input",
                         "envelope_version": 1, "schema_version": 1, "event_time": AT, "recorded_at": AT,
                         "sequence": self.sequence, "source": "test", "strategy_version": self.header["strategy_version"],
                         "configuration_hash": self.header["configuration_hash"],
                         "payload_hash": hashlib.sha256(raw.encode()).hexdigest()}
+            if k and decision_payload is not None:
+                envelope["causation_id"] = input_id
             self.chain = engine_log.chain_next(self.chain, kind, envelope, raw.encode())
             last = "sha256:" + self.chain.hex()
             head = json.dumps(envelope, separators=(",", ":"))
@@ -191,5 +196,15 @@ class InexactNumberTests(unittest.TestCase):
                     engine_log.head(self.path)
                 with self.assertRaises(engine_log.LogUnreadable):
                     engine_log.Follower(self.path).read()
+
+    def test_a_refused_decision_names_the_input_that_caused_it(self):
+        self.log.group("in-7", decisions=1, decision_payload='{"total_cash":1e-400}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 3)
+        self.assertIn("in-7:decision:1", caught.exception.why)
+        self.assertIn("caused by input 'in-7'", caught.exception.why)
+
+
 if __name__ == "__main__":
     unittest.main()

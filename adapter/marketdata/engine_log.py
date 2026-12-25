@@ -485,11 +485,16 @@ def _json(path, n, raw):
 
 
 def _input_named(raw):
-    """"the record of <id>: " for a record line naming its envelope's ID, else "", so a refusal names the input."""
+    """"the record of <id>: " for a record line naming its envelope's ID, with " (caused by input <id>)" for a
+    decision naming its causation_id, else "", so a refusal names the input."""
     try:
-        ident = json.loads(raw.decode("utf-8"))["record"]["envelope"]["id"]
-    except (ValueError, KeyError, TypeError):
+        envelope = json.loads(raw.decode("utf-8"))["record"]["envelope"]
+        ident = envelope["id"]
+        cause = envelope.get("causation_id")
+    except (ValueError, KeyError, TypeError, AttributeError):
         return ""
+    if isinstance(cause, str) and cause:
+        return "the record of {!r} (caused by input {!r}): ".format(ident, cause)
     return "the record of {!r}: ".format(ident)
 
 
