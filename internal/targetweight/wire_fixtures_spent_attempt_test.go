@@ -49,10 +49,14 @@ func spentListedRun(t *testing.T, full run, at20 func(*event.BrokerSnapshotPaylo
 // of 2026-12-25, rule 1) spends the incident's one attempt (rule 2) and it
 // stays spent (rule 3). The handler journals the withhold; once the listing
 // clears, the account still above 98%, the urgent margin alarm fires the
-// sale again and nothing is planned, released or withheld; crash resume
-// replays the journalled inputs to the same decisions. The control run,
-// withheld instead as nothing-to-sell (no attempt, no retry armed), sells
-// when the alarm turns urgent, so the no-sale checks can fail.
+// sale again and nothing is planned, released or withheld; replaying the
+// journalled inputs reaches the same decisions. A run restarted from
+// session 20's decision, just after the withhold, is then fed the cleared
+// listing and the urgent alarm, and it too sells, releases and withholds
+// nothing: the restored attempt stays spent. The control run, withheld
+// instead as nothing-to-sell (no attempt, no retry armed), sells when the
+// alarm turns urgent, both in full and restarted the same way, so the
+// no-sale checks can fail.
 func TestTheHandlerJournalsTheSpentListedWithholdAndResumeKeepsIt(t *testing.T) {
 	full := simulate(t, options{brokers: true})
 	// The control holds one share at session 20, so the incident's sale
@@ -100,8 +104,8 @@ func TestTheHandlerJournalsTheSpentListedWithholdAndResumeKeepsIt(t *testing.T) 
 		t.Errorf("released %d orders after the spent withhold", len(released))
 	}
 
-	// Crash resume: the journalled inputs, replayed into a new handler,
-	// reach the same decisions, so the attempt stays spent.
+	// Replay: the journalled inputs, replayed into a new handler, reach the
+	// same decisions.
 	header, records, err := journal.Read(bytes.NewReader(writeJournal(t, r)))
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +131,41 @@ func TestTheHandlerJournalsTheSpentListedWithholdAndResumeKeepsIt(t *testing.T) 
 	}
 	if d := replay.Equivalent(decisions, replayed); d != nil {
 		t.Fatalf("resume decided differently: %v", d)
+	}
+
+	// Crash resume: each run restarted from its session 20 decision, the
+	// withhold its last act, is fed sessions 21 and 22 as recorded: the
+	// listing cleared, then the urgent alarm. The control's restart sells at
+	// broker:22, as its full run did; the spent run's restart, its attempt
+	// restored from the decision, sells, releases and withholds nothing.
+	resumed := func(name string, from run) run {
+		t.Helper()
+		var at20 *event.Envelope
+		for _, d := range ofType(from.decisions, event.TargetsDecidedEventType) {
+			if d.EventTime.Equal(sessionEnd(20)) {
+				at20 = &d
+			}
+		}
+		if at20 == nil {
+			t.Fatalf("%s: no session 20 decision to restart from", name)
+		}
+		return simulate(t, options{recovery: at20, snapshots: from.inputs, brokers: true, prelude: []event.Envelope{haltedState(t)}})
+	}
+	controlResumed := resumed("control", control)
+	if sold := sales(t, controlResumed.decisions); len(sold) != 1 || sold[0].Sale.Trigger != event.SaleTriggerMarginUrgent || sold[0].Sale.SnapshotID != "broker:22" {
+		t.Fatalf("control resumed: incident sales %+v, want one fired by the urgent alarm at broker:22, so the checks below can fail", sold)
+	}
+	spentResumed := resumed("spent", r)
+	if len(ofType(spentResumed.decisions, event.MarginAlarmEventType)) == 0 {
+		t.Fatal("resumed setup: the margin alarm never fired after the restart")
+	}
+	if sold := sales(t, spentResumed.decisions); len(sold) != 0 {
+		t.Errorf("resumed: planned a sale after the spent withhold: %+v", sold)
+	}
+	if released := ofType(spentResumed.decisions, event.OrderReleasedEventType); len(released) != 0 {
+		t.Errorf("resumed: released %d orders after the spent withhold", len(released))
+	}
+	if again := ofType(spentResumed.decisions, event.SaleWithheldEventType); len(again) != 0 {
+		t.Errorf("resumed: withheld %d sales after the restart, want none: the attempt is spent", len(again))
 	}
 }
