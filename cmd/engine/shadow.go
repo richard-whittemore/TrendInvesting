@@ -725,7 +725,8 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 		shadowLogRecovered(log.path)
 	}
 	// Only a log recovery read whole, to its listed size, is read again; a
-	// recovery that failed is refused as it failed, never as a change.
+	// recovery that failed is never read again, so it is refused as it
+	// failed unless its size or modification time also changed.
 	var again error
 	if err == nil && counted.read == log.info.Size() {
 		again = sameBytesAgain(file, log.info.Size(), read.Sum(nil))
