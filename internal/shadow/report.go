@@ -330,6 +330,13 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if gating == 0 || t.missing > 0 || len(empty) > 0 {
 			advice += " Copy the complete running logs and re-run."
 		}
+		// An account with no compared session has the manual's remedies
+		// beside copying (docs/manual/shadow-replay.md, "Logs under a former
+		// account name" and "What can go wrong").
+		if len(empty) > 0 {
+			advice += " For an account with no session compared: after an upgrade with no session closed yet, wait for one close; " +
+				"for an account name no engine runs any more, follow \"Logs under a former account name\"."
+		}
 		line("FAIL: %s. %s (docs/manual/shadow-replay.md)", strings.Join(why, "; "), advice)
 	}
 	for _, part := range []string{body, b.String()} {

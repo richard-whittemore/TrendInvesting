@@ -513,11 +513,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// reporter instance on the host.
 	var clock *report.ClockCheck
 	if *clockCheck != "" {
-		path := *clockState
-		if path == "" {
-			path = filepath.Join(filepath.Dir(*statePath), "host-clock.json")
-		}
-		c, err := clockStep(path, *clockCheck, hostName(), senders, setAside, now, *repeat)
+		c, err := clockStep(hostClockPath(*clockState, *statePath), *clockCheck, hostName(), senders, setAside, now, *repeat)
 		clock = c
 		if err != nil {
 			failures = append(failures, err)
@@ -588,15 +584,21 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
+	// The ping also waits on the host clock evidence, judged first so the
+	// hold below is taken with the clock after the wait
+	// (alerts-and-dashboard.md, "The clock at the ping").
+	if heartbeatOff || !heartbeatClockGate(heartbeatEnv, out, func() string {
+		return clockAtPing(*clockCheck, hostClockPath(*clockState, *statePath), now)
+	}) {
+		return nil
+	}
 	pingNear := near || sessionNear(now())
 	for unit, failed := range failedNow {
 		if failed && holdFor(unitFailure(unit), pingNear, windowNow).IsZero() {
 			return nil
 		}
 	}
-	if !heartbeatOff {
-		pingHeartbeat(heartbeatEnv, &bounded, out)
-	}
+	pingHeartbeat(heartbeatEnv, &bounded, out)
 	return nil
 }
 

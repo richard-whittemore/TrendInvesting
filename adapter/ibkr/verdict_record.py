@@ -30,9 +30,11 @@ no other key is allowed:
                        uint64, internal/event/envelope.go), input_event_time
                        (null or a UTC time as at)
   client_order_id, instrument_id, side ("buy" or "sell", the adapter's
-  values), quantity (a canonical positive decimal string: no leading or
-  trailing zero, at most four places, within int64 ten-thousandths as
-  internal/event/quantity.go reads it), risk_reducing; mode,
+  values), quantity (a canonical positive decimal string: no leading
+  zero, no trailing zero in the fractional part, at most four places; a
+  whole number of shares within int64, a fractional one within int64
+  ten-thousandths, as FormatQuantity in internal/event/quantity.go
+  writes it), risk_reducing; mode,
   input_sequence, input_event_time, instrument_id, side, quantity and
   risk_reducing are the same on every attempt of one order (a retry
   carries its input unchanged)
@@ -77,10 +79,14 @@ appends would both write the same line number, and the strict reader would
 then refuse the file for good, failing closed.
 
 Recovery after a crash. If the process dies, or the sync fails, after the
-write, the whole line may be in the file though append never returned. A
-retry of that decision as "first" is then refused (the order already has
-attempt 1); the file is kept as it is and a person reads it to decide. There
-is no automatic recovery.
+write, the whole line may be in the file though append never returned; a
+close failure comes after the whole line was written and synced, so that
+line is in the file. A retry of that decision as "first" is then refused
+(the order already has attempt 1); the file is kept as it is and a person
+reads it to decide. A retry under a later kind ("resend", "held-retry",
+"recheck") is accepted and records one decision as two attempts, which the
+record cannot tell apart, so a caller must not retry after VerdictUnrecorded
+before a person has read the file. There is no automatic recovery.
 """
 import json
 import os
@@ -364,7 +370,7 @@ def _check_fields(obj):
 
 
 def _check_pass(obj):
-    """Why the mirrored check (limits.py, check_order) could not have passed obj, or None.
+    """Why the mirrored check (limits.py check) could not have passed obj, or None.
 
     It refuses a risk-reducing buy, and anything but a risk-reducing sell without a fresh snapshot's net
     liquidation; a risk-reducing sell with no snapshot is exempt. limits.py LimitCheck gives no net liquidation
@@ -591,13 +597,16 @@ class VerdictLog:
 
         entry holds every _ENTRY_CHECKS field plus mirror and reservations
         ({"mirror", "mirror_applied"}). Any failure is VerdictUnrecorded and,
-        except a failed write or sync, leaves the file byte-identical.
+        except a failed write, sync or close, leaves the file byte-identical.
 
         Precondition: the caller holds the relay's exclusive close lock for
         the whole call (see the module docstring); without it concurrent
         appends make the file unreadable, failing closed. After a failed
-        write or sync, or a crash, the line may be in the file: a retry as
-        "first" is then refused and a person reads the file.
+        write or sync, or a crash, the line may be in the file; after a
+        failed close it is, whole and synced. A retry as "first" is then
+        refused, but a retry as "resend", "held-retry" or "recheck" is
+        accepted and counts one decision twice: after VerdictUnrecorded a
+        person reads the file before any retry.
         """
         if not isinstance(entry, dict) or set(entry) != frozenset(_ENTRY_CHECKS) | {"mirror", "reservations"}:
             self._fail("the entry does not hold exactly the verdict fields")
@@ -619,11 +628,17 @@ class VerdictLog:
             self._fail("cannot open the record (it is never created here): {}".format(err))
         try:
             self._append_fd(fd, obj)
-        finally:
+        except BaseException:
+            # A close failure here never replaces the failure already raised.
             try:
                 os.close(fd)
-            except OSError as err:
-                self._fail("cannot close: {}".format(err))
+            except OSError:
+                pass
+            raise
+        try:
+            os.close(fd)
+        except OSError as err:
+            self._fail("cannot close: {}".format(err))
         return obj
 
     def _append_fd(self, fd, obj):

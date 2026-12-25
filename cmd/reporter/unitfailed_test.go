@@ -534,6 +534,7 @@ func unitsStateFiring(t *testing.T, r *relay, dir string, systemd standInSystemd
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	args = append(args, extra...)
+	args = withPassingClock(t, args)
 	err := run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
 	return len(r.to(hb)) - before, err
 }
@@ -1429,6 +1430,7 @@ func TestAFailedDataJobSampledByTheReporterIsNeverNamedAndLeavesTheHeartbeatAlon
 	}
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args = withPassingClock(t, args)
 	if err := run(args, getenv, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
@@ -1528,6 +1530,7 @@ func TestADataJobPageThatCannotBeDeliveredIsLoggedRetriedAndNeverFailsTheFiringO
 	fire := func(at time.Time, out *bytes.Buffer) error {
 		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 			"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args = withPassingClock(t, args)
 		return run(args, getenv, func() time.Time { return at }, out, &http.Client{Transport: flaky})
 	}
 	var out bytes.Buffer

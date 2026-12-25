@@ -18,10 +18,20 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
+// Every recording failure of the adapter's input stops the run, releases
+// nothing and refuses every later input with the same cause: an emission
+// that cannot be journalled, a counted-then-failed input, a failed append,
+// the emission ceiling and the record bound (ADR 0017; ADR 0027, "What
+// counts as a clean stop").
 func TestRecordingFailureStopsTheGuard(t *testing.T) {
-	for _, kind := range []string{"invalid", "counted", "append", "ceiling"} {
+	for _, kind := range []string{"invalid", "counted", "append", "ceiling", "bound"} {
 		for _, cancelDuring := range []bool{false, true} {
 			for _, prior := range []bool{false, true} {
+				// The record bound refuses the input before the handler
+				// runs, so nothing can cancel during it.
+				if kind == "bound" && cancelDuring {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/cancel=%t/prior=%t", kind, cancelDuring, prior), func(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
@@ -51,7 +61,15 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					r := journal.NewDurableRecorder(handler, log, journal.DefaultMaxRecords)
+					maxRecords := journal.DefaultMaxRecords
+					if kind == "bound" {
+						// Room for adapter:1 and the prior record only.
+						maxRecords = 1
+						if prior {
+							maxRecords = 2
+						}
+					}
+					r := journal.NewDurableRecorder(handler, log, maxRecords)
 					engine, err := replay.New(r)
 					if err != nil {
 						t.Fatal(err)
@@ -74,6 +92,7 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 						t.Fatalf("reply=%q, err=%v, stop=%v", reply.ID, err, cause)
 					}
 					var ceiling *journal.EmissionLimitError
+					var bound *journal.RecordLimitError
 					var counted *event.ProcessingFailedError
 					for _, e := range []error{err, cause} {
 						var durability *journal.DurabilityError
@@ -83,12 +102,19 @@ func TestRecordingFailureStopsTheGuard(t *testing.T) {
 						if errors.Is(e, context.Canceled) != cancelDuring || errors.As(e, &counted) != (kind == "counted") {
 							t.Errorf("lost causes: %v", e)
 						}
-						if kind == "ceiling" {
+						switch kind {
+						case "ceiling":
 							if !errors.As(e, &ceiling) {
 								t.Errorf("lost ceiling: %v", e)
 							}
-						} else if !strings.Contains(e.Error(), "emission 1") {
-							t.Errorf("lost stamp failure: %v", e)
+						case "bound":
+							if !errors.As(e, &bound) {
+								t.Errorf("lost record bound: %v", e)
+							}
+						default:
+							if !strings.Contains(e.Error(), "emission 1") {
+								t.Errorf("lost stamp failure: %v", e)
+							}
 						}
 					}
 					if kind == "invalid" || kind == "counted" {
@@ -138,57 +164,81 @@ func TestRecordingFailureRejectsMismatchedCommit(t *testing.T) {
 	}
 }
 
+// An operator, transfer, cost or status input whose recording fails earns
+// no delivery count and no delivered note, whether a stampable prefix
+// committed or the emission ceiling recorded nothing of it, and the reply
+// states the last sequence committed (ADR 0017; ADR 0027, "What counts as a
+// clean stop").
 func TestRecordingFailureDoesNotCountDelivery(t *testing.T) {
 	for i, kind := range []string{"operator", "transfer", "cost", "status"} {
-		for _, cancelDuring := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/cancel=%t", kind, cancelDuring), func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				logPath, ledgerPath := instanceDirs(t, "joint")
-				failAt := uint64(i + 2)
-				handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
-					if in.Sequence == failAt {
-						if cancelDuring {
-							cancel()
+		for _, failure := range []string{"prefix", "ceiling"} {
+			for _, cancelDuring := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/cancel=%t", kind, failure, cancelDuring), func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					logPath, ledgerPath := instanceDirs(t, "joint")
+					failAt := uint64(i + 2)
+					handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+						if in.Sequence == failAt {
+							if cancelDuring {
+								cancel()
+							}
+							if failure == "ceiling" {
+								return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
+							}
+							return []event.Envelope{stubEnvelope("prefix"), {}}, nil
 						}
-						return []event.Envelope{stubEnvelope("prefix"), {}}, nil
+						return nil, nil
+					})
+					engine, r, err := durableWiring(t, logPath, flexHash, handler, nil)
+					if err != nil {
+						t.Fatal(err)
 					}
-					return nil, nil
+					if _, err := engine.Apply(t.Context(), adapterInput(t, "configuration", 1, flexHash)); err != nil {
+						t.Fatal(err)
+					}
+					inbox := directInbox(t, r, flexHash)
+					writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
+					writeFile(t, ledgerPath, ledgerRecord("T1"))
+					writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false))
+					writeFile(t, ledgerPath+".status.json", readStatus)
+					ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ledger.recorder = r
+					guard := &wireGuard{ledger: ledger}
+					decide := newDecider(guard, engine, r, "test", flexHash, inbox)
+					_, err = decide(ctx, adapterInput(t, "adapter:2", 2, flexHash))
+					if errors.Is(err, context.Canceled) != cancelDuring || errors.Is(guard.failure(), context.Canceled) != cancelDuring {
+						t.Errorf("cancellation missing: reply=%v, stop=%v", err, guard.failure())
+					}
+					var seq *transport.SequencedError
+					recorded := i + 2
+					if failure == "ceiling" {
+						// Nothing of the failed input is committed, so the reply
+						// states the sequence before it: as the sequence it
+						// carries once an earlier record committed in this
+						// exchange, and in its text either way.
+						recorded = i + 1
+						var ceiling *journal.EmissionLimitError
+						if errors.As(err, &seq) != (i > 0) || i > 0 && seq.Sequence != failAt-1 || !strings.Contains(err.Error(), fmt.Sprintf("sequence %d", failAt-1)) {
+							t.Errorf("err=%v, want it to state sequence %d as the last committed", err, failAt-1)
+						}
+						if guard.failure() == nil || !errors.As(guard.failure(), &ceiling) {
+							t.Errorf("stop=%v, want the emission ceiling", guard.failure())
+						}
+					} else if !errors.As(err, &seq) || seq.Sequence != failAt || guard.failure() == nil || !strings.Contains(guard.failure().Error(), "emission 1") {
+						t.Errorf("err=%v, stop=%v, want stop through sequence %d", err, guard.failure(), failAt)
+					}
+					if len(inbox.delivered)+len(ledger.delivered) != i || len(inputIDs(r)) != recorded {
+						t.Errorf("inbox=%v, ledger=%v, inputs=%v", inbox.delivered, ledger.delivered, inputIDs(r))
+					}
+					if notes, err := os.ReadDir(inbox.notes); err != nil || len(notes) != min(i, 1) {
+						t.Errorf("notes=%v, err=%v", notes, err)
+					}
 				})
-				engine, r, err := durableWiring(t, logPath, flexHash, handler, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := engine.Apply(t.Context(), adapterInput(t, "configuration", 1, flexHash)); err != nil {
-					t.Fatal(err)
-				}
-				inbox := directInbox(t, r, flexHash)
-				writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
-				writeFile(t, ledgerPath, ledgerRecord("T1"))
-				writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false))
-				writeFile(t, ledgerPath+".status.json", readStatus)
-				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ledger.recorder = r
-				guard := &wireGuard{ledger: ledger}
-				decide := newDecider(guard, engine, r, "test", flexHash, inbox)
-				_, err = decide(ctx, adapterInput(t, "adapter:2", 2, flexHash))
-				if errors.Is(err, context.Canceled) != cancelDuring || errors.Is(guard.failure(), context.Canceled) != cancelDuring {
-					t.Errorf("cancellation missing: reply=%v, stop=%v", err, guard.failure())
-				}
-				var seq *transport.SequencedError
-				if !errors.As(err, &seq) || seq.Sequence != failAt || guard.failure() == nil || !strings.Contains(guard.failure().Error(), "emission 1") {
-					t.Errorf("err=%v, stop=%v, want stop through sequence %d", err, guard.failure(), failAt)
-				}
-				if len(inbox.delivered)+len(ledger.delivered) != i || len(inputIDs(r)) != i+2 {
-					t.Errorf("inbox=%v, ledger=%v, inputs=%v", inbox.delivered, ledger.delivered, inputIDs(r))
-				}
-				if notes, err := os.ReadDir(inbox.notes); err != nil || len(notes) != min(i, 1) {
-					t.Errorf("notes=%v, err=%v", notes, err)
-				}
-			})
+			}
 		}
 	}
 }
@@ -341,6 +391,18 @@ func TestAPendingRecordWhoseIDIsCommittedStopsBeforeApply(t *testing.T) {
 			if _, delivered := inbox.delivered[operatorRecord(t, third).ID]; kind == "operator" && delivered {
 				t.Error("a record after the collision was delivered")
 			}
+			// The colliding record stays pending: no delivered marker
+			// beside it, and the refused file adds nothing to the inbox's
+			// delivered set (docs/manual/operator.md).
+			if kind == "operator" {
+				marker := filepath.Join(inbox.notes, operatorRecord(t, second).FileName()+deliveredSuffix)
+				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the colliding record has a delivered marker (stat: %v)", err)
+				}
+				if _, delivered := inbox.delivered[taken]; delivered {
+					t.Error("the refused file was counted delivered")
+				}
+			}
 		})
 	}
 }
@@ -476,17 +538,21 @@ func TestAFirstPendingRecordRefusedByTheRecorderStatesTheLogsLastSequence(t *tes
 // then fails is not confirmed durable, yet its complete commit may survive
 // and be recovered (ADR 0027 §§4-5). The refusal and the cause the run stops
 // with say only that recording failed, the run stops and the log is
-// recovered to see where it ends, also when the run had applied nothing
-// before, and the run stops (ADR 0027).
+// recovered to see where it ends, and the run stops (ADR 0027). So does the
+// first adapter input of a run that had applied nothing before, with an
+// operator record and a Flex record pending: pending records are delivered
+// only after an input the run applied, so that input is the first record of
+// the exchange and neither pending record is recorded or delivered.
 func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testing.T) {
 	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
-	for _, kind := range []string{"operator", "flex", "operator-fresh", "flex-fresh"} {
+	for _, kind := range []string{"operator", "flex", "first-adapter-input"} {
 		t.Run(kind, func(t *testing.T) {
-			fresh := strings.HasSuffix(kind, "-fresh")
+			fresh := kind == "first-adapter-input"
 			adapterID, adapterAt, wantLast := "adapter:4", uint64(4), uint64(4)
 			if fresh {
 				adapterID, adapterAt, wantLast = "adapter:1", 1, 1
 			}
+			wantFailed := map[string]string{"operator": operatorRecord(t, at).ID, "flex": "ibkr-flex:T1", "first-adapter-input": adapterID}[kind]
 			logPath, ledgerPath := instanceDirs(t, "joint")
 			disk := &failingRecordingLog{}
 			log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
@@ -510,11 +576,20 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 			}
 			inbox := directInbox(t, r, flexHash)
 			guard := &wireGuard{}
-			switch strings.TrimSuffix(kind, "-fresh") {
+			switch kind {
 			case "operator":
 				writeOperatorRecord(t, inbox.dir, at)
 			case "flex":
 				inbox = nil
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				guard.ledger = ledger
+			case "first-adapter-input":
+				writeOperatorRecord(t, inbox.dir, at)
 				writeFile(t, ledgerPath, ledgerRecord("T1"))
 				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
 				if err != nil {
@@ -534,6 +609,8 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 			var durability *journal.DurabilityError
 			if !errors.As(stop, &durability) {
 				t.Errorf("the run stops with %v, want the recorder's durability failure", stop)
+			} else if durability.Input != wantFailed {
+				t.Errorf("the flush that failed is %s's, want %s's", durability.Input, wantFailed)
 			}
 			recovered, err := journal.RecoverLog(bytes.NewReader(disk.Bytes()))
 			if err != nil {
@@ -543,10 +620,17 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 			for _, e := range recovered.Entries {
 				if e.Kind == journal.KindInput {
 					last = e.Envelope.Sequence
+					if fresh && e.Envelope.ID != adapterID {
+						t.Errorf("the recovered log holds %s at sequence %d, want only %s: a pending record waits for an input the run applied", e.Envelope.ID, e.Envelope.Sequence, adapterID)
+					}
 				}
 			}
 			if last != wantLast {
 				t.Fatalf("the recovered log ends at sequence %d, want %d (the complete commit whose flush failed)", last, wantLast)
+			}
+			if fresh {
+				r := operatorRecord(t, at)
+				pendingOperatorStaysPending(t, inbox, r.FileName(), r.ID)
 			}
 			var seq *transport.SequencedError
 			if errors.As(refusal, &seq) {
@@ -556,6 +640,25 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 				saysOnlyRecordingFailed(t, name, got)
 			}
 		})
+	}
+}
+
+// pendingOperatorStaysPending asserts that the record id, in file, is still in the inbox and that
+// the engine wrote no note for it: it was neither delivered nor refused.
+func pendingOperatorStaysPending(t *testing.T, inbox *operatorInbox, file, id string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(inbox.dir, file)); err != nil {
+		t.Errorf("the pending operator record left the inbox: %v", err)
+	}
+	notes, err := os.ReadDir(inbox.notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range notes {
+		t.Errorf("the engine wrote the note %s, want none for a record still pending", n.Name())
+	}
+	if _, ok := inbox.delivered[id]; ok {
+		t.Errorf("the operator record %s is held as delivered, want it pending", id)
 	}
 }
 

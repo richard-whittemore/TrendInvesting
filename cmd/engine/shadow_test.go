@@ -993,6 +993,24 @@ func TestAHeaderOnlyLogWithAnUnreadableVersionIsNoRun(t *testing.T) {
 	}
 }
 
+// TestAHeaderOnlyLogOfAnUnknownStrategyIsNoAbandonedStart: only a valid
+// header naming a strategy in this build's registry is an abandoned start
+// (ADR 0029, point 2). A header-only log naming any other strategy fails,
+// as the same log holding records does, even beside a matching run
+// (docs/manual/shadow-replay.md, "Reading the result").
+func TestAHeaderOnlyLogOfAnUnknownStrategyIsNoAbandonedStart(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	header := recovery.Header
+	header.StrategyVersion = "retired/1.0.0+old-build"
+	headerOnly := rewriteLog(t, "start.log", recovery, header, func(int) bool { return false }, nil)
+	report, err := shadowReplayOf(t, current, headerOnly)
+	if err == nil || strings.Contains(report, "abandoned start, nothing to compare") ||
+		!strings.Contains(report, "cannot be replayed") || !strings.Contains(report, `its header's strategy "retired" is not a live strategy`) {
+		t.Fatalf("a header-only log of an unknown strategy beside a run: %v\n%s", err, report)
+	}
+}
+
 // changeShadowComposition alters the candidate after composition from a synthetic log (ADR 0016).
 func changeShadowComposition(t *testing.T, change func(*composition)) {
 	t.Helper()
@@ -1037,7 +1055,7 @@ func TestShadowRefusesInvalidCompositionBeforeReplay(t *testing.T) {
 					return out, err
 				})
 			})
-			r := shadowLog(t.Context(), log, candidateBuild)
+			r := shadowLog(t.Context(), listedLog(t, log), candidateBuild)
 			if (version == "" || version == "v") && !strings.Contains(r.Failure, "cannot read the candidate's composed strategy version") {
 				t.Errorf("missing the unreadable version diagnostic in %q", r.Failure)
 			}
@@ -1060,7 +1078,7 @@ func TestShadowRefusesWrongComposedStrategyIDBeforeReplay(t *testing.T) {
 		t.Fatal("reached replay with the wrong composed strategy ID")
 		return original(c)
 	}
-	r := shadowLog(t.Context(), log, candidateBuild)
+	r := shadowLog(t.Context(), listedLog(t, log), candidateBuild)
 	if !strings.Contains(r.Failure, "candidate") || !strings.Contains(r.Failure, "momentum") || !strings.Contains(r.Failure, "boost") {
 		t.Fatalf("want refusal naming both strategy IDs, got %q", r.Failure)
 	}
@@ -1099,7 +1117,7 @@ func TestShadowConfigurationIdentity(t *testing.T) {
 					c.configurationHash = "sha256:different"
 				}
 			})
-			r := shadowLog(t.Context(), older, candidateBuild)
+			r := shadowLog(t.Context(), listedLog(t, older), candidateBuild)
 			if r.Failure != "" || r.Undeclarable != tc.hashChange || (r.Run.Stopped != "") != tc.hashChange ||
 				(r.Run.Inputs == 0) != tc.hashChange || len(r.Run.Differences) != len(tc.kinds) {
 				t.Fatalf("want %v, got failure %q, stopped %q, inputs %d, differences %+v", tc.kinds, r.Failure, r.Run.Stopped, r.Run.Inputs, r.Run.Differences)
@@ -1205,7 +1223,7 @@ func TestShadowConfigurationIdentitySurvivesEarlyFailure(t *testing.T) {
 	t.Run("replay error", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		r := shadowLog(ctx, older, candidateBuild)
+		r := shadowLog(ctx, listedLog(t, older), candidateBuild)
 		if !strings.HasPrefix(r.Failure, context.Canceled.Error()) || !strings.Contains(r.Failure, wantIdentity) || !r.IdentityRefused {
 			t.Fatalf("want cancellation to preserve the identity refusal, got failure %q, refused %v", r.Failure, r.IdentityRefused)
 		}
@@ -1331,7 +1349,7 @@ func TestShadowReplaysOpeningEnvelopeHashMismatch(t *testing.T) {
 	path := rewriteLog(t, "opening.log", recovery, recovery.Header, func(i int) bool { return i == 0 }, func(group []journal.Entry) {
 		group[0].Envelope.ConfigurationHash = flexHash
 	})
-	report := shadowLog(t.Context(), path, candidateBuild)
+	report := shadowLog(t.Context(), listedLog(t, path), candidateBuild)
 	run := report.Run
 	if report.Undeclarable || report.Failure != "" || len(run.Differences) == 0 || run.Differences[0].Kind != shadow.KindConfiguration {
 		t.Fatalf("want a configuration difference and replay, got %+v", report)

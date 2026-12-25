@@ -16,6 +16,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // laterAsOf is a fresh run's start after a first run at boostAsOf: a fresh
@@ -895,6 +896,26 @@ func craftedLog(t *testing.T, path string, comp composition, decisions ...event.
 	return recoverFile(t, path)
 }
 
+// incidentSale returns a halt and the incident's one sale attempt (ADR 0019).
+func incidentSale(t *testing.T, account string) (halted, sale event.Envelope) {
+	t.Helper()
+	encode := func(p any) json.RawMessage {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	halted = event.Envelope{ID: "engine-state:" + account + ":1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encode(event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
+	sale = event.Envelope{ID: "order-planned:" + account + "-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
+		Payload: encode(event.OrderPlannedPayload{AccountID: account, Tag: halted.ID, ClientOrderID: account + "-sale-1", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 1, LimitPrice: 99,
+			NetLiquidation: 4000, HeldQuantity: 1, ReferencePrice: 100, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 1, WithinHolding: 1, NeverBelow: 1}})}
+	return halted, sale
+}
+
 // TestAnApprovalCannotUnderstateTheIncidentsSaleAttempt: the previous run
 // ended Halted after attempting the incident's one sale back to 98%, so an
 // approval carrying that incident in force with the sale not attempted is
@@ -906,20 +927,7 @@ func TestAnApprovalCannotUnderstateTheIncidentsSaleAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encode := func(p any) json.RawMessage {
-		raw, err := json.Marshal(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
-		Payload: encode(event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
-	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
-		Payload: encode(event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
-			Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 1, LimitPrice: 99,
-			NetLiquidation: 4000, HeldQuantity: 1, ReferencePrice: 100, PriceBand: 0.05,
-			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 1, WithinHolding: 1, NeverBelow: 1}})}
+	halted, sale := incidentSale(t, "joint")
 	previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted, sale)
 
 	approval := func(attempted bool) string {
@@ -1293,4 +1301,156 @@ func configurationOnlyLogOf(t *testing.T, dir, name string, opts options, at tim
 		t.Fatalf("the first run copied: %v", err)
 	}
 	return committedPrefix(t, whole.logPath, dir, name, 1, at)
+}
+
+// previousBoost composes the opening of an earlier Boost run. Different
+// builds across runs are allowed on a fresh start (ADR 0027).
+func previousBoost(t *testing.T, mode, account string, session int) composition {
+	t.Helper()
+	path := writeBoostConfiguration(t, t.TempDir(), mode, account)
+	comp, err := compose(path, "previous-build", boostSession(session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return comp
+}
+
+// checkPreviousRunApproval exercises the approval before startup. A refusal
+// must also stop run before it creates the log or opens the socket (ADR 0027).
+func checkPreviousRunApproval(t *testing.T, opts options, logName, reason string) {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, opts.asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp, err := compose(opts.configPath, opts.build, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := freshRunApproval(opts, comp)
+	if reason == "" {
+		if err != nil || approval == nil || approval.PreviousLog != logName {
+			t.Fatalf("expected approval of %s, got %v, %v", logName, approval, err)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), logName) || !strings.Contains(err.Error(), reason) {
+		t.Errorf("freshRunApproval = %v, want %s refused for %s", err, logName, reason)
+	}
+	refusedStart(t, opts, reason)
+}
+
+// An approval cannot carry or clear another account's incident, even with
+// the right final hash and sale attempt (docs/manual/restart.md, "A previous
+// run of another account"). The opening stamp must agree with both the
+// configuration and the header (ADR 0017).
+func TestApprovalChecksPreviousRunIdentity(t *testing.T) {
+	const foreign = `names account "other"`
+	for _, tc := range []struct {
+		name, account, want                  string
+		momentumHeader, momentumStamp, clear bool
+	}{
+		{name: "same account", account: "joint"},
+		{name: "contradictory header", account: "joint", momentumHeader: true, want: "does not match its header"},
+		{name: "contradictory stamp", account: "joint", momentumHeader: true, momentumStamp: true, want: `names strategy "momentum"`},
+		{name: "carry another account's incident", account: "other", want: foreign},
+		{name: "clear another account's incident", account: "other", clear: true, want: foreign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			comp := previousBoost(t, modeDryRun, tc.account, 0)
+			if tc.momentumHeader {
+				comp.strategyVersion = event.ComposeStrategyVersion(event.TargetWeightStrategyMomentum, targetweight.MomentumRulesVersion, "previous-build")
+			}
+			if tc.momentumStamp {
+				comp.configEnvelope.StrategyVersion = comp.strategyVersion
+			}
+			halted, sale := incidentSale(t, tc.account)
+			previous := craftedLog(t, filepath.Join(dir, "previous.log"), comp, halted, sale)
+			approval := event.OperatorRunApprovedPayload{
+				AccountID: "joint", PreviousLog: "previous.log", PreviousLogFinalHash: previous.FinalRecordHash,
+				ApprovedBy: "owner", ApprovedAt: boostSession(2), Boost: event.BoostStateInForce{Latched: new(false)},
+				StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 4000, Currency: "USD"},
+			}
+			if tc.clear {
+				approval.IncidentID = halted.ID
+			} else {
+				approval.IncidentInForce = &event.IncidentInForce{IncidentID: halted.ID, State: event.EngineStateHalted, SaleAttempted: new(true)}
+			}
+			fresh := boostOptions(t, dir)
+			fresh.asOf = laterAsOf
+			fresh.approvalPath = writeJSON(t, "approval.json", approval)
+			checkPreviousRunApproval(t, fresh, "previous.log", tc.want)
+		})
+	}
+}
+
+// A cut-short start can supply a book while an older run supplies the
+// state in force. Both logs must belong to this account (ADR 0027,
+// docs/manual/restart.md, "A previous run of another account").
+func TestApprovalChecksCutShortAndStateLogIdentities(t *testing.T) {
+	const own, other = "DU1234567", "DU7654321"
+	const foreign = `names account "DU7654321"`
+	for _, tc := range []struct {
+		name, older, latest, logName, want string
+		alias, approvalOnly                bool
+		olderHeader, latestHeader          bool
+	}{
+		{name: "first start with book", latest: own, logName: "cut.log"},
+		{name: "foreign first start with book", latest: other, logName: "cut.log", want: foreign},
+		{name: "unreadable first start with book", latest: own, alias: true, logName: "cut.log", want: `states no "account_id"`},
+		{name: "matching logs", older: own, latest: own, logName: "cut.log"},
+		{name: "only a foreign approval", older: own, latest: other, approvalOnly: true, logName: "cut.log", want: "not the opening configuration"},
+		{name: "foreign cut-short start", older: own, latest: other, logName: "cut.log", want: foreign},
+		{name: "foreign state", older: other, latest: own, logName: "state.log", want: foreign},
+		{name: "contradictory state header", older: own, latest: own, olderHeader: true, logName: "state.log", want: "does not match its header"},
+		{name: "contradictory cut-short header", older: own, latest: own, latestHeader: true, logName: "cut.log", want: "does not match its header"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			momentumHeader := event.ComposeStrategyVersion(event.TargetWeightStrategyMomentum, targetweight.MomentumRulesVersion, "previous-build")
+			if tc.older != "" {
+				older := previousBoost(t, modePaper, tc.older, 0)
+				if tc.olderHeader {
+					older.strategyVersion = momentumHeader
+				}
+				craftedLog(t, filepath.Join(dir, "state.log"), older)
+			}
+			cut := previousBoost(t, modePaper, tc.latest, 1)
+			if tc.latestHeader {
+				cut.strategyVersion = momentumHeader
+			}
+			book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 4000, Currency: "USD"}
+			if tc.alias {
+				env := &cut.configEnvelope
+				env.Payload = []byte(strings.Replace(string(env.Payload), `"account_id"`, `"ACCOUNT_ID"`, 1))
+				env.PayloadHash = event.HashPayload(env.Payload)
+			}
+			if tc.approvalOnly {
+				approval := event.OperatorRunApprovedPayload{
+					AccountID: other, ApprovedBy: "owner", ApprovedAt: boostSession(0),
+					Boost: event.BoostStateInForce{Latched: new(false)}, StartingBook: book,
+				}
+				env, err := approvalEnvelope(approval, cut, boostSession(1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cut.configEnvelope = env
+			}
+			full := filepath.Join(t.TempDir(), "full.log")
+			craftedLog(t, full, cut)
+			path := committedPrefix(t, full, dir, "cut.log", 1, time.Now().Add(time.Hour))
+			approval := event.OperatorRunApprovedPayload{
+				AccountID: own, PreviousLog: "cut.log", PreviousLogFinalHash: recoverFile(t, path).FinalRecordHash,
+				ApprovedBy: "owner", ApprovedAt: boostSession(2), Boost: event.BoostStateInForce{Latched: new(false)},
+			}
+			if tc.older == "" {
+				approval.StartingBook = book
+			}
+			fresh := boostOptions(t, dir)
+			fresh.mode, fresh.configPath, fresh.asOf = modePaper, writeBoostConfiguration(t, dir, modePaper, own), laterAsOf
+			fresh.approvalPath = writeJSON(t, "approval.json", approval)
+			checkPreviousRunApproval(t, fresh, tc.logName, tc.want)
+		})
+	}
 }
