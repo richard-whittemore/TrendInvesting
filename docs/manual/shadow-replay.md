@@ -93,11 +93,14 @@ commit:
    device given directly as an argument, whatever its name, fails the
    replay the same way.
 
-   Each log is opened again after it is listed, so the replay checks the
-   opened file before reading a byte of it: it must still be a regular
-   file, and the same file the listing found at that path. A log replaced
-   in between, by a named pipe, a device or another file, fails the replay
-   and is not read. The open never waits on a named pipe swapped in.
+   Each log is opened as it is listed, and the open file must be a
+   regular file; the replay then reads the log through that open file and
+   never opens its path again. A path replaced after it was listed, by a
+   named pipe, a device or a new file, changes nothing read: the replay
+   re-decides the log that was listed. The open never waits on a named
+   pipe swapped in just before it, which fails as `not a regular file`.
+   The replay does not notice a listed file edited in place while it runs,
+   so copy the logs into a folder nothing else writes.
 
 A log may end in a **torn tail**: the part after its last commit that a
 crash left, or the end of a copy taken while the engine was writing. It was
@@ -705,7 +708,7 @@ older-rules result. Together with `internal/shadow/refused_close_test.go`
 it checks that the report counts inputs, names each refused close date
 once and counts each affected log once.
 
-`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe or dangling link fails, a named pipe given directly as an argument fails the same way, and a link to a regular file is listed. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log between the listing and the open, by a named pipe and by another file: each is refused without being read, and the open does not block on the pipe.
+`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe or dangling link fails, a named pipe given directly as an argument fails the same way, and a link to a regular file is listed. `TestALogSwappedAfterItIsListedIsReadAsListed` replaces a listed log's path after the listing, by a named pipe and by a new file (removed and recreated, so its inode may be reused): the log as listed is re-decided either way, and nothing blocks on the pipe.
 
 `cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
 the real engine (invented prices, never market data) and replays them: the
@@ -815,8 +818,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
 | `cannot be replayed: the folder cannot be read` | Fails the replay: the folder's entries cannot be listed | Check the folder's permissions and path; copy the logs again |
-| `cannot be replayed: the log is not a regular file` | Fails the replay: an entry named `*.log` in the folder is a folder, a named pipe or another special file, or an argument given directly is a named pipe or device; it is not opened | Check what the path is (`ls -la` on the folder, or on the argument) and whether it should be a log; only then leave it out of the copy, or replace it with the log it should be |
-| `cannot be replayed: the log is not a regular file when it is opened`, or `the log opened is not the file listed at its path` | Fails the replay: the path was a regular file when listed, but something replaced it before it was opened (a named pipe, a device, or another file); it is not read | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
+| `cannot be replayed: the log is not a regular file` | Fails the replay: an entry named `*.log` in the folder is a folder, a named pipe or another special file, or an argument given directly is a named pipe or device; it is not opened, or, if it became one just as it was listed, it is closed unread | Check what the path is (`ls -la` on the folder, or on the argument) and whether it should be a log; only then leave it out of the copy, or replace it with the log it should be |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `does not carry its header's strategy identity`, or `its header's strategy version cannot be read`, or `the log's header records rules version "…", which is not dot-separated numbers` (for a log holding only its header: `its header records rules version "…", which is not dot-separated numbers, so it cannot be ordered against the other logs' rules`) | Fails the replay before any input is applied, whatever rules version the header records and whatever is declared: a committed record, input or decision, names another strategy or rules version than the header, `1.2` and `1.2.0` counted as different, or a version that cannot be read. Every committed record is checked: the opening configuration input, every later input (the run approval and Flex inputs the engine stamps, and the adapter's inputs, all of which carry the run's own strategy version) and every decision, refusal marks included. Only the build may differ. The candidate is compared with the recorded version, so such a log proves nothing, and its rules are not classified, so it never makes other logs look older. The message names the first such record by its position. A torn tail is not checked, as it is never replayed (ADR 0027) | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |

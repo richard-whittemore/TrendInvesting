@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 // writeListed writes an empty file at dir/name, making dir first.
@@ -23,12 +25,14 @@ func writeListed(t *testing.T, dir, name string) string {
 	return path
 }
 
-// listedPaths is the path of each listed log, in listing order.
+// listedPaths is the path of each listed log, in listing order. It closes
+// the listed files, which these tests never read.
 func listedPaths(listed []shadowListedLog) []string {
 	paths := []string{}
 	for _, l := range listed {
 		paths = append(paths, l.path)
 	}
+	closeShadowLogs(listed)
 	return paths
 }
 
@@ -39,6 +43,7 @@ func listedLog(t *testing.T, path string) shadowListedLog {
 	if len(listed) != 1 || len(failures) != 0 {
 		t.Fatalf("listing %s: %v, %+v, want one log", path, listedPaths(listed), failures)
 	}
+	t.Cleanup(func() { closeShadowLogs(listed) })
 	return listed[0]
 }
 
@@ -212,52 +217,45 @@ func TestALogNamedDirectlyThatIsNotARegularFileFails(t *testing.T) {
 	}
 }
 
-// TestALogSwappedAfterItIsListedIsRefused: the file opened to read a log
-// must be the regular file the listing found at its path. One replaced in
-// between, by a named pipe that would block the reader or by another file,
-// is refused and never read (AGENTS.md rule 5; the shadow-replay manual,
-// "Running it"). The open itself never blocks on a pipe.
-func TestALogSwappedAfterItIsListedIsRefused(t *testing.T) {
+// TestALogSwappedAfterItIsListedIsReadAsListed: each log is opened when it
+// is listed and read through that open file, so replacing its path
+// afterwards, by a named pipe that would block a reader or by a new file
+// (which may reuse the listed file's inode), changes nothing read: the
+// replay re-decides the log as listed (AGENTS.md rule 5; the shadow-replay
+// manual, "Running it").
+func TestALogSwappedAfterItIsListedIsReadAsListed(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, want string
-		swap       func(t *testing.T, path string)
+		name string
+		swap func(path string) error
 	}{
-		{"a named pipe", "is not a regular file when it is opened", func(t *testing.T, path string) {
-			if err := syscall.Mkfifo(path, 0o600); err != nil {
-				t.Skipf("no named pipes here: %v", err)
-			}
-		}},
-		{"another file", "is not the file listed", func(t *testing.T, path string) {
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
+		{"a named pipe", func(path string) error { return syscall.Mkfifo(path, 0o600) }},
+		{"a new empty file", func(path string) error { return os.WriteFile(path, nil, 0o600) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "logs")
-			log := listedLog(t, writeListed(t, dir, "run.log"))
-			// The listed file is kept open under another name, so the file
-			// swapped in can never reuse its inode.
-			if err := os.Link(log.path, filepath.Join(dir, "kept")); err != nil {
+			path := filepath.Join(t.TempDir(), "run.log")
+			if err := os.WriteFile(path, recorded, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			opening := shadowLogOpening
-			t.Cleanup(func() { shadowLogOpening = opening })
-			shadowLogOpening = func(path string) {
-				if err := os.Remove(path); err != nil {
-					t.Error(err)
-				}
-				tc.swap(t, path)
+			log := listedLog(t, path)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
 			}
-			done := make(chan string, 1)
-			go func() { done <- shadowLog(t.Context(), log, candidateBuild).Failure }()
+			if err := tc.swap(path); err != nil {
+				t.Skipf("cannot swap in %s here: %v", tc.name, err)
+			}
+			done := make(chan shadow.LogReport, 1)
+			go func() { done <- shadowLog(t.Context(), log, candidateBuild) }()
 			select {
-			case failure := <-done:
-				if !strings.Contains(failure, tc.want) {
-					t.Fatalf("failure = %q, want it to say the log %s", failure, tc.want)
+			case report := <-done:
+				if report.Failure != "" || report.Run.Records == 0 {
+					t.Fatalf("failure = %q, records = %d, want the log as listed re-decided", report.Failure, report.Run.Records)
 				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("opening the swapped log blocked")
+			case <-time.After(30 * time.Second):
+				t.Fatal("reading the listed log blocked")
 			}
 		})
 	}
