@@ -597,9 +597,11 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 // before it when it names none of them (event.VenueReportNames); and a broker
 // snapshot of its account names each order it lists under its instrument,
 // and every order released before it when its listing does not identify
-// each row (listingAmbiguity), which observe returns as an ambiguousListing. A
-// record that cannot be decoded refuses, through decode, and so does a
-// release that does not read at its schema version (readDecision).
+// each row (listingAmbiguity), which observe returns as an ambiguousListing.
+// A snapshot that does not decode, or is at a version the engine does not
+// know, is returned as an ambiguousListing too, carrying the decode error.
+// Any other record that cannot be decoded refuses, through decode, and so
+// does a release that does not read at its schema version (readDecision).
 //
 // Invariant: none of the three is validated beyond the above. One that does
 // not validate, at any version, still names its order: it is evidence that
@@ -673,7 +675,8 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 }
 
 // ambiguousListing is a broker snapshot whose open-order listing could name
-// an order released before it without identifying every row it lists.
+// an order released before it without identifying every row it lists,
+// including one that does not decode or is at an unknown version.
 // undecodable, when set, is the decode error that refuses the listing
 // even where it could name no relevant order.
 type ambiguousListing struct {
