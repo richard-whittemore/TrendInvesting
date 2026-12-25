@@ -643,7 +643,7 @@ func TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked(t *testing.T)
 // "Selling by hand safely", step 5).
 func TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel(t *testing.T) {
 	got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)")
-	if !strings.Contains(got, "cancel or settle it first, confirm none is open, then check IBKR's executions by orderRef and the holding again") {
+	if !strings.Contains(got, "cancel or settle the working sell first, confirm none is open, then check IBKR's executions by orderRef and the holding again") {
 		t.Errorf("%q", got)
 	}
 }

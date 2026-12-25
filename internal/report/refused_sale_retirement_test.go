@@ -1561,7 +1561,18 @@ func TestEveryBlockedPagesPhoneLineReadsTheFullAlertFirst(t *testing.T) {
 			t.Errorf("%s: title %q invites a step (%v)", where, a.Title, names)
 		}
 		switch {
-		case line == phoneBlockedRefused, strings.HasPrefix(line, phoneBlockedWithheld+" "):
+		case line == phoneBlockedRefused:
+			if names := invited(strings.ReplaceAll(line, `"Selling by hand safely"`, "")); len(names) > 0 {
+				t.Errorf("%s: the line sent invites a step (%v): %q", where, names, line)
+			}
+		case strings.HasPrefix(line, phoneBlockedWithheld+" "):
+			reason := a.Title[strings.LastIndex(a.Title, "(")+1 : len(a.Title)-1]
+			if want, ok := blockedWithheldClauses[reason]; !ok || line != phoneBlockedWithheld+" "+want {
+				t.Errorf("%s: reason %q takes %q, want the blocked sentence and %q", where, reason, line, want)
+			}
+			if names := invited(strings.ReplaceAll(line, `"Selling by hand safely"`, "")); len(names) > 0 {
+				t.Errorf("%s: the line sent invites a step (%v): %q", where, names, line)
+			}
 		case strings.HasPrefix(line, phoneOpener+"; otherwise "), strings.HasPrefix(line, urgentOpener+"; otherwise "):
 		default:
 			t.Errorf("%s: title %q takes %q, which reads neither a blocked line nor the full alert first", where, a.Title, line)
@@ -1583,5 +1594,37 @@ func TestEveryBlockedPagesPhoneLineReadsTheFullAlertFirst(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, blockedPageFormats) {
 		t.Errorf("blocked pages take the formats\n%q\nwant\n%q", got, blockedPageFormats)
+	}
+}
+
+// blockedWithheldClauses are each reason's clause after the blocked withheld
+// sentence: the stop where the program will not make the sale, and none
+// where its own sale may still go (ADR 0019, amended 2026-10-17, reading 4).
+var blockedWithheldClauses = map[string]string{
+	"broker-values-unreadable":   "broker-values-unreadable: first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and keep both stopped.",
+	"unknown-working-sell":       "unknown-working-sell: first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and keep both stopped.",
+	"non-positive-broker-values": "non-positive-broker-values: do not stop the program and place no order: it may still act on the next positive IBKR snapshot.",
+}
+
+// TestAnUnblockedHandSalePhoneLineStopsOnlyBeforeAHandSale: on a history
+// that blocks nothing, the line Pushover sends for a refused or withheld
+// sale stops the adapter and the engine only before a hand sale, as the
+// body does, so the not-positive page, whose program sale may still go,
+// is not told to stop unconditionally (states-and-kill-switch.md, "Selling
+// by hand safely", step 1).
+func TestAnUnblockedHandSalePhoneLineStopsOnlyBeforeAHandSale(t *testing.T) {
+	const conditional = phoneOpener + "; otherwise, before any hand sale, stop the adapter, then the engine"
+	for history, build := range controlHistories {
+		for _, name := range handSaleTitlePages {
+			c := salePages[name]
+			s := newStream(t)
+			build(s, true)
+			c.add(s)
+			for path, alerts := range readers(t, s, "boost", c.paths...) {
+				if line := report.WhatToDoAbout(alertOn(t, alerts, c.key)); !strings.HasPrefix(line, conditional) {
+					t.Errorf("%s/%s/%s: the stop is not conditional on a hand sale: %q", history, name, path, line)
+				}
+			}
+		}
 	}
 }

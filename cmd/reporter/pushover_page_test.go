@@ -261,19 +261,44 @@ func TestAPagesKeyThatFitsIsKeptWhole(t *testing.T) {
 	}
 }
 
-// TestTheLongestBlockedSalePageKeepsItsAlertKeyWhole: the longest phone lines,
-// a withheld sale's for an unreadable value or an unknown working sell, leave
-// room on the page for its title and its whole key, which the owner needs for
-// operator acknowledge (docs/manual/alerts-and-dashboard.md, "Pushover
-// details"). The key is the withheld sale's, a realistic event ID.
-func TestTheLongestBlockedSalePageKeepsItsAlertKeyWhole(t *testing.T) {
-	const key = "sale-by-hand:sale-withheld:tw-0123456789abcdef01234567:broker-snapshot:0001@joint"
-	for _, reason := range []string{"broker-values-unreadable", "unknown-working-sell"} {
-		a := report.Alert{Key: key, Kind: report.KindSaleByHand, AccountID: "joint",
-			Title: "joint: sale of SPY withheld, sell by hand (" + reason + ")", Body: strings.Repeat("b", 5000)}
+// TestEverySaleToMakeByHandKeepsItsAlertKeyWhole: the longest phone lines,
+// those of the refused and withheld sales with or without a blocked history,
+// leave room on the page for the title and the whole key, which the owner
+// needs for operator acknowledge (docs/manual/alerts-and-dashboard.md,
+// "Pushover details"). The keys are the longest the code forms: a withheld
+// sale's event ID is "sale-withheld:" with the client order ID ("tw-" and 24
+// hex digits) and the triggering input's ID, which the IBKR adapter forms as
+// its source, the event type and 32 hex digits; the not-positive key and the
+// refused key are given a generous tag and instrument.
+func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
+	const account = "trad-ira"
+	clientID := "tw-" + strings.Repeat("a", 24)
+	input := "ibkr:" + event.BrokerSnapshotEventType + ":" + strings.Repeat("b", 32)
+	withheld := "sale-by-hand:sale-withheld:" + clientID + ":" + input + "@" + account
+	instrument := strings.Repeat("I", 12)
+	keys := map[string]string{
+		"broker-values-unreadable":   withheld,
+		"unknown-working-sell":       withheld,
+		"non-positive-broker-values": "sale-by-hand:non-positive-broker-values:" + strings.Repeat("t", 64) + ":" + instrument + "@" + account,
+	}
+	var pages []report.Alert
+	for reason, key := range keys {
+		for _, how := range []string{"sell by hand", "check IBKR by orderRef first"} {
+			pages = append(pages, report.Alert{Key: key, Kind: report.KindSaleByHand, AccountID: account,
+				Title: account + ": sale of " + instrument + " withheld, " + how + " (" + reason + ")", Body: strings.Repeat("b", 5000)})
+		}
+	}
+	for _, how := range []string{"sell by hand", "check IBKR by orderRef first"} {
+		pages = append(pages, report.Alert{Key: "sale-refused:" + clientID + "@" + account, Kind: report.KindSaleByHand, AccountID: account,
+			Title: account + ": sale back to 98% refused, " + how + " (" + instrument + ")", Body: strings.Repeat("b", 5000)})
+	}
+	for _, a := range pages {
+		if strings.HasPrefix(report.WhatToDoAbout(a), "Find this alert's title") {
+			t.Fatalf("%q takes no format", a.Title)
+		}
 		msg := pushoverMessage(a)
-		if want := "\n\nAlert: " + key + " (joint)"; !strings.HasSuffix(msg, want) {
-			t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", reason, utf8.RuneCountInString(msg), utf8.RuneCountInString(report.WhatToDoAbout(a)), msg)
+		if want := "\n\nAlert: " + a.Key + " (" + account + ")"; !strings.HasSuffix(msg, want) {
+			t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", a.Title, utf8.RuneCountInString(msg), utf8.RuneCountInString(report.WhatToDoAbout(a)), msg)
 		}
 	}
 }

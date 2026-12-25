@@ -59,7 +59,7 @@ const handSaleStop = "stop the adapter, then the engine (\"Selling by hand safel
 // the executions are checked by orderRef before any sale, and where they
 // cannot be, both stay stopped (states-and-kill-switch.md, "Selling by hand
 // safely", step 5; fail closed, AGENTS.md).
-const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only what still holds the account over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
+const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only the part over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
 
 // noResumeTail ends a hand sale's line: the full alert gives the approval
 // command, the phone does not (states-and-kill-switch.md, "Selling by hand
@@ -186,9 +186,9 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale back to 98%% refused, check IBKR by orderRef first (%s)",
 		"Approval from this history is blocked: " + handSaleStop + ", keep both stopped, " + blockedAdvice, nil, nil},
 	{"%s: sale of %s withheld, sell by hand (%s)",
-		readFullAlertFirst + "; otherwise first " + handSaleStop + ".", map[string]string{
-			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, then " + recheckAfterCancel + "; " + noResumeTail + ".",
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
+			"broker-values-unreadable":   "broker-values-unreadable: cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
+			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: cancel or settle the working sell first, confirm none is open, then " + recheckAfterCancel + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",

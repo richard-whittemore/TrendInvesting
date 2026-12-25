@@ -163,10 +163,12 @@ If a page says approval from this history is blocked, the steps below are not fo
      (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
      urgent alarm's own full text says its sale was withheld to wait; a
-     non-positive one pages "sale withheld, sell by hand" once per sale
-     ("check IBKR by orderRef first" where approval from this history is
-     blocked), with the hand-sale steps in its full text, since nothing
-     sells until a positive snapshot comes.
+     non-positive one pages "sale withheld, sell by hand" once per sale,
+     with the hand-sale steps in its full text, since nothing sells until a
+     positive snapshot comes. Where approval from this history is blocked it
+     pages "sale withheld, check IBKR by orderRef first" instead, and its full
+     text gives no hand-sale steps: only the orderRef check and raising it,
+     since the program's own sale may still go.
      If the snapshots stay bad (the gateway is down: `gateway-login.md`), act
      by hand, but stop the adapter, then the engine, first ("Selling by hand
      safely", step 1, with its guard): the attempt is unspent, so the program
