@@ -45,7 +45,7 @@ class NoRecording(MissingData):
     """No recorded ECB input is available for conversion.
 
     Absent evidence only: it does not by itself show that a run's files were
-    written before dividend currency conversion (manual, What can go wrong).
+    written before dividend currency conversion (manual, "What can go wrong, and what the step does").
     """
 
 

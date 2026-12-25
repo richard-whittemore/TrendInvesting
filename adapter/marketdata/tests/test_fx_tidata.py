@@ -224,7 +224,8 @@ class FXJobTest(unittest.TestCase):
 
     def test_missing_fx_evidence_advises_restoring_it_before_any_replacement(self):
         # Absent ECB recordings do not establish a pre-conversion run (docs/manual/market-data.md, "What can go
-        # wrong"): the refusal stands, and its advice puts checking for and restoring the recordings first.
+        # wrong, and what the step does"): the refusal stands, and its advice puts restoring the recordings first,
+        # with the timer stopped, since a later firing's fresh ECB recording breaks the restored chain.
         with tempfile.TemporaryDirectory() as d:
             job = MomentumJob(d, ranker=ranker)
             build(job.data)
@@ -239,7 +240,9 @@ class FXJobTest(unittest.TestCase):
                                         mock.Mock(required=['SPY', 'IEF']),
                                         dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
             message = str(caught.exception)
-            self.assertRegex(message, r'check for the missing ECB recordings and restore them.*first')
+            self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them unchanged from backup first')
+            self.assertRegex(message, r'timer stopped')
+            self.assertRegex(message, r'later firing has already written a new ECB recording.*stop for a person')
             self.assertRegex(message, r'only if .*written before dividend currency conversion.*fresh run')
             self.assertNotRegex(message, r'needs ECB conversion input \([^)]*\); replace the run')
 
