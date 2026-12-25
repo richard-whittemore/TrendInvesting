@@ -94,10 +94,12 @@ def filename(record):
 def write(directory, record):
     """Install ``record`` by hard link and return its path (ADR 0018).
 
-    Until the link succeeds the final name is unchanged. An existing
-    recording raises AlreadyRecorded. After the link, a directory sync
-    failure raises NotDurable with the complete recording still in place,
-    and then a failure to remove the temporary file raises NotCleanedUp.
+    Only a failure before the link leaves the final name unchanged; an
+    existing recording raises AlreadyRecorded. After the link the complete
+    recording is in place and exactly one of two failures can follow: a
+    directory sync failure raises NotDurable (even when the temporary file
+    could not be removed either), and a failure to remove the temporary
+    file, with every sync done, raises NotCleanedUp.
     """
     text = canonical(record)   # fails before any file exists
     doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},

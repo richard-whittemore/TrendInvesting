@@ -364,7 +364,17 @@ BROKEN = (
     ("it is not this run's", _edit(0, correlation_id="another-run"), None),
     ("it is not this run's", _edit(0, configuration_hash="sha256:" + "2" * 64), None),
     ("it is not this run's", _edit(0, strategy_version="target-weight-momentum/0.0.1"), None),
-    ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday"}), None),
+    ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday",
+                                                                "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("closes a session with no period_end", _edit(-1, payload={"period_end": "0001-01-01T00:00:00Z",
+                                                                "instrument_ids": ["IEF", "SHY", "SPY"]}), None),
+    ("with event time 0001-01-01T00:00:00+01:00, which cannot be read as an instant",
+     _edit(-1, event_time="0001-01-01T00:00:00+01:00"), None),
+    # The engine matches field names without regard to case and keeps the last copy: it would read 01:00Z on the
+    # 15th as this close's period_end.
+    ("closes a session with a payload that does not carry exactly the fields instrument_ids, period_end",
+     _edit(-1, payload={"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "SHY", "SPY"],
+                        "PERIOD_END": "2027-01-15T01:00:00Z"}), None),
     # 01:00Z on the 15th is 8 p.m. New York on the 14th: its New York date is the file's, its UTC date the next day's.
     ("closes session 2027-01-14 at 2027-01-15T01:00:00Z, which is not that session's NYSE close 2027-01-14T21:00:00Z",
      _edit(-1, event_time="2027-01-15T01:00:00Z", payload={"period_end": "2027-01-15T01:00:00Z",
@@ -388,7 +398,7 @@ BROKEN = (
     ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
     ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(
         [dict(e[-1], id="marketdata:again", event_time="2027-01-13T21:00:00Z", **{k: v for k, v in _edit(0, payload={
-            "period_end": "2027-01-13T21:00:00Z"})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
+            "period_end": "2027-01-13T21:00:00Z", "instrument_ids": ["IEF", "SHY", "SPY"]})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
     ("which trad-ira-2027-01-13.jsonl names too", _edit(0, id="marketdata:bar:SPY:2027-01-13"), None),
     ("which trad-ira-2027-01-13.jsonl names too", _led_by("another reason"), None),
 )

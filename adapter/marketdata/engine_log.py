@@ -538,6 +538,9 @@ STREAM_FILE = re.compile(r"[a-z][a-z0-9-]*-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
 STREAM_FIELDS = ("configuration_hash", "correlation_id", "envelope_version", "event_time", "id", "payload",
                  "payload_hash", "recorded_at", "schema_version", "sequence", "source", "strategy_version", "type")
 
+# The fields of a session close's payload as the data job writes it (encode.py; the engine's SessionClosedPayload).
+CLOSE_FIELDS = ("instrument_ids", "period_end")
+
 StreamRead = namedtuple("StreamRead", "name session first sha256")
 """One stream file read_stream accepts: its name, its last session (which its name gives and its last line closes),
 the first session it closes and the SHA-256 of its bytes."""
@@ -566,10 +569,14 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
     New York session's NYSE close instant (early closes included), with that
     instant as its event_time (ADR 0021: a close's event_time is its
     period_end). The engine reads a close's session from its period_end's
-    UTC date: only a close at its NYSE close has the same New York and UTC
-    date, so a close anywhere else could name a session the engine reads as
-    another, or two sessions it reads as one (docs/manual/market-data.md,
-    "What happens to the file").
+    UTC date. Holding each close to its scheduled NYSE close guarantees its
+    New York and UTC dates are the same day; an arbitrary instant can fall
+    on the far side of UTC midnight, so it could name a session the engine
+    reads as another, or two sessions it reads as one
+    (docs/manual/market-data.md, "What happens to the file"). A close's
+    payload carries exactly its period_end and instrument_ids, spelled
+    exactly: the engine matches field names without regard to case and
+    keeps the last copy, so a case variant would be the period_end it reads.
 
     keep is called with each envelope, in order, once its own line is
     checked; the file is accepted only when this returns. One line is held
@@ -598,6 +605,12 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
                                 n, field, envelope[field], want))
                 closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
                 if closes:
+                    # The engine's decoder matches field names without regard to case and keeps the last copy, so
+                    # a close may carry only its own two fields, each once and spelled exactly (ADR 0015, fail
+                    # closed; read_stream states the rule).
+                    if tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
+                        raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
+                                          "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
                     previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
                     if closed is None:
                         raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
@@ -622,19 +635,28 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
 
 
 def closed_session(payload, new_york):
-    """The New York date of a session close's period_end, or None if it is not a time with its zone."""
+    """The New York date of a session close's period_end, or None if it is not a time with its zone or its instant
+    (in UTC or New York) falls outside the years datetime holds."""
     text = payload.get("period_end")
     if not is_time(text, TIME):
         return None
-    return _instant(text).astimezone(new_york).date()
+    try:
+        at = _instant(text)
+        return None if at is None else at.astimezone(new_york).date()
+    except OverflowError:
+        return None
 
 
 def _instant(text):
-    """An RFC 3339 time with its zone (TIME) as an aware UTC datetime of its whole second."""
+    """An RFC 3339 time with its zone (TIME) as an aware UTC datetime of its whole second, or None when its offset
+    takes it outside the years datetime holds (1 to 9999)."""
     zone = TIME.fullmatch(text).group(2)
     offset = timedelta(0) if zone == "Z" else (1 if zone[0] == "+" else -1) * timedelta(
         hours=int(zone[1:3]), minutes=int(zone[4:6]))
-    return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
+    try:
+        return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
+    except OverflowError:
+        return None
 
 
 def _exact(text):
@@ -657,7 +679,11 @@ def _check_close_instant(n, envelope, session, calendar):
     if _exact(end) != (close, 0):
         raise StreamFault("line {} closes session {} at {}, which is not that session's NYSE close {}".format(
             n, session, end, close.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
-    if _exact(envelope["event_time"]) != _exact(end):
+    at = envelope["event_time"]
+    if _instant(at) is None:
+        raise StreamFault("line {} closes session {} with event time {}, which cannot be read as an instant".format(
+            n, session, at))
+    if _exact(at) != _exact(end):
         raise StreamFault("line {} closes session {} with event time {}, which is not its period_end {} "
                           "(ADR 0021)".format(n, session, envelope["event_time"], end))
 

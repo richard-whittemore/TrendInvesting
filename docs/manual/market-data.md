@@ -1437,11 +1437,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - `NotDurable` or `NotCleanedUp` naming a `sectors-iwv_` or
   `sectors-nasdaq_` file: the labels are recorded and the file is in place,
   but its folder sync or the removal of its temporary file failed. The job
-  stops before any request to Massive and writes no new file; it never
-  reports such labels as not recorded. Settle it as in "When a file is
-  installed" ([Recording](#recording)), then start the job again
-  (`sudo systemctl start ti-data@trad-ira`): it reads the recorded labels
-  and fetches only the other source.
+  stops before any request to Massive and publishes no new
+  stream; it never reports such labels as not recorded. Settle it as in
+  "When a file is installed" ([Recording](#recording)), then start the job
+  again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
+  labels and fetches only the sector sources still missing for that
+  session, possibly none.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows
@@ -2067,16 +2068,23 @@ Choose between them only with help.
   Another: "line <n> closes session <date> at <time>, which is not that
   session's NYSE close <time>", "line <n> closes session <date> with event
   time <time>, which is not its period_end <time> (ADR 0021)", "line <n>
-  closes session <date>, which is not an NYSE trading day", or "line <n>
-  closes session <date>, in a year the NYSE calendar does not cover". Every
-  session close must sit exactly at its New York session's close by the NYSE
-  calendar the data job uses (4 p.m. New York, 1 p.m. on an early close), and
-  its event time must be that same instant. The engine reads a close's
-  session from its UTC date, and only a close at the NYSE close falls on the
-  same date in New York and in UTC: a close at 8 p.m. New York, say, is the
-  next day in UTC, so the engine could read two sessions as one. The data job
-  writes every close at the NYSE close, so the file was written wrongly or
-  edited: keep it as it is and ask the developer, as above. The last message
+  closes session <date>, which is not an NYSE trading day", "line <n>
+  closes session <date>, in a year the NYSE calendar does not cover", "line
+  <n> closes session <date> with event time <time>, which cannot be read as
+  an instant", "line <n> closes a session with no period_end that can be
+  read", or "line <n> closes a session with a payload that does not carry
+  exactly the fields instrument_ids, period_end". Every session close must
+  sit exactly at its New York session's close by the NYSE calendar the data
+  job uses (4 p.m. New York, 1 p.m. on an early close), its event time must
+  be that same instant, and its payload must carry just those two fields,
+  spelled exactly (the engine does not tell `period_end` from `PERIOD_END`,
+  and would read the last one). The engine reads a close's session from its
+  UTC date. A close at the NYSE close always falls on the same date in New
+  York and in UTC, but a close at an arbitrary time need not: a close at
+  8 p.m. New York, say, is the next day in UTC, so the engine could read two
+  sessions as one. The data job writes every close at the NYSE close, so the
+  file was written wrongly or edited: keep it as it is and ask the
+  developer, as above. The calendar-year message
   also comes when the calendar has not yet been extended to a new year
   (`adapter/marketdata/nyse_calendar.py` covers 2022 to 2030); that needs a
   new build.
@@ -2483,11 +2491,15 @@ Recover the original listing from evidence.
    `the grouped and universe recordings of <date> hold different bars`,
    the new answer disagrees with the surviving universe. Keep that file
    too and stop for a person.
-   One failure is different: if the output says the file is recorded but its
-   folder could not be synced, the new grouped file is already in place.
-   Keep it, never quarantine it, and run the command again only after the
-   folder's disk is healthy: the retry then refuses because the file exists,
-   which is expected. Go on to step 3.
+   Two failures are different, because the new grouped file is already in
+   place. If the output reports `NotDurable` (the file is recorded but its
+   folder could not be synced), keep it, never quarantine it, and run the
+   command again only after the folder's disk is healthy: the retry then
+   refuses because the file exists, which is expected. If it reports
+   `NotCleanedUp` (the file is recorded and synced, but its temporary
+   `.part` file could not be removed), keep the new file, never quarantine
+   it, and do not re-fetch again: fix the fault, delete only the `.part`
+   file the message names, and go on. In both cases go on to step 3.
    Success prints the new path. No stream is written by this command.
 
 3. Only after the grouped file is safely installed, restart the timers

@@ -84,8 +84,10 @@ in stream order"), so it gets no calendar and no universe snapshot.
 
 The stream file is written in full or not at all: a temporary file in the
 same folder is synced, then hard-linked to the final name, which must not
-exist, and the folder is synced (ADR 0018, as record.write does). A failed
-write leaves nothing under the final name, so a retry can write it.
+exist, and the folder is synced (ADR 0018, as record.write does). A write
+that fails before the link leaves nothing under the final name, so a retry
+can write it; one that raises record.NotDurable or record.NotCleanedUp has
+already installed the stream (write_stream).
 
 Envelopes carry the run identity the caller gives (each engine's own
 configuration hash and strategy version) and contiguous sequences from

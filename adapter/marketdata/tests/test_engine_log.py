@@ -214,11 +214,13 @@ class ReadStreamOrderTests(unittest.TestCase):
 
     def stream(self, sessions, name=None):
         """A synthetic stream file closing each session in order, named for the last; its path. A session is a
-        date (closed at 4 p.m. New York in winter, 21:00Z) or a (period_end, event_time) pair."""
+        date (closed at 4 p.m. New York in winter, 21:00Z), a (period_end, event_time) pair, or a (period_end,
+        event_time, payload) triple whose payload replaces the close's own."""
         lines = []
         for n, session in enumerate(sessions, 1):
-            end, at = session if isinstance(session, tuple) else ["{}T21:00:00Z".format(session)] * 2
-            payload = {"period_end": end, "instrument_ids": ["SPY"]}
+            end, at = session[:2] if isinstance(session, tuple) else ["{}T21:00:00Z".format(session)] * 2
+            payload = session[2] if isinstance(session, tuple) and len(session) > 2 else {
+                "period_end": end, "instrument_ids": ["SPY"]}
             raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
             lines.append(json.dumps({
                 "id": "close-{}".format(n), "type": kinds.SESSION_CLOSED[0], "envelope_version": 1,
@@ -312,6 +314,31 @@ class ReadStreamCloseInstantTests(ReadStreamOrderTests):
         self.assertEqual((str(read.first), str(read.session)), ("2027-07-14", "2027-07-15"))
         said = self.refused([("2027-07-14T21:00:00Z", "2027-07-14T21:00:00Z")], "momentum-2027-07-14.jsonl")
         self.assertIn("which is not that session's NYSE close 2027-07-14T20:00:00Z", said)
+
+    def test_a_close_time_beyond_the_datetime_range_is_refused_naming_the_line(self):
+        # Shaped as RFC 3339 times, but their UTC or New York instant falls outside year 1 to 9999.
+        said = self.refused([("2027-01-14T21:00:00Z", "0001-01-01T00:00:00+01:00")], "momentum-2027-01-14.jsonl")
+        self.assertEqual(said, "line 1 closes session 2027-01-14 with event time 0001-01-01T00:00:00+01:00, which "
+                               "cannot be read as an instant")
+        said = self.refused([("2027-01-14T21:00:00Z", "9999-12-31T23:59:59-01:00")], "momentum-2027-01-14.jsonl")
+        self.assertIn("with event time 9999-12-31T23:59:59-01:00, which cannot be read as an instant", said)
+        for end in ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            said = self.refused([(end, end)], "momentum-2027-01-14.jsonl")
+            self.assertEqual(said, "line 1 closes a session with no period_end that can be read")
+
+    def test_a_close_payload_with_a_field_named_only_by_case_like_period_end_is_refused(self):
+        # The engine's decoder matches field names without regard to case and keeps the last copy, so it would
+        # read the second period_end, 01:00Z on the 15th, which this check never saw.
+        for extra in ("PERIOD_END", "Period_End", "period_\u017fnd".encode().decode("unicode_escape")):
+            payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SPY"],
+                       extra: "2027-01-15T01:00:00Z"}
+            said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
+                                "momentum-2027-01-14.jsonl")
+            self.assertEqual(said, "line 1 closes a session with a payload that does not carry exactly the fields "
+                                   "instrument_ids, period_end")
+        payload = {"period_end": "2027-01-14T21:00:00Z", "INSTRUMENT_IDS": ["SPY"]}
+        said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)], "momentum-2027-01-14.jsonl")
+        self.assertIn("does not carry exactly the fields instrument_ids, period_end", said)
 
 
 if __name__ == "__main__":
