@@ -64,6 +64,7 @@ func TestMarkRecordedAsAnInputNeverFreesTheSale(t *testing.T) {
 	session := sessionInput(t, "session:2")
 	rid, rtype := retired.Envelope.ID, retired.Envelope.Type
 	sid := session.Envelope.ID
+	unnamed := sessionInput(t, "")
 	for _, c := range []struct {
 		name     string
 		tail     []journal.Entry
@@ -73,6 +74,8 @@ func TestMarkRecordedAsAnInputNeverFreesTheSale(t *testing.T) {
 		{"names the fill", []journal.Entry{fill, asInputMark(t, "mark:1", fill), retired}, false},
 		{"names the order status", []journal.Entry{status, asInputMark(t, "mark:1", status), retired}, false},
 		{"no input ID", []journal.Entry{retired, rawMark(journal.KindInput, "mark:no-id", rid,
+			`{"input_type":"`+rtype+`","reason":"refused by the gate"}`)}, false},
+		{"no input ID beside an input with no ID", []journal.Entry{retired, unnamed, rawMark(journal.KindInput, "mark:no-id", rid,
 			`{"input_type":"`+rtype+`","reason":"refused by the gate"}`)}, false},
 		{"names no input the log records", []journal.Entry{retired, rawMark(journal.KindInput, "mark:unknown", rid,
 			`{"input_id":"`+strings.ToUpper(rid)+`","input_type":"`+rtype+`","reason":"refused by the gate"}`)}, false},

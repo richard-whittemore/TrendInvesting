@@ -67,7 +67,7 @@ func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
 		}
 	}
 	mark, id, found := markAsInput(entries, func(id string) bool {
-		return evidence[id] || (!recorded[id] && len(evidence) != 0)
+		return evidence[id] || ((id == "" || !recorded[id]) && len(evidence) != 0)
 	})
 	if !found {
 		return nil
