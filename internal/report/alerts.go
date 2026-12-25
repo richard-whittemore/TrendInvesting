@@ -381,7 +381,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
-		incident.retirements.Observe(e)
+		incident.listed(incident.retirements.Observe(e))
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			decided = !marks.names(e.ID)
@@ -1247,12 +1247,18 @@ func refusalAlerts(account string, e event.Envelope, p event.OrderRefusedPayload
 // attempt is unspent, so the program can still sell from the next good
 // snapshot, and the page gives the stops before any hand sale
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 1).
+// On a blocked history it gives the sale-pending tail in place of the stops,
+// since a stop would strand the sale still to be decided.
 func staleSaleAlert(account, instance string, e event.Envelope, p event.SaleWithheldPayload, attempt attemptAdvice) Alert {
+	steps := handSaleSteps(account, instance, attempt)
+	if attempt.blocked() {
+		steps = salePendingTail(attempt.checkRefs)
+	}
 	return Alert{
 		Key: "missing-data:sale-withheld:" + e.ID, Kind: KindMissingData, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. Later stale refusals of this episode send nothing more; check the Gateway and the adapter. It is not an attempt: the program can still sell, from the next good IBKR snapshot, while what fired the sale is in force. %s",
-			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Reason, p.Detail, handSaleSteps(account, instance, attempt)),
+			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Reason, p.Detail, steps),
 	}
 }
 
@@ -1420,12 +1426,37 @@ func adapterUnitOf(instance string) string {
 // account, and attempt says whether it takes -sale-attempted. It runs as
 // ti-trader, the only user that reads the engine's folder (docs/manual/
 // operator.md).
+//
+// On a blocked history (attemptAdvice.blocked) the steps are the refusal
+// alone (refusalSteps): no cancel, sale, approval or restart step.
 func handSaleSteps(account, instance string, attempt attemptAdvice) string {
+	if attempt.blocked() {
+		return refusalSteps(instance, attempt.checkRefs)
+	}
 	if instance == "" {
 		return unknownInstance + ". Before selling by hand, follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded (docs/manual/states-and-kill-switch.md, 'Selling by hand safely')."
 	}
 	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
-	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt)
+	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt.text)
+}
+
+// refusalSteps is what a page says to do on a blocked history where the
+// program will not make the sale: a listing after an earlier sale of the
+// incident could name it, so that sale may have reached IBKR and the
+// operator tool refuses approval from the log (ADR 0019, amended 2026-10-17,
+// reading 4). The owner stops the adapter, then the engine, as in "Selling
+// by hand safely", step 1, keeps both stopped, checks IBKR by orderRef for
+// the earlier sales refs before touching any order, since a cancel could hit
+// that sale or the evidence of it, and raises it (docs/manual/restart.md, "A
+// listing that could name the sale"). With no instance the stops come from
+// the reporter, and the refusal and check need no unit names.
+func refusalSteps(instance string, refs []string) string {
+	tail := "An earlier sale may have reached IBKR, so treat the attempt as spent: approval from this history is blocked. Keep the adapter and engine stopped, check IBKR open orders and executions by orderRef for " + strings.Join(refs, ", ") + ", and raise it (docs/manual/restart.md, \"A listing that could name the sale\"). Do not resume the stopped run: a resumed engine hands the adapter any order it had released but never sent, and the adapter sends it."
+	if instance == "" {
+		return unknownInstance + ". Follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded. " + tail
+	}
+	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
+	return fmt.Sprintf("Stop the adapter, then the engine: sudo systemctl stop %[1]s, then sudo systemctl stop %[2]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[1]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. %[3]s", adapter, engine, tail)
 }
 
 // rejectionAlert states the rejection that brought the account's Boost
@@ -1435,7 +1466,9 @@ func handSaleSteps(account, instance string, attempt attemptAdvice) string {
 // the account until the owner finds the reason and approves a fresh run,
 // while its sells, Boost's exit and the margin alarm's sale back to 98%,
 // still go (ADR 0026, point 4), so a sale by hand follows the hand-sale
-// procedure.
+// procedure. On a blocked history no fresh run can start from the log and
+// those sells may still go out, so the page gives no stop and no approval,
+// only the sale-pending tail (ADR 0019, amended 2026-10-17, reading 4).
 func rejectionAlert(account, instance string, e event.Envelope, w event.BoostReplan, inARow []event.BoostRejectedOrder, attempt attemptAdvice) Alert {
 	after := ""
 	for _, o := range inARow {
@@ -1443,19 +1476,32 @@ func rejectionAlert(account, instance string, e event.Envelope, w event.BoostRep
 			after = " after order " + orderName(o)
 		}
 	}
-	return Alert{
+	a := Alert{
 		Key: "replan-withheld:" + w.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected, two orders in a row; Boost buys stopped", account, w.ClientOrderID),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			w.ClientOrderID, w.Filled, w.Released, after, handSaleSteps(account, instance, attempt)),
 	}
+	if attempt.blocked() {
+		a.Body = fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s",
+			w.ClientOrderID, w.Filled, w.Released, after, noFreshRun(attempt.checkRefs))
+	}
+	return a
+}
+
+// noFreshRun closes a rejection page on a blocked history: the rejections
+// are still found and fixed, but no fresh run can start from the log, and
+// the program's sells still go, so the page ends with the sale-pending tail.
+func noFreshRun(refs []string) string {
+	return "Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections) and fix it. No fresh run can start from this log. " + salePendingTail(refs)
 }
 
 // stoppedRejectionAlert states an order the venue rejected after the stop,
 // the nth since it: a sell sent while buys are stopped, which is planned
 // again at each decided session while it is due, or an order released
 // before the stop; it names the two rejections that stopped buys (ADR 0026,
-// points 2, "Boost", amended 2026-10-18, and 4).
+// points 2, "Boost", amended 2026-10-18, and 4). On a blocked history it
+// closes as rejectionAlert does.
 func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.BoostReplan, nth int, inARow []event.BoostRejectedOrder, attempt attemptAdvice) Alert {
 	stoppedBy := ""
 	if len(inARow) > 0 {
@@ -1465,12 +1511,17 @@ func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.B
 		}
 		stoppedBy = " Buys were stopped by the rejections of orders " + strings.Join(names, " and ") + "."
 	}
-	return Alert{
+	a := Alert{
 		Key: "rejected-while-stopped:" + r.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)", account, r.ClientOrderID, ordinal(nth)),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, handSaleSteps(account, instance, attempt)),
 	}
+	if attempt.blocked() {
+		a.Body = fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s",
+			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, noFreshRun(attempt.checkRefs))
+	}
+	return a
 }
 
 // orderName writes a Boost order rejected in a row by its client order ID
