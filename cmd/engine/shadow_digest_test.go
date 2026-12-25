@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // The tests in this file pin how shadow replay refuses a log whose bytes
@@ -273,9 +275,10 @@ func TestALogCutAfterRecoveryIsRefusedByItsSize(t *testing.T) {
 }
 
 // TestALogDamagedEarlyIsRefusedAsDamaged: damage early in a large log stops
-// recovery with bytes unread; it is refused as damaged, never as a log that
-// changed while it was read, since neither the byte count nor the second
-// read applies when recovery fails.
+// recovery with bytes unread, which the test first checks by recovering the
+// same bytes through a counting reader; it is refused as damaged, never as a
+// log that changed while it was read, since neither the byte count nor the
+// second read applies when recovery fails.
 func TestALogDamagedEarlyIsRefusedAsDamaged(t *testing.T) {
 	recorded := readFile(t, boostDryRunLog(t))
 	damaged := bytes.Clone(recorded)
@@ -285,6 +288,11 @@ func TestALogDamagedEarlyIsRefusedAsDamaged(t *testing.T) {
 	damaged[at] ^= 0x01
 	if damaged[at] == '\n' {
 		t.Fatalf("the damaged byte at %d is a line end", at)
+	}
+	counted := &countingReader{r: bytes.NewReader(damaged)}
+	var damage *journal.LogDamageError
+	if _, err := journal.RecoverLog(counted); !errors.As(err, &damage) || counted.read >= int64(len(damaged)) {
+		t.Fatalf("recovery of the damaged log = %v after %d of %d byte(s), want a damage error with bytes unread", err, counted.read, len(damaged))
 	}
 	path, _ := listedCopy(t, t.TempDir(), "run.log", damaged)
 	report, err := shadowReplayOf(t, path)
@@ -358,8 +366,8 @@ func TestSameBytesAgainStopsAtTheListedSize(t *testing.T) {
 	}
 }
 
-// failingReaderAt returns the bytes it holds up to fail, then err; with
-// withLast, the last bytes come together with err.
+// failingReaderAt fails every read with err; with withLast, it returns the
+// bytes of b and gives err together with the last of them.
 type failingReaderAt struct {
 	b        []byte
 	err      error
