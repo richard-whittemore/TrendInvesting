@@ -2782,9 +2782,15 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   many firings fail after it (with the hourly reminder), and resolved by the
   next firing that finishes without a fault.
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
-  no channel may have taken the page; the reporter's next firing tries again.
-  The hook can also fail after delivering an unrecorded page, when the
-  record's lock was not got or the record could not be read.
+  no channel may have taken the page. systemd does not run that failed hook
+  invocation again. The reporter's next firing pages the failure only if the
+  unit is still failed when it asks systemd: an engine, adapter or Gateway
+  (paged, then reminded) or a data job, Flex reader or other job that pages
+  once (paged once). A job that ran again and ended well before that firing
+  is not paged. The reporter's own failure is paged again only by the hook of
+  a later firing that fails too. The hook can also fail after delivering an
+  unrecorded page, when the record's lock was not got or the record could not
+  be read.
 
 ## What can go wrong, and what happens then
 

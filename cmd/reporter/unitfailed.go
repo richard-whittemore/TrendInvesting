@@ -147,7 +147,7 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 				break
 			}
 			if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err), held: errors.Is(err, syscall.EWOULDBLOCK)}
+				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -167,13 +167,11 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 	return errors.Join(pruneErr, fn(u))
 }
 
-// lockError is a unit-failure record's lock that could not be opened or got
-// (held: another party held it past the wait), or (unreadable) a record that
-// could not be read under it: the callback did not run, so nothing was held or
-// written.
+// lockError is a unit-failure record's lock that could not be opened or got,
+// or (unreadable) a record that could not be read under it: the callback did
+// not run, so nothing was held or written.
 type lockError struct {
 	error
-	held       bool
 	unreadable bool
 }
 
@@ -1171,24 +1169,15 @@ func allTook(senders []sender, key string, seen map[string]bool) bool {
 // clearUnit resolves and forgets the page of every failed run of unit but
 // current (the reporter's own run, which is not failed while it runs), under
 // the record's lock. It waits for the lock no longer than the pages do
-// (unitLockWait), so a stalled holder never keeps the firing running. When
-// another party holds the lock past that wait it says so on stderr and skips
-// the resolve, leaving it for a later firing; the firing is not failed, since
-// the hook or the other reporter may hold the lock for a healthy reason. It
-// sends no page, so none is withheld (ADR 0019, "Alerting"). A lock that
-// cannot be opened or taken for another reason, an unreadable record, or any
-// other error, is returned (fail closed).
+// (unitLockWait), so a stalled holder never keeps the firing running. A lock
+// not got within that wait, one that cannot be opened, an unreadable record,
+// or any other error, is returned and fails the firing (fail closed): a
+// firing that succeeded without recording its recovery would leave the
+// failure's episode open, so the unit's next failure would be taken for the
+// same episode and not paged. The failed firing is paged by its own failure
+// hook, and a later firing that gets the lock resolves (ADR 0019, "Alerting":
+// a duplicate is better than a missed failure).
 func clearUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time) error {
-	err := resolveUnit(path, unit, current, senders, setAside, at)
-	if locked := (lockError{}); errors.As(err, &locked) && locked.held {
-		fmt.Fprintf(os.Stderr, "reporter: the self-resolve of %s was skipped because the unit-failure record's lock was held; a later firing resolves it: %v\n", unit, err)
-		return nil
-	}
-	return err
-}
-
-// resolveUnit is clearUnit's resolve under the record's lock.
-func resolveUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time) error {
 	return withUnitStateWait(path, at, unitLockWait, func(u *unitState) error {
 		var failures []error
 		// The unit's own held failures are seen well: handled, not forgotten, so

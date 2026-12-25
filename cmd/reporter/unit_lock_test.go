@@ -323,15 +323,31 @@ func TestTheFiringPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
 	checkUnrecordedPageFor(t, r, hard, path, before, "unreadable", "could not be read")
 }
 
-// A self-resolve that cannot get the lock within its bound skips the resolve
-// and lets the firing succeed: it sends no page, so none is withheld, and a
-// later firing with the lock free resolves (ADR 0019, "Alerting"; manual,
-// "Alerts, the daily summary and the dashboard").
-func TestTheSelfResolveSkipsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
-	shortUnitLockWait(t)
-	const unit = "ti-adapter-boost.service"
-	path := filepath.Join(t.TempDir(), "unit-failures.json")
-	key := "ntfy|unit-failed:" + unit + "/" + firstRun
+// heldLock holds the lock of the unit-failure record at path on a separately
+// opened descriptor and returns the function that releases it.
+func heldLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// selfResolveRecord saves a record with one paged failure of unit and returns
+// its path, the failure's key and the record's bytes.
+func selfResolveRecord(t *testing.T, unit string) (path, key string, before []byte) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "unit-failures.json")
+	key = "ntfy|unit-failed:" + unit + "/" + firstRun
 	if err := saveState(path, map[string]bool{key: true}, map[string]time.Time{key: lockSaturday.Add(-time.Hour)}, map[string]int{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -339,34 +355,37 @@ func TestTheSelfResolveSkipsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	stderr := captureStderr(t)
+	return path, key, before
+}
+
+// A self-resolve that cannot get the lock within its bound fails the firing,
+// within the bound, and leaves the record as it was: a firing that succeeded
+// without recording its recovery would leave the episode open, so the unit's
+// next failure would be taken for the same episode and not paged. The failed
+// firing is paged by its own failure hook, and a later firing with the lock
+// free resolves (ADR 0019, "Alerting"; manual, "Alerts, the daily summary and
+// the dashboard").
+func TestTheSelfResolveFailsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
+	shortUnitLockWait(t)
+	const unit = "ti-adapter-boost.service"
+	path, key, before := selfResolveRecord(t, unit)
+	release := heldLock(t, path)
 	done := make(chan error, 1)
 	go func() { done <- clearUnit(path, unit, "", nil, nil, lockSaturday) }()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Errorf("a held lock failed the firing: %v", err)
+		if err == nil {
+			t.Error("a self-resolve that did not get the lock let the firing succeed; want it failed")
+		} else if !strings.Contains(err.Error(), "lock") {
+			t.Errorf("the error does not name the lock: %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the self-resolve waited on the lock past its bound")
 	}
-	if said := stderr(); !strings.Contains(said, "skipped") || !strings.Contains(said, "lock") {
-		t.Errorf("the skipped resolve was not said on stderr: %q", said)
-	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the record changed (%v):\nbefore %s\nafter  %s", err, before, after)
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if err := clearUnit(path, unit, "", nil, nil, lockSaturday.Add(5*time.Minute)); err != nil {
 		t.Fatalf("the later self-resolve failed: %v", err)
 	}
@@ -375,35 +394,27 @@ func TestTheSelfResolveSkipsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
 	}
 }
 
-// captureStderr sends os.Stderr to a pipe until the test ends; the returned
-// func gives what was written so far and restores os.Stderr.
-func captureStderr(t *testing.T) func() string {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+// A lock released within the bound is got by the same self-resolve, which
+// resolves and succeeds: only a holder past unitLockWait fails the firing.
+func TestTheSelfResolveGetsALockReleasedWithinItsBound(t *testing.T) {
+	was := unitLockWait
+	unitLockWait = 5 * time.Second
+	t.Cleanup(func() { unitLockWait = was })
+	const unit = "ti-adapter-boost.service"
+	path, key, _ := selfResolveRecord(t, unit)
+	release := heldLock(t, path)
+	timer := time.AfterFunc(200*time.Millisecond, release)
+	t.Cleanup(func() { timer.Stop() })
+	if err := clearUnit(path, unit, "", nil, nil, lockSaturday); err != nil {
+		t.Fatalf("a lock released within the bound failed the self-resolve: %v", err)
 	}
-	was := os.Stderr
-	os.Stderr = w
-	restored := false
-	restore := func() {
-		if !restored {
-			restored = true
-			os.Stderr = was
-			_ = w.Close()
-		}
-	}
-	t.Cleanup(func() { restore(); _ = r.Close() })
-	return func() string {
-		restore()
-		b, _ := io.ReadAll(r)
-		return string(b)
+	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
+		t.Errorf("the self-resolve left the failure unresolved (%v): %s", err, after)
 	}
 }
 
-// TestTheSelfResolveFailsWhenTheLockCannotBeOpened: only a lock another party
-// holds past unitLockWait lets the self-resolve skip; a lock that cannot be
-// opened at all still fails the firing (fail closed; alerts-and-dashboard.md,
+// TestTheSelfResolveFailsWhenTheLockCannotBeOpened: a lock that cannot be
+// opened at all fails the firing (fail closed; alerts-and-dashboard.md,
 // "Maintenance windows").
 func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
 	shortUnitLockWait(t)
@@ -412,14 +423,13 @@ func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
-		t.Fatal("a lock that cannot be opened was skipped as held; want the firing failed")
+		t.Fatal("a lock that cannot be opened let the firing succeed; want it failed")
 	}
 }
 
 // TestTheSelfResolveFailsOnAnUnreadableRecord: a record that cannot be read
-// under the lock is never taken for a held lock, so the self-resolve fails the
-// firing rather than skipping it on every firing (fail closed;
-// alerts-and-dashboard.md, "Maintenance windows").
+// under the lock fails the firing (fail closed; alerts-and-dashboard.md,
+// "Maintenance windows").
 func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
 	shortUnitLockWait(t)
 	path := filepath.Join(t.TempDir(), "unit-failures.json")
@@ -427,6 +437,6 @@ func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
-		t.Fatal("an unreadable record was skipped as a held lock; want the firing failed")
+		t.Fatal("an unreadable record let the firing succeed; want it failed")
 	}
 }
