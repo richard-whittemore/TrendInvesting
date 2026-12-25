@@ -1926,12 +1926,20 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 keep_pending=0 remedy=$2 d=$releases/.engine-before/initial
+  local restored=1 engine_restored=1 keep_pending=0 remedy=$2 d=$releases/.engine-before/initial engine_line
   if test "$engine" = 1; then
-    if test ! -f "$d/ti-engine"; then
+    # keep_engine lists ti-engine in checksums.txt exactly when it copied one,
+    # so only a readable list with no such line and no file records that there
+    # was no engine; a listed engine that is gone, or a list that cannot be
+    # read, is a damaged snapshot and recovery fails with pending kept
+    # (docs/manual/server.md, "Release state").
+    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
+      log "ALERT: the engine snapshot $d has no readable checksums.txt, so it cannot say which engine was there before this install"
+      engine_restored=0
+    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
       log "there was no engine before this install"
       install_from "$d" initial 1 || engine_restored=0
-    elif ! check_dir "$d" || ! install_from "$d" initial 1; then
+    elif test -z "$engine_line" || ! check_dir "$d" || ! install_from "$d" initial 1; then
       engine_restored=0
     fi
     if test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
