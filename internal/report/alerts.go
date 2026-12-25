@@ -1055,7 +1055,7 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	return Alert{
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
-		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, event.FormatCents(abs(residual)), p.Currency, rest, p.ReconciliationID, p.Detail, end),
+		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, p.Detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
 }
@@ -1213,7 +1213,13 @@ func (g gateState) unknownOrdersNote(boost bool) string {
 		"journal-query operator on this run's log shows the incident's ID."
 }
 
-func abs(c int64) int64 { return max(c, -c) }
+// formatSize prints cents as their size in dollars, without a sign. It drops
+// event.FormatCents' minus sign rather than negating first, so math.MinInt64,
+// whose negation overflows back to itself, prints its true size rather than a
+// negative "decrease" (docs/manual/reconciliation.md, "A deposit or
+// withdrawal you make"). Every other value prints exactly as event.FormatCents
+// of its absolute value.
+func formatSize(cents int64) string { return strings.TrimPrefix(event.FormatCents(cents), "-") }
 
 func slicesConcat(a, b []string) []string { return append(append([]string{}, a...), b...) }
 
