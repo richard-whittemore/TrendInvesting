@@ -696,8 +696,9 @@ class RealEngineTests(ScenarioTest):
         self.assertEqual([(d["type"], d["payload"].get("level") or d["payload"].get("reason"))
                           for d in s.decisions(clear["id"])],
                          [("risk.margin.alarm", "clear"), ("risk.sale.withheld", "lapsed")])
-        # A genuine zero passes the running check and the real engine makes
-        # it urgent (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm").
+        # A fresh zero is sent in the turn that read it, so no running check
+        # judges it, and the real engine makes it urgent
+        # (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm").
         self.assertEqual(zero["payload"]["excess_liquidity"], 0.0)
         self.assertIn(("risk.margin.alarm", "urgent"),
                       [(d["type"], d["payload"].get("level")) for d in s.decisions(zero["id"])])

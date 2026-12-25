@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from fake_tws import ACCOUNT
 from margin_reading import MARGIN_READING_TYPE
-from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record
+from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record,
+                      reconciliation_record)
 from test_loop import released_order
 from test_relay import saved_evidence
 from urgent_snapshot import ID_SUFFIX
@@ -35,6 +36,20 @@ SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
 # A pending input may have released orders before the stop (docs/manual/ibkr-adapter.md, "The margin ratio").
 CHECK_PENDING = "check IBKR's open orders, executions and order history"
+# The most of a unit's last journal line a failed-unit page keeps
+# (internal/report.UnitFailedReason; docs/manual/ibkr-adapter.md, "The margin ratio").
+PAGE_REASON = 300
+
+
+def assert_page_line(test, message, waiting):
+    """The running stop's last line opens with a summary and, with a pending file there, the check-IBKR line, within a page's reason."""
+    last = message.splitlines()[-1]
+    test.assertRegex(last, r"^\S.* while running: ")
+    page = last[:PAGE_REASON]
+    (test.assertIn if waiting else test.assertNotIn)(CHECK_PENDING + " before anything restarts.", page)
+    test.assertIn(STOP, last)
+
+
 MALFORMED_LOG_ERRORS = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
 
 
@@ -1181,14 +1196,14 @@ class RunningTests(unittest.TestCase):
         for word in (*words, STOP):
             self.assertIn(word, message)
         # The stop names the same files as at start, and a waiting pending
-        # input sends the person to IBKR first.
-        stop = message.splitlines()[-1]
+        # input sends the person to IBKR first, on the last line a failed-unit
+        # page reads.
         files = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
                  loop.pending.run_ended_path]
         if loop.delivery:
             files += [loop.delivery.record.path, loop.delivery.staged.path]
-        self.assertEqual(stop, STOP + ": " + ", ".join(files))
-        (self.assertIn if waiting else self.assertNotIn)(CHECK_PENDING, message)
+        self.assertTrue(message.endswith(STOP + ": " + ", ".join(files)), message)
+        assert_page_line(self, message, waiting)
         if restart:
             # Close the first loop so its pending lock is released, then the
             # same files stop the next start too (docs/manual/ibkr-adapter.md).
@@ -1409,7 +1424,13 @@ class RunningTests(unittest.TestCase):
 
     def test_running_check_passes_entries_without_a_pair(self):
         loop = self.started()
-        entry = dict(id="r", event_type="reconciliation", schema_version=1, event_time=AT, payload={})
+        # The account.reconciliation the adapter writes carries no margin pair.
+        held = {TOTAL_CASH: Money(Decimal("2500.00"), "USD")}
+        reading = AccountReading(ACCOUNT, {"SPY": 3}, held, [], frozenset(),
+                                 datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc))
+        record = reconciliation_record(reading, "morning:2027-01-14")
+        entry = dict(id="r", event_type=record.event_type, schema_version=record.schema_version, event_time=AT,
+                     payload=record.payload)
         loop.outbox.append(entry)
         loop.step()
         self.assertEqual([e["id"] for e in self.engine.received].count("r"), 1)
@@ -1527,6 +1548,48 @@ class CheckWhileRunningTests(unittest.TestCase):
         for word in (f"{self.outbox.path} is not a list of inputs", STOP):
             self.assertIn(word, str(caught.exception))
         self.assertNotIn(CHECK_PENDING, str(caught.exception))
+
+    def test_every_loader_failure_keeps_its_type_and_carries_the_stop(self):
+        # A loader's own error, of any type, names the file, sends the person
+        # to IBKR when a pending file is there and ends with the do-not-edit
+        # line (docs/manual/ibkr-adapter.md, "The margin ratio").
+        from outbox_guard import check_while_running
+        denied = PermissionError(13, "Permission denied")
+        cases = [("pending", PermissionError, mock.patch.object(relay.PendingInput, "load", side_effect=denied)),
+                 ("outbox", PermissionError, mock.patch.object(relay.Outbox, "load", side_effect=denied)),
+                 ("pending", ValueError, contextlib.nullcontext())]
+        for name, kind, patch in cases:
+            with self.subTest(file=name, kind=kind.__name__):
+                if kind is ValueError:
+                    # Python's integer digit limit, a plain ValueError.
+                    Path(self.pending.path).write_text('{"id": ' + "1" * 5000 + "}")
+                else:
+                    Path(self.pending.path).write_text(json.dumps(reading()))
+                path = self.pending.path if name == "pending" else self.outbox.path
+                with patch, self.assertRaises(kind) as caught:
+                    check_while_running(self.pending, self.outbox)
+                self.assertIs(type(caught.exception), kind)
+                message = str(caught.exception)
+                for word in (path, CHECK_PENDING, STOP):
+                    self.assertIn(word, message)
+                assert_page_line(self, message, waiting=True)
+
+    def test_a_refusal_puts_the_check_ibkr_line_on_the_page(self):
+        # A failed-unit page reads the last journal line only, cut to
+        # PAGE_REASON characters (docs/manual/ibkr-adapter.md, "The margin ratio").
+        from outbox_guard import check_while_running
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting):
+                if waiting:
+                    Path(self.pending.path).write_text(json.dumps(reading("waiting")))
+                elif os.path.lexists(self.pending.path):
+                    os.unlink(self.pending.path)
+                if os.path.lexists(self.outbox.path):
+                    os.unlink(self.outbox.path)
+                self.outbox.append(reading("bad", excess=1e300, nl=1e-300))
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    check_while_running(self.pending, self.outbox)
+                assert_page_line(self, str(caught.exception), waiting)
 
     def test_zero_rule_keyword_defaults_on(self):
         from outbox_guard import _problem

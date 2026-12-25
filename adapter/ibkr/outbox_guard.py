@@ -214,6 +214,28 @@ _CHECK_PENDING = ("a pending input was waiting and may already have released ord
                   "executions and order history before anything restarts.")
 
 
+def _pending_there(pending):
+    """Whether a pending file is there; one that cannot be looked at counts as there (fail closed, AGENTS.md)."""
+    try:
+        os.lstat(pending.path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
+
+
+def _restated(err, text):
+    """err's own type saying text; a decoder error keeps its position, an OS error its number.
+
+    Any other type whose message would not read as text becomes relay.OutboxInvalid.
+    """
+    if isinstance(err, OSError):
+        return type(err)(err.errno, text) if err.errno is not None else type(err)(text)
+    err.args = (text,)
+    return err if str(err) == text else relay.OutboxInvalid(text)
+
+
 def check_while_running(pending, outbox, delivery=None):
     """Judge the pending input and outbox entries saved before the turn, before any cleanup.
 
@@ -230,12 +252,22 @@ def check_while_running(pending, outbox, delivery=None):
     (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm"). It
     never refuses what the next start would pass, and writes nothing. A
     refusal raises relay.OutboxInvalid, a stop for a person. A loader's own
-    error keeps its type, with the stop line added.
+    error, of any type, keeps its type, naming the file.
+
+    Every stop ends with one line: a summary, the check-IBKR line when a
+    pending file is there, then the do-not-edit line. A failed-unit page
+    reads only that last line, and only its first 300 characters
+    (internal/report.UnitFailedReason), so the summary and the check-IBKR
+    line come before the long file list.
     """
     refusals = []
-    stop = _do_not_edit(pending, outbox, delivery)
-    if os.path.lexists(pending.path):
-        stop = f"{_CHECK_PENDING}\n{stop}"
+    check = f"{_CHECK_PENDING} " if _pending_there(pending) else ""
+    files = _do_not_edit(pending, outbox, delivery)
+
+    def stop(summary):
+        return f"Saved margin readings {summary} while running: {check}{files}"
+
+    unreadable = stop("could not be read")
 
     def judge(item, source, where):
         why = _problem(item, source, zero_rule=False)
@@ -247,12 +279,11 @@ def check_while_running(pending, outbox, delivery=None):
         waiting = pending.load()
     except UnicodeDecodeError as err:
         # As at start (start_refusals): not UTF-8 is a refusal.
-        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{stop}") from None
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{unreadable}") from None
     except json.JSONDecodeError as err:
-        # Keeps the decoder's type and position, as check_at_start does;
-        # here the file is named and the do-not-edit line added.
-        err.args = (f"pending {pending.path} is not JSON: {err}\n{stop}",)
-        raise
+        raise _restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}")
+    except Exception as err:
+        raise _restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}")
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
@@ -262,15 +293,15 @@ def check_while_running(pending, outbox, delivery=None):
     try:
         entries = outbox.load()
     except relay.OutboxInvalid as err:
-        # The loader's message names the outbox; the do-not-edit line is added.
-        err.args = (f"{err}\n{stop}",)
-        raise
+        # The loader's message names the outbox.
+        raise _restated(err, f"{err}\n{unreadable}")
+    except Exception as err:
+        raise _restated(err, f"outbox {outbox.path} could not be read: {err}\n{unreadable}")
     for index, entry in enumerate(entries, 1):
         judge(entry, "outbox", f"outbox {outbox.path} element {index}")
     if refusals:
         raise relay.OutboxInvalid("\n".join(
-            ["Saved margin readings refused while running:", *refusals,
-             stop]))
+            ["Saved margin readings refused while running:", *refusals, stop("refused")]))
 
 
 def _log_view(refusal, committed):
