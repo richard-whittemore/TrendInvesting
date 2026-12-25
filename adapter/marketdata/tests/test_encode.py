@@ -909,6 +909,45 @@ class ReplayTest(unittest.TestCase):
             rec.assert_called_once_with(d, D(2026, 11, 27), settle=dt.timedelta(minutes=5))   # Sunday -> Friday
 
 
+class WriteStreamDurableTest(unittest.TestCase):
+    """ADR 0018: once the stream is linked, its folder is synced even when removing the temporary file fails."""
+
+    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_is_raised(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, removal = os.path.join(d, "stream.jsonl"), OSError(13, "EACCES")
+            with mock.patch.object(encode.os, "remove", side_effect=removal), \
+                    mock.patch.object(record, "_sync_dir") as sync:
+                with self.assertRaises(OSError) as cm:
+                    encode.write_stream(path, [{"n": 1}])
+            self.assertIs(cm.exception, removal)
+            self.assertEqual([c.args[0] for c in sync.call_args_list], [d])
+            self.assertEqual(Path(path).read_text(), '{"n":1}\n')
+
+    def test_a_failed_temporary_removal_and_a_failed_sync_say_the_stream_is_installed(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, removal = os.path.join(d, "stream.jsonl"), OSError(13, "EACCES")
+            with mock.patch.object(encode.os, "remove", side_effect=removal), \
+                    mock.patch.object(record, "_sync_dir", side_effect=OSError(5, "EIO")):
+                with self.assertRaises(record.NotDurable) as cm:
+                    encode.write_stream(path, [{"n": 1}])
+            self.assertEqual(cm.exception.path, path)
+            self.assertIs(cm.exception.__cause__, removal)
+
+    def test_a_failed_temporary_removal_never_hides_why_the_file_was_refused(self):
+        refused = ValueError("refused by its check")
+
+        def check(_):
+            raise refused
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "stream.jsonl")
+            with mock.patch.object(encode.os, "remove", side_effect=OSError(13, "EACCES")):
+                with self.assertRaises(ValueError) as cm:
+                    encode.write_stream(path, [{"n": 1}], check=check)
+            self.assertIs(cm.exception, refused)
+            self.assertFalse(os.path.exists(path))
+
+
 class GoContractTest(unittest.TestCase):
     """The stream decodes and validates against internal/event's contracts."""
 

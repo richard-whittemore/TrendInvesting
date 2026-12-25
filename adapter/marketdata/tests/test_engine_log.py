@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from marketdata import engine_log
+from marketdata import engine_log, kinds
+from marketdata.nyse_calendar import NEW_YORK
 
 AT = "2026-10-17T13:30:00Z"
 
@@ -204,6 +205,55 @@ class InexactNumberTests(unittest.TestCase):
         self.assertEqual(caught.exception.line, 3)
         self.assertIn("in-7:decision:1", caught.exception.why)
         self.assertIn("caused by input 'in-7'", caught.exception.why)
+
+
+class ReadStreamOrderTests(unittest.TestCase):
+    """read_stream refuses a file whose session closes do not go strictly forward; gaps between them are allowed."""
+
+    RUN, HASH, VERSION = "run-1", "sha256:" + "1" * 64, "test/1.0.0"
+
+    def stream(self, sessions):
+        """A synthetic stream file closing each session in order, named for the last; its path."""
+        lines = []
+        for n, session in enumerate(sessions, 1):
+            payload = {"period_end": "{}T21:00:00Z".format(session), "instrument_ids": ["SPY"]}
+            raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            lines.append(json.dumps({
+                "id": "close-{}".format(n), "type": kinds.SESSION_CLOSED[0], "envelope_version": 1,
+                "schema_version": kinds.SESSION_CLOSED[1], "event_time": AT, "recorded_at": AT, "sequence": n,
+                "source": kinds.SOURCE, "correlation_id": self.RUN, "strategy_version": self.VERSION,
+                "configuration_hash": self.HASH, "payload_hash": hashlib.sha256(raw).hexdigest(),
+                "payload": payload}) + "\n")
+        name = "momentum-{}.jsonl".format(sessions[-1])
+        path = os.path.join(self.dir.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(lines))
+        return path, name
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def read(self, sessions):
+        path, name = self.stream(sessions)
+        return engine_log.read_stream(path, name, self.RUN, self.HASH, self.VERSION, kinds, NEW_YORK,
+                                      lambda envelope: None)
+
+    def test_closes_that_go_back_are_refused_naming_the_line_and_both_sessions(self):
+        with self.assertRaises(engine_log.StreamFault) as caught:
+            self.read(["2027-01-13", "2027-01-12", "2027-01-14"])
+        self.assertEqual(str(caught.exception), "line 2 closes session 2027-01-12, which is not after the session "
+                                                "2027-01-13 an earlier line closes")
+
+    def test_a_session_closed_twice_is_refused(self):
+        with self.assertRaises(engine_log.StreamFault) as caught:
+            self.read(["2027-01-13", "2027-01-14", "2027-01-14"])
+        self.assertEqual(str(caught.exception), "line 3 closes session 2027-01-14, which is not after the session "
+                                                "2027-01-14 an earlier line closes")
+
+    def test_a_gap_of_several_days_between_closes_is_read(self):
+        read = self.read(["2027-01-08", "2027-01-13", "2027-01-14"])
+        self.assertEqual((str(read.first), str(read.session)), ("2027-01-08", "2027-01-14"))
 
 
 if __name__ == "__main__":
