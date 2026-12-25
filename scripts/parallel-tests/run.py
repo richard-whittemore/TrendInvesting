@@ -97,6 +97,9 @@ class Unit:
             command += ["--list"]
         self.began = time.monotonic()
         with open(self.folder / "output", "wb") as output:
+            # A signal recorded since the start loop's check (during the start line, the folders or this file)
+            # launches no child; the unit is already in the running list, so its temporary folder is still removed.
+            check_interrupted()
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
                                             stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=self.tmp))
 
@@ -233,6 +236,7 @@ def parent(args, work):
         print("failed: " + ", ".join(failed))
     ok = not failed and ran == found
     skipped = sum(unit.skipped for unit in together + alone)
+    check_interrupted()  # a signal recorded as the last child was read prints no success summary
     print("parallel-tests: {}: {} tests run, {} discovered{}".format(
         "ok" if ok else "FAILED", sum(ran.values()), sum(found.values()),
         ", {} skipped".format(skipped) if skipped else ""))
@@ -277,6 +281,12 @@ def main():
         signal.signal(number, interrupted)
     with tempfile.TemporaryDirectory(prefix="p") as work:
         status = parent(args, work)
+    # Nothing reads a record after the check below, so each signal's default action comes back first: a signal
+    # from here on ends the run as that signal, and one recorded before is failed by the check. Output is
+    # flushed first, because a default-action ending discards buffered output and its summary.
+    sys.stdout.flush()
+    for number in SIGNALS:
+        signal.signal(number, signal.SIG_DFL)
     check_interrupted()  # a signal after the last child ended still fails the run
     return status
 
