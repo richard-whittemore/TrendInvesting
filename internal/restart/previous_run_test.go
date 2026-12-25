@@ -247,7 +247,8 @@ func TestPreviousRunVerifiesItsOpeningAgainstTheHashItRecords(t *testing.T) {
 		run  journal.Recovery
 		want string
 	}{
-		// The issue's case: account A's payload under account B's hash.
+		// Account A's payload under account B's configuration hash: the header
+		// and stamps agree, the payload does not hash to them (ADR 0016).
 		{"another account's hash", stamped(encodedConfiguration(t, joint), 7, hashOf(boostOf(t, "other"))), "not the configuration hash"},
 		{"a hash over another mode", stamped(encodedConfiguration(t, joint), 7, hashOf(mode)), "not the configuration hash"},
 		{"a hash over another limit", stamped(encodedConfiguration(t, joint), 7, hashOf(exposure)), "not the configuration hash"},
@@ -310,7 +311,8 @@ func TestPreviousRunVerifiesItsOpeningAgainstTheHashItRecords(t *testing.T) {
 
 // TestPreviousRunAcceptsEachVerifiedShape: the engine's own record of each
 // valid configuration shape is accepted, a stated zero cash buffer and the
-// D7-F defaults stated explicitly included (ADR 0016's derivation).
+// D7-F defaults (the rounding slack and the fractional increment) omitted or
+// stated explicitly included (ADR 0016's derivation).
 func TestPreviousRunAcceptsEachVerifiedShape(t *testing.T) {
 	momentum := strings.Replace(boostVersion, "boost/", "momentum/", 1)
 	for name, cfg := range map[string]event.TargetWeightConfigurationPayload{
@@ -320,6 +322,12 @@ func TestPreviousRunAcceptsEachVerifiedShape(t *testing.T) {
 		"fractional, defaults stated": decodedConfiguration(t, momentumFractional, func(c *event.TargetWeightConfigurationPayload) {
 			slack := c.Execution.RoundingSlack()
 			c.Execution.RoundingSlackPerOrder = &slack
+		}),
+		"fractional, increment omitted": decodedConfiguration(t, momentumFractional, func(c *event.TargetWeightConfigurationPayload) {
+			c.Execution.FractionalIncrement = ""
+		}),
+		"fractional, default increment stated": decodedConfiguration(t, momentumFractional, func(c *event.TargetWeightConfigurationPayload) {
+			c.Execution.FractionalIncrement = event.DefaultFractionalIncrement
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -333,8 +341,9 @@ func TestPreviousRunAcceptsEachVerifiedShape(t *testing.T) {
 
 // TestPreviousRunReadsACaseVariantAliasCanonically: encoding/json decodes a
 // non-identity key case-insensitively, so a "Limits" alias under the hash of
-// the configuration it decodes to is that configuration (a stated limit of
-// docs/manual/restart.md; an identity alias is refused as missing).
+// the configuration it decodes to is that configuration (docs/manual/restart.md,
+// "A previous run of another account": identity keys exact, other keys case-insensitive; an identity
+// alias is refused as missing).
 func TestPreviousRunReadsACaseVariantAliasCanonically(t *testing.T) {
 	joint := boostOf(t, "joint")
 	raw := strings.Replace(string(encodedConfiguration(t, joint)), `"limits":`, `"Limits":`, 1)

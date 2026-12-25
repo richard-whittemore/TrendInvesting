@@ -555,10 +555,6 @@ configuration at a schema version this build does not hash, or one this
 build no longer accepts), there is no built route from that log: keep it and
 stop and ask the developer.
 
-A refusal that comes before the identity check (the strategy, a rebalance in
-progress, the latch, an incident, a sale attempt or pending cash) says
-nothing about whether the log's identity verifies.
-
 The engine also checks the identity of the log named in `-approval` against
 the account in its configuration. If that log holds only the configuration
 and an older run supplies the state still in force, the engine checks both
@@ -566,9 +562,19 @@ logs. When you use `-resume` with `-approval` to finish a fresh start cut
 short before it recorded the approval, the same checks apply to the run
 before that start.
 
-The same checks apply. The engine checks identity after the other approval checks. If a log fails
+The engine checks identity after its other approval checks. If a log fails
 the identity check, the engine names the log and gives the reason. It stops
-before creating a new log or opening its socket.
+before creating a new log or opening its socket. On the engine's
+`-approval` check, a refusal that comes before the identity check (the
+strategy, a rebalance in progress, the latch, an incident, a sale attempt
+or pending cash) says nothing about whether the log's identity verifies.
+
+Configuration keys other than the identity fields are read as Go's JSON
+decoder reads them, ignoring the case of a key's letters: a `Limits` key
+is read as `limits`, and the hash is checked over the configuration it
+decodes to. The identity fields `strategy_id` and `account_id` must be
+spelled exactly; a log whose identity key is spelled another way is refused
+as stating no `strategy_id` or `account_id`.
 
 ## What can go wrong, and what the engine does then
 
