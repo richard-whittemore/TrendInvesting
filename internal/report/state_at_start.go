@@ -36,10 +36,13 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // alarm when not clear, and every open alert (repeating and not acknowledged),
 // which follow it. It keeps pending cash reads in log order until a later
 // result for each read's own reconciliation input decides it (ADR 0019,
-// amended 2026-10-21). A kill-switch record that does not read is named as
-// possibly engaged: the gate refuses every order while it is (ADR 0026,
-// point 3). ok is false when nothing is in force, since a page means an
-// incident: the alert then carries only its key and account.
+// amended 2026-10-21). envelopes carry no journal kind, so a caller must
+// first pass the same entries through JournalAlerts, which refuses a
+// reconciliation result recorded as an input: only an engine decision
+// settles a pending cash read (ADR 0019). A kill-switch record that does
+// not read is named as possibly engaged: the gate refuses every order while
+// it is (ADR 0026, point 3). ok is false when nothing is in force, since a
+// page means an incident: the alert then carries only its key and account.
 // Its public text carries no figure (owner decision 2026-10-17,
 // docs/live-trading/plan.md section 7).
 func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool, error) {

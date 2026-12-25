@@ -34,10 +34,11 @@ func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 
 // JournalAlertsForDashboard returns JournalAlerts' list for the read-only
 // page, and the orders the journal shows as sent with no word from the venue
-// (awaitingAlerts). Only the reporter checks the kind of reconciliation
-// results before building the standing at start. An unknown instance is
-// accepted, as AlertsForDashboard accepts it, so a copied journal's incidents
-// still show, without unit commands. If the orders cannot be read, the
+// (awaitingAlerts). Unlike JournalAlerts, it does not refuse a
+// reconciliation result recorded as an input. It also differs on purpose in
+// two ways. An unknown instance is accepted, as AlertsForDashboard accepts
+// it, so a copied journal's incidents still show, without unit commands. If
+// the orders cannot be read, the
 // page keeps verified sale alerts and warns urgently about each unresolved
 // sale and the missing order notices (ADR 0019, "Alerting").
 func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, error) {
