@@ -488,7 +488,14 @@ Each record, including the first `current`, is written to a fresh file and flush
 
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If installing the programs or restarting the dashboard fails, it tries to put the current build back. For a failure recording or flushing an installed build, follow “Release state” above.
 
-**If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases. Read the whole final message.
+**If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases.
+
+Read the whole final line. Before printing it, `ti-release` closes any maintenance window it opened, clears its temporary files and removes the release lock. If it cannot close the window or remove the lock, the line names each failure, even when the build was put back.
+
+- If the window could not be closed, it ends by itself within 7 minutes.
+- If the lock remains, run `sudo ti-release --status` and check both `ti-release` and `provision.sh services` before clearing it. If the PID is unknown or either installer may still be running, leave the lock alone. Follow the [stale lock instructions](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
+
+The same line tells you what happened to the build.
 
 - `was put back` on its own means recovery succeeded. The requested install or rollback still failed.
 - `could NOT be put back` means the programs in `/opt/trend-investing/bin` may be a mix of builds. Read the `ALERT` above it. Check `sudo ti-release --status` and resolve any problem with the saved build under “Release state” before running the printed `sudo ti-release <a good tag>` command. Choose a release you know is good. Keep any `--auto-only` or `--engine` flag shown. Use `--engine` only at an approved fresh run with all engines stopped.

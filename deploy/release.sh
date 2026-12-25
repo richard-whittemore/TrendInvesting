@@ -1109,7 +1109,10 @@ close_window() {
   if test -n "$window_id"; then
     local id=$window_id
     window_id=
-    "$maint" end --id "$id" >/dev/null || log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
+    if ! "$maint" end --id "$id" >/dev/null; then
+      log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
+      return 1
+    fi
   fi
 }
 
@@ -1206,14 +1209,15 @@ if test "$asks" = 2; then check_confirm; fi
 refuse_if_engine_busy
 
 # Shared scratch is safe to remove only while the pid still names this
-# installer (server.md, Installing a build). Drop the lock last.
+# installer (server.md, Installing a build). Drop the lock last. Stop on
+# removal errors even when the caller tests the result and disables set -e.
 cleanup_release() {
   require_install_lock || return 1
   if test "${1:-}" = full; then
-    rm -rf "$releases/.staging"
+    rm -rf "$releases/.staging" || return 1
     if test "$keep_replaced" != 1; then
       require_install_lock || return 1
-      rm -rf "$releases/.replaced"
+      rm -rf "$releases/.replaced" || return 1
     fi
   fi
   require_install_lock || return 1
@@ -1247,7 +1251,7 @@ if test -n "$state_replaced"; then
   die "ALERT: a kept build (tag $(kept_tag)) is at $releases/.replaced. Stop and ask the owner to check it. Do not move .replaced onto an existing $releases/<tag>. Keep both folders (docs/manual/server.md, Release state). Nothing installed"
 fi
 keep_replaced=0
-trap 'close_window; cleanup_release full' EXIT
+trap 'close_window || true; cleanup_release full' EXIT
 
 # Publish a fresh regular file under the lock. Each rename must reach disk
 # before the next state change (docs/manual/server.md, "Release state").
@@ -1915,12 +1919,17 @@ die_after_put_back() {
   local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
   remedy="sudo ti-release$(finish_flag) <a good tag>"
   if ! put_back "$1" "$remedy"; then
-    die "$message could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+    message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy"
+  elif test -n "$put_back_unfinished"; then
+    message+=" was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above"
+  else
+    message+=" was put back"
   fi
-  if test -n "$put_back_unfinished"; then
-    die "$message was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above${4:-}"
-  fi
-  die "$message was put back${4:-}"
+  message+="${4:-}"
+  close_window || message+="; ALERT: the maintenance window could not be closed"
+  cleanup_release full || message+="; ALERT: the release lock could not be removed"
+  trap - EXIT
+  die "$message"
 }
 
 # snapshot_installed: keep the build now in bin, with its checksums, as

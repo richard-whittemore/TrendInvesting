@@ -251,9 +251,9 @@ cat >"$work/stub/ti-maintenance" <<'STUB'
 #!/bin/bash
 echo "MAINT $*" >>"$FAKE_CTL_LOG"
 state=$FAKE_CTL_LOG.maint
+if test "$1" = "${FAKE_MAINT_FAIL:-}"; then echo "ti-maintenance: refused" >&2; exit 1; fi
 case $1 in
   start)
-    test -z "${FAKE_MAINT_FAIL:-}" || test "$1" != "${FAKE_MAINT_FAIL}" || { echo "ti-maintenance: refused" >&2; exit 1; }
     # FAKE_MAINT_START3=N: someone else's window, with N seconds left, appears
     # just before the first start, which is refused (status 3).
     if test -n "${FAKE_MAINT_START3:-}" && { test -n "${FAKE_MAINT_START3_ALWAYS:-}" || test ! -e "$FAKE_CTL_LOG.start3"; }; then
@@ -264,7 +264,10 @@ case $1 in
     echo open >"$state"
     echo "id 0123456789abcdef"
     echo "ti-maintenance: maintenance window open until later" ;;
-  end) rm -f "$state" ;;
+  end)
+    rm -f "$state" || exit
+    # Put the close and the final recovery message in the same stream.
+    if test -n "${FAKE_MAINT_TRACE:-}"; then echo "MAINT $*" >&2; fi ;;
   status) echo "maintenance window open until later" ;;
   left)
     if test -e "$state"; then echo 300; elif test -e "$FAKE_CTL_LOG.other"; then cat "$FAKE_CTL_LOG.other"; else
@@ -2111,11 +2114,40 @@ for pair in "0 60" "30 30" "59 1" "60 0" "239 0" "240 120" "299 61"; do
   if ! test "$asked" -le 1800 2>/dev/null || ! test "$asked" -ge 1; then fail "the window ti-release asked for at $past s past a mark is '$asked' seconds, outside 1 to 1800"; fi
   if test "$(line_no '^SLEEP')" != "" && test "$(line_no '^SLEEP')" -ge "$(line_no '^restart ti-dashboard')"; then fail "the install began before the wait at $past s"; fi
 done
-# A release that fails verification (the dashboard does not stay up) closes
-# the window as well.
+# After failed verification, report recovery only after closing the window
+# and dropping the lock (docs/manual/server.md, "If a release fails part way").
+outcome="ti-release: release v1.2.0 not installed; the previous build (initial) was put back"
 fresh_server
-expect "a failed release is nonzero" nonzero "$(nonzero "$(run --engine v1.2.0)")"
+expect "a failed release is nonzero" nonzero "$(nonzero "$(FAKE_MAINT_TRACE=1 run --engine v1.2.0)")"
 expect "a failed release closes the window" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+expect "the outcome follows the window close" "MAINT end --id 0123456789abcdef
+$outcome" "$(tail -n 2 "$work/out")"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the failed release left its lock"
+if grep -q 'cannot confirm ownership' "$work/out"; then fail "cleanup ran again after dropping the lock"; fi
+
+fresh_server
+expect "a failed release with a failed close is nonzero" nonzero "$(nonzero "$(TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end run --engine v1.2.0)")"
+expect "the failed close is attempted once" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+expect "the final line reports the failed close" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
+says "the failed close" "it ends by itself within 7 minutes"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the failed close prevented lock removal"
+
+fresh_server
+expect "a failed release with a stuck lock is nonzero" nonzero "$(nonzero "$(TI_RELEASE_WAIT=1 FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid run --engine v1.2.0)")"
+expect "the final line reports the stuck lock" "$outcome; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
+expect "lock removal is attempted once" 1 "$(grep -c '^rm: cannot remove' "$work/out")"
+if grep -q 'cannot confirm ownership' "$work/out"; then fail "cleanup reported lost ownership of the stuck lock"; fi
+
+fresh_server
+expect "a failed close and failed scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_RM_FAIL=$TI_PREFIX/releases/.replaced run --engine v1.2.0)"
+expect "the final line reports both cleanup failures" "$outcome; ALERT: the maintenance window could not be closed; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "cleanup dropped the lock after scratch removal failed"
+
+fresh_server
+expect "a successful release still succeeds if the close fails" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"
+says "the failed close after success" "ALERT: the maintenance window could not be closed"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the exit trap skipped lock removal after a failed close"
+
 # A refusal after the window opened closes it too (an engine goes mid-restart
 # just before the swap).
 fresh_server
