@@ -47,24 +47,27 @@ func describeMarkAsInput(mark event.Envelope, inputID string) error {
 
 // checkBoostMarkAsInput refuses a Boost reading of entries over a refusal
 // mark recorded as an input that names a retirement, fill or order status
-// the log records, or whose input ID cannot be read while the log records
-// any of them: read unmarked, that input could retire the incident's one
-// sale back to 98% and free its attempt, so the sale could be attempted
-// twice (ADR 0019, amended 2026-10-15; ADR 0027, note of 2026-12-17, "a
-// refused venue report is marked in the log"; fail closed, AGENTS.md). A
-// mark recorded as an input that names any other input is left to the
-// engine's start check, which refuses every such mark.
+// the log records, or, while the log records any of them, names no input
+// the log records (another mark is none) or none readably: read unmarked,
+// that input could retire the incident's one sale back to 98% and free its
+// attempt, so the sale could be attempted twice (ADR 0019, amended
+// 2026-10-15; ADR 0027, note of 2026-12-17, "a refused venue report is
+// marked in the log"; fail closed, AGENTS.md). A mark recorded as an input
+// that names any other input the log records is left to the engine's start
+// check, which refuses every such mark.
 func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
-	evidence := map[string]bool{}
+	evidence, recorded := map[string]bool{}, map[string]bool{}
 	for _, entry := range entries {
 		switch env := entry.Envelope; {
-		case entry.Kind != journal.KindInput:
+		case entry.Kind != journal.KindInput, env.Type == event.InputRefusedEventType:
 		case env.Type == event.OrderRetiredEventType, env.Type == event.FillEventType, env.Type == event.OrderLifecycleEventType:
-			evidence[env.ID] = true
+			evidence[env.ID], recorded[env.ID] = true, true
+		default:
+			recorded[env.ID] = true
 		}
 	}
 	mark, id, found := markAsInput(entries, func(id string) bool {
-		return evidence[id] || (id == "" && len(evidence) != 0)
+		return evidence[id] || (!recorded[id] && len(evidence) != 0)
 	})
 	if !found {
 		return nil
@@ -72,13 +75,16 @@ func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
 	return fmt.Errorf("engine: the sale attempt in %s cannot be read back: %w", logName, describeMarkAsInput(mark, id))
 }
 
-// checkMomentumMarkAsInput refuses an IRA rebalance reading of entries over
-// any refusal mark recorded as an input, as that reading refuses every
-// damaged mark: the report it disputes would be read as counted, so a sell
-// the run held working could read as ended and the rebalance as none in
-// progress (ADR 0026, point 5; ADR 0027, note of 2026-12-17, "a refused
-// venue report is marked in the log"; fail closed, AGENTS.md).
-func checkMomentumMarkAsInput(entries []journal.Entry, logName string) error {
+// checkRebalanceMarkAsInput refuses RebalanceAtEnd's reading of entries
+// over any refusal mark recorded as an input, for a log of any strategy, as
+// that reading refuses every damaged mark: the report it disputes would be
+// read as counted, so a sell the run held working could read as ended and
+// the rebalance as none in progress (ADR 0026, point 5; ADR 0027, note of
+// 2026-12-17, "a refused venue report is marked in the log"; fail closed,
+// AGENTS.md). The engine and `operator approve` read a rebalance only from
+// a log that reads as Momentum's (ReadEndState, CheckRebalanceInProgress),
+// so a Boost log's approval is refused only as checkBoostMarkAsInput says.
+func checkRebalanceMarkAsInput(entries []journal.Entry, logName string) error {
 	mark, id, found := markAsInput(entries, func(string) bool { return true })
 	if !found {
 		return nil

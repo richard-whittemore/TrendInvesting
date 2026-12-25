@@ -667,9 +667,10 @@ read back`, names the mark's ID and the input ID it states (or `no readable
 input ID`), and points here:
 
 - **Boost:** it refuses when the mark names a retirement, fill or order
-  status the log records, or when its input ID can't be read and the log
-  records any of them. The engine's check of an approval refuses the same
-  log too.
+  status the log records. While the log records any of them, it also
+  refuses when the mark's input ID can't be read or names no input the log
+  records (another mark counts as none). The engine's check of an approval
+  refuses the same log too.
 - **Traditional IRA:** it refuses over any mark recorded as an input,
   wherever it is in the log, as it does for any damaged mark.
 
