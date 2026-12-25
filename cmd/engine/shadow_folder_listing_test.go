@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // writeListed writes an empty file at dir/name, making dir first.
@@ -22,6 +23,25 @@ func writeListed(t *testing.T, dir, name string) string {
 	return path
 }
 
+// listedPaths is the path of each listed log, in listing order.
+func listedPaths(listed []shadowListedLog) []string {
+	paths := []string{}
+	for _, l := range listed {
+		paths = append(paths, l.path)
+	}
+	return paths
+}
+
+// listedLog lists the regular file at path as shadowLogPaths does.
+func listedLog(t *testing.T, path string) shadowListedLog {
+	t.Helper()
+	listed, failures := shadowLogPaths([]string{path})
+	if len(listed) != 1 || len(failures) != 0 {
+		t.Fatalf("listing %s: %v, %+v, want one log", path, listedPaths(listed), failures)
+	}
+	return listed[0]
+}
+
 // TestAFolderNameIsNeverReadAsAPattern: a folder named with glob characters
 // lists its own logs, never those of a sibling the name would match as a
 // pattern, so a log cannot be omitted or substituted by its folder's name.
@@ -30,7 +50,8 @@ func TestAFolderNameIsNeverReadAsAPattern(t *testing.T) {
 	want := writeListed(t, filepath.Join(root, "logs[1]"), "a.log")
 	writeListed(t, filepath.Join(root, "logs1"), "other.log")
 
-	paths, failures := shadowLogPaths([]string{filepath.Join(root, "logs[1]")})
+	listed, failures := shadowLogPaths([]string{filepath.Join(root, "logs[1]")})
+	paths := listedPaths(listed)
 	if len(failures) != 0 {
 		t.Fatalf("failures = %+v, want none", failures)
 	}
@@ -49,7 +70,8 @@ func TestAFolderListsEveryLogByNameIncludingHiddenOnes(t *testing.T) {
 	writeListed(t, dir, "notes.txt")
 	writeListed(t, dir, ".adding-123")
 
-	paths, failures := shadowLogPaths([]string{dir})
+	listed, failures := shadowLogPaths([]string{dir})
+	paths := listedPaths(listed)
 	if len(failures) != 0 {
 		t.Fatalf("failures = %+v, want none", failures)
 	}
@@ -71,7 +93,8 @@ func TestAFolderThatCannotBeListedFails(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
-	paths, failures := shadowLogPaths([]string{dir})
+	listed, failures := shadowLogPaths([]string{dir})
+	paths := listedPaths(listed)
 	if len(paths) != 0 {
 		t.Fatalf("paths = %v, want none", paths)
 	}
@@ -86,7 +109,8 @@ func TestAFolderWithNoLogStillFails(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "empty")
 	writeListed(t, dir, "notes.txt")
 
-	paths, failures := shadowLogPaths([]string{dir})
+	listed, failures := shadowLogPaths([]string{dir})
+	paths := listedPaths(listed)
 	if len(paths) != 0 || len(failures) != 1 || !strings.Contains(failures[0].Failure, "holds no durable log") {
 		t.Fatalf("paths = %v, failures = %+v, want one failure: no durable log", paths, failures)
 	}
@@ -112,7 +136,8 @@ func TestAFolderReachedThroughALinkAndDotDotListsThePathItRead(t *testing.T) {
 	}
 
 	for _, arg := range []string{filepath.Join(root, "a", "link") + "/..", filepath.Join(root, "a", "link") + "/../"} {
-		paths, failures := shadowLogPaths([]string{arg})
+		listed, failures := shadowLogPaths([]string{arg})
+		paths := listedPaths(listed)
 		if len(failures) != 0 || len(paths) != 1 {
 			t.Fatalf("%s: paths = %v, failures = %+v, want one path", arg, paths, failures)
 		}
@@ -147,7 +172,8 @@ func TestAFolderEntryNamedLogThatIsNotARegularFileFails(t *testing.T) {
 		t.Skipf("no named pipes here: %v", err)
 	}
 
-	paths, failures := shadowLogPaths([]string{dir})
+	listed, failures := shadowLogPaths([]string{dir})
+	paths := listedPaths(listed)
 	if want := []string{good, filepath.Join(dir, "linked.log")}; !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %v, want %v", paths, want)
 	}
@@ -179,8 +205,60 @@ func TestALogNamedDirectlyThatIsNotARegularFileFails(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Skipf("no named pipes here: %v", err)
 	}
-	paths, failures := shadowLogPaths([]string{pipe})
+	listed, failures := shadowLogPaths([]string{pipe})
+	paths := listedPaths(listed)
 	if len(paths) != 0 || len(failures) != 1 || failures[0].Name != pipe || !strings.Contains(failures[0].Failure, "is not a regular file") {
 		t.Fatalf("paths = %v, failures = %+v, want the pipe refused as not a regular file", paths, failures)
+	}
+}
+
+// TestALogSwappedAfterItIsListedIsRefused: the file opened to read a log
+// must be the regular file the listing found at its path. One replaced in
+// between, by a named pipe that would block the reader or by another file,
+// is refused and never read (AGENTS.md rule 5; the shadow-replay manual,
+// "Running it"). The open itself never blocks on a pipe.
+func TestALogSwappedAfterItIsListedIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		swap       func(t *testing.T, path string)
+	}{
+		{"a named pipe", "is not a regular file when it is opened", func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Skipf("no named pipes here: %v", err)
+			}
+		}},
+		{"another file", "is not the file listed", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "logs")
+			log := listedLog(t, writeListed(t, dir, "run.log"))
+			// The listed file is kept open under another name, so the file
+			// swapped in can never reuse its inode.
+			if err := os.Link(log.path, filepath.Join(dir, "kept")); err != nil {
+				t.Fatal(err)
+			}
+			opening := shadowLogOpening
+			t.Cleanup(func() { shadowLogOpening = opening })
+			shadowLogOpening = func(path string) {
+				if err := os.Remove(path); err != nil {
+					t.Error(err)
+				}
+				tc.swap(t, path)
+			}
+			done := make(chan string, 1)
+			go func() { done <- shadowLog(t.Context(), log, candidateBuild).Failure }()
+			select {
+			case failure := <-done:
+				if !strings.Contains(failure, tc.want) {
+					t.Fatalf("failure = %q, want it to say the log %s", failure, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("opening the swapped log blocked")
+			}
+		})
 	}
 }

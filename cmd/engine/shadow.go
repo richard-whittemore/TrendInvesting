@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -76,9 +77,9 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	if err != nil {
 		return err
 	}
-	paths, reports := shadowLogPaths(flags.Args())
-	for _, path := range paths {
-		reports = append(reports, shadowLog(ctx, path, build))
+	logs, reports := shadowLogPaths(flags.Args())
+	for _, log := range logs {
+		reports = append(reports, shadowLog(ctx, log, build))
 	}
 	// Only logs recorded under the current rules decide the result, so only
 	// their differences are declared (docs/manual/shadow-replay.md, "Logs
@@ -163,8 +164,8 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // manual, "Running it"): an argument that cannot be read, a folder that
 // cannot be listed or holds no log, and such an entry are reported, never
 // skipped.
-func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
-	var paths []string
+func shadowLogPaths(args []string) ([]shadowListedLog, []shadow.LogReport) {
+	var paths []shadowListedLog
 	var failures []shadow.LogReport
 	for _, arg := range args {
 		info, err := os.Stat(arg)
@@ -177,7 +178,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 				failures = append(failures, shadow.LogReport{Name: arg, Failure: "the log is not a regular file"})
 				continue
 			}
-			paths = append(paths, arg)
+			paths = append(paths, shadowListedLog{arg, info})
 			continue
 		}
 		entries, err := os.ReadDir(arg)
@@ -208,15 +209,24 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 			case !entryInfo.Mode().IsRegular():
 				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
 			default:
-				paths = append(paths, path)
+				paths = append(paths, shadowListedLog{path, entryInfo})
 			}
 		}
 	}
 	return paths, failures
 }
 
+// shadowListedLog is a durable log as shadowLogPaths listed it: its path
+// and the regular file stat found there, which the file opened to read it
+// must still be (readShadowLog).
+type shadowListedLog struct {
+	path string
+	info os.FileInfo
+}
+
 // shadowLog re-decides one durable log.
-func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
+func shadowLog(ctx context.Context, log shadowListedLog, build string) shadow.LogReport {
+	path := log.path
 	report := shadow.LogReport{Name: path}
 	var configuration []shadow.Difference
 	fail := func(format string, args ...any) shadow.LogReport {
@@ -226,7 +236,7 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 		}
 		return report
 	}
-	recovery, err := readShadowLog(path)
+	recovery, err := readShadowLog(log)
 	if err != nil {
 		// A log gone when it is opened, such as a dangling link, is
 		// missing evidence, as when the path itself is absent.
@@ -253,8 +263,15 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	// refused before its first record leaves, kept as evidence (ADR 0027,
 	// the restart model; approval.go): it decided nothing, so there is
 	// nothing to compare, and it is reported as such. A log that is empty,
-	// or cut inside its header, was refused above.
+	// or cut inside its header, was refused above. Only a header naming a
+	// strategy in the registry is such a start: one naming any other is
+	// refused, as the same log holding records is (ADR 0029, point 2; fail
+	// closed, AGENTS.md).
 	if report.Abandoned {
+		if !isLiveStrategyID(strategy) {
+			return fail("its header's strategy %q is %v: this build re-decides only %s (ADR 0029, point 2)",
+				strategy, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
+		}
 		return report
 	}
 	first := recovery.Entries[0].Envelope
@@ -365,6 +382,17 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	return report
 }
 
+// isLiveStrategyID reports whether id is the id of a strategy in the
+// registry.
+func isLiveStrategyID(id string) bool {
+	for _, s := range liveStrategies {
+		if s.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 // isLiveConfigurationType reports whether eventType is the configuration
 // input type of a strategy in the registry.
 func isLiveConfigurationType(eventType string) bool {
@@ -432,15 +460,37 @@ func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 		id, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 
+// shadowLogOpening runs between the listing and the open of each log. It
+// does nothing; it is the one seam a test changes the file on that path
+// through, after it was listed and before it is opened.
+var shadowLogOpening = func(string) {}
+
 // readShadowLog reads a copied durable log under ADR 0027's recovery rule,
 // never opening it for writing. A damaged log is refused whole (ADR 0027
 // §5); a torn tail is reported to the caller.
-func readShadowLog(path string) (journal.Recovery, error) {
-	file, err := os.Open(path)
+//
+// The path is opened again after it was listed, so the file opened is
+// checked to be the regular file the listing found there (os.SameFile)
+// before a byte is read: one swapped in between, such as a named pipe or
+// another file, is refused, never read (fail closed, AGENTS.md rule 5; the
+// shadow-replay manual, "Running it"). It is opened non-blocking, so a
+// named pipe swapped in cannot hang the open before that check.
+func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
+	shadowLogOpening(log.path)
+	file, err := os.OpenFile(log.path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return journal.Recovery{}, fmt.Errorf("the log cannot be read: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	switch {
+	case err != nil:
+		return journal.Recovery{}, fmt.Errorf("the log cannot be read: %w", err)
+	case !opened.Mode().IsRegular():
+		return journal.Recovery{}, errors.New("the log is not a regular file when it is opened, though it was when listed; copy the logs again and re-run with nothing changing them")
+	case !os.SameFile(opened, log.info):
+		return journal.Recovery{}, errors.New("the log opened is not the file listed at its path: it was replaced in between; copy the logs again and re-run with nothing changing them")
+	}
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)
 	var damage *journal.LogDamageError

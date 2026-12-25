@@ -412,7 +412,7 @@ func TestACleanlyStoppedLogIsShadowReplayedWhole(t *testing.T) {
 	if !log.Stopped {
 		t.Fatal("the stopped run's log is not marked")
 	}
-	report := shadowLog(context.Background(), first.logPath, "another-build")
+	report := shadowLog(context.Background(), listedLog(t, first.logPath), "another-build")
 	if report.Failure != "" || report.Torn != nil || report.Abandoned {
 		t.Fatalf("Failure = %q, Torn = %+v, Abandoned = %t, want the whole log replayed", report.Failure, report.Torn, report.Abandoned)
 	}
