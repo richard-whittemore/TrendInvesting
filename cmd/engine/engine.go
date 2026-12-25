@@ -273,13 +273,20 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	}
 	// A log created at the journal's own path would hold that path for the
 	// whole run, and the journal could then not be installed at shutdown.
+	// Defence in depth: a -log must end in .log and a -out must not, in any
+	// case, so the suffix rule above refuses such a pair first, and a pair
+	// spelled with a trailing separator, which passes the suffix rule, can
+	// only share a path that is a folder, which checkJournalPathFree refuses
+	// first (ADR 0027); this guard holds if either rule is ever changed.
 	if samePath(opts.logPath, opts.outPath) {
 		return fmt.Errorf("engine: -log and -out both name %s: the durable log is streamed during the run and the journal is installed when it stops, so they must be two files", opts.outPath)
 	}
 	// The instance lock is a fixed name in the folder of -log, held for the
 	// whole run: neither the log nor the journal may be that file, or the
 	// run would start only to fail to install its journal when it stops
-	// (ADR 0018; ADR 0019, amended 2026-10-22).
+	// (ADR 0018; ADR 0019, amended 2026-10-22). The check guards -out; its
+	// -log half is defence in depth, since the lock's name does not end in
+	// .log and the suffix rule above refuses such a -log first (ADR 0027).
 	lock := instanceLockPath(opts.logPath)
 	for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-out", opts.outPath}} {
 		if samePath(named.path, lock) {
