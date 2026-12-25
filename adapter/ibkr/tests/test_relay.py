@@ -4081,6 +4081,25 @@ class PlacedApprovalTests(unittest.TestCase):
             current = self.log("b.log", [[CONFIGURATION], [self.approval("a.log"), look_alike]])
             self.assertEqual([os.path.basename(p) for p, _, _ in run_chain(current)], ["b.log", "a.log"])
 
+    def test_a_logs_marks_are_checked_before_its_approvals_place(self):
+        # A mark that stops the reader is met first, so a log holding one
+        # and a misplaced approval is refused for the mark (docs/manual/
+        # restart.md): the person is sent to the mark, not the approval.
+        self.first_run()
+        fill = ("input", "execution.fill", 5, fill_payload("e.2.01"))
+        marked = {
+            "an invalid mark": ([BAR, refusal("e:2", input_type=BAR[1])], "invalid strategy.input.refused mark"),
+            "a report marked twice": ([fill, refusal("e:2"), refusal("e:2")], "more than one strategy.input.refused"),
+        }
+        for name, (group, words) in marked.items():
+            with self.subTest(name):
+                current = self.log("b.log", [[CONFIGURATION], group, [self.approval("a.log")]])
+                err, paths = self.opened(lambda: list(run_chain(current)))
+                self.assertIsNotNone(err, "the walk refuses the mark")
+                self.assertIn(words, str(err))
+                self.assertNotIn("second record", str(err))
+                self.assertNotIn("a.log", paths, "the log the approval names is never opened")
+
 
 class RunIdentityTests(unittest.TestCase):
     """A run's identity: its Run approval's ID, else its log's first committed input, which a resume copies."""
