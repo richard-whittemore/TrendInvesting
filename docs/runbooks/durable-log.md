@@ -225,11 +225,17 @@ on a copy of the log off the server: `operator approve -log <copy>
 -account <the IRA's account ID> -by owner -out <scratch file>`, then
 discard the scratch file ([operator, "An
 approval"](../manual/operator.md#an-approval)). This is the required check.
-Install only if the log reads back. Only a refusal asking you to state
-the book (`-positions`, `-cash` and `-currency`) lets the install go
-ahead: the log read back, and you handle it as that operator section says
-when you approve the real fresh run. Every other refusal blocks the
-install, whether or not it is named here; for example one saying the log
+Install only if the log reads back. Only the two refusals [restart,
+step 2](../manual/restart.md#starting-a-fresh-run) names as asking you to
+state the book (`-positions`, `-cash` and `-currency`) for a possible
+sale or a missing snapshot cash figure let the install go ahead, and only
+when no other refusal comes with them: the log read back, and you handle
+it as that operator section says when you approve the real fresh run.
+Every other refusal blocks the install, whether or not it is named here.
+That includes a cash difference pending a reading of IBKR's statement,
+even though it also offers to state the book: keep the old engine running
+until it is explained or decided ([reconciliation](reconciliation.md)),
+then check again. Other examples: one saying the log
 `cannot be read back`, `this run has no release for <id>`, or a field
 stated twice in an open-order row (`open order <n>: key ... is stated
 more than once`). Then do not install and do not stop the old engine for

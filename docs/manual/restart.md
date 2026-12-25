@@ -438,16 +438,22 @@ runbook"); the section is named where there is one.
    (the command of [operator, "An approval"](operator.md#an-approval),
    with the copy as `-log` and a scratch file as `-out`, which you then
    discard). This is the required check: it reads the log back as a fresh
-   run would. Install only if it reads back. Only one kind of refusal
-   lets the install go ahead: one that asks you to state the book
-   (`-positions`, `-cash` and `-currency`), because the log may hold a
-   sale its last close does not show or its latest snapshot's total cash
-   is not recorded. The log read back, and you handle it as [operator,
-   "An approval"](operator.md#an-approval) says when you approve the real
+   run would. Install only if it reads back. Only two refusals let the
+   install go ahead, and only when no other refusal comes with them: the
+   two that ask you to state the book (`-positions`, `-cash` and
+   `-currency`) because the log may hold a sale its last close does not
+   show, or because its latest snapshot's total cash is not recorded. The
+   log read back, and you handle it as [operator, "An
+   approval"](operator.md#an-approval) says when you approve the real
    fresh run. Every other refusal blocks the install, whether or not it is
-   named here; for example `... cannot be read back ...`, `this run has
-   no release for <id>`, or a repeated field in an open-order row (`open
-   order <n>: key ... is stated more than once`). If you get one, do not
+   named here. That includes a cash difference pending a reading of IBKR's
+   statement (`ends with a cash difference pending a reading of IBKR's
+   statement and not yet decided`), even though it also offers to state
+   the book: keep the old engine running until the difference is
+   explained or decided ([reconciliation](../runbooks/reconciliation.md)),
+   then run this check again. Other examples: `... cannot be read back
+   ...`, `this run has no release for <id>`, or a repeated field in an
+   open-order row (`open order <n>: key ... is stated more than once`). If you get one, do not
    install and do not stop the old engine for the upgrade: leave the log
    unchanged and open an issue
    ([Momentum](momentum.md#ibkr-lists-an-order-and-its-retirement)).
