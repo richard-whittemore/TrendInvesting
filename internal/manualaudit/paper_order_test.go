@@ -24,7 +24,8 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 		{"### D1.", "#### A persistent refusal", []string{
 			"the relay retires it automatically", "retired (session over)", "execution.order.retired",
 			"check IBKR open orders and executions by `orderRef`", "**Never approve a fresh run on this notice alone**",
-			"If IBKR shows nothing under that `orderRef`, no command or fresh run is needed", "Do not use `resolve`, `retire` or a clearance",
+			"If IBKR shows nothing under that `orderRef`, no command or fresh run is needed, and do not use `resolve`, `retire` or a clearance for this notice",
+			"If IBKR shows an order under that `orderRef`, the retirement was wrong: go to [D2](#d2-the-program-stopped-while-sending)",
 			"If the order may have reached IBKR, go straight to [D2]",
 		}},
 		{"#### A persistent refusal", "#### Boost clearance", []string{
@@ -52,6 +53,23 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 		for _, want := range tc.want {
 			if !strings.Contains(section, want) {
 				t.Errorf("%s lacks %q", tc.start, want)
+			}
+		}
+	}
+}
+
+// The Boost retirement notice is never read as "nothing for the order" or
+// as clearing the check unless it says so: every chapter that explains it
+// sends the operator to IBKR by orderRef first.
+func TestRetirementNoticeChaptersKeepTheIBKRCheck(t *testing.T) {
+	for _, file := range []string{
+		"docs/manual/paper-trading.md", "docs/manual/ibkr-adapter.md",
+		"docs/manual/boost.md", "docs/manual/order-lifecycle.md",
+	} {
+		text := strings.Join(strings.Fields(readRepoFile(t, file)), " ")
+		for _, stale := range []string{"Nothing for the order", "unless the notice says"} {
+			if strings.Contains(text, stale) {
+				t.Errorf("%s still says %q", file, stale)
 			}
 		}
 	}

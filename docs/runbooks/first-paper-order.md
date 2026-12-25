@@ -705,11 +705,12 @@ decision (ADR 0026, point 2). Before acting, check IBKR open orders and
 executions by `orderRef` (the client order ID): the order may have reached
 IBKR. **Never approve a fresh run on this notice alone**, and heed any page
 saying approval from this history is blocked. If IBKR shows nothing under
-that `orderRef`, no command or fresh run is needed; if it shows one, the
-retirement was wrong: follow [re-delivery](../manual/redelivery.md) and
-reconcile. Do not use `resolve`,
-`retire` or a clearance for this notice. If the link failed, still
-investigate the outage (D6).
+that `orderRef`, no command or fresh run is needed, and do not use `resolve`,
+`retire` or a clearance for this notice. If IBKR shows an order under that
+`orderRef`, the retirement was wrong: go to
+[D2](#d2-the-program-stopped-while-sending), then follow
+[re-delivery](../manual/redelivery.md) and reconcile. If the link failed,
+still investigate the outage (D6).
 
 #### A persistent refusal
 
