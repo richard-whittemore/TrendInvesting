@@ -539,9 +539,10 @@ func TestAFirstPendingRecordRefusedByTheRecorderStatesTheLogsLastSequence(t *tes
 // and be recovered (ADR 0027 §§4-5). The refusal and the cause the run stops
 // with say only that recording failed, the run stops and the log is
 // recovered to see where it ends, and the run stops (ADR 0027). So does the
-// first adapter input of a run that had applied nothing before; pending
-// records are delivered only after an input the run applied, so that input
-// is the first record of the exchange.
+// first adapter input of a run that had applied nothing before, with an
+// operator record and a Flex record pending: pending records are delivered
+// only after an input the run applied, so that input is the first record of
+// the exchange and neither pending record is recorded or delivered.
 func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testing.T) {
 	at := time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"operator", "flex", "first-adapter-input"} {
@@ -587,6 +588,15 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 				}
 				ledger.recorder = r
 				guard.ledger = ledger
+			case "first-adapter-input":
+				writeOperatorRecord(t, inbox.dir, at)
+				writeFile(t, ledgerPath, ledgerRecord("T1"))
+				ledger, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ledger.recorder = r
+				guard.ledger = ledger
 			}
 			disk.fail = true
 			decide := newDecider(guard, engine, r, "test", flexHash, inbox)
@@ -610,10 +620,17 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 			for _, e := range recovered.Entries {
 				if e.Kind == journal.KindInput {
 					last = e.Envelope.Sequence
+					if fresh && e.Envelope.ID != adapterID {
+						t.Errorf("the recovered log holds %s at sequence %d, want only %s: a pending record waits for an input the run applied", e.Envelope.ID, e.Envelope.Sequence, adapterID)
+					}
 				}
 			}
 			if last != wantLast {
 				t.Fatalf("the recovered log ends at sequence %d, want %d (the complete commit whose flush failed)", last, wantLast)
+			}
+			if fresh {
+				r := operatorRecord(t, at)
+				pendingOperatorStaysPending(t, inbox, r.FileName(), r.ID)
 			}
 			var seq *transport.SequencedError
 			if errors.As(refusal, &seq) {
@@ -623,6 +640,25 @@ func TestAFirstPendingRecordWhoseFlushFailsSaysOnlyThatRecordingFailed(t *testin
 				saysOnlyRecordingFailed(t, name, got)
 			}
 		})
+	}
+}
+
+// pendingOperatorStaysPending asserts that the record id, in file, is still in the inbox and that
+// the engine wrote no note for it: it was neither delivered nor refused.
+func pendingOperatorStaysPending(t *testing.T, inbox *operatorInbox, file, id string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(inbox.dir, file)); err != nil {
+		t.Errorf("the pending operator record left the inbox: %v", err)
+	}
+	notes, err := os.ReadDir(inbox.notes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range notes {
+		t.Errorf("the engine wrote the note %s, want none for a record still pending", n.Name())
+	}
+	if _, ok := inbox.delivered[id]; ok {
+		t.Errorf("the operator record %s is held as delivered, want it pending", id)
 	}
 }
 
