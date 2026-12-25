@@ -474,8 +474,18 @@ echo "2026-01-01T00:00:00+0000 host ibc[1]: IBC: Login has completed"
 echo "2026-01-01T00:00:00+0000 host adapter[2]: ibkr link state=connected reason=restored"
 SH
 chmod 0755 "$sysd/journalctl"
+# A stand-in clock check that passes unless $stand/fail exists. The firings
+# that count pings need passing clock evidence whatever the network does
+# (docs/manual/alerts-and-dashboard.md, "The clock at the ping"); the
+# installed check gets a firing of its own below.
+stand=$(mktemp -d)
+chmod 0755 "$stand"
+printf '#!/bin/sh\nif test -e %s/fail; then echo "clock: skew of -42s against https://reference.test (this clock minus the reference), more than the 2s tolerance." >&2; exit 1; fi\necho "clock: ok, skew 0s against https://reference.test, within 2s"\n' "$stand" >"$stand/check.sh"
+chmod 0755 "$stand/check.sh"
+stand_line=${line//\/usr\/local\/libexec\/trend-investing\/clock-check.sh/$stand/check.sh}
+test "$stand_line" != "$line" || fail "the reporter's ExecStart names no installed clock check to stand in for"
 # shellcheck disable=SC2086
-sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $line >/dev/null || fail "the reporter, run as its unit runs it (as ti-trader), failed"
+sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $stand_line >/dev/null || fail "the reporter, run as its unit runs it (as ti-trader), failed"
 { grep -qx 'show -p ActiveState -p InvocationID ti-engine@boost.service' "$sysd/calls" && grep -qx 'show -p ActiveState -p InvocationID ti-adapter-boost.service' "$sysd/calls"; } ||
   fail "the reporter did not ask systemd for the engine's and the adapter's state: $(cat "$sysd/calls")"
 test -s "$rep/reports/boost.reporter.json" || fail "the reporter wrote no state file"
@@ -500,22 +510,13 @@ alerts_sent() { { grep -v '^/hb$' "$rep/posts" || true; } | wc -l; }
 pings_sent() { grep -c '^/hb$' "$rep/posts" || true; }
 sent=$(alerts_sent)
 # shellcheck disable=SC2086
-sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $line >/dev/null || fail "the reporter's second run failed"
+sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $stand_line >/dev/null || fail "the reporter's second run failed"
 test "$(issues_opened)" = "$opened" || fail "the reporter's second run opened another issue"
 test "$(comments_posted)" = "$commented" || fail "the reporter's second run commented on an issue again"
 test "$(alerts_sent)" = "$sent" || fail "the reporter's second run sent its alerts again"
 # A ping needs fresh passing clock evidence (docs/manual/alerts-and-dashboard.md,
-# "The clock at the ping"). These two firings ran the installed check, which
-# needs the network the rehearsal does not promise, and the second reused the
-# first's result, so the count follows what that check recorded: both firings
-# or neither. The stand-in checks below pin each side deterministically.
-clock_passed=$(python3 - "$rep/reports/host-clock.json" <<'PY'
-import json, sys
-s = json.load(open(sys.argv[1]))
-print(2 if s["last"]["Passed"] is True and s["consecutive_failures"] == 0 else 0)
-PY
-) || fail "the reporter's host clock state cannot be read: $(cat "$rep/reports/host-clock.json")"
-test "$(pings_sent)" = "$clock_passed" || fail "the reporter did not ping the outside heartbeat once per clean firing with passing clock evidence (want $clock_passed, stand-in endpoint saw $(pings_sent))"
+# "The clock at the ping"): both firings had the stand-in's pass, so each pings.
+test "$(pings_sent)" = 2 || fail "the reporter did not ping the outside heartbeat once per clean firing with passing clock evidence (want 2, stand-in endpoint saw $(pings_sent))"
 pass "the reporter runs as its unit runs it, as ti-trader, delivers to ntfy, Pushover and the alerts repository's issues once, keeps its state, and pings the outside heartbeat once per firing with passing clock evidence"
 
 # The failed-unit page: the hook unit's own command line, for the engine's
@@ -563,7 +564,7 @@ mkdir "$rep/creds-empty"
 grep -v '^TI_GITHUB_ISSUES_TOKEN=' "$rep/creds/secrets" >"$rep/creds-empty/secrets"
 echo 'TI_GITHUB_ISSUES_TOKEN=' >>"$rep/creds-empty/secrets"
 cp "$rep/reports/boost.reporter.json.seed" "$rep/reports/empty.reporter.json"
-empty_line=${line//"$rep/creds/"/"$rep/creds-empty/"}
+empty_line=${stand_line//"$rep/creds/"/"$rep/creds-empty/"}
 empty_line=${empty_line//"$rep/reports/boost.reporter.json"/"$rep/reports/empty.reporter.json"}
 chown -R ti-trader:ti-trader "$rep/creds-empty" "$rep/reports/empty.reporter.json"
 chmod 0400 "$rep/creds-empty/secrets"
@@ -582,24 +583,23 @@ test "$(wc -l <"$rep/posts.github")" = "$github_writes" || fail "the reporter wi
 test "$(pings_sent)" = "$pings" || fail "the reporter with an empty GitHub token pinged the heartbeat"
 pass "with the GitHub token empty the reporter sets only that channel aside by name, still delivers to ntfy and Pushover, exits non-zero and pings no heartbeat"
 
-# The clock check. The reporter ran the installed check as ti-trader above:
-# the host clock state must hold what the check said, not that it could not
-# run (missing, or not executable by ti-trader).
+# The clock check. One firing runs the installed check as ti-trader: the host
+# clock state must hold what the check said, not that it could not run
+# (missing, or not executable by ti-trader). Its ping is not counted, since the
+# check needs the network the rehearsal does not promise.
 clock_state=$rep/reports/host-clock.json
+rm -f "$clock_state"
+# shellcheck disable=SC2086
+sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $line >/dev/null || fail "the reporter with the installed clock check failed to run"
 test -s "$clock_state" || fail "the reporter wrote no host clock state"
 python3 - "$clock_state" <<'PY' || fail "the installed clock check did not run as ti-trader: $(cat "$clock_state")"
 import json, sys
 out = json.load(open(sys.argv[1]))["last"]["Output"]
 sys.exit(0 if out.startswith("clock: ") else 1)
 PY
-# Then -clock-check with a stand-in: a failing check pages on the second
+# Then -clock-check with the stand-in: a failing check pages on the second
 # failure in a row, once for the host. Each run's check is aged past the timer period so the
 # next run checks again.
-stand=$(mktemp -d)
-chmod 0755 "$stand"
-printf '#!/bin/sh\nif test -e %s/fail; then echo "clock: skew of -42s against https://reference.test (this clock minus the reference), more than the 2s tolerance." >&2; exit 1; fi\necho "clock: ok, skew 0s against https://reference.test, within 2s"\n' "$stand" >"$stand/check.sh"
-chmod 0755 "$stand/check.sh"
-stand_line=${line//\/usr\/local\/libexec\/trend-investing\/clock-check.sh/$stand/check.sh}
 age_check() {
   python3 - "$clock_state" <<'PY'
 import json, sys

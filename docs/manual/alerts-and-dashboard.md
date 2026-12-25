@@ -746,8 +746,7 @@ clock is near as it begins to deliver. It uses that one answer for the
 state-at-start page, every hold, the unit check's routes (Pushover included)
 and its Pushover receipts, and the ping, which also counts as near when the
 clock is near at the ping, so a firing that runs across 05:30
-or 16:00 New York time never pages a failure and also pings, or holds it and
-stops the ping, and a failure it classified capital-safety still reaches
+or 16:00 New York time never pages a failure and also pings, and a failure it classified capital-safety still reaches
 Pushover if the delivery comes after 16:00. The ping's own check is the one
 place a hold can end inside a firing: it is taken after the clock wait
 ("The clock at the ping", below), with the clock read then, so a failure the
