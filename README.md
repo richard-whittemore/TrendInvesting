@@ -18,7 +18,7 @@ The Traditional IRA runs D7-F at a one-share increment. D7-L is retired
 and kept for replay (ADR 0026). Buy scaling with the cash buffer has its
 own tests. Its [backtest comparison](docs/manual/parity.md) is still pending:
 the owner runs it by hand from
-[a runbook](docs/research/parity-892-runbook.md).
+[a runbook](docs/research/parity-892-runbook.md). A PASS from its comparison is provisional: it is cmd/parity's PASS plus format checks, and the checks table is not yet read row by row nor fill quantities reconciled with each order's quantity and final status (the runbook, Step 5).
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
@@ -376,6 +376,14 @@ its older Go programs and `BUILD` out first. A data-only install from a
 folder with no Go program needs neither file.
 Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
+([Installing a build](docs/manual/server.md#installing-a-build)).
+Both installers hold a kernel lock (`flock`) on
+`/opt/trend-investing/releases/.install.flock` for their whole run (a child
+process still running keeps it until it exits), so a second one refuses even
+after a stale-lock takeover. An installer that finds its lock taken over stops
+at once with `lost the install lock before publishing NAME; NAME unchanged`:
+it changes nothing more in `bin` or the release records, puts no build back
+and leaves every marker, so finish by hand with the runbook
 ([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start

@@ -3,6 +3,8 @@ test ran once and passed (docs/development.md, "Parallel Python suites"). Each t
 it writes itself."""
 import fcntl
 import os
+import re
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -184,10 +186,9 @@ class RunTest(unittest.TestCase):
         self.write("test_a.py", "import no_such_module_anywhere\n")
         self.assertFails("test_a", "no_such_module_anywhere", extra=("--split", "test_a"))
 
-    def interrupt(self, *modules, on_term="", before=lambda run: None):
-        """Run modules whose one test hangs (first doing on_term), interrupt the run once each is hanging, and
-        return its output; before(run) is called just before. Fails unless the run failed, every child ended and
-        no temporary folder is left."""
+    def write_hanging(self, *modules, on_term=""):
+        """Write modules whose one test hangs (first doing on_term), marking it with a .hung file and holding a
+        .lock file's lock until its process ends."""
         for name in modules:
             self.write(name + ".py", """
                 import fcntl, os, signal, time, unittest
@@ -202,6 +203,22 @@ class RunTest(unittest.TestCase):
                         here.with_suffix(".hung").touch()
                         time.sleep(30)
             """.format(on_term))
+
+    def assertEnded(self, *modules):
+        """Fails unless every module's process has ended and no temporary folder is left."""
+        for name in modules:
+            with open(self.suite / (name + ".lock")) as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.fail("{}'s process is still running".format(name))
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def interrupt(self, *modules, on_term="", before=lambda run: None):
+        """Run modules whose one test hangs (first doing on_term), interrupt the run once each is hanging, and
+        return its output; before(run) is called just before. Fails unless the run failed, every child ended and
+        no temporary folder is left."""
+        self.write_hanging(*modules, on_term=on_term)
         run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "2"], cwd=self.root,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                env=dict(os.environ, TMPDIR=str(self.tmp)))
@@ -212,13 +229,7 @@ class RunTest(unittest.TestCase):
         run.terminate()  # the run this test started, and nothing else
         out = "" if run.stdout.closed else run.stdout.read()
         self.assertNotEqual(run.wait(20), 0, out)
-        for name in modules:
-            with open(self.suite / (name + ".lock")) as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    self.fail("{}'s process is still running".format(name))
-        self.assertEqual(os.listdir(self.tmp), [])
+        self.assertEnded(*modules)
         return out
 
     def wait_for(self, name):
@@ -236,6 +247,99 @@ class RunTest(unittest.TestCase):
 
     def test_an_interrupted_run_whose_output_is_closed_ends_every_child(self):
         self.interrupt("test_a", "test_b", before=lambda run: run.stdout.close())
+
+    def test_an_interrupt_that_arrives_inside_a_child_poll_still_ends_every_child(self):
+        # A signal is handled between any two bytecodes, so it can arrive just after Popen.poll took the handle's
+        # waitpid lock and before the poll's try releases it. The driver delivers it at exactly that point, once
+        # both children hang: a run that ends from inside its handler leaves the lock held, and its later wait
+        # on that child can never return.
+        self.write_hanging("test_a", "test_b")
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, subprocess, sys
+            from pathlib import Path
+            suite = Path("suite")
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+            fired = []
+            class Tripping:
+                def __init__(self, lock): self.lock = lock
+                def acquire(self, *args):
+                    got = self.lock.acquire(*args)
+                    if got and not fired and all((suite / n).exists() for n in ("test_a.hung", "test_b.hung")):
+                        fired.append(True)
+                        signal.raise_signal(signal.SIGTERM)
+                    return got
+                def release(self): self.lock.release()
+                def __enter__(self): self.acquire(); return self
+                def __exit__(self, *exc): self.release()
+            init = subprocess.Popen.__init__
+            def tripping_init(self, *args, **kwargs):
+                init(self, *args, **kwargs)
+                self._waitpid_lock = Tripping(self._waitpid_lock)
+            subprocess.Popen.__init__ = tripping_init
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        try:
+            done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                                  timeout=30)
+        except subprocess.TimeoutExpired as hung:
+            self.fail("the run did not end after its interrupt: {}".format(hung.output))
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("ending test_a", done.stdout)
+        self.assertIn("ending test_b", done.stdout)
+        self.assertEnded("test_a", "test_b")
+
+    def test_an_interrupt_while_children_start_starts_no_more(self):
+        # The run ends at its own check between one Popen call and the next (docs/development.md, "Ending
+        # processes"): a signal recorded as the first test child starts must stop the start loop before the
+        # second.
+        self.write_hanging("test_a", "test_b")
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, sys
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+            start = run.Unit.start
+            def signalled_start(self, *args):
+                start(self, *args)
+                if not self.listing:
+                    signal.raise_signal(signal.SIGTERM)
+            run.Unit.start = signalled_start
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                              timeout=60)
+        self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
+        self.assertEqual(len(re.findall(r"(?m)^start +test_[ab]$", done.stdout)), 1, done.stdout)
+
+    def test_a_signal_after_the_last_child_ended_still_fails_the_run(self):
+        # The handler only records a signal, so one that arrives after every child has ended must still fail
+        # the run at main's own check. The driver delivers it just after the passing suite's run returns.
+        self.write("test_a.py", PASSING)
+        (self.root / "driver.py").write_text(textwrap.dedent("""
+            import importlib.util, signal, sys
+            spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+            run = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(run)
+            parent = run.parent
+            def signalled_after(*args):
+                status = parent(*args)
+                signal.raise_signal(signal.SIGTERM)
+                return status
+            run.parent = signalled_after
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "2"]
+            sys.exit(run.main())
+        """))
+        done = subprocess.run([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=dict(os.environ, TMPDIR=str(self.tmp)),
+                              timeout=60)
+        self.assertIn("parallel-tests: ok", done.stdout)  # the suite itself passed
+        self.assertEqual(done.returncode, 128 + signal.SIGTERM, done.stdout)
 
     def test_a_run_interrupted_twice_ends_every_child(self):
         def first(run):

@@ -110,6 +110,30 @@ func TestLogSuffixAJournalNamedAsADurableLogIsRefused(t *testing.T) {
 	}
 }
 
+// TestLogSuffixALogAtTheJournalPathIsRefusedForTheSuffix: a log created
+// where the journal is to be installed would take that path for the whole
+// run. A -log must end in .log and a -out must not, in any case, so a -log
+// and a -out naming one .log file are refused by the -out suffix rule,
+// before anything is created (ADR 0027). This pins the plainest spelling,
+// the same path given twice; the server's unit never names one file for
+// both, since it passes <run>.log and <run>.journal.
+func TestLogSuffixALogAtTheJournalPathIsRefusedForTheSuffix(t *testing.T) {
+	dir := t.TempDir()
+	opts := boostOptions(t, dir)
+	opts.logPath = filepath.Join(dir, "run.log")
+	opts.outPath = opts.logPath
+	before := listFolder(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, opts, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "-out "+opts.outPath+" ends in "+durableLogSuffix) {
+		t.Fatalf("run = %v, want -out refused for the durable log's suffix, which -log must carry, so the two never name one file", err)
+	}
+	if after := listFolder(t, dir); after != before {
+		t.Fatalf("the refused start changed the folder from [%s] to [%s]", before, after)
+	}
+}
+
 // TestLogSuffixAResumeRefusalNeverAdvisesRenamingARecordedLog: a recorded
 // log is kept unchanged (ADR 0018), so the -resume refusal names the latest
 // log the folder lists, never a rename.

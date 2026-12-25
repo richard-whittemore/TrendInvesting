@@ -468,20 +468,56 @@ func verdictCheckAccepts(t *testing.T, report string) {
 	}
 }
 
-// TestTheCommittedLogsReachBoostsRules: the gated Boost logs hold decisions
-// with the trend ready, the boost latched and the exit, so a change to the
-// boost sizing, the latch or the exit below the short mean decides a
-// committed log differently (ADR 0026; docs/manual/boost.md).
+// TestTheCommittedLogsReachBoostsRules: the long Boost log's decoded
+// decisions hold, in recorded order, no latch before the trend mean is
+// ready, then from readiness on a latch turning on (off before, on after)
+// whose decision targets SPY at 147%, then a later exit (on before, off
+// after), so a change to the boost sizing, the latch or the exit above the
+// short mean decides a committed log differently (ADR 0026,
+// docs/manual/boost.md).
 func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
-	rules := currentRulesOf(t, event.TargetWeightStrategyBoost)
-	raw, err := os.ReadFile(filepath.Join(shadowLogsDir, event.TargetWeightStrategyBoost+"-"+rules+longShadowLogSuffix))
-	if err != nil {
-		t.Fatal(err)
+	decisions, _, _ := committedDecisions(t, event.TargetWeightStrategyBoost, longShadowLogSuffix)
+	if len(decisions) == 0 {
+		t.Fatal("long Boost log has no session with a targets decision")
 	}
-	for _, want := range []string{`"trend_mean_ready":true`, `"latched_after":true`, `"latched_before":true,"latched_after":false`, `"weight":1.47`} {
-		if !strings.Contains(string(raw), want) {
-			t.Errorf("no gated Boost decision holds %s", want)
+	targetsSPYAtBoost := func(d event.TargetsDecidedPayload) bool {
+		for _, target := range d.Targets {
+			if target.InstrumentID == "SPY" && target.Weight == 1.47 {
+				return true
+			}
 		}
+		return false
+	}
+	var readySession, latchSession string
+	var exited bool
+	for _, d := range decisions {
+		session := d.SessionPeriodEnd.Format(time.DateOnly)
+		if readySession == "" && d.Boost.TrendMeanReady {
+			readySession = session
+		}
+		if readySession == "" {
+			if d.Boost.LatchedBefore || d.Boost.LatchedAfter {
+				t.Errorf("session %s holds the Boost latch on before the trend mean is ready", session)
+			}
+			continue
+		}
+		switch {
+		case latchSession == "":
+			if !d.Boost.LatchedBefore && d.Boost.LatchedAfter && targetsSPYAtBoost(d) {
+				latchSession = session
+			}
+		case !exited:
+			exited = d.Boost.LatchedBefore && !d.Boost.LatchedAfter
+		}
+	}
+	last := decisions[len(decisions)-1].SessionPeriodEnd.Format(time.DateOnly)
+	switch {
+	case readySession == "":
+		t.Errorf("through session %s, the Boost trend mean was never ready", last)
+	case latchSession == "":
+		t.Errorf("from trend readiness in session %s, no Boost latch turned on with SPY at weight 1.47", readySession)
+	case !exited:
+		t.Errorf("no Boost exit after the latch in session %s", latchSession)
 	}
 }
 
