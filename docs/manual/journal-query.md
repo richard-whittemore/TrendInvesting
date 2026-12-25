@@ -209,10 +209,11 @@ another (the engine always records the input it follows),
 two marks on one input, a mark with no reason, a mark with any field its
 version does not declare (exactly `input_id`, `input_type` and `reason`, and
 `outcome` at version 2, in that letter case), or one recorded as an input.
-A mark stating a field twice never gets this far: the whole file is refused
-at load ([What it reads, and what it does not](#what-it-reads-and-what-it-does-not)). The diagnostic locates the mark and, for a decision
+The diagnostic locates the mark and, for a decision
 that follows an input, the preceding input. It cannot establish whether the
-engine counted the report.
+engine counted the report. A mark stating a field twice never gets this far:
+the whole file is refused at load, and that refusal names only the offending
+line ([What it reads, and what it does not](#what-it-reads-and-what-it-does-not)).
 
 If the records otherwise pass validation, `fills` still lists the file. Every fill's
 values are withheld. Unmarked fills and fills beside damaged marks show
@@ -568,7 +569,7 @@ below.
 A file is refused whole if any line in it, in a payload at any depth and
 inside lists too (a snapshot's position, say), in an envelope or in the line
 itself (two `payload` objects, say), states a key twice in any letter case,
-in either format, since the decoder would keep whichever copy came last; a
+in either format, since which copy the decoder would keep cannot be told from the line (the later one, an earlier one, or the two merged); a
 file whose header line states a key twice at any depth is refused whole
 with its own message (`refused, the header states a key twice`). Every error about a record
 masks any IBKR account number in it to its last two characters

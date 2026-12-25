@@ -82,7 +82,8 @@ and says to stop for a person, keep the log unchanged where it is, and not
 quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
 "A log that repeats a key"). Not covered yet: there is no general recursive
 check on live inputs, so a live input whose payload repeats a nested key is
-still decided on its last copy, and only the next start refuses its log. The
+still decided, on whichever copy the decoder keeps (the later one, an earlier
+one, or the two merged), and only the next start refuses its log. The
 one existing exception is the Momentum open-order check above: from Momentum
 1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
 a field, and stops. Bytes the reader never decodes (an incomplete header,
