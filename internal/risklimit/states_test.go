@@ -2068,7 +2068,8 @@ func TestAListedSellBesideANonPositiveSnapshotSpendsTheAttempt(t *testing.T) {
 // readable, fresh snapshot that lists a sell of the instrument decides the
 // sale again whatever its net liquidation or mark, and it is withheld as
 // unknown-working-sell, spending the attempt, so a later snapshot with the
-// listing cleared sells nothing.
+// listing cleared sells nothing. An unreadable snapshot leaves the retry
+// armed. The listing alone never fires the margin alarm's own retry.
 func TestAListedSellWithholdsAnArmedRetryWhateverTheSnapshotsValues(t *testing.T) {
 	listed := func(minutes int, edit func(*event.BrokerSnapshotPayload)) event.BrokerSnapshotPayload {
 		s := boosted(listedOwnSell)
@@ -2076,20 +2077,25 @@ func TestAListedSellWithholdsAnArmedRetryWhateverTheSnapshotsValues(t *testing.T
 		edit(&s)
 		return s
 	}
+	armedExit := func(t *testing.T) *risklimit.Gate {
+		t.Helper()
+		g := gate(t, limits(), event.TradingModeDryRun)
+		kill(t, g, "kill:1", true)
+		first := boosted()
+		first.NetLiquidation = 0
+		observe(t, g, "broker:0", first)
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldNotPositive {
+			t.Fatalf("setup: %+v, want not-positive", s)
+		}
+		return g
+	}
 	for name, edit := range map[string]func(*event.BrokerSnapshotPayload){
 		"non-positive": func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 },
 		"unmarked":     func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark, s.Positions[0].MarkSet = 0, false },
 		"zero mark":    func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark = 0 },
 	} {
 		t.Run("exit retry, "+name, func(t *testing.T) {
-			g := gate(t, limits(), event.TradingModeDryRun)
-			kill(t, g, "kill:1", true)
-			first := boosted()
-			first.NetLiquidation = 0
-			observe(t, g, "broker:0", first)
-			if s, _ := requestSale(t, g, event.SaleTriggerExit); s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldNotPositive {
-				t.Fatalf("setup: %+v, want not-positive", s)
-			}
+			g := armedExit(t)
 			if obs := observe(t, g, "broker:1", listed(1, edit)); !obs.RetryExit {
 				t.Fatalf("a listed sell beside the armed retry decided nothing: %+v", obs)
 			}
@@ -2107,6 +2113,37 @@ func TestAListedSellWithholdsAnArmedRetryWhateverTheSnapshotsValues(t *testing.T
 			}
 		})
 	}
+	t.Run("margin alarm with the switch off", func(t *testing.T) {
+		g := gate(t, limits(), event.TradingModeDryRun)
+		first := boosted()
+		first.NetLiquidation = 0
+		if obs := observe(t, g, "broker:0", first); !obs.Urgent {
+			t.Fatalf("setup: not urgent: %+v", obs.Alarm)
+		}
+		s, ok := requestSale(t, g, event.SaleTriggerMarginUrgent)
+		if !ok || s.Withheld == nil || s.Withheld.Kind != event.SaleKindUrgent || s.Withheld.Reason != event.SaleWithheldNotPositive {
+			t.Fatalf("setup: %+v, want the alarm's own sale withheld as not-positive", s)
+		}
+		next := listed(1, func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 })
+		if obs := observe(t, g, "broker:1", next); obs.Urgent {
+			t.Fatalf("a listed sell retried the alarm's own sale with zero net liquidation: %+v", obs)
+		}
+	})
+	t.Run("exit retry with unreadable positions", func(t *testing.T) {
+		g := armedExit(t)
+		unreadable := listed(1, func(s *event.BrokerSnapshotPayload) {
+			s.Unreadable, s.Positions = []string{event.BrokerComponentPositions}, nil
+		})
+		if obs := observe(t, g, "broker:1", unreadable); obs.RetryExit {
+			t.Fatalf("a listed sell retried the exit with unreadable positions: %+v", obs)
+		}
+		if obs := observe(t, g, "broker:2", later(boosted(), 2)); !obs.RetryExit {
+			t.Fatalf("the next readable, positive snapshot did not retry the exit: %+v", obs)
+		}
+		if s, ok := requestSale(t, g, event.SaleTriggerExit); !ok || s.Order == nil || s.Order.Tag != "kill:1" {
+			t.Fatalf("want a sale under the original engagement, got %+v", s)
+		}
+	})
 	t.Run("retired urgent sale under the engagement", func(t *testing.T) {
 		g := gate(t, limits(), event.TradingModeDryRun)
 		observe(t, g, "broker:0", boosted())
