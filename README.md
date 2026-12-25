@@ -134,7 +134,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   adapter stops before staging the batch if either book has missing, null
   or unreadable cash, or the snapshot lacks its paired reconciliation.
   A stated zero counts. A reconciliation must explicitly list which
-  components were unreadable (`[]` if all were read).
+  components were unreadable (`[]` if all were read), and readable cash
+  must name USD, the account's currency, without a second spelling of
+  `currency`.
   An older approval cannot replace a defective book. Every start makes
   the same check first, walking afresh every linked log it needs (back
   to both bases and each named order's release), and stops for a

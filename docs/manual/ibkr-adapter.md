@@ -120,8 +120,9 @@ newer reading supersedes one. An approval stating no book leaves the
 chain intact. For each basis, fills count from its cutoff up to, but
 excluding, the new reading. Each basis needs readable `total_cash` in USD,
 the account's currency. Zero counts, even when the snapshot itself carries
-only holdings. A reconciliation must state `currency` as `USD` and
-`unreadable` as a sorted list of distinct component names (`positions`,
+only holdings. A reconciliation whose `total_cash` was read must state
+`currency` as `USD`; one that lists it unreadable states none. Every
+reconciliation states `unreadable` as a sorted list of distinct component names (`positions`,
 `total-cash`), empty when both were read. A starting book needs no such
 list. A missing or malformed list on a reconciliation, or ambiguous
 capitalization of `total_cash`, `currency` or `unreadable`, stops selection.

@@ -425,7 +425,10 @@ class BookCashTests(unittest.TestCase):
 
     def reading(self, engine, ident, cash, *results, listed=False, at="2027-01-13T21:00:00Z"):
         engine.decisions[ident] = list(results)
-        payload = {"as_of": at, "currency": "USD", "unreadable": ["total-cash"] if listed else []}
+        # Cash listed unreadable carries no currency, as the adapter journals
+        # it (internal/event ReconciliationPayload: "an unreadable total cash
+        # carries no value"), so it is refused as listed, never as a currency.
+        payload = {"as_of": at, "currency": "" if listed else "USD", "unreadable": ["total-cash"] if listed else []}
         if cash != "missing":
             payload["total_cash"] = cash
         commit(engine, ident, kind="account.reconciliation", payload=payload)
