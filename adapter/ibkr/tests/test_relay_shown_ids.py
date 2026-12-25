@@ -3,7 +3,9 @@
 Two relay refusals reach the start's pending-input line whole: an input
 awaiting its reply with no readable recorded_at, so no earlier run can be
 found for it (relay._earlier_logs), and a committed broker snapshot or
-reconciliation the engine marked (relay._mark). Each names its input's ID as
+reconciliation the engine marked (relay._mark). A committed report the engine
+counted and then failed on is kept as its input's damage, which stops the
+start whole (relay._mark). Each names its input's ID as
 relay._shown_name shows a name: account numbers masked (ADR 0028), then
 quoted and escaped, then cut, so a damaged ID cannot split the stop into
 extra lines, bury its reason or carry an account number. All account
@@ -22,6 +24,7 @@ import test_delivery as fixtures
 import relay
 from outbox_guard import check_at_start
 from snapshot import BROKER_SNAPSHOT_TYPE
+from test_book_basis import FILL
 from test_outbox_guard import STOP, reading
 
 # Damaged IDs as a hand edit or a torn write could leave them: a line break
@@ -86,18 +89,54 @@ class ShownIdTests(unittest.TestCase):
 
     def test_a_marked_observation_with_a_damaged_id_shows_its_id_once(self):
         # The current log commits a broker snapshot or reconciliation the
-        # engine refused; reading it stops (docs/manual/restart.md).
+        # engine refused, or counted and then failed on; reading it stops
+        # (docs/manual/restart.md).
         for kind in (BROKER_SNAPSHOT_TYPE, "account.reconciliation"):
-            for name, (ident, raw) in DAMAGED.items():
-                with self.subTest(kind, name=name):
-                    self.setUp()
-                    engine = self.site.engine
-                    engine.decisions[ident] = [{"type": "strategy.input.refused", "schema_version": 1,
-                                                "payload": {"input_id": ident, "input_type": kind, "reason": "bad"}}]
-                    fixtures.commit(engine, ident, kind=kind, payload={"as_of": "2027-01-14T21:00:00Z"})
-                    self.save_pending("tick")
-                    message = self.refused()
-                    self.assert_one_line(message, ident, raw, f"the engine refused {kind} ")
+            for version, payload, why in ((1, {}, f"the engine refused {kind} "),
+                                          (relay.PROCESSING_FAILED_VERSION, {"outcome": relay.PROCESSING_FAILED},
+                                           f"the engine counted {kind} ")):
+                for name, (ident, raw) in DAMAGED.items():
+                    with self.subTest(kind, why=why, name=name):
+                        self.setUp()
+                        engine = self.site.engine
+                        engine.decisions[ident] = [{"type": "strategy.input.refused", "schema_version": version,
+                                                    "payload": dict(payload, input_id=ident, input_type=kind,
+                                                                    reason="bad")}]
+                        fixtures.commit(engine, ident, kind=kind, payload={"as_of": "2027-01-14T21:00:00Z"})
+                        self.save_pending("tick")
+                        message = self.refused()
+                        self.assert_one_line(message, ident, raw, why)
+                        if version != 1:
+                            self.assertIn("and then failed", message)
+
+    def test_a_fill_counted_before_a_failure_names_its_damaged_id_as_shown(self):
+        # A fill the engine counted and then failed on is kept as the
+        # input's damage (docs/manual/engine.md, "A report counted before the
+        # engine failed"); the start stops on it whole (relay.CommittedInput
+        # damaged, read by the start's journal walk and by
+        # relay.journalled_reports), so its ID is shown as relay._shown_id
+        # shows one.
+        for name, (ident, raw) in DAMAGED.items():
+            with self.subTest(name):
+                self.setUp()
+                engine = self.site.engine
+                engine.decisions[ident] = [{"type": "strategy.input.refused",
+                                            "schema_version": relay.PROCESSING_FAILED_VERSION,
+                                            "payload": {"input_id": ident, "input_type": relay.FILL_TYPE,
+                                                        "outcome": relay.PROCESSING_FAILED, "reason": "no buys"}}]
+                fixtures.commit(engine, ident, kind=relay.FILL_TYPE, version=5, payload=FILL)
+                item, = [i for i in relay.read_engine_log(self.site.engine_log).inputs if i.id == ident]
+                with self.assertRaises(relay.ResolveRefused) as caught:
+                    relay.journalled_reports(self.site.engine_log)
+                for damage in (item.damaged, str(caught.exception)):
+                    self.assertIn("state needs investigation", damage)
+                    self.assertIn(f"the engine counted {relay.FILL_TYPE} {relay._shown_id(ident)} and then failed: "
+                                  "no buys", damage)
+                    self.assertEqual(damage.splitlines(), [damage], "the damage is one line")
+                    self.assertTrue(damage.isprintable(), repr(damage[:120]))
+                    self.assertLess(len(damage), BOUNDED, damage[:200])
+                    if raw is not None:
+                        self.assertNotIn(raw, damage)
 
 
 if __name__ == "__main__":

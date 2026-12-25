@@ -3112,7 +3112,7 @@ def _mark(path, group, conflict_stops=False):
     if failed:
         return None, str(_unreadable(path, at, "its state needs investigation: the engine counted {} {} and then "
                                      'failed: {} (docs/manual/engine.md, "A report counted before the engine failed")'
-                                     .format(source["type"], source["id"], reason)))
+                                     .format(source["type"], _shown_id(source["id"]), reason)))
     return reason, None
 
 
