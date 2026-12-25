@@ -1799,3 +1799,41 @@ class CommittedCopyTests(unittest.TestCase):
                 strike.assert_not_called()
                 self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
                 loop.close()
+
+
+class StagedShapeAtStartTests(unittest.TestCase):
+    """At start every staged line is read by the staged batch's rules before resume
+    (docs/manual/market-data.md, "What happens to the file")."""
+
+    fresh = StartTests.fresh
+    refused = StartTests.refused
+
+    def test_classifiable_but_incomplete_staged_line_stops_before_resume(self):
+        whole = snapshot("tail")
+        no_version, no_time, no_run = dict(whole), dict(whole), dict(whole)
+        del no_version["schema_version"], no_time["event_time"], no_run["run"]
+        cases = {
+            "no schema_version": ([no_version], "line 2 is not an outbox entry"),
+            "no event_time": ([no_time], "line 2 is not an outbox entry"),
+            "an extra field": ([dict(whole, note="x")], "line 2 is not an outbox entry"),
+            "neither run nor envelope": ([no_run], "line 2 is not an outbox entry"),
+            "another run": ([dict(whole, run="other")], "line 2 is not an outbox entry"),
+            "an ID an earlier line names": ([whole, whole], "line 3 names an input an earlier line names"),
+            "an ID an earlier line names, other content": ([whole, snapshot("tail", excess=41)],
+                                                           "line 3 names an input an earlier line names"),
+        }
+        for name, (tail, reason) in cases.items():
+            with self.subTest(name):
+                loop = self.fresh()
+                stage(loop, [snapshot()] + tail, 1)
+                self.refused(loop.delivery.staged.path, reason, exception=delivery.DeliveryRecordInvalid)
+
+    def test_non_finite_number_anywhere_in_staged_line_stops_before_resume(self):
+        for token in ("NaN", "Infinity", "1e400"):
+            with self.subTest(token=token):
+                loop = self.fresh()
+                entry = snapshot("tail")
+                entry["payload"]["unread"] = "TOKEN"
+                stage(loop, [snapshot(), entry], 1, encode=lambda e: json.dumps(e).replace('"TOKEN"', token))
+                self.refused(loop.delivery.staged.path, "line 2 holds a number the adapter never writes",
+                             exception=delivery.DeliveryRecordInvalid)
