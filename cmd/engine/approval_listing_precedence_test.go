@@ -12,11 +12,12 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
-// TestApprovalListingAndStopPrecedence checks that a durable snapshot refusal
-// stops startup before the sale check, even across a configuration-only start.
-// Otherwise an unidentified order after release blocks a new approval even
-// after retirement (docs/manual/engine.md, "A refused report from IBKR, and
-// the order it names", docs/manual/restart.md and internal/restart.CheckSaleAttempt).
+// TestApprovalListingAndStopPrecedence checks that a new approval is refused
+// by a durable stop first (docs/manual/restart.md, "When the engine refuses a
+// broker snapshot or reconciliation"), and otherwise by an unidentified
+// listing after the sale's release (same page, "A listing that could name the
+// sale"; internal/restart.CheckSaleAttempt), on every start. Histories with
+// neither start normally.
 func TestApprovalListingAndStopPrecedence(t *testing.T) {
 	const (
 		listing = "state.log cannot be read back: broker snapshot broker:partial may list order(s) joint-sale-1"
@@ -30,6 +31,7 @@ func TestApprovalListingAndStopPrecedence(t *testing.T) {
 		{name: "released"},
 		{name: "retired", retired: true},
 		{name: "stopped", stopped: true, want: stop},
+		{name: "listed", partial: true, want: listing},
 		{name: "accepted", partial: true, retired: true, want: listing},
 		{name: "combined", partial: true, stopped: true, want: stop},
 		{name: "combined after retirement", partial: true, retired: true, stopped: true, want: stop},
@@ -87,7 +89,20 @@ func TestApprovalListingAndStopPrecedence(t *testing.T) {
 					return names
 				}
 				before := files()
+				logs := map[string][]byte{}
+				for _, name := range []string{"state.log", "cut.log"} {
+					if raw, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+						logs[name] = raw
+					} else if !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				}
 				refusedStart(t, opts, history.want)
+				for name, raw := range logs {
+					if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !slices.Equal(got, raw) {
+						t.Errorf("refused start changed %s (read error %v)", name, err)
+					}
+				}
 				if after := files(); !slices.Equal(before, after) {
 					t.Errorf("refused start changed the log directory from %v to %v", before, after)
 				}
