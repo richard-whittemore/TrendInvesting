@@ -1,0 +1,179 @@
+package targetweight_test
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+// withExtension is in with ext, one member, put first in its payload's
+// object, and the payload hash restated.
+func withExtension(in event.Envelope, ext string) event.Envelope {
+	in.Payload = append([]byte("{"+ext+","), in.Payload[1:]...)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	return in
+}
+
+// deepExtension is an extension member whose payload nests depth levels.
+func deepExtension(depth int) string {
+	return `"x":` + strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1)
+}
+
+// ambiguities are the three payloads the live rule refuses, each with the
+// K2 cause it must give (docs/manual/engine.md, "An input that repeats a
+// key"): a key repeated below the top level, a key outside ASCII, and a
+// payload deeper than its durable line can be read back.
+func ambiguities(typ string) map[string]struct{ ext, cause string } {
+	return map[string]struct{ ext, cause string }{
+		"nested repeat": {`"x":{"a":1,"a":2}`, typ + ` payload: key "a" is stated more than once, at x.a`},
+		"non-ascii key": {`"x":{"ſide":1}`, typ + ` payload: a key outside ASCII, which encoding/json can match to another key, at x.<a key>`},
+		"too deep":      {deepExtension(event.LivePayloadKeyDepth + 1), typ + ` payload cannot be walked for repeated keys, so it is refused whole`},
+	}
+}
+
+// assertStoppingRefusal checks one K2 refusal: a stopping refusal of the
+// uncounted input with the cause, recorded as one version 1 mark.
+func assertStoppingRefusal(t *testing.T, in event.Envelope, out []event.Envelope, err error, cause string) {
+	t.Helper()
+	var failed *event.ProcessingFailedError
+	if !errors.As(err, &failed) || !failed.Refused || failed.InputID != in.ID || failed.InputType != in.Type || failed.Err == nil || failed.Err.Error() != cause {
+		t.Fatalf("got %v, want a stopping refusal with cause %q", err, cause)
+	}
+	if len(cause) > 2048 {
+		t.Errorf("cause is %d bytes, want at most 2048", len(cause))
+	}
+	if got := refusalOf(t, out); got.InputID != in.ID || got.InputType != in.Type || got.Reason != err.Error() || got.Validate() != nil {
+		t.Errorf("mark %+v, want the uncounted input and the stop's text", got)
+	}
+}
+
+// TestAnInputThatRepeatsAKeyAtAnyDepthStopsTheRun: every money-gating input
+// whose refusal is recorded is refused before it is read when its payload
+// repeats a key at any depth, states a key outside ASCII, or nests deeper
+// than LivePayloadKeyDepth; the refusal is one version 1 mark and a
+// stopping error (ADR 0027, "How it is read"; fail closed, AGENTS.md).
+func TestAnInputThatRepeatsAKeyAtAnyDepthStopsTheRun(t *testing.T) {
+	for strategy, setup := range map[string]func(*testing.T) (*targetweight.Handler, *stream){"boost": configured, "momentum": momentumHandler} {
+		account := map[string]string{"boost": "joint", "momentum": iraAccount}[strategy]
+		_, s := setup(t)
+		for _, base := range refusedReports(t, s, account, sessionEnd(0)) {
+			for name, c := range ambiguities(base.Type) {
+				t.Run(strategy+"/"+base.Type+"/"+name, func(t *testing.T) {
+					h, s := setup(t)
+					in := withExtension(refusedReports(t, s, account, sessionEnd(0))[indexOf(t, base.Type)], c.ext)
+					out, err := h.Apply(t.Context(), in)
+					assertStoppingRefusal(t, in, out, err, c.cause)
+				})
+			}
+		}
+	}
+}
+
+// indexOf is where refusedReports puts its report of typ.
+func indexOf(t *testing.T, typ string) int {
+	t.Helper()
+	for i, want := range []string{event.FillEventType, event.OrderLifecycleEventType, event.OrderRetiredEventType, event.RebalanceClearedEventType} {
+		if want == typ {
+			return i
+		}
+	}
+	t.Fatalf("no report of type %s", typ)
+	return -1
+}
+
+// TestAnObservationThatRepeatsAKeyAtAnyDepthStopsTheRun: an
+// account.broker.snapshot or account.reconciliation whose payload is
+// ambiguous below its top level is refused whole with a stopping mark,
+// where the decoder would have kept the last copy (ADR 0019; ADR 0027).
+func TestAnObservationThatRepeatsAKeyAtAnyDepthStopsTheRun(t *testing.T) {
+	obs := observation("joint", 0, 1000)
+	for _, broker := range []bool{true, false} {
+		typ := map[bool]string{true: event.BrokerSnapshotEventType, false: event.ReconciliationEventType}[broker]
+		for name, c := range ambiguities(typ) {
+			t.Run(typ+"/"+name, func(t *testing.T) {
+				h, s := bookedBoost(t)
+				var in event.Envelope
+				if broker {
+					in = s.broker(t, "reading", borrowing(obs.AsOf))
+				} else {
+					in = reconciliationInput(t, s, "reading", obs)
+				}
+				in = withExtension(in, c.ext)
+				out, err := h.Apply(t.Context(), in)
+				assertStoppingRefusal(t, in, out, err, c.cause)
+			})
+		}
+	}
+}
+
+// TestADeepButReadablePayloadIsNotRefusedAsAmbiguous: a repeat-free
+// payload at LivePayloadKeyDepth is read as today; the refusal it gets
+// (an order no run released) does not stop the run.
+func TestADeepButReadablePayloadIsNotRefusedAsAmbiguous(t *testing.T) {
+	h, s := configured(t)
+	in := withExtension(refusedReports(t, s, "joint", sessionEnd(0))[0], deepExtension(event.LivePayloadKeyDepth))
+	_, err := h.Apply(t.Context(), in)
+	var failed *event.ProcessingFailedError
+	if err == nil || errors.As(err, &failed) {
+		t.Errorf("got %v, want the ordinary refusal of an unknown order", err)
+	}
+}
+
+// ambiguousReport is a report stating only order id, with ext beside it.
+func ambiguousReport(id, ext string) json.RawMessage {
+	if ext == "" {
+		return json.RawMessage(`{"client_order_id":"` + id + `"}`)
+	}
+	return json.RawMessage(`{"client_order_id":"` + id + `",` + ext + `}`)
+}
+
+// TestAnAmbiguousReportOnAnotherOrderNamesEveryReleasedOrder: a Boost fill
+// or status report that states one released order's ID validly but is
+// ambiguous elsewhere, at any depth, may be about any order released before
+// it, so the retirement of another released order is refused; the clean
+// report, and one at LivePayloadKeyDepth, name only their own order (ADR
+// 0026, point 2, "Boost"; ADR 0027, "How it is read").
+func TestAnAmbiguousReportOnAnotherOrderNamesEveryReleasedOrder(t *testing.T) {
+	setup, _, _ := unsentBoost(t, true)
+	named := saleOf(t, setup, "kill:19")
+	var other event.OrderReleasedPayload
+	for _, e := range ofType(setup.decisions, event.OrderReleasedEventType) {
+		decode(t, e, &other)
+		if other.ClientOrderID != named.ClientOrderID {
+			break
+		}
+	}
+	if other.ClientOrderID == "" || other.ClientOrderID == named.ClientOrderID {
+		t.Fatalf("setup: want an order other than %q released", named.ClientOrderID)
+	}
+	cases := map[string]struct {
+		ext   string
+		names bool
+	}{"clean": {"", false}, "at the deepest readable": {deepExtension(event.LivePayloadKeyDepth), false}}
+	for name, c := range ambiguities("") {
+		cases[name] = struct {
+			ext   string
+			names bool
+		}{c.ext, true}
+	}
+	for name, c := range cases {
+		for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
+			t.Run(typ+"/"+name, func(t *testing.T) {
+				r, o, at := unsentBoost(t, true)
+				err := applyAfter(t, r, typ, 99, "refused", at, ambiguousReport(other.ClientOrderID, c.ext))
+				var failed *event.ProcessingFailedError
+				if stops := errors.As(err, &failed) && failed.Refused; err == nil || stops != c.names {
+					t.Fatalf("the report: %v, want refused, stopping %v", err, c.names)
+				}
+				err = applyAfter(t, r, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", at, lateRetirement(o, at))
+				if refused := err != nil && strings.Contains(err.Error(), "a venue has named"); refused != c.names {
+					t.Errorf("the retirement of %s after it: %v, want refused %v", o.ClientOrderID, err, c.names)
+				}
+			})
+		}
+	}
+}

@@ -89,15 +89,49 @@ otherwise, so the reader refuses the log instead of reading the last copy.
 The message names the log, the line and where the key is, never a value,
 and says to stop for a person, keep the log unchanged where it is, and not
 quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
-"A log that repeats a key"). Not covered yet: there is no general recursive
-check on live inputs, so a live input whose payload repeats a nested key is
-still decided, on whichever copy the decoder keeps (the later one, an earlier
-one, or the two merged), and only the next start refuses its log. The
-one existing exception is the Momentum open-order check above: from Momentum
-1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
-a field, and stops. Bytes the reader never decodes (an incomplete header,
+"A log that repeats a key"). From Boost rules 1.50.0 and Momentum rules 1.51.0 the live engine checks
+the same way before it reads an input: an `account.broker.snapshot`,
+`account.reconciliation`, `execution.fill`, `execution.order.lifecycle`,
+`execution.order.retired` or `operator.rebalance.cleared` whose payload
+repeats a key at any depth, states a key outside ASCII, or nests deeper than
+9997 levels is refused whole, before any check reads it. The engine commits
+the input with one `strategy.input.refused` mark and stops; a fill or order
+status so refused names every order released before it, so none is retired
+as never sent ([engine](engine.md), "An input that repeats a key"). The next
+start refuses that log as above. 9997 is the deepest payload whose log line,
+three objects deeper, a later start can read back; a deeper one is not
+written at all, and its recording failure stops the run.
+Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
+
+#### The stop sentence
+
+**If this log holds, or may hold, a stopping refusal, do not use the steps
+below, whichever message, row or section sent you here, even if the log
+reads back.** This sentence comes before every other instruction, including
+one that says a fresh run, a resume or another row takes precedence: the
+engine manual's rows for a duplicate top-level key, a decision timeout and
+an unwritten journal included. A stopping refusal is held or suspected when
+any of these exists: a `strategy.input.refused` mark that stopped its run,
+whether intact, torn or missing; the engine's stop error naming a refused
+input, or a recording failure on one (`journalctl -u ti-engine@<instance>`);
+a refused reply that identifies a stopping refusal, or any refusal not yet
+explained, since an ordinary refusal also stops the adapter; or a decision
+timeout, an abandoned decision, a frame refused while a decision ran, or a
+recording failure, while the adapter's pending input is an
+`account.broker.snapshot`, `account.reconciliation`, `execution.fill`,
+`execution.order.lifecycle` or `execution.order.retired` not yet shown to be
+free of a repeated key, a key outside ASCII and deeper nesting than the
+engine checks. This holds even if no byte of that input reached the log: a
+log that reads clean to its last commit, and a missing mark, rule nothing
+out, and the pending input and end-of-run journal may be the only evidence.
+Keep both programs stopped. Keep the log, pending input, outbox and journals
+unchanged. Do not settle the pending input as from an ended run, start a
+fresh run, resume, or move a log. Follow `docs/runbooks/durable-log.md`, "A
+log that repeats a key", steps 1-3. If the log is already in the quarantine
+folder, leave it there and go no further. Once the refusal is shown to be
+ordinary, or the pending input clean, its ordinary procedure applies.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**
@@ -589,6 +623,9 @@ runbook"); the section is named where there is one.
 
 ### Starting a fresh run
 
+Before step 1, read [the stop sentence](#the-stop-sentence): it overrides
+this procedure when a stopping refusal is held or suspected.
+
 1. Before approving a Momentum fresh run, check IBKR for working `tw-`
    orders. Cancel them or let them finish first. Confirm they have ended
    and reconcile the account.
@@ -726,6 +763,8 @@ An approval cannot carry a latch change recorded only in the set-aside log
 (ADR 0026, point 5).
 
 ### Resuming after a crash
+
+Before anything here, read [the stop sentence](#the-stop-sentence).
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |

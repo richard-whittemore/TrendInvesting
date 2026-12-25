@@ -434,11 +434,19 @@ import (
 //     before every sizing check, and the withhold's detail is reworded
 //     (ADR 0019, note of 2026-12-25). Momentum is unchanged; 1.48.0 is
 //     skipped because it is Momentum's.
+//   - 1.50.0 refuses, before any check reads it, a broker snapshot,
+//     reconciliation, fill, lifecycle report, retirement or clearance whose
+//     payload repeats a key at any depth, states a key outside ASCII, or
+//     nests deeper than event.LivePayloadKeyDepth, with a stopping mark,
+//     where 1.49.0 refused only a top-level repeat of a snapshot or
+//     reconciliation and read the rest; a fill or lifecycle report so
+//     refused names every order released before it (ADR 0027, "How it is
+//     read"; docs/manual/engine.md, "An input that repeats a key").
 //
 // A Boost rules bump also states whether recovery may read the previous
 // version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
 // note of 2026-12-25).
-const RulesVersion = "1.49.0"
+const RulesVersion = "1.50.0"
 
 // BoostRecoverableRules lists the earlier Boost rules versions whose recorded
 // latch, incident and sale attempt a restart may read as if recorded under
@@ -456,7 +464,13 @@ func BoostRecoverableRules() []string { return nil }
 // MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
 // From 1.48.0 a broker snapshot with an ambiguous open order or a tw- ID
 // this run never released stops the run (ADR 0026, points 2 and 5, 2026-12-24).
-const MomentumRulesVersion = "1.48.0"
+// From 1.51.0 a broker snapshot, reconciliation, fill, lifecycle report,
+// retirement or clearance whose payload repeats a key at any depth, states
+// a key outside ASCII, or nests deeper than event.LivePayloadKeyDepth stops
+// the run before any check reads it, and a fill or lifecycle report so
+// refused names every order released before it (ADR 0027, "How it is
+// read"); 1.49.0 and 1.50.0 are skipped because they are Boost's.
+const MomentumRulesVersion = "1.51.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -28,8 +29,24 @@ import (
 // about, so none is retired as never sent (refusedReport; ADR 0026, point 2,
 // "Boost", clarified 2026-12-16). A driver applies nothing after a processing
 // failure: the books are then not what the log's decisions say.
+//
+// An input whose refusal is recorded and whose payload is ambiguous at any
+// depth (event.RefuseAmbiguousPayload) is refused before every
+// precondition and decoder, with a version 1 mark and a stopping error:
+// the decoder would keep one copy of a key while the committed bytes state
+// another, so nothing after it can be trusted to read the account or its
+// orders (ADR 0027, "How it is read"; fail closed, AGENTS.md). A fill or
+// lifecycle report so refused names every order released before it.
 func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 	h.counted = false
+	if event.RecordsRefusal(in.Type) {
+		if cause := event.RefuseAmbiguousPayload(in.Type, in.Payload); cause != nil {
+			h.nameAmbiguous(in)
+			failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: cause, Refused: true}
+			return h.recorded(nil, failed, "input-refused:", event.InputRefusedSchemaVersion, in,
+				event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: failed.Error()})
+		}
+	}
 	out, err := h.apply(in)
 	if err == nil || !event.RecordsRefusal(in.Type) {
 		return out, err
@@ -55,3 +72,20 @@ func (h *Handler) recorded(out []event.Envelope, err error, prefix string, versi
 	}
 	return append(out, record), err
 }
+
+// nameAmbiguous names, for an ambiguous fill or lifecycle report in, every
+// order it may be about, as a report refused when read is (refusedReport):
+// event.VenueReportNames names every order released before it.
+func (h *Handler) nameAmbiguous(in event.Envelope) {
+	if in.Type != event.FillEventType && in.Type != event.OrderLifecycleEventType {
+		return
+	}
+	if h.momentum != nil {
+		h.momentum.orders.Refused(in)
+		return
+	}
+	_ = h.refusedReport(in, errAmbiguous)
+}
+
+// errAmbiguous stands for the refusal nameAmbiguous passes to refusedReport.
+var errAmbiguous = errors.New("ambiguous payload")

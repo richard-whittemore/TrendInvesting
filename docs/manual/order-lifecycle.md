@@ -98,6 +98,13 @@ reporter runs, and it does not repeat. Once the acknowledgement is in the
 log, the alert is no longer raised, and if you were already paged, one
 **routine** message says "order … acknowledged".
 
+A report the engine refused because it repeats a key at any depth, states a
+key outside ASCII or nests too deep to check is different: the run stops, and
+the reader refuses the whole log, so the reporter may raise no alert about the
+report at all. Do not wait for one: use the engine's stop error and the
+adapter's log, and follow [the stop sentence](restart.md#the-stop-sentence)
+([engine](engine.md#an-input-that-repeats-a-key)).
+
 A report from IBKR that the engine refused acknowledges nothing, and gets its
 own **urgent** alert, "venue report … not read", once per report (it does not
 repeat). That covers any report the run would read (an order status report or a
@@ -290,6 +297,12 @@ Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
 
 ### After a refused report
+
+A report refused for a repeated key, a key outside ASCII or a payload too deep
+to check is not this case: it stops the run, and you follow
+[the stop sentence](restart.md#the-stop-sentence), keeping both programs
+stopped and the pending input unchanged, with no fresh run and no ended-run
+settlement. The rest of this section is for an ordinary refusal.
 
 The engine sometimes refuses a report from IBKR: a fill for more shares than
 were ordered, for example, or a report at a version it does not read. It

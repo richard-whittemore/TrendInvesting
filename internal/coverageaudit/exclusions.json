@@ -193,18 +193,11 @@
       "reason": "rankedMembers refuses only what momentum.RankUniverse refuses: an invalid rule, a row with an empty ID, a non-finite or negative close or volume, or a repeated row. MomentumHistoryRequest has already refused each of these: the rule by its own Validate call, and the rows by UniverseSnapshotPayload.Validate (finite non-negative close and volume, strictly ascending non-empty IDs)."
     },
     {
-      "file": "internal/journal/repeated_key.go",
-      "function": "scanRepeatedKeys",
+      "file": "internal/event/venue_report.go",
+      "function": "WalkKeys",
       "statement": "return nil, errors.New(\"an object key is not a string\")",
       "category": "unreachable-by-construction",
-      "reason": "json.Decoder.Token returns a string for every object key, or a syntax error first; internal/journal tests every walk error."
-    },
-    {
-      "file": "internal/journal/repeated_key.go",
-      "function": "scanRepeatedKeys",
-      "statement": "return nil, fmt.Errorf(\"the line nests deeper than the %d levels a line may take\", maxKeyDepth)",
-      "category": "unreachable-by-construction",
-      "reason": "json.Decoder.Token refuses nesting past its own bound of 10000 before this explicit bound, the same value, is reached; TestTheWalkRefusesDepthPastItsBound checks depths 10000 and 10001."
+      "reason": "json.Decoder.Token returns a string for every object key, or a syntax error first; internal/event and internal/journal test every walk error."
     },
     {
       "file": "internal/journal/resume.go",
