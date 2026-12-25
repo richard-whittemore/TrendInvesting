@@ -35,17 +35,21 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // of the refusal, so its strategy.run.approval-accepted decision naming the
 // approval and the configuration's account is the only evidence it accepted
 // one (ADR 0027, note of 2026-10-28): without that decision, the approval
-// is not applied. A decision that does not read is no evidence either.
-func appliedApproval(log []event.Envelope, i int) bool {
+// is not applied. A decision that does not read leaves unknown whether an
+// approval that may carry Halted was applied, so it is an error and the
+// caller reports the journal unreadable, as for an approval that does not
+// read (ADR 0027, note of 2026-10-28, "cannot be read back").
+func appliedApproval(log []event.Envelope, i int) (bool, error) {
 	if i != 1 || log[0].Type != event.TargetWeightConfigurationEventType {
-		return false
+		return false, nil
 	}
 	var cfg event.TargetWeightConfigurationPayload
-	if read(log[0], configurationVersions, &cfg) != nil {
-		return false
+	// A configuration that does not read is not the engine's (above).
+	if configured := read(log[0], configurationVersions, &cfg) == nil; !configured {
+		return false, nil
 	}
 	if !isMomentum(cfg.StrategyID) {
-		return true
+		return true, nil
 	}
 	approval := log[i]
 	for _, e := range log[i+1:] {
@@ -53,9 +57,12 @@ func appliedApproval(log []event.Envelope, i int) bool {
 			continue
 		}
 		p, err := event.DecodeRunApprovalAccepted(e.Payload, e.SchemaVersion)
-		if err == nil && p.ApprovalID == approval.ID && p.ApprovalSequence == approval.Sequence && p.AccountID == cfg.AccountID {
-			return true
+		if err != nil {
+			return false, fmt.Errorf("report: %s %q: %w", e.Type, e.ID, err)
+		}
+		if p.ApprovalID == approval.ID && p.ApprovalSequence == approval.Sequence && p.AccountID == cfg.AccountID {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

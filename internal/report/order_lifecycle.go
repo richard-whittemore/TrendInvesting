@@ -224,7 +224,11 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		case marked != nil && (e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType):
 			boost.refusedReport(e)
 		default:
-			boost.observe(e, entry.Kind, appliedApproval(envelopes, i))
+			applied, err := appliedApproval(envelopes, i)
+			if err != nil {
+				return nil, nil, err
+			}
+			boost.observe(e, entry.Kind, applied)
 		}
 		if entry.Kind == journal.KindInput {
 			group = e.ID

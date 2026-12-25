@@ -62,7 +62,9 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			if err != nil {
 				return Alert{}, false, err
 			}
-			if !appliedApproval(envelopes, i) {
+			if applied, err := appliedApproval(envelopes, i); err != nil {
+				return Alert{}, false, err
+			} else if !applied {
 				continue
 			}
 			// A fresh run ends Boost's stop (ADR 0026, point 2, "Boost",

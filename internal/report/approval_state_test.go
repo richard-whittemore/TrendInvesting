@@ -114,6 +114,38 @@ func TestAMomentumApprovalTheRunDidNotAcceptClearsNothing(t *testing.T) {
 	}
 }
 
+// TestAMomentumAcceptanceThatDoesNotReadRefusesTheJournal: a momentum
+// run's strategy.run.approval-accepted decision is the only evidence it
+// accepted its approval, so one that does not decode, here at a schema
+// version no build reads, leaves the approval's state unknown: it may carry
+// Halted. Every reader refuses the journal as unreadable, as it does for an
+// approval that does not read, never showing the account Normal (ADR 0027,
+// note of 2026-10-28, "cannot be read back").
+func TestAMomentumAcceptanceThatDoesNotReadRefusesTheJournal(t *testing.T) {
+	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+	s.out[2].SchemaVersion = 99
+	refused := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), event.RunApprovalAcceptedEventType)
+	}
+	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); !refused(err) {
+		t.Errorf("summary %q, %v; want the journal refused for the acceptance", got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(s.out, nil); !refused(err) {
+		t.Errorf("standing %q, %v, %v; want the journal refused for the acceptance", a.Title, ok, err)
+	}
+	if _, err := report.Alerts(s.out, "ira"); !refused(err) {
+		t.Errorf("alerts: %v; want the journal refused for the acceptance", err)
+	}
+	// The dashboard reads the journal's own verdicts, and the order reader
+	// may be asked for Boost's count on a log its caller misnames.
+	if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "ira"); !refused(err) {
+		t.Errorf("dashboard alerts: %v; want the journal refused for the acceptance", err)
+	}
+	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyBoost); !refused(err) {
+		t.Errorf("orders read as Boost's: %v; want the journal refused for the acceptance", err)
+	}
+}
+
 // TestTheSummaryShowsTheStateAnApprovalCarries: a fresh run resumes in the
 // state its approval carries in force before any market input (ADR 0019,
 // amended 2026-09-24), so the summary and the dashboard built from it show
