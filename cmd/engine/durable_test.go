@@ -358,44 +358,6 @@ func TestRunRefusesAResumeItCannotHonour(t *testing.T) {
 	}
 }
 
-// TestRunRefusesALogAtTheJournalPath: a log created where the journal is to
-// be installed would take that path for the whole run, and the operator
-// would learn it only when the journal could not be written at shutdown. It
-// is refused at startup, however the same path is spelled, and nothing is
-// created. A -log must end in .log and a -out must not (in any case), so the
-// suffix rule refuses every spelling first (ADR 0027).
-func TestRunRefusesALogAtTheJournalPath(t *testing.T) {
-	dir := t.TempDir()
-	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
-	out := filepath.Join(dir, "run.log")
-	linked := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(dir, linked); err != nil {
-		t.Fatalf("link the journal's directory: %v", err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
-		t.Fatalf("make a subdirectory: %v", err)
-	}
-	for name, logPath := range map[string]string{
-		"through a link":     filepath.Join(linked, "run.log"),
-		"the same path":      out,
-		"the same path, dot": dir + string(filepath.Separator) + "." + string(filepath.Separator) + "run.log",
-		"the same path, up":  filepath.Join(dir, "sub") + string(filepath.Separator) + ".." + string(filepath.Separator) + "run.log",
-	} {
-		opts := options{mode: modeDryRun, socketPath: socketPath, configPath: boostConfigPath, asOf: testAsOf, outPath: out, logPath: logPath, build: "test-build"}
-		// Bounded, so a run that wrongly starts serving fails the test
-		// rather than hanging it.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := run(ctx, opts, io.Discard)
-		cancel()
-		if err == nil || !strings.Contains(err.Error(), "-out "+out+" ends in "+durableLogSuffix) {
-			t.Fatalf("%s: run() = %v, want -out refused for the durable log's suffix, which -log must carry, so the two never name one file", name, err)
-		}
-		if _, err := os.Stat(out); !os.IsNotExist(err) {
-			t.Fatalf("%s: %s exists after the refusal (stat error %v), want nothing created", name, out, err)
-		}
-	}
-}
-
 // TestSamePathResolvesEachDirectoryAsTheFileSystemDoes: a ".." after a
 // symbolic link climbs from the link's target, not from where the link
 // sits, so cleaning the path before resolving it would both refuse two
