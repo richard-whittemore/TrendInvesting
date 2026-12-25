@@ -112,7 +112,7 @@ from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import engine_log, nyse_calendar, tidata  # noqa: E402
-from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, Outbox, PendingInput  # noqa: E402
+from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, SENT, Outbox, PendingInput  # noqa: E402
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE  # noqa: E402
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, MARK_TYPE, RECONCILIATION_TYPE  # noqa: E402
 
@@ -426,11 +426,11 @@ def rehearse(work, account):
     gateway.marks = {SPY_CON_ID: IBKR_LAST}
     # While crashing, IBKR takes an order but its acknowledgement never
     # reaches the adapter's session (a later read of IBKR's open orders shows
-    # it, still pending submission), and both processes die inside the
-    # hand-over: the engine is killed by its own pid, then the adapter is
-    # stopped from inside its send, before it can mark the order sent or
-    # clear the input awaiting its reply (docs/manual/redelivery.md, "What
-    # it does").
+    # it, still pending submission). The engine process is killed by its own
+    # pid inside the hand-over, and the adapter, which runs in this process,
+    # is stopped by a requested stop raised out of its send, before it can
+    # mark the order sent or clear the input awaiting its reply (ADR 0026,
+    # amended 2026-12-05; docs/manual/redelivery.md, "What it does").
     crashing = {"on": False}
 
     def take(order_id, contract_, order_):
@@ -582,11 +582,11 @@ def rehearse(work, account):
 
         # The day's close is decided the next morning, before the open, so its
         # order goes out within that session's regular hours. Start on its
-        # natural handshake; clock expiry never reconnects. The engine and
-        # the adapter both die as IB Gateway takes the order (take, above):
-        # the release is committed, the order is at IBKR, and the adapter's
-        # record still marks it as being handed over. Only the stop inside
-        # the send ends this run; the phase itself never stops it.
+        # natural handshake; clock expiry never reconnects. As IB Gateway
+        # takes the order (take, above) the engine is killed and the adapter
+        # is stopped out of its send: the release is committed, the order is
+        # at IBKR, and the adapter's record still marks it as being handed
+        # over. Only that stop ends this run; the phase itself never stops it.
         morning(second)
         crashing["on"] = True
         run(Phase([
@@ -653,8 +653,23 @@ def rehearse(work, account):
         crashed_log = run_log
         run_log = engine.start(RUN + "-in-flight", "-resume", str(crashed_log))
         matched = {}
+        # Every mark the resumed adapter writes, in order: the resumed log
+        # copies the crashed run's records, so only the adapter's own SENT
+        # mark, written when the re-reply releases the order and IBKR shows
+        # it, proves the hand-over was settled against the release.
+        marked = []
+        mark = PendingInput.mark
+
+        def recording_mark(self, client_order_id, state):
+            marked.append((client_order_id, state))
+            return mark(self, client_order_id, state)
 
         def acknowledge():
+            # Before IBKR's live acceptance: what the resumed start settled,
+            # and any lifecycle report already logged or queued for the engine.
+            matched["marked"] = list(marked)
+            matched["early"] = of(run_log, LIFECYCLE_TYPE) + [
+                e for e in Outbox(str(pending) + OUTBOX_SUFFIX).load() if e.get("event_type") == LIFECYCLE_TYPE]
             gateway.accept(7, contract, order)
 
         def drop():
@@ -662,20 +677,25 @@ def rehearse(work, account):
             matched["connects"] = len(gateway.called("connect"))
             gateway.drop()
 
-        run(Phase([
-            (lambda: True, acknowledge, "the resumed adapter's start"),
-            (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the resumed engine"),
-            (lambda: len(gateway.called("connect")) == matched["connects"] + 1
-             and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
-             "the reconnect to be reconciled again"),
-        ]), run_log)
+        PendingInput.mark = recording_mark
+        try:
+            run(Phase([
+                (lambda: True, acknowledge, "the resumed adapter's start"),
+                (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the resumed engine"),
+                (lambda: len(gateway.called("connect")) == matched["connects"] + 1
+                 and len(of(run_log, RECONCILIATION_TYPE)) > matched["reconciliations"], None,
+                 "the reconnect to be reconciled again"),
+            ]), run_log)
+        finally:
+            PendingInput.mark = mark
         check(placed() == sent_once and guard.judged == 1 and PendingInput(str(pending)).load() is None
-              and PendingInput(str(pending)).handovers() == {},
+              and PendingInput(str(pending)).handovers() == {}
+              and matched.get("marked") == [(released["client_order_id"], SENT)],
               "after a crash resume on a morning clock with the order mid-hand-over, the day's close was asked for "
               "again and settled, the order found at IBKR: the placement list was unchanged, so it was not sent "
               "again")
         lifecycle = of(run_log, LIFECYCLE_TYPE)
-        check(len(lifecycle) == 1 and lifecycle[0]["payload"]["status"] == "submitted"
+        check(matched.get("early") == [] and len(lifecycle) == 1 and lifecycle[0]["payload"]["status"] == "submitted"
               and lifecycle[0]["payload"]["client_order_id"] == released["client_order_id"],
               "IBKR's live acceptance reached the resumed engine as one lifecycle input (submitted)")
 
