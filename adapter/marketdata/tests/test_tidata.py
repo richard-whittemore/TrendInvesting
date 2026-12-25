@@ -563,6 +563,49 @@ class EngineLogTest(unittest.TestCase):
 
 
 class WarmUpTest(unittest.TestCase):
+    def test_first_warm_up_syncs_new_stream_directories_innermost_first_after_the_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            synced = []
+
+            def sync(path):
+                if stream.exists():
+                    synced.append(Path(path))
+
+            with mock.patch.object(record, "_sync_dir", side_effect=sync):
+                status, _, err = job.main(after_settle(WARM), "--backfill-from", BASE.isoformat())
+            self.assertEqual(status, 0, err)
+            self.assertEqual(synced, [directory, directory.parent, job.streams, job.data])
+
+    def test_first_warm_up_parent_sync_failure_takes_precedence_over_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            directory.parent.mkdir(parents=True)
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            removal = OSError(13, "EACCES")
+
+            def remove(path, original=os.remove):
+                if Path(path).parent == directory:
+                    raise removal
+                original(path)
+
+            def sync(path):
+                if Path(path) == directory.parent:
+                    raise OSError(5, "EIO")
+
+            with mock.patch.object(os, "remove", side_effect=remove), \
+                    mock.patch.object(record, "_sync_dir", side_effect=sync):
+                with self.assertRaises(record.NotDurable) as caught:
+                    tidata.run(str(job.data), str(job.streams), str(job.config), str(job.log), SYNTHETIC_VALUE,
+                               lambda: after_settle(WARM), tidata.steps.SETTLE, backfill_from=BASE,
+                               client_factory=job.factory)
+            self.assertEqual(Path(caught.exception.path), stream)
+            self.assertIs(caught.exception.__cause__, removal)
+            self.assertTrue(job.envelopes(WARM))
+
     def test_bad_action_page_leaves_no_coverage_or_stream_and_the_retry_fetches_again(self):
         with tempfile.TemporaryDirectory() as root:
             job = Job(root)

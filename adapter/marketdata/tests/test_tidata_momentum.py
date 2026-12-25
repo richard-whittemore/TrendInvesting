@@ -227,6 +227,20 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.job.write_log([snapshot("C01")])
         return err
 
+    def test_first_warm_up_syncs_parents_created_for_the_run_and_its_lock_after_the_link(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        synced = []
+
+        def sync(path):
+            if stream.exists():
+                synced.append(Path(path))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        # The updated manifest syncs the run directory again after the stream (ADR 0018).
+        self.assertEqual(synced, [directory, directory.parent, self.job.streams, self.job.root, directory])
+
     def test_the_warm_up_is_the_encoders_compact_stream_from_the_base(self):
         self.warm_up()
         self.assertEqual(self.job.path(self.previous).read_bytes(),

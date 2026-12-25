@@ -939,8 +939,10 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     # already delivered stops the job here.
     _verify(existing, data, cfg, identity, engine_log)
     envelopes = _encode(data, first, session, cfg, identity)
+    created = record._missing_dirs(directory)
     os.makedirs(directory, exist_ok=True)
-    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes)
+    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes,
+                               created_dirs=created)
 
 
 def _stream_base(path):
@@ -1166,14 +1168,14 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
         raise Refused("the momentum configuration {} is not the one the engine's durable log {} holds: the stream "
                       "would carry the run's configuration hash over another ranking".format(config, engine_log))
     try:
-        with tempfile.TemporaryDirectory(prefix="ti-data-") as private, _instance_lock(streams, instance):
+        with tempfile.TemporaryDirectory(prefix="ti-data-") as private, _instance_lock(streams, instance) as lock_dirs:
             if ranker is None:
                 checked = os.path.join(private, "configuration.json")
                 with open(checked, "wb") as f:
                     f.write(raw)
                 ranker = encode.go_ranker([ranker_bin, "-config", checked])
             return _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session,
-                                 backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
+                                 backfill_from, client_factory, sectors_get, warn, cfg, log, lock_dirs, reencode_all,
                                  rebuild_manifest, fx_get)
     except Busy as e:
         # The latest settled session sets the deadline even for an older --session (docs/manual/market-data.md,
@@ -1197,8 +1199,10 @@ def _instance_lock(streams, instance):
     publication of its file and manifest, so a start by hand, a warm-up and a timer firing never publish
     overlapping files (ADR 0027: one run's stream is one chain of files). Not waited for: a firing that finds
     it held writes nothing, quietly before the session's wait ends (quiet_until) and as a failure from then on
-    (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
+    (run_momentum; docs/live-trading/lessons-2026-10.md L2). Yields the directories created for the lock,
+    innermost first, so the stream install can sync their parents (ADR 0018)."""
     folder = os.path.join(streams, instance)
+    created = record._missing_dirs(folder)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, LOCK), "a") as f:
         try:
@@ -1211,7 +1215,7 @@ def _instance_lock(streams, instance):
                        "holding the lock and verify that the session's file was published before the 09:00 "
                        "cutoff".format(instance)) from None
         try:
-            yield
+            yield created
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
 
@@ -1589,7 +1593,8 @@ def _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ra
 
 
 def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session, backfill_from,
-                  client_factory, sectors_get, warn, cfg, log, reencode_all, rebuild_manifest=False, fx_get=fx.http_get):
+                  client_factory, sectors_get, warn, cfg, log, lock_dirs, reencode_all, rebuild_manifest=False,
+                  fx_get=fx.http_get):
     run_id = stream_run(os.path.join(streams, instance), engine_log, log, engine=MOMENTUM)
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
@@ -1695,6 +1700,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                    optional=[t for t in log.holdings if t not in cfg.required], base=base,
                                    first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
                                    retracted_through=session, without_universe=without, skipped=skipped)
+    created = record._missing_dirs(directory) + lock_dirs
     os.makedirs(directory, exist_ok=True)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
@@ -1704,7 +1710,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
-    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans))
+    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans),
+                        created_dirs=created)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)

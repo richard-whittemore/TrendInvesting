@@ -1336,13 +1336,15 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
                     max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
 
 
-def write_stream(path, envelopes, check=None):
+def write_stream(path, envelopes, check=None, *, created_dirs=()):
     """Writes the envelopes one per line to a new file, never overwritten,
-    in full or not at all (see above). Raises FileExistsError if ``path``
-    exists, and record.NotDurable if the folder sync fails after the file is
-    installed. If removing the temporary file fails after the link, the
-    folder is still synced and record.NotCleanedUp is then raised, naming
-    the installed stream (record.remove_temporary). ``check``, if given, is
+    in full or not at all (see above). Pass directories created to reach
+    ``path`` in ``created_dirs``, innermost first, to sync their parents
+    after the stream's own directory (ADR 0018). Raises FileExistsError if
+    ``path`` exists and record.NotDurable if any directory sync fails after
+    installation. A failed temporary file removal raises record.NotCleanedUp
+    only after all syncs succeed, naming the installed stream
+    (record.remove_temporary). ``check``, if given, is
     called with the whole, synced temporary file before it is installed as
     ``path``; if it raises, nothing is installed and its exception is the
     one raised."""
@@ -1363,6 +1365,8 @@ def write_stream(path, envelopes, check=None):
     removal = record.remove_temporary(tmp)
     try:
         record._sync_dir(directory)
+        for created in created_dirs:
+            record._sync_dir(os.path.dirname(created))
     except OSError as e:
         raise record.NotDurable(path, e) from removal
     if removal is not None:
