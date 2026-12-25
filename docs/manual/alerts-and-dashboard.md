@@ -243,9 +243,11 @@ start moved to that observation, and its own first page skips the ten-minute
 grace and the escalation delay, as does its retry at the next firing if a send
 fails (restart windows, maintenance holds and the paging policy's quiet routing
 still hold it). Only the grace and delay counted from the hand-over itself are
-waived: a restart window open at the hand-over or opening before the page goes,
-or a reset night's end, brings the ten minutes back from its end (a hand-over
-at 23:50 inside the nightly restart window pages at 00:40), and a scheduled
+waived: any restart window the outage runs into (open at the hand-over, opening
+before the page goes, or opening after it), or a reset night's end, brings the
+ten minutes back from its end (a hand-over at 23:50 inside the nightly restart
+window pages at 00:40, and a reminder of an evening hand-over that falls due
+inside that window also waits until 00:40), and a scheduled
 IBKR window open at the hand-over or opening later brings the escalation delay
 back from its end. Adapter process sampling and sampling
 incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
