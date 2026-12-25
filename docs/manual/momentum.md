@@ -689,8 +689,8 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    up to 4,300 digits unless Python sets a lower limit; a longer one is
    refused as "an integer longer than the feed reads". Each of these
    refusals names the file and the fault without printing the file's
-   contents. A file that is not UTF-8 text also stops the feed before it
-   connects, but with Python's own decoding error.
+   contents. A configuration or log that is not UTF-8 text also stops the
+   feed before it connects, but with Python's own decoding error.
 6. `sudo systemctl stop ti-engine@trad-ira`, then `sudo journalctl -u
    ti-engine@trad-ira -n 3` shows `wrote .../demo-<today>.journal`: the run
    stopped cleanly. `sudo grep -c '"withheld_reason":"histories-missing"'
