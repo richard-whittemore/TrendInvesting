@@ -769,7 +769,9 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 // reading 4; docs/manual/order-lifecycle.md). That notice shows the
 // retirement's reason code, never its free-form detail: the adapter's
 // session-over detail says the order "is never sent", and the journal keeps
-// it verbatim. Key, severity and delivery are the same either way.
+// it verbatim. The notice that IBKR reported on the order, for any strategy,
+// shows the reason code too, for the same reason. Key, severity and delivery
+// are the same either way.
 func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
 	var out []Alert
 	for _, o := range orders {
@@ -787,8 +789,8 @@ func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, wit
 					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.Retirement, o.ClientOrderID)
 			}
 			if o.venueReported {
-				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (%s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
-					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.RetirementDetail, o.ClientOrderID)
+				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
+					order, o.RetiredBy, o.RetiredAt.UTC().Format(time.RFC3339), o.Retirement, o.ClientOrderID)
 			}
 			retiredKey := "order-retired:" + o.ClientOrderID + "@" + o.AccountID
 			if o.venueReported {

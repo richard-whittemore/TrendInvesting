@@ -364,11 +364,15 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 		return Alert{}, false
 	}
 	sl.failed = true
+	act := "if the account is still above 98% of net liquidation, sell back to 98% by hand"
+	if attempt == attemptBlocked {
+		act = blockedLead
+	}
 	return Alert{
 		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% refused, sell by hand (%s)", account, p.InstrumentID),
-		Body: fmt.Sprintf("The risk gate refused the %s sale back to 98%% of net liquidation (%s, order %s, sell %s %s) as %s: it is larger than IBKR's holding net of working sells. %s. The refusal spends this incident's one attempt, so the program will not try again: if the account is still above 98%% of net liquidation, sell back to 98%% by hand (docs/runbooks/margin-warning.md). %s",
-			sl.planned.Sale.Kind, sl.planned.Sale.Trigger, p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Reason, p.Detail, handSaleSteps(account, instance, attempt)),
+		Body: fmt.Sprintf("The risk gate refused the %s sale back to 98%% of net liquidation (%s, order %s, sell %s %s) as %s: it is larger than IBKR's holding net of working sells. %s. The refusal spends this incident's one attempt, so the program will not try again: %s (docs/runbooks/margin-warning.md). %s",
+			sl.planned.Sale.Kind, sl.planned.Sale.Trigger, p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Reason, p.Detail, act, handSaleSteps(account, instance, attempt)),
 	}, true
 }
 
@@ -398,13 +402,25 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 	if p.Reason == event.SaleWithheldUnknownWorkingSell {
 		check = "CONTAINMENT REQUIRED: a sell is working at IBKR that this program did not release; cancel or settle it first"
 	}
+	act := "act by hand at IBKR now and sell back to 98% of net liquidation"
+	if attempt == attemptBlocked {
+		act = blockedLead
+	}
 	return Alert{
 		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
-		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: act by hand at IBKR now and sell back to 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
-			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, handSaleSteps(account, instance, attempt)),
+		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s (docs/runbooks/margin-warning.md). %s",
+			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, act, handSaleSteps(account, instance, attempt)),
 	}, true
 }
+
+// blockedLead opens the advice of a refused or withheld sale's page on a
+// blocked history (attemptBlocked) in place of a sale now: an earlier sale of
+// the incident may have filled, so the owner checks IBKR by orderRef, as the
+// hand-sale steps that follow say, before selling anything (ADR 0019,
+// amended 2026-10-17, reading 4; docs/manual/states-and-kill-switch.md,
+// "Selling by hand safely", step 5).
+const blockedLead = "an earlier sale may have filled, so check IBKR by orderRef first (steps below) and sell only as they allow"
 
 // attemptAdvice is what a page's hand-sale steps say of operator approve's
 // -sale-attempted.

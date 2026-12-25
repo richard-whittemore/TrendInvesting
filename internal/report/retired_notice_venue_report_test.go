@@ -295,3 +295,43 @@ func TestQualifiedBoostRetirementShowsTheReasonNotTheDetail(t *testing.T) {
 		})
 	}
 }
+
+// TestTheCorrectedRetiredNoticeShowsTheReasonNotTheDetail: the notice that
+// IBKR reported on a retired order replaces the plain one, so, as Boost's
+// plain notice does, it shows the retirement's reason code, never the
+// adapter's free-form detail that says the order "is never sent" (ADR 0019,
+// amended 2026-10-17, reading 4; docs/manual/order-lifecycle.md).
+func TestTheCorrectedRetiredNoticeShowsTheReasonNotTheDetail(t *testing.T) {
+	const detail = "order tw-1 was released for the session of 2026-01-01, not today's (2026-01-02); its session is over, so it is never sent (docs/manual/paper-trading.md)"
+	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+		t.Run(strategy, func(t *testing.T) {
+			order := releasedOrder("tw-1", event.TradingModePaper)
+			retiredAt := day(1).Add(time.Minute)
+			at := retiredAt.Add(time.Minute)
+			r := &logRun{t: t}
+			if strategy == event.TargetWeightStrategyBoost {
+				boostDecisionOf(r, order.Tag)
+			}
+			r.session(0)
+			r.release(0, order)
+			r.session(1)
+			r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:tw-1", retiredAt,
+				event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "tw-1", InstrumentID: "SPY", Side: order.Side, Quantity: order.Quantity, LimitPrice: order.LimitPrice,
+					Reason: event.OrderRetiredSessionOver, Detail: detail, RetiredBy: event.OrderRetiredByAdapter, RetiredAt: retiredAt})
+			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "late", at,
+				event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "tw-1", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, Price: 100, FilledAt: at})
+			orders, _, err := report.OrderLifecycles(r.out, strategy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
+			if len(got) != 1 || got[0].Key != "order-retired-reported:tw-1@joint" {
+				t.Fatalf("alerts %+v, want the corrected retirement notice", got)
+			}
+			body := got[0].Body
+			if strings.Contains(body, detail) || strings.Contains(body, "never sent") || !strings.Contains(body, "reason: "+event.OrderRetiredSessionOver) {
+				t.Errorf("body %q, want the reason code and not the free-form detail", body)
+			}
+		})
+	}
+}

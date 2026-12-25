@@ -275,7 +275,8 @@ read" alert for it, whether or not it matches the order as released. The
 routine "order … retired" message then no longer says no venue received the
 order: it says IBKR reported on it, so it may have reached the venue, and
 tells you to check IBKR for an order with its client order ID as orderRef
-before acting on it. That holds for any report from IBKR in the log naming
+before acting on it. It names the retirement's reason code, never the
+detail recorded with it, which can say the order is never sent. That holds for any report from IBKR in the log naming
 the order, read or not. It is a separate message from the plain one, so it
 reaches you even when the plain message was sent
 first (the usual order: the retirement is told within minutes, IBKR's report

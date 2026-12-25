@@ -52,9 +52,10 @@ const readFullAlertFirst = "Read the full alert before acting: if it says approv
 
 // recheckAfterCancel is the hand sale's step after cancelling: an automatic
 // order can fill while its cancellation is pending, so the sale is worked
-// out again from IBKR (states-and-kill-switch.md, "Selling by hand safely",
-// step 5).
-const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only what still holds the account over 98% of net liquidation, not at all if you cannot check them"
+// out again from IBKR, and a fill of unknown size leaves the book a fresh
+// run would state unknown, so the line gives no fresh-run step
+// (states-and-kill-switch.md, "Selling by hand safely", step 5).
+const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only what still holds the account over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
 
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
@@ -158,10 +159,10 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale back to 98%% complete after IBKR reported %s (%s)",
 		"Check IBKR's executions and do not place another order.", nil, nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
-		readFullAlertFirst + "; otherwise, before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; then start again as a fresh run whose approval states the book after your sale.", nil, &byHand{}},
+		readFullAlertFirst + "; otherwise, before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + ".", nil, &byHand{}},
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		readFullAlertFirst + "; otherwise, before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
-			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; then start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
+			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + " (docs/runbooks/margin-warning.md).",
 			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},

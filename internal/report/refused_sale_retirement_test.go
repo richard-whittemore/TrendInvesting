@@ -665,7 +665,7 @@ func TestPhoneInstructionsStopForAPersonBeforeAnySale(t *testing.T) {
 // TestPhoneHandSaleChecksExecutionsAfterCancelling: after cancelling, the
 // refused and unreadable-values pages' one line checks IBKR's executions by
 // orderRef and the holding again, sells only what is still above 98%, and
-// sells nothing if they cannot be checked: an automatic order can fill while
+// keeps both stopped if they cannot be checked: an automatic order can fill while
 // its cancellation is pending (docs/manual/states-and-kill-switch.md,
 // "Selling by hand safely", step 5).
 func TestPhoneHandSaleChecksExecutionsAfterCancelling(t *testing.T) {
@@ -675,7 +675,7 @@ func TestPhoneHandSaleChecksExecutionsAfterCancelling(t *testing.T) {
 	} {
 		got := report.WhatToDo(title)
 		confirm, check, sell := strings.Index(got, "confirm none is open"), strings.Index(got, "check IBKR's executions by orderRef and the holding again"), strings.Index(got, "only what still holds the account over 98%")
-		if confirm < 0 || check < confirm || sell < check || !strings.Contains(got, "not at all if you cannot check them") {
+		if confirm < 0 || check < confirm || sell < check || !strings.Contains(got, "if you cannot check them, keep both stopped and raise it") {
 			t.Errorf("%s: want cancel, then the executions check, then the sale of what is still above 98%%, and none unchecked: %q", title, got)
 		}
 	}
@@ -773,5 +773,67 @@ func TestRetiredPhoneInstructionFitsEveryAccount(t *testing.T) {
 	got := report.WhatToDo("ira: order m-1 retired (session over)")
 	if strings.Contains(got, "a Boost retirement") || !strings.Contains(got, "unless the notice says no venue received it") {
 		t.Errorf("the retired instruction is not true for both accounts: %q", got)
+	}
+}
+
+// TestBlockedSalePagesLeadWithTheOrderRefCheck: on a blocked history an
+// earlier sale of the incident may have filled, so the refused and withheld
+// sale pages open their advice with the orderRef check of the steps below,
+// never with a sale now; a clean history keeps its sale wording (ADR 0019,
+// amended 2026-10-17, reading 4; docs/manual/states-and-kill-switch.md,
+// "Selling by hand safely", step 5).
+func TestBlockedSalePagesLeadWithTheOrderRefCheck(t *testing.T) {
+	const lead = "check IBKR by orderRef first (steps below)"
+	for name, c := range map[string]struct {
+		key, sellNow string
+		page         func(*stream)
+	}{
+		"refused": {"sale-refused:", "sell back to 98% by hand", func(s *stream) {
+			s.salePlanned(2, "sale-a")
+			s.saleRefused(2, "sale-a", event.RefusedBrokerHolding)
+		}},
+		"withheld": {"sale-by-hand:", "act by hand at IBKR now", func(s *stream) {
+			s.saleWithheld(2, "sale-a", event.SaleWithheldUnreadable)
+		}},
+	} {
+		for _, blocked := range []bool{true, false} {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			if blocked {
+				s.unreadableListing(1)
+			} else {
+				s.snapshot(1, 1000, 0)
+			}
+			c.page(s)
+			alerts, err := report.Alerts(s.out, "boost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := pageOn(t, alerts, c.key)
+			if blocked && (!strings.Contains(body, lead) || strings.Contains(body, c.sellNow) || strings.Index(body, lead) > strings.Index(body, "Approval from this history is blocked")) {
+				t.Errorf("%s, blocked: want the orderRef check ahead of the steps and no sale now:\n%s", name, body)
+			}
+			if !blocked && (strings.Contains(body, lead) || !strings.Contains(body, c.sellNow)) {
+				t.Errorf("%s, clean: want the ordinary sale wording:\n%s", name, body)
+			}
+		}
+	}
+}
+
+// TestPhoneHandSaleKeepsBothStoppedWhenUnchecked: with a fill of unknown
+// size the fresh run's book is unknown, so the refused and unreadable-values
+// pages' one line keeps the adapter and engine stopped and raises it when
+// the executions cannot be checked, and gives no fresh-run advice
+// (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
+func TestPhoneHandSaleKeepsBothStoppedWhenUnchecked(t *testing.T) {
+	for _, title := range []string{
+		"joint: sale back to 98% refused, sell by hand (SPY)",
+		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+	} {
+		got := report.WhatToDo(title)
+		if !strings.Contains(got, "if you cannot check them, keep both stopped and raise it") || strings.Contains(got, "fresh run") {
+			t.Errorf("%s: want both kept stopped when unchecked and no fresh run: %q", title, got)
+		}
 	}
 }
