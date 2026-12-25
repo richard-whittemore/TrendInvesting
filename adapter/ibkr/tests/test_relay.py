@@ -2770,31 +2770,65 @@ class OwnerCommandTests(unittest.TestCase):
         journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
         self.pending.save(envelope(0))
         Path(self.pending.lock_path).touch()
-        real = os.lstat
         uid = os.stat(self.pending.path).st_uid
-        owners = {self.pending.path: uid, self.pending.lock_path: uid + 1, str(self.folder): uid + 2}
+        owners = {self.pending.path: uid, str(self.folder): uid + 2}
 
-        def owned(path, *args, **kwargs):
-            result = real(path, *args, **kwargs)
-            if str(path) in owners:
-                return mock.Mock(st_uid=owners[str(path)], st_mode=result.st_mode)
-            return result
+        def owned(real):
+            def look(path, *args, **kwargs):
+                result = real(path, *args, **kwargs)
+                if str(path) in owners:
+                    return mock.Mock(st_uid=owners[str(path)], st_mode=result.st_mode)
+                return result
+            return look
 
-        with mock.patch.object(os, "lstat", side_effect=owned):
+        with mock.patch.object(os, "lstat", side_effect=owned(os.lstat)), \
+                mock.patch.object(os, "stat", side_effect=owned(os.stat)):
             for user in (uid + 1, uid + 2):
                 with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
                         mock.patch("sys.stderr", new_callable=io.StringIO) as error:
-                    before = self.files()
+                    before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
                     status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
                                    "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
                     self.assertEqual(status, 1)
                     self.assertIn("only the owner", error.getvalue())
-                    self.assertEqual(self.files(), before)
+                    self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
             with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as error:
                 status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
                                "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
                 self.assertEqual(status, 0, error.getvalue())
+
+    def test_a_lock_another_user_holds_is_refused_and_closed(self):
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        uid = os.stat(self.pending.path).st_uid
+        real_fstat, real_close = os.fstat, os.close
+        opened, closed = [], []
+
+        def other_owner(fd):
+            opened.append(fd)
+            result = real_fstat(fd)
+            return mock.Mock(st_uid=uid + 1, st_mode=result.st_mode)
+
+        def close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        before = self.files()
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "fstat", side_effect=other_owner), mock.patch.object(os, "close", side_effect=close):
+            with self.assertRaisesRegex(ResolveRefused, "not a regular file the owner"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
+        self.assertEqual(closed, opened, "the lock is closed on refusal")
+        self.assertEqual(self.files(), before)
+
+    def test_a_lock_that_cannot_be_opened_is_refused(self):
+        self.pending.save(envelope(0))
+        uid = os.stat(self.pending.path).st_uid
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "open", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(ResolveRefused, "cannot open the lock"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
 
     def test_a_symbolic_link_or_other_file_type_is_refused_before_creating_the_lock(self):
         target = self.folder / "elsewhere"

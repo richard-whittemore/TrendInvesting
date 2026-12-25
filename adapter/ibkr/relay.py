@@ -2255,8 +2255,10 @@ def _lock_for_owner(pending, what):
     exists, the adapter's directory identifies the owner. The pending file
     and the lock are read as they are, never through a symbolic link: an
     entry there that is not a regular file (a link, dangling or not, or a
-    folder) is refused, and so is a lock that, once open, is not the regular
-    file that owner holds (fail closed, AGENTS.md rule 5).
+    folder) is refused, and so is a lock that, opened without following a
+    link, is not a regular file held by the owner found first: a lock owned
+    by another user than the pending file is refused, never overruled, and
+    a lock that cannot be opened is refused (fail closed, AGENTS.md rule 5).
     """
     owner = None
     for path, regular in ((pending.path, True), (pending.lock_path, True),
@@ -2275,14 +2277,23 @@ def _lock_for_owner(pending, what):
     if owner is None:
         raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
     _refuse_unless_owner(_effective_user(), owner, what)
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
-    opened = os.fstat(held)
-    if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
+    try:
+        held = os.open(pending.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as err:
+        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
+                             "folder".format(pending.lock_path, err)) from err
+    try:
+        opened = os.fstat(held)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
+            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
+                                 "check the adapter's folder".format(pending.lock_path))
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         os.close(held)
-        raise ResolveRefused("the lock {} is not a regular file the owner holds: check the adapter's "
-                             "folder".format(pending.lock_path))
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
+    except BaseException:
+        os.close(held)
+        raise
     return held
 
 
