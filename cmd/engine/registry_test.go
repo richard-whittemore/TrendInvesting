@@ -89,21 +89,40 @@ func TestAnUnknownStrategyIDIsRefusedAtStart(t *testing.T) {
 
 // refusedStart runs opts, bounded so a run that wrongly starts serving fails
 // the test rather than hanging it, and checks it is refused saying want and
-// leaves nothing behind.
+// leaves nothing behind. A regular file holding a sentinel stands at the
+// socket path first: the listener refuses a path that is not a socket, so a
+// run that reaches it returns the listener's error, not want, and the file
+// must come back unchanged (fail closed, AGENTS.md: a refused start never
+// serves).
 func refusedStart(t *testing.T, opts options, want string) {
 	t.Helper()
+	const sentinel = "not a socket: a refused start never listens\n"
+	if opts.socketPath != "" {
+		if err := os.WriteFile(opts.socketPath, []byte(sentinel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := run(ctx, opts, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("run() = %v, want a refusal saying %q", err, want)
 	}
-	for _, path := range []string{opts.logPath, opts.outPath, opts.socketPath} {
+	for _, path := range []string{opts.logPath, opts.outPath} {
 		if path == "" {
 			continue
 		}
 		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 			t.Errorf("the refused run left %s behind", path)
+		}
+	}
+	if opts.socketPath != "" {
+		info, statErr := os.Lstat(opts.socketPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			t.Fatalf("the refused run replaced the sentinel at %s: %v, %v", opts.socketPath, info, statErr)
+		}
+		if got, readErr := os.ReadFile(opts.socketPath); readErr != nil || string(got) != sentinel {
+			t.Errorf("the refused run changed the sentinel at %s: %q, %v", opts.socketPath, got, readErr)
 		}
 	}
 }

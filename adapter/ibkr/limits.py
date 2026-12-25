@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Mapping, Optional
 
 from quantities import SCALE, shares
-from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE
+from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE, _shown_id
 from sender import UnsendableOrder
 from wire import kinds, marketdata_module
 
@@ -504,8 +504,9 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
         if item.sequence > through:
             break
         if item.damaged is not None:
+            # The ID is shown masked and bounded (relay._shown_id, ADR 0028).
             raise LimitRefused(SELL_FILLS, "whether the engine counted input {} is not known: {}".format(
-                item.id, item.damaged))
+                _shown_id(item.id), item.damaged))
         payload = item.payload if isinstance(item.payload, dict) else {}
         cid = payload.get("client_order_id")
         # A terminal report or a retirement ends the order: the engine
