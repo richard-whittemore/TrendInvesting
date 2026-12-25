@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -319,8 +320,24 @@ func snapshotInput(t *testing.T, env event.Envelope, account string) event.Envel
 }
 
 // approvalOnlyLog records a configuration, first-run approval and any
-// readings as inputs without decisions (docs/manual/reconciliation.md).
+// readings as inputs, each reconciliation with the result of its own the
+// engine records (docs/manual/reconciliation.md).
 func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Envelope) {
+	t.Helper()
+	groups := make([][]journal.Entry, 0, len(readings))
+	for _, env := range readings {
+		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
+		if env.Type == event.ReconciliationEventType {
+			group = append(group, ownReconciliationResult(t, env))
+		}
+		groups = append(groups, group)
+	}
+	approvalOnlyGroups(t, path, strategy, groups...)
+}
+
+// approvalOnlyGroups records a configuration, first-run approval and groups
+// as given, each an input and the decisions after it.
+func approvalOnlyGroups(t *testing.T, path, strategy string, groups ...[]journal.Entry) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -369,12 +386,11 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 			t.Fatal(err)
 		}
 	}
-	for i, env := range readings {
-		env.Sequence = uint64(i + 3)
-		env.StrategyVersion, env.ConfigurationHash = version, open.hash
-		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
-		if env.Type == event.ReconciliationEventType {
-			group = append(group, ownReconciliationResult(t, env))
+	for i, group := range groups {
+		group = slices.Clone(group)
+		for j := range group {
+			group[j].Envelope.Sequence = uint64(i + 3)
+			group[j].Envelope.StrategyVersion, group[j].Envelope.ConfigurationHash = version, open.hash
 		}
 		if err := log.Append(group); err != nil {
 			t.Fatal(err)
