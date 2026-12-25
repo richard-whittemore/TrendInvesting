@@ -175,3 +175,89 @@ func TestTheFiringPagesAFailedUnitWhoseRecordCannotBeLocked(t *testing.T) {
 		})
 	}
 }
+
+// lockedStep runs one firing's unit check while the record's lock is held
+// past its bound, sampling every unit in units as failed under invocation,
+// and checks that the firing fails.
+func lockedStep(t *testing.T, path string, units []string, invocation string, senders []sender, at time.Time) {
+	t.Helper()
+	systemd := newStandInSystemd(t)
+	samples := map[string]unitSample{}
+	for _, unit := range units {
+		samples[unit] = unitSample{failed: true, state: "failed", invocation: invocation}
+	}
+	soft, hard := unitStep(path, units, nil, samples, at, systemd.journalctl(), nil, senders, nil, at, func() time.Time { return at }, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil {
+		t.Errorf("soft error: %v", soft)
+	}
+	if hard == nil {
+		t.Error("the lock failed and the firing returned no error")
+	}
+}
+
+// Two independent failures systemd named no run for, each paged unrecorded
+// by its own firing, are two incidents: the first one's issue, still open,
+// never makes the second look delivered.
+func TestUnrecordedPagesOfUnnamedRunsAreSeparateIncidents(t *testing.T) {
+	shortUnitLockWait(t)
+	path, _ := lockCase(t, "held")
+	tracker := &fakeTracker{}
+	senders := []sender{newIssues(tracker)}
+	lockedStep(t, path, []string{lockUnit}, "", senders, lockSaturday)
+	lockedStep(t, path, []string{lockUnit}, "", senders, lockSaturday.Add(time.Hour))
+	open := 0
+	for _, i := range tracker.issues {
+		if i.open {
+			open++
+		}
+	}
+	if len(tracker.issues) != 2 || open != 2 {
+		t.Errorf("%d issues (%d open) for two unnamed failures, want 2 open", len(tracker.issues), open)
+	}
+}
+
+// A unit named twice among a firing's units is paged once by the unrecorded
+// fallback, beside each other failed unit paged once.
+func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
+	shortUnitLockWait(t)
+	path, _ := lockCase(t, "held")
+	r := &relay{sent: map[string][]string{}}
+	senders, _, err := buildSenders("ntfy", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const other = "ti-adapter-boost.service"
+	lockedStep(t, path, []string{lockUnit, lockUnit, other}, firstRun, senders, lockSaturday)
+	for _, unit := range []string{lockUnit, other} {
+		if n := count(r.to(ntfyHost), unit+" failed"); n != 1 {
+			t.Errorf("%s paged %d times, want 1", unit, n)
+		}
+	}
+}
+
+// The unit-failure page's lock bound outlasts a healthy holder (one send of
+// 30 seconds and one journal read), so ordinary contention never sends an
+// unrecorded duplicate, and stays inside both the hook's and the firing's
+// TimeoutStartSec, so a stalled holder never delays the page past either
+// unit's stop. The Gateway's bound is its own.
+func TestTheUnitFailureLockBoundOutlastsAHealthyHolderInsideBothUnits(t *testing.T) {
+	if healthy := 30*time.Second + unitCommandTimeout; unitLockWait <= healthy {
+		t.Errorf("unitLockWait is %s, want longer than a healthy holder's %s", unitLockWait, healthy)
+	}
+	for _, path := range []string{hookUnitPath, reporterUnitPath} {
+		values := directive(t, path, "[Service]", "TimeoutStartSec")
+		if len(values) != 1 {
+			t.Fatalf("%s: TimeoutStartSec = %v", path, values)
+		}
+		timeout, err := time.ParseDuration(strings.TrimSuffix(values[0], "in"))
+		if err != nil {
+			t.Fatalf("%s: TimeoutStartSec=%s: %v", path, values[0], err)
+		}
+		if unitLockWait >= timeout {
+			t.Errorf("%s: unitLockWait %s is not inside TimeoutStartSec %s", path, unitLockWait, timeout)
+		}
+	}
+	if gatewayBookkeepingWait != 10*time.Second {
+		t.Errorf("the Gateway's bound changed to %s", gatewayBookkeepingWait)
+	}
+}

@@ -100,11 +100,18 @@ func (u *unitState) record() error {
 	return nil
 }
 
-// unitLockWait bounds how long a unit-failure page waits for the record's
-// lock, the same bound as the Gateway's bookkeeping, well inside the hook's
-// and the firing's systemd start timeouts; past it the page goes unrecorded
-// (pageUnrecorded).
-var unitLockWait = gatewayBookkeepingWait
+// unitFailureLockWait bounds how long a unit-failure page waits for the
+// record's lock. A healthy holder keeps the lock through its sends (up to 30
+// seconds each) and journal reads (unitCommandTimeout), so the bound is longer
+// than one of each, to keep ordinary contention from sending an unrecorded
+// duplicate, and inside the hook's TimeoutStartSec=2min
+// (deploy/systemd/ti-unit-failed@.service) and the firing's
+// TimeoutStartSec=4min (deploy/systemd/ti-reporter@.service). Past it the page
+// goes unrecorded (pageUnrecorded).
+const unitFailureLockWait = 60 * time.Second
+
+// unitLockWait is the bound in use, unitFailureLockWait; tests shorten it.
+var unitLockWait = unitFailureLockWait
 
 // withUnitState runs fn on the unit-failure record under an exclusive lock.
 func withUnitState(path string, at time.Time, fn func(*unitState) error) error {
@@ -171,8 +178,10 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 // is not held, it is routed as near (the stricter routing: every channel), and
 // it says it could not be recorded. Its deliveries are kept in memory only:
 // the record file is never touched, and no state or record is added. The
-// caller returns the lock's error with it, so the hook or the firing fails
-// and is run again.
+// caller returns the lock's error with it, so the hook or the firing shows
+// failed. The hook is a oneshot that systemd never runs again; only the
+// reporter's next periodic firing runs, and it pages again only a trading
+// unit it samples still failed.
 func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
 	a.Body += unrecordedNote
@@ -981,16 +990,20 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 	})
 	if locked := (lockError{}); errors.As(err, &locked) {
 		// The lock could not be got within unitLockWait: each trading unit
-		// sampled failed is paged unrecorded, and nothing is held or resolved.
-		// A resolve-only unit waits for the next firing, which the lock's
-		// hard error makes fail.
+		// sampled failed is paged unrecorded, once however often units names
+		// it, and nothing is held or resolved. A run systemd named no
+		// invocation for is named by the time of the page, as the hook names
+		// one, so two unnamed failures are never one incident. A resolve-only
+		// unit waits for the next firing; the lock's hard error fails this one.
+		paged := map[string]bool{}
 		for _, unit := range units {
 			sample := samples[unit]
-			if !sample.failed {
+			if !sample.failed || paged[unit] {
 				continue
 			}
+			paged[unit] = true
 			if sample.invocation == "" {
-				sample.invocation = unnamedRun
+				sample.invocation = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
 			}
 			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, at, every, policy))
 		}
