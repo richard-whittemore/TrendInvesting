@@ -109,7 +109,7 @@
 # for the dashboard), TI_RELEASE_SETTLE (seconds between the settle checks),
 # TI_RELEASE_MAX_BYTES (the size cap of each download), TI_RELEASE_CONFIRM_WAIT
 # (whole seconds --confirm's program may take), TI_RELEASE_CLOSE_WAIT (whole
-# seconds the window's close may take).
+# seconds the window's close may take before it is stopped).
 set -euo pipefail
 
 repo_slug=richard-whittemore/TrendInvesting
@@ -126,7 +126,7 @@ settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
 confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
-close_wait=${TI_RELEASE_CLOSE_WAIT:-30}
+close_wait=${TI_RELEASE_CLOSE_WAIT-25}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -1106,14 +1106,15 @@ ensure_window() {
 
 # close_window: ends only this run's window by id. Clearing window_id first
 # limits the attempt to one. The exit trap calls it, as does die_after_put_back
-# before its final line. A failed close, or one that takes longer than
-# close_wait seconds, logs an ALERT and returns 1, so every caller must guard
-# the result (docs/manual/server.md, "If a release fails part way").
+# before its final line. A failed close, or one still running after
+# close_wait seconds (TERM, then KILL 5 seconds later, so at most 30 seconds),
+# logs an ALERT and returns 1, so every caller must guard the result
+# (docs/manual/server.md, "If a release fails part way").
 close_window() {
   if test -n "$window_id"; then
     local id=$window_id
     window_id=
-    if ! timeout "$close_wait" "$maint" end --id "$id" >/dev/null; then
+    if ! timeout -k 5 "$close_wait" "$maint" end --id "$id" >/dev/null; then
       log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
       return 1
     fi
@@ -1210,6 +1211,11 @@ sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {
 }
 
 if test "$asks" = 2; then check_confirm; fi
+# A close wait of 0 or an option-like value would disable the close's deadline
+# or skip the close (docs/manual/server.md, "If a release fails part way").
+if ! [[ $close_wait =~ ^[1-9][0-9]?$ ]] || test "$close_wait" -gt 25; then
+  die "TI_RELEASE_CLOSE_WAIT must be 1 to 25 seconds in decimal without leading zeros; nothing installed"
+fi
 refuse_if_engine_busy
 
 cleanup_interrupted=0
@@ -1926,6 +1932,9 @@ put_back() {
 # cleanup failure on that line (docs/manual/server.md, "If a release fails part way").
 die_after_put_back() {
   local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
+  # Everything from here goes to standard error with the outcome, so a reader
+  # gone from standard output cannot stop recovery or the final line.
+  exec 1>&2
   remedy="sudo ti-release$(finish_flag) <a good tag>"
   if ! put_back "$1" "$remedy"; then
     message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy"
@@ -1937,12 +1946,10 @@ die_after_put_back() {
   message+="${4:-}"
   # Stop before the next removal without losing the outcome. Once rmdir
   # succeeds, a signal must not send us back to check a lock we gave up.
-  # Cleanup logs go to standard error with the outcome, so a reader gone from
-  # standard output cannot stop that line.
   trap 'cleanup_interrupted=1' HUP INT TERM
   trap - EXIT
-  close_window >&2 || message+="; ALERT: the maintenance window could not be closed"
-  cleanup_release full >&2 || message+="; ALERT: the release lock could not be removed"
+  close_window || message+="; ALERT: the maintenance window could not be closed"
+  cleanup_release full || message+="; ALERT: the release lock could not be removed"
   die "$message"
 }
 
@@ -2262,7 +2269,7 @@ if test "$mode" = release; then
   begin_moves "$from" "$tag" "$moving" "$undo"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
-    log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
+    log "$tag did not install, or the dashboard did not stay up on it; putting $cur back" >&2
     die_after_put_back "$cur" "release $tag not installed" previous
   fi
   # Keep the new build; a folder of the same tag (the previous build, when its
@@ -2298,7 +2305,7 @@ if test "$mode" = release; then
     fi
   fi
   if test "$kept" = 0; then
-    log "$tag was installed but could not be kept under $releases; putting $cur back"
+    log "$tag was installed but could not be kept under $releases; putting $cur back" >&2
     die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
   # previous goes first, as current_build expects.
@@ -2398,7 +2405,7 @@ refuse_if_engine_busy
 begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
-  log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
+  log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back" >&2
   die_after_put_back "$cur" "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard)" current
 fi
 # The programs put back from copies kept with $prev may have no other copy, so

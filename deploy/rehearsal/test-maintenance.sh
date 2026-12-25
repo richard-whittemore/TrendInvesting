@@ -187,6 +187,15 @@ rm -f "$TI_MAINTENANCE_FILE"
 s=0
 TI_MAINTENANCE_FILE=$work/notdir/maintenance.json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
 expect "end --id when the marker's folder cannot be searched" 1 "$s"
+# A lookup error in a searchable folder confirms nothing, so end --id refuses.
+s=0
+TI_MAINTENANCE_FILE=$work/$(printf 'm%.0s' {1..300}).json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id when looking up the marker fails" 1 "$s"
+# A missing folder proves there is no marker, so there is nothing to close.
+s=0
+TI_MAINTENANCE_FILE=$work/gone/maintenance.json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id when the marker's folder is missing" 0 "$s"
+test ! -e "$work/gone" || fail "end --id created the missing marker folder"
 run $t0 start --replace 5m >/dev/null
 # A new marker is always in a folder that exists afterwards.
 rm -rf "$work/sub"

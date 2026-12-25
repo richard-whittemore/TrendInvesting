@@ -177,18 +177,24 @@ case $cmd in
     take_lock
     if test "${2-}" = --id; then
       test $# -eq 3 && [[ $3 =~ ^[0-9a-f]{16}$ ]] || die "usage: ti-maintenance end [--id ID]"
-      # Check and remove under the lock. A missing marker or a different id
-      # needs no action, but a failed read, anything but a regular file, or a
-      # folder that cannot be searched confirms neither one
-      # (docs/manual/server.md, "If a release fails part way").
-      raw=
-      if test -f "$file" && ! test -L "$file"; then
-        raw=$(cat "$file") || die "could not read $file to close window $3"
-      elif test -e "$file" || test -L "$file"; then
-        die "$file is not a regular file; window $3 left as it is"
-      elif ! test -d "$(dirname "$file")" || ! test -x "$(dirname "$file")"; then
-        die "could not look up $file to close window $3"
-      fi
+      # Check and remove under the lock. A different id, or a marker the
+      # system says does not exist (it or its folder is missing), needs no
+      # action. Any other lookup result, a failed read or anything but a
+      # regular file confirms neither one, so refuse (fail closed;
+      # docs/manual/server.md, "If a release fails part way").
+      raw='' s=0
+      python3 -I -c 'import errno, os, stat, sys
+try:
+    st = os.lstat(sys.argv[1])
+except OSError as e:
+    sys.exit(3 if e.errno == errno.ENOENT else 4)
+sys.exit(0 if stat.S_ISREG(st.st_mode) else 5)' "$file" || s=$?
+      case $s in
+        0) raw=$(cat "$file") || die "could not read $file to close window $3" ;;
+        3) ;;
+        5) die "$file is not a regular file; window $3 left as it is" ;;
+        *) die "could not look up $file to close window $3" ;;
+      esac
       if [[ $raw =~ $layout ]] && test "${BASH_REMATCH[1]}" = "$3"; then
         if test "${TI_MAINTENANCE_NO_ROOT:-0}" = 1 && test -n "${TI_MAINTENANCE_AFTER_CHECK:-}"; then eval "$TI_MAINTENANCE_AFTER_CHECK"; fi
         rm -f "$file"

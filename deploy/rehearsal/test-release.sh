@@ -119,7 +119,15 @@ case $1 in
     if test -e "$FAKE_CTL_LOG.busy"; then from=1; fi
     if test -n "$from" && test "$n" -ge "$from" && [[ "$*" == *"${FAKE_ENGINE_STATE:-deactivating}"* ]]; then echo "ti-engine@boost.service loaded ${FAKE_ENGINE_STATE:-deactivating} stop"; fi ;;
   is-active)
-    if grep -q BAD "$TI_PREFIX/bin/ti-dashboard"; then exit 3; fi
+    if grep -q BAD "$TI_PREFIX/bin/ti-dashboard"; then
+      # FAKE_DROP_STDOUT=DIR: the reader of ti-release's standard output goes
+      # away when the dashboard first fails, before anything is put back.
+      if test -n "${FAKE_DROP_STDOUT:-}" && test ! -e "$FAKE_DROP_STDOUT/drop"; then
+        : >"$FAKE_DROP_STDOUT/drop"
+        until test -e "$FAKE_DROP_STDOUT/dropped"; do sleep 0.05; done
+      fi
+      exit 3
+    fi
     if grep -q FLAP "$TI_PREFIX/bin/ti-dashboard"; then
       n=$(($(cat "$FAKE_CTL_LOG.active" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_CTL_LOG.active"
       test "$n" -le 1
@@ -251,14 +259,8 @@ cat >"$work/stub/ti-maintenance" <<'STUB'
 #!/bin/bash
 echo "MAINT $*" >>"$FAKE_CTL_LOG"
 state=$FAKE_CTL_LOG.maint
-# FAKE_DROP_STDOUT=DIR: the reader of ti-release's standard output goes away
-# before this close returns.
-if test "$1" = end && test -n "${FAKE_DROP_STDOUT:-}"; then
-  : >"$FAKE_DROP_STDOUT/drop"
-  until test -e "$FAKE_DROP_STDOUT/dropped"; do sleep 0.05; done
-fi
-# FAKE_MAINT_HANG=1: the close stalls.
-if test "$1" = end && test -n "${FAKE_MAINT_HANG:-}"; then exec sleep 20; fi
+# FAKE_MAINT_HANG=1: the close stalls and ignores TERM.
+if test "$1" = end && test -n "${FAKE_MAINT_HANG:-}"; then trap '' TERM; exec sleep 20; fi
 if test "$1" = "${FAKE_MAINT_FAIL:-}"; then echo "ti-maintenance: refused" >&2; exit 1; fi
 case $1 in
   start)
@@ -2217,9 +2219,12 @@ expect "TERM during pid removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=pid ru
 test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during pid removal left the lock folder"
 expect "TERM during pid removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
 
-# A stalled close is bounded and counts as a failed close.
+# A stalled close that ignores TERM is still ended by its hard deadline and
+# counts as a failed close.
 fresh_server
+started=$SECONDS
 expect "a failed release with a stalled close" 1 "$(TI_RELEASE_WAIT=1 TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 run --engine v1.2.0)"
+if test $((SECONDS - started)) -ge 15; then fail "the stalled close took $((SECONDS - started)) seconds, past its hard deadline"; fi
 expect "the final line reports the stalled close" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the stalled close prevented lock removal"
 
@@ -2227,15 +2232,32 @@ test ! -e "$TI_PREFIX/releases/.lock" || fail "the stalled close prevented lock 
 fresh_server
 rm -f "$work/stdout" "$work/drop" "$work/dropped"
 mkfifo "$work/stdout"
-( exec 3<"$work/stdout"; cat <&3 >/dev/null & c=$!; exec 3<&-
-  until test -e "$work/drop"; do sleep 0.05; done
-  kill "$c"; wait "$c" || true; : >"$work/dropped" ) 2>/dev/null &
+# The reader closes its own end when asked, or after 60 seconds, and is
+# never signalled (docs/development.md, "Ending processes").
+rm -f "$work/reader-late"
+( exec 3<"$work/stdout"; end=$((SECONDS + 60))
+  until test -e "$work/drop"; do
+    if test "$SECONDS" -ge "$end"; then : >"$work/reader-late"; break; fi
+    read -r -t 1 -u 3 _ || sleep 0.05
+  done
+  exec 3<&-; : >"$work/dropped" ) &
+reader=$!
 s=0
 TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_DROP_STDOUT=$work "$script" --engine v1.2.0 >"$work/stdout" 2>"$work/out" || s=$?
-wait
+wait "$reader" || fail "the stdout reader failed"
+test ! -e "$work/reader-late" || fail "the stdout reader was never asked to go"
 expect "a failed release with no stdout reader" 1 "$s"
 expect "the outcome survives a broken stdout" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "a broken stdout prevented lock removal"
+
+# A close wait that is not 1 to 25 whole seconds is refused before any
+# window opens (docs/manual/server.md, "If a release fails part way").
+for bad in 0 26 --help 1x ""; do
+  fresh_server
+  expect "TI_RELEASE_CLOSE_WAIT='$bad' is refused" 1 "$(TI_RELEASE_CLOSE_WAIT=$bad run v1.0.0)"
+  says "TI_RELEASE_CLOSE_WAIT='$bad'" "TI_RELEASE_CLOSE_WAIT must be 1 to 25"
+  expect "TI_RELEASE_CLOSE_WAIT='$bad' opens no window" "" "$(lines_of '^MAINT start')"
+done
 
 fresh_server
 expect "a successful release still succeeds if the close fails" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"
