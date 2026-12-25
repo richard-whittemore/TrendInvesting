@@ -1,4 +1,5 @@
 """Saved pending inputs and unreadable broker balances (ADR 0019, docs/manual/ibkr-adapter.md, "The margin ratio")."""
+import copy
 import json
 import unittest
 from datetime import datetime, timezone
@@ -9,7 +10,10 @@ from pathlib import Path
 import test_outbox_guard as guard
 from account import TOTAL_CASH, Money
 from fake_tws import ACCOUNT
-from snapshot import AccountReading, reconciliation_record
+from unittest import mock
+
+import relay
+from snapshot import BROKER_SNAPSHOT_TYPE, AccountReading, reconciliation_record
 from test_outbox_guard import AT, SNAPSHOTS, account, reading, snapshot, stage
 from urgent_snapshot import ID_SUFFIX
 
@@ -17,6 +21,14 @@ ABSENT = object()
 EXCESS = "excess-liquidity"
 NET = "net-liquidation"
 CHECK_ANY = "check IBKR for any order this input released."
+HIDDEN = "xDU1234567"
+MASKED = "x<account>"
+
+
+def shown(value):
+    """A saved value as a stop shows it: masked, then JSON, then cut to 64 (ADR 0028)."""
+    text = json.dumps(value)
+    return text if len(text) <= 64 else text[:63] + "\u2026"
 
 
 def reconciliation(ident="r"):
@@ -122,6 +134,11 @@ class StructureCases:
                     path.write_text(path.read_text().replace('"TOKEN"', token))
                 if why is None:
                     self.advance()
+                    # A passing copy is kept or sent, never dropped (ADR 0019).
+                    kept = [e["id"] for e in self.engine.received]
+                    if location == "outbox":
+                        kept += [e["id"] for e in loop.outbox.load()]
+                    self.assertIn(entry["id"], kept)
                 else:
                     self.reject(f"cannot be judged: {why}", f"{location} {path}", '"daily"')
 
@@ -174,9 +191,45 @@ class StructureCases:
                 if listed == NET:
                     payload["net_liquidation"] = 0
                 payload.update(unreadable=[listed], **{field: "TOKEN"})
-                shown = json.dumps(json.loads(token))[:40]
-                why = f"an unreadable {listed.replace('-', ' ')} carries no value ({field} is {shown})"
+                why = f"an unreadable {listed.replace('-', ' ')} carries no value ({field} is {shown(json.loads(token))})"
                 self.check_snapshot(entry, why, token)
+
+    def test_malformed_values_are_shown_masked(self):
+        for value in (HIDDEN, [HIDDEN], {"a": HIDDEN}):
+            with self.subTest(value=value, where="event type"):
+                self.prepare()
+                envelope = self.waiting(snapshot())
+                envelope["type"] = value
+                self.loop.pending.save(envelope)
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    self.advance()
+                self.assertNotIn("DU1234567", str(caught.exception))
+                self.assertIn(shown(value).replace("DU1234567", "<account>"), str(caught.exception))
+            with self.subTest(value=value, where="balance"):
+                entry = snapshot()
+                entry["payload"].update(unreadable=[EXCESS], excess_liquidity=value)
+                self.prepare()
+                self.loop.outbox.append(entry)
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    self.advance()
+                self.assertNotIn("DU1234567", str(caught.exception))
+                self.assertIn(f"(excess_liquidity is {shown(value).replace('DU1234567', '<account>')})",
+                              str(caught.exception))
+
+    def test_outer_entry_is_judged_beside_its_envelope(self):
+        """Both stored payloads are judged: false is not a placeholder zero (ADR 0019, fail closed, AGENTS.md)."""
+        for outer, inner in ((False, 0), (True, 0), (0, False)):
+            with self.subTest(outer=outer, inner=inner):
+                loop = self.prepare()
+                entry = snapshot("u" + ID_SUFFIX)
+                entry.pop("run")
+                entry["payload"].update(unreadable=[EXCESS], excess_liquidity=inner)
+                entry["envelope"] = guard.fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT,
+                                                             copy.deepcopy(entry["payload"]), 1)
+                entry["payload"]["excess_liquidity"] = outer
+                loop.outbox.append(entry)
+                bad = outer if type(outer) is bool else inner
+                self.reject(f"(excess_liquidity is {json.dumps(bad)})", f"outbox {loop.outbox.path}")
 
     def test_unreadable_must_be_a_list_of_strings(self):
         for names in (None, {}, [1]):
@@ -216,6 +269,43 @@ class StartStructureTests(StructureCases, unittest.TestCase):
 
     def advance(self):
         self.loop.start()
+
+    def test_boolean_placeholder_is_not_reported_as_the_committed_zero(self):
+        for committed, saved in ((0, False), (1, True)):
+            with self.subTest(committed=committed, saved=saved):
+                loop = self.prepare()
+                entry = snapshot()
+                entry["payload"].update(unreadable=[EXCESS], excess_liquidity=committed)
+                self.engine.decide(loop._envelope(copy.deepcopy(entry), relay.read_engine_log(self.site.engine_log)))
+                entry["payload"]["excess_liquidity"] = saved
+                loop.outbox.append(entry)
+                message = self.reject("committed, other content")
+                self.assertNotIn("same content", message)
+
+    def test_earlier_run_error_shows_a_damaged_id_masked_on_one_line(self):
+        ident = "bad\n" + HIDDEN
+        self.prepare()
+        envelope = self.waiting(reading(excess=0), record_run=False)
+        envelope["id"] = ident
+        envelope.pop("recorded_at", None)
+        self.loop.pending.save(envelope)
+        error = relay.ResolveRefused(f"no run record for {ident}")
+        with mock.patch.object(relay, "earlier_run", side_effect=error):
+            message = self.reject("the earlier run could not be identified", MASKED, CHECK_ANY)
+        self.assertNotIn("DU1234567", message)
+        self.assertNotIn("bad\n", message)
+
+    def test_pending_file_without_an_input_object_gets_the_check(self):
+        for text in ("null", "[]", "1", '"tick"'):
+            with self.subTest(text=text):
+                loop = self.prepare()
+                Path(loop.pending.path).write_text(text)
+                self.reject("not an input object", CHECK_ANY)
+
+    def test_unreadable_pending_file_gets_the_check(self):
+        loop = self.prepare()
+        Path(loop.pending.path).write_text("{")
+        self.reject(loop.pending.path, CHECK_ANY, exception=json.JSONDecodeError)
 
     def test_staged_value_on_unreadable_excess_liquidity(self):
         loop = self.prepare()
