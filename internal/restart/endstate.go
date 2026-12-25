@@ -388,6 +388,11 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 					}
 				}
 				if len(could) == 0 {
+					// The log is still refused over a listing that does
+					// not decode.
+					if ambiguous.undecodable != nil {
+						return saleAttempt{}, ambiguous.undecodable
+					}
 					continue
 				}
 				slices.Sort(could)
@@ -638,22 +643,25 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 			} `json:"open_orders"`
 		}
 		err := decode(env, &p)
-		reason := ""
-		if err == nil {
+		var reason string
+		switch {
+		case err != nil:
+			reason = "does not decode: " + err.Error()
+		case !slices.Contains(event.BrokerSnapshotVersions(), env.SchemaVersion):
+			// A schema this build does not read cannot show an order
+			// absent (ADR 0019, amended 2026-10-17, reading 4; fail
+			// closed, AGENTS.md).
+			reason = fmt.Sprintf("is at snapshot version %d, which this engine does not read", env.SchemaVersion)
+		default:
 			reason = listingAmbiguity(env.Payload)
 		}
-		if err != nil || reason != "" {
+		if reason != "" {
 			// A listing not read in full may list any order released
 			// before it.
 			for id := range r.released {
 				r.named[id] = true
 			}
-		}
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			return &ambiguousListing{reason: reason}
+			return &ambiguousListing{reason: reason, undecodable: err}
 		}
 		for _, l := range p.OpenOrders {
 			if o, ok := r.released[l.ClientOrderID]; ok && p.AccountID == r.account && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
@@ -666,7 +674,12 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 
 // ambiguousListing is a broker snapshot whose open-order listing could name
 // an order released before it without identifying every row it lists.
-type ambiguousListing struct{ reason string }
+// undecodable, when set, is the decode error that refuses the listing
+// even where it could name no relevant order.
+type ambiguousListing struct {
+	reason      string
+	undecodable error
+}
 
 func (a *ambiguousListing) Error() string { return "the open-order listing " + a.reason }
 
@@ -820,8 +833,9 @@ func NewSaleRetirements(account string) SaleRetirements {
 }
 
 // Observe records what env says of an order a retirement may name
-// (retirements.observe). A listing that does not decode, or could name an
-// order without identifying it, may name every order released before it,
+// (retirements.observe). A listing that does not decode, is at a snapshot
+// version this build does not read, or could name an order without
+// identifying it, may name every order released before it,
 // so none of their retirements is applied (ADR 0019, amended 2026-10-17,
 // reading 4); the approval's own reading refuses the log over it.
 func (s SaleRetirements) Observe(env event.Envelope) {

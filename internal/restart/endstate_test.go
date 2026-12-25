@@ -593,10 +593,12 @@ func TestAVersion2RetirementLeavesABoostSaleAttempted(t *testing.T) {
 }
 
 // TestAVenueRecordTheEngineCannotReadStillNamesTheSale: a venue's report at
-// a version the engine reads, or its execution or listing at any, is evidence
-// that the sale it names was sent, whatever else in it does not validate, so
-// the sale's retirement is never applied and the sale never attempted twice
-// (fail closed, AGENTS.md; ADR 0019, amended 2026-10-15).
+// a version the engine reads, or its execution at any, is evidence that the
+// sale it names was sent, whatever else in it does not validate, so the
+// sale's retirement is never applied and the sale never attempted twice. A
+// listing at a version the engine does not read refuses the reading
+// outright, as it cannot show the sale absent either (fail closed,
+// AGENTS.md; ADR 0019, amended 2026-10-15, and 2026-10-17, reading 4).
 func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
 	fill, listing := fillOf(t, "joint-sale-1", "joint"), saleListed(t, "joint-sale-1")
@@ -607,13 +609,16 @@ func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 	}
 	for name, named := range map[string]journal.Entry{
 		"execution at version 99":                    fill,
-		"listing at version 99":                      listing,
 		"report with no venue order, status or time": recorded(t, journal.KindInput, "lifecycle:joint-sale-1", event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, report),
 	} {
 		end, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), named, retiredEntry(t, "joint-sale-1")), "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted || end.SaleRetiredAttempts != 0 {
 			t.Errorf("a venue's %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
 		}
+	}
+	_, err := restart.ReadEndState(started(halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), listing, retiredEntry(t, "joint-sale-1")), "joint", "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), "may list order(s) joint-sale-1") || !strings.Contains(err.Error(), "version 99") {
+		t.Errorf("a venue's listing at version 99: ReadEndState = %v, want a refusal naming the sale and the version", err)
 	}
 }
 

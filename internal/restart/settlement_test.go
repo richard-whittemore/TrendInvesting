@@ -423,6 +423,10 @@ var ambiguousListings = map[string]string{
 	"an unpaired surrogate in the client ID":  `{"account_id":"joint","open_orders":[{"client_order_id":"joint-sale-\udc00","instrument_id":"SPY"}]}`,
 	"invalid UTF-8 in the client ID":          "{\"account_id\":\"joint\",\"open_orders\":[{\"client_order_id\":\"joint-sale-\xff\",\"instrument_id\":\"SPY\"}]}",
 	"invalid UTF-8 in the account":            "{\"account_id\":\"joi\xc3nt\",\"open_orders\":[]}",
+	"a scalar row":                            `{"account_id":"joint","open_orders":[1]}`,
+	"a numeric client ID":                     `{"account_id":"joint","open_orders":[{"client_order_id":7,"instrument_id":"SPY"}]}`,
+	"a numeric account":                       `{"account_id":7,"open_orders":[]}`,
+	"open orders not a list":                  `{"account_id":"joint","open_orders":{}}`,
 }
 
 // TestSaleSettlementAfterMissingListingInstrument: after the incident's sale
@@ -440,8 +444,11 @@ func TestSaleSettlementAfterMissingListingInstrument(t *testing.T) {
 	}
 	refused := func(t *testing.T, what string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "broker:listing") || !strings.Contains(err.Error(), "run-1.log") {
-			t.Errorf("%s = %v, want a refusal naming broker:listing in run-1.log", what, err)
+		for _, want := range []string{"broker:listing", "run-1.log", "may list order(s) joint-sale-1", "keep the adapter and engine stopped"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s = %v, want the listing refusal naming broker:listing in run-1.log, the sale and the instruction to keep both stopped (missing %q)", what, err, want)
+				return
+			}
 		}
 	}
 	for name, raw := range ambiguousListings {
@@ -487,6 +494,31 @@ func TestSaleSettlementAfterMissingListingInstrument(t *testing.T) {
 		})
 	}
 
+	// A listing at a snapshot version this build does not read cannot show
+	// the sale absent, even when it looks clear.
+	for _, version := range []uint32{0, 99} {
+		t.Run(fmt.Sprintf("an apparently clear listing at version %d", version), func(t *testing.T) {
+			listing := listingInput(`{"account_id":"joint","open_orders":[]}`)
+			listing.Envelope.SchemaVersion = version
+			entries := append(endedWithAnUnsentSale(t), listing)
+			_, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent("joint-sale-1"))
+			refused(t, "ReadEndState with the settlement", err)
+			refused(t, "CheckSaleAttempt carrying the settlement", restart.CheckSaleAttempt(entries, carried(false, neverSent("joint-sale-1")), "run-1.log"))
+			retired := append(slices.Clone(entries), retiredEntry(t, "joint-sale-1"))
+			_, err = restart.ReadEndState(retired, "joint", "run-1.log")
+			refused(t, "ReadEndState with the retirement", err)
+		})
+	}
+	// An undecodable listing before any release is still refused as
+	// undecodable.
+	t.Run("an undecodable listing before the release", func(t *testing.T) {
+		entries := append([]journal.Entry{listingInput(ambiguousListings["a scalar row"])}, endedWithAnUnsentSale(t)...)
+		settlement := neverSent("joint-sale-1")
+		settlement.Run = "broker:listing@0001-01-01T00:00:00Z" // the log's first input names its run
+		if _, err := restart.ReadEndState(entries, "joint", "run-1.log", settlement); err == nil || !strings.Contains(err.Error(), "decode broker:listing in run-1.log") {
+			t.Errorf("ReadEndState = %v, want the undecodable listing refused", err)
+		}
+	})
 	// A listing before the sale's release names no later order.
 	t.Run("a partial listing before the release", func(t *testing.T) {
 		entries := append([]journal.Entry{listingInput(ambiguousListings["the sale's ID with no instrument"])}, endedWithAnUnsentSale(t)...)

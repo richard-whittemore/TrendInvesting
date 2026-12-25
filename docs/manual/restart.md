@@ -116,15 +116,24 @@ lists IBKR's open orders. If the listing cannot show which orders it
 holds, the sale may be on it, so no approval can say the sale was never
 sent.
 
-So `operator approve -log` and the engine's own approval check refuse the
-log. This applies when a snapshot recorded after the release of the
-incident's sale, or of an order named in a `-never-sent` file, has an
-open-order listing that:
+So `operator approve -log` refuses the log when a snapshot recorded after
+the release of the incident's sale, or of an order named in the
+`-never-sent` file it is given, has an open-order listing as below. The
+engine's own approval check repeats the refusal only for what the approval
+carries: the incident's sale and the settlements carried with it. A
+settlement of any other order (in a run with no incident, say) is checked
+by `operator approve` alone, so keep the settlement file and always supply
+it. The listing refuses when it:
 
 - is left out, `null`, or declared unreadable (`"unreadable"` lists
-  `open-orders`), or comes under a declaration that is not a list of
-  recognised component names in strictly ascending order;
-- has a row that is not an object or does not decode as a broker order;
+  `open-orders`). An absent or `null` declaration is accepted; any other
+  must be a list of recognised component names in strictly ascending
+  order, or the listing refuses;
+- is in a snapshot at a schema version this engine does not read, even one
+  that looks clear;
+- does not decode (a number where an account, client order ID or
+  instrument belongs, or a list that is not a list), or has a row that is
+  not an object or does not decode as a broker order;
 - has no account, or a row without a client order ID or instrument, or one
   that is empty, blank or has spaces around it;
 - states any field of the snapshot, or of a row, twice, even in another
@@ -148,7 +157,13 @@ one in a log with no incident and no `-never-sent` file.
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
 pending input and any `.never-sent` file in place. Check IBKR's open
 orders, order history and executions by orderRef for each order named.
-Then open an issue with the log and what IBKR shows. Do not start from an
+Keep the log and what IBKR shows private, on the server: the code
+repository is public, so never paste a log, account data or IBKR's orders
+and executions into an issue there. Open an issue that only describes the
+refusal: the log's file name, the snapshot's input ID and the orders named,
+with any account number replaced by `<account>`. Anything more goes in the
+private alerts repository ([alerts](alerts-and-dashboard.md), "Two
+repositories"). Do not start from an
 older log, or leave out the settlement file, to get past the refusal.
 
 **What this costs.** A routine event can leave such a listing: a change in
@@ -162,8 +177,8 @@ the kill switch released, whatever the old log held.
 Before that first run:
 
 1. Check that the adapter holds no input awaiting a reply, and no unsent
-   or held report. If it does, keep it, add it to the issue and stay
-   stopped.
+   or held report. If it does, keep it on the server, note in the issue
+   that it exists (not its content) and stay stopped.
 2. Check that IBKR shows no open order and no trade of today in the joint
    account. The new run cannot explain them, and its adapter stops.
 3. If the kill switch was engaged, record it again in Boost's inbox
