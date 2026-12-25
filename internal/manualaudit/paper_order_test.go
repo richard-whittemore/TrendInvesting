@@ -5,12 +5,14 @@ import (
 	"testing"
 )
 
-// The relay retires an expired release itself. A refusal, a stopped
+// The relay retires an expired release itself, and its notice is acted on
+// only after the IBKR check by orderRef, never by a fresh run on the notice
+// alone (docs/manual/order-lifecycle.md). A refusal, a stopped
 // hand-over and a Boost clearance each require different evidence
 // (ADR 0026, "The adapter" and "Boost", adapter/ibkr/relay.py).
 func TestFirstPaperOrderRecovery(t *testing.T) {
 	text := strings.Join(strings.Fields(readRepoFile(t, "docs/runbooks/first-paper-order.md")), " ")
-	for _, stale := range []string{"refused as stale", "Boost reads no operator clearance"} {
+	for _, stale := range []string{"refused as stale", "Boost reads no operator clearance", "**No command or fresh run is needed.**"} {
 		if strings.Contains(text, stale) {
 			t.Errorf("first-paper-order.md still says %q", stale)
 		}
@@ -21,7 +23,9 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 	}{
 		{"### D1.", "#### A persistent refusal", []string{
 			"the relay retires it automatically", "retired (session over)", "execution.order.retired",
-			"No command or fresh run is needed", "Do not use `resolve`, `retire` or a clearance",
+			"check IBKR open orders and executions by `orderRef`", "**Never approve a fresh run on this notice alone**",
+			"If IBKR shows nothing under that `orderRef`, no command or fresh run is needed, and do not use `resolve`, `retire` or a clearance for this notice",
+			"If IBKR shows an order under that `orderRef`, the retirement was wrong: go to [D2](#d2-the-program-stopped-while-sending)",
 			"If the order may have reached IBKR, go straight to [D2]",
 		}},
 		{"#### A persistent refusal", "#### Boost clearance", []string{
@@ -49,6 +53,41 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 		for _, want := range tc.want {
 			if !strings.Contains(section, want) {
 				t.Errorf("%s lacks %q", tc.start, want)
+			}
+		}
+	}
+}
+
+// Every manual chapter that explains the Boost retirement notice sends the
+// operator to IBKR by orderRef before any action and never reads the notice
+// as proof that nothing reached IBKR (docs/manual/order-lifecycle.md; ADR
+// 0026, "Boost"). The four order chapters also say never to approve a fresh
+// run on the notice alone; the alerts chapter carries the IBKR check.
+func TestRetirementNoticeChaptersKeepTheIBKRCheck(t *testing.T) {
+	const ibkrCheck = "open orders and executions by orderref"
+	const noFreshRun = "never approve a fresh run"
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{"docs/manual/paper-trading.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/ibkr-adapter.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/boost.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/order-lifecycle.md", []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/alerts-and-dashboard.md", []string{ibkrCheck}},
+	} {
+		text := strings.ToLower(strings.Join(strings.Fields(readRepoFile(t, tc.file)), " "))
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lacks %q", tc.file, want)
+			}
+		}
+		for _, stale := range []string{
+			"nothing for the order", "unless the notice says",
+			"| nothing ([order lifecycle]", "nothing for `session over`",
+		} {
+			if strings.Contains(text, stale) {
+				t.Errorf("%s still says %q", tc.file, stale)
 			}
 		}
 	}
