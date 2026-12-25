@@ -428,9 +428,10 @@ func TestTheEngineReadsTheStatusFileTheFlexReaderWrites(t *testing.T) {
 // one refused (ADR 0027, amendment "re-delivery on request"), so the
 // ledgers are read, decoded, rebuilt and checked in full at every input,
 // under the wire guard's lock. Each timed input also makes its own durable
-// append, which records=0 measures alone: the difference to records=0 is
-// the ledgers' cost. Run it with go test -run '^$' -bench
-// AnAdapterInputOverHeldFlexLedgers ./cmd/engine.
+// append and re-reads the status file, which records=0 measures with two
+// empty ledgers: the difference to records=0 is the ledgers' records' cost.
+// Run it with go test -run '^$' -bench AnAdapterInputOverHeldFlexLedgers
+// -benchtime 20x ./cmd/engine.
 func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
 	for _, n := range []int{0, 100, 1_000} {
 		b.Run(fmt.Sprintf("records=%d", n), func(b *testing.B) {
