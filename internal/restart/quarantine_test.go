@@ -256,3 +256,16 @@ func TestAListedQuarantineThatCannotBeInspectedIsAFault(t *testing.T) {
 		t.Fatalf("QuarantineBlockers = %v, %v; want a fault naming the folder", got, err)
 	}
 }
+
+// An empty state directory names no folder at all; appending a separator
+// would scan the file system root instead of the log's folder, so it is
+// refused, never none (fail closed, AGENTS.md).
+func TestAnEmptyStateDirectoryIsRefusedNeverScannedAsTheRoot(t *testing.T) {
+	blockers, err := QuarantineBlockers("")
+	if err == nil {
+		t.Fatalf("QuarantineBlockers(\"\") = %q, nil; want an error", blockers)
+	}
+	if blockers != nil {
+		t.Fatalf("QuarantineBlockers(\"\") blockers = %q; want none with the error", blockers)
+	}
+}

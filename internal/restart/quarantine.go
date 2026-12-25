@@ -39,8 +39,13 @@ func (e *QuarantineLayoutError) Error() string {
 // name, never cleaned, so link/.. climbs from the link's target as the
 // log's own creation does. It reads entries' names and types only, never
 // a log's contents or times. An absent folder blocks nothing; one that
-// cannot be inspected or listed is an error, never none.
+// cannot be inspected or listed is an error, never none. An empty stateDir
+// names no folder (a separator would make it the file system root), so it
+// is an error too.
 func QuarantineBlockers(stateDir string) ([]string, error) {
+	if stateDir == "" {
+		return nil, errors.New("cannot read the quarantine folder: the state directory is empty")
+	}
 	root := stateDir
 	if !strings.HasSuffix(root, string(os.PathSeparator)) {
 		root += string(os.PathSeparator)
