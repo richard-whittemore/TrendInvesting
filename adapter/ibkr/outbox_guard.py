@@ -34,6 +34,10 @@ ACCOUNT_FIGURES = {
     kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]: ("net_liquidation", "total_cash"),
 }
 
+# Every payload field the checks below read, by its exact name.
+JUDGED_FIELDS = ("unreadable", "as_of_close", "excess_liquidity", "net_liquidation", "read_net_liquidation",
+                 "settled_cash", "total_cash")
+
 
 def _shown_value(value):
     """A saved value as a refusal shows it: a number as its JSON, other values masked, then cut to 40.
@@ -178,6 +182,14 @@ def margin_pair(item, where, zero_rule=True):
         raise CannotJudge(f"unknown schema_version {version!r} for {kind}")
     if not isinstance(payload, dict):
         raise CannotJudge("payload must be a JSON object")
+    # Fail closed (AGENTS.md): the engine matches a payload's field names in
+    # any case (Go's encoding/json), so a judged field stated in another case
+    # is one it reads but this check would not (docs/manual/ibkr-adapter.md,
+    # "The margin ratio").
+    for key in payload:
+        field = next((name for name in JUDGED_FIELDS if key != name and key.casefold() == name), None)
+        if field:
+            raise CannotJudge(f"{field} is stated in another case, as {relay._shown_name(key)}")
     if kind == kinds.ACCOUNT_SNAPSHOT[0]:
         # The engine has no unset-figure check of its own, so a saved account
         # snapshot's figures get the rule of a fresh read (ADR 0019,

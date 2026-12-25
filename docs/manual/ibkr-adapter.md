@@ -319,9 +319,12 @@ summary is no longer used.
   carry no value: absent, `null` or zero, as the engine requires (ADR 0019,
   "An unavailable balance is not zero"); `true`, `false`, text, a list, an
   object, a non-finite number or any other number is refused. The refusal
-  shows the value it refuses: a number, `true`, `false` or `null` as
-  written, anything else with account numbers masked as `<account>`, and
-  each cut to 40 characters (a non-text event type is shown the same way).
+  shows the value it refuses: a number, `true`, `false` or `null` as the
+  adapter read it, which can differ from the file's text (`1E5` shows as
+  `100000.0`, and a number too large for the adapter's numbers as
+  `Infinity`), anything else with account numbers masked as `<account>`,
+  and each cut to 40 characters (a non-text event type is shown the same
+  way).
   The other balance, if readable, must still be a stated, finite, nonzero
   number.
   The unreadable list itself may name only `excess-liquidity`,
@@ -348,7 +351,11 @@ summary is no longer used.
   text under that exact field name, and its payload an object: the engine
   reads the type field case-insensitively, so an envelope stating its
   type only as `TYPE`, or stating none, is refused rather than passed as
-  unrelated.
+  unrelated. The engine reads a payload's field names in any case too, so a
+  margin reading, broker snapshot or account snapshot that states a field
+  the check reads (`unreadable`, `as_of_close`, a balance or a cash figure)
+  in another case, such as `Unreadable` or `Excess_Liquidity`, cannot be
+  judged and stops, naming the field.
 
   The same unset-marker rule covers a saved engine account snapshot
   (`account.snapshot`), which orders are valued against and which the

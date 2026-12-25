@@ -105,6 +105,38 @@ class StructureCases:
                 set_field(envelope, "payload", payload)
                 self.reject_pending(envelope, "payload must be a JSON object")
 
+    def test_unrelated_outbox_entry_without_an_object_payload(self):
+        for payload in (ABSENT, None, [], "x"):
+            with self.subTest(payload=payload):
+                # The outbox's reader refuses the file before any entry is judged.
+                loop = self.prepare()
+                entry = reconciliation("daily")
+                set_field(entry, "payload", payload)
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.reject(f"{loop.outbox.path} is not a list of inputs")
+
+    def test_a_judged_field_stated_in_another_case(self):
+        """The engine matches a field name in any case (encoding/json), so another spelling is refused (AGENTS.md)."""
+        cases = []
+        for version, close in SNAPSHOTS:
+            entry = snapshot(version=version, close=close)
+            del entry["payload"]["unreadable"]
+            entry["payload"]["Unreadable"] = ["excess"]
+            cases.append((entry, "Unreadable", "unreadable"))
+            entry = snapshot(version=version, close=close)
+            entry["payload"]["unreadable"] = [EXCESS]
+            del entry["payload"]["excess_liquidity"]
+            entry["payload"]["Excess_Liquidity"] = 1e300
+            cases.append((entry, "Excess_Liquidity", "excess_liquidity"))
+        entry = reading("daily")
+        entry["payload"]["NET_LIQUIDATION"] = 1
+        cases.append((entry, "NET_LIQUIDATION", "net_liquidation"))
+        entry = account("daily")
+        entry["payload"]["Total_Cash"] = 1
+        cases.append((entry, "Total_Cash", "total_cash"))
+        for entry, key, field in cases:
+            self.check_snapshot(entry, f'{field} is stated in another case, as "{key}"')
+
     def asked_again(self, entry):
         self.prepare()
         envelope = self.waiting(entry)
@@ -270,6 +302,16 @@ class StartStructureTests(StructureCases, unittest.TestCase):
         stage(loop, [entry])
         self.reject("cannot be judged: an unreadable excess liquidity carries no value (excess_liquidity is 1e+300)",
                     f"staged {loop.delivery.staged.path} line 1")
+
+
+    def test_staged_unrelated_entry_without_an_object_payload(self):
+        for payload in (ABSENT, None, [], "x"):
+            with self.subTest(payload=payload):
+                loop = self.prepare()
+                entry = reconciliation("daily")
+                set_field(entry, "payload", payload)
+                stage(loop, [entry])
+                self.reject("cannot be judged: payload must be a JSON object", f"staged {loop.delivery.staged.path} line 1")
 
 
 class RunningStructureTests(StructureCases, unittest.TestCase):
