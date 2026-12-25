@@ -2,8 +2,9 @@
 // the Go contracts the target-weight engines read (ADR 0015): Python tests
 // feed the exact stream, one envelope per line, on stdin.
 //
-// Every envelope must pass Envelope.Validate, carry one of the four
-// type/version pairs the encoder writes, and decode into its payload with no
+// Every envelope must pass Envelope.Validate, carry one of the six
+// type/version pairs the encoder writes (payloadFor lists them: the full and
+// compact streams' kinds and a retracted session), and decode into its payload with no
 // unknown field (a misspelt key would otherwise decode as a zero value) and
 // pass that payload's Validate. Sequences are contiguous and IDs unique, as a
 // replay requires.

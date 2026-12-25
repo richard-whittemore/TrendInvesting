@@ -1418,6 +1418,23 @@ class ReverifyTest(unittest.TestCase):
                 self.assertEqual(job.main(after_settle(D(2026, 3, 20)))[0], 0)   # the idempotent path
                 self.assertEqual(enc.call_count, 1)
 
+    def test_the_written_files_are_sliced_in_one_pass(self):
+        # Slicing the one encoding into its files reads each envelope's
+        # session once, plus one look past each file's last session, not
+        # once per file.
+        with tempfile.TemporaryDirectory() as root:
+            job = self.daily(root)
+            for day in (17, 18, 19, 20):
+                self.assertEqual(job.main(after_settle(D(2026, 3, day)))[0], 0)
+            files = sorted(job.stream_dir().glob("boost-*.jsonl"))
+            envelopes = sum(len(p.read_text().splitlines()) for p in files)
+            self.assertGreaterEqual(len(files), 4)
+            with mock.patch.object(tidata, "_verify", wraps=tidata._verify) as verify, \
+                    mock.patch.object(tidata, "_session_of", wraps=tidata._session_of) as session_of:
+                self.assertEqual(job.main(after_settle(D(2026, 3, 20)))[0], 0)   # the idempotent path
+            self.assertGreaterEqual(verify.call_count, 1)
+            self.assertLessEqual(session_of.call_count, verify.call_count * (envelopes + len(files)))
+
     def test_an_earlier_file_changed_on_disk_stops_the_job(self):
         with tempfile.TemporaryDirectory() as root:
             job = self.daily(root)

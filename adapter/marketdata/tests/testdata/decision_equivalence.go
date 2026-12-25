@@ -4,7 +4,10 @@
 // per ranked member), through a fresh momentum run each, under the
 // configuration given with its universe input declared to fit each stream
 // (bars for the full one, compact for the compact one), and fails unless
-// both runs emit the same records, byte for byte. On success it prints the
+// both runs emit the same records: the same id, type and schema version,
+// and a payload equal byte for byte. The other envelope fields are not
+// compared: the run stamps them (its sequence, times and identity) rather
+// than reading them from either stream's records. On success it prints the
 // compact run's strategy.targets.decided payloads, one per line, for the
 // Python test to read.
 //
@@ -44,8 +47,10 @@ func main() {
 		fail(fmt.Errorf("the full stream emitted %d records, the compact one %d", len(full), len(compact)))
 	}
 	for i := range full {
-		if full[i].ID != compact[i].ID || !bytes.Equal(full[i].Payload, compact[i].Payload) {
-			fail(fmt.Errorf("record %d differs:\nfull    %s %s\ncompact %s %s", i, full[i].ID, full[i].Payload, compact[i].ID, compact[i].Payload))
+		f, c := full[i], compact[i]
+		if f.ID != c.ID || f.Type != c.Type || f.SchemaVersion != c.SchemaVersion || !bytes.Equal(f.Payload, c.Payload) {
+			fail(fmt.Errorf("record %d differs:\nfull    %s %s/%d %s\ncompact %s %s/%d %s",
+				i, f.ID, f.Type, f.SchemaVersion, f.Payload, c.ID, c.Type, c.SchemaVersion, c.Payload))
 		}
 	}
 	for _, e := range compact {

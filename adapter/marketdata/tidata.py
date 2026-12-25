@@ -796,8 +796,11 @@ def _verify(existing, data, cfg, identity, engine_log):
     file alone: the adjustment is forward from the warm-up start, so a
     session's envelopes depend only on the sessions and actions up to it
     (adjust.forward_factors), and a file's sequence is its own ordinal (the
-    file contract above). One encoding a run keeps the work linear in the
-    sessions, not files times sessions."""
+    file contract above). The encoding is in session order and the files
+    follow one another, so one pass with a cursor slices it: each envelope's
+    session is read once, plus one look past each file's last session. One
+    encoding and one pass keep a run's work linear in the sessions, not files
+    times sessions."""
     if not existing:
         return
     try:
@@ -805,10 +808,12 @@ def _verify(existing, data, cfg, identity, engine_log):
     except Exception as e:   # a recording missing, a gap or a conflict: the files cannot be re-derived
         raise Refused("the run's files through {} cannot be encoded again from their recordings ({}: {}); this "
                       "stops the job for a person".format(existing[-1][1], type(e).__name__, e)) from None
-    previous = None
+    cursor = 0
     for last, path in existing:
-        first = cfg.warm_up_start if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
-        part = [e for e in whole if first <= _session_of(e) <= last]
+        start = cursor
+        while cursor < len(whole) and _session_of(whole[cursor]) <= last:
+            cursor += 1
+        part = whole[start:cursor]
         again = _bytes(dict(e, sequence=n) for n, e in enumerate(part, 1))
         with open(path, "rb") as f:
             if f.read() != again:
@@ -816,7 +821,6 @@ def _verify(existing, data, cfg, identity, engine_log):
                               "engine has already read it, so it is not rewritten and nothing more is written "
                               "for the run: this stops the job for a person (docs/manual/market-data.md, "
                               "\"A file already written differs\")".format(path, engine_log))
-        previous = last
 
 
 def _actions_reach(data, start):
