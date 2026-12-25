@@ -1019,12 +1019,14 @@ class RelayTests(unittest.TestCase):
         connect = Restarts({}, {})
         relay = self.relay(connect)
         bad = dict(envelope(0), payload={"price": float("nan")})
-        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+        with self.assertRaisesRegex(relay_module.FileNotEncodable,
+                                    "cannot write .*pending.json: it would hold NaN or an infinity"):
             relay.exchange(bad)
         self.assertIsNone(self.pending.load())
         held = json.dumps(bad)
         Path(self.pending.path).write_text(held, encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+        with self.assertRaisesRegex(relay_module.FileNotEncodable,
+                                    "cannot write .*pending.json: it would hold NaN or an infinity"):
             relay.exchange(self.pending.load())
         self.assertEqual(Path(self.pending.path).read_text(encoding="utf-8"), held)
         self.assertEqual([e.asked for e in connect.engines], [])
