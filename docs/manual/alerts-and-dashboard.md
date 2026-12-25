@@ -323,7 +323,9 @@ account.
 - A file that does not verify, a configuration that fails, or a record of
   what the engine decided (targets, orders planned or released, refusals, engine state) that
   fails, or a fresh run's approval the engine would refuse (a key left out, or
-  one it does not know), is a sign of a damaged or mismatched file. The reporter then sends an
+  one it does not know; one for another account or carrying the other
+  strategy's state; for an IRA, one its run's records show no acceptance
+  that fits), is a sign of a damaged or mismatched file. The reporter then sends an
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
@@ -410,7 +412,7 @@ account.
 | The run's settings file (`run.env`) is missing or empty although the account has run: the reporter cannot tell which log to read | urgent | account and sign of the run |
 | The reporter cannot check the heartbeat (the calendar does not cover the span) | urgent | account and problem |
 | The reporter set one delivery channel aside (its secret is empty or malformed, or its name is unknown); sent on the channels that still work | urgent | account, channel and problem |
-| "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
+| "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included; the engine applies only the approval recorded straight after the run's configuration, which opens the log, so an approval anywhere else in the log, which it refuses, changes nothing here, nor the state any other page's advice names, nor the dashboard's, nor Boost's count of rejections and the orders a clearance may name; an IRA's approval counts only once its run has recorded that it accepted that approval (`strategy.run.approval-accepted`, naming the approval, its place in the log and the account), since the log keeps an approval the run refused with no mark of the refusal; so when the IRA approval straight after the configuration has no such record that fits it exactly, whether its state (perhaps Halted) is in force is unknown, and the reporter refuses the journal as unreadable rather than show the account Normal. It does the same when such a record cannot be read (for example one written by a newer engine than the installed reporter), names that approval at another place in the log or for another account, or names an approval for another account or one with no IRA state, and when a Boost account's approval straight after its configuration is for another account or carries IRA state: the engine refuses each of these too), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
@@ -2399,7 +2401,8 @@ around the page, to the two data pages, or switch the colours. From the top:
 - **The left column** lists each account with its engine state (normal,
   degraded or halted, written out as well as coloured; after a fresh run, the
   state its approval carried in force until a later engine-state record
-  changes it) and links to
+  changes it; for an IRA, only an approval its run recorded accepting, and
+  "journal unavailable" when that record is missing or does not fit) and links to
   `/api/summary.json` and `/healthz`. On a narrow screen it moves above the
   rest.
 - **The row of figures** gives each account's net liquidation (what the
