@@ -2688,6 +2688,15 @@ notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when t
 secrets) and the manual row to read. ntfy and the alerts repository have it
 within a minute of the stop (up to 10 seconds more if it waits on a held record lock), not after two sessions of silence.
 
+The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
+minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
+up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
+record's lock, two journal reads of up to 15 seconds each for the reason, then
+up to 30 seconds on each of the three channels in turn. The longer timeout
+means a slow journal or a held lock never costs a channel its attempt. It is a
+change to the unit file, so it reaches the server when the release is
+installed in the usual window (`provision.sh services`), not by itself.
+
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
 Outside those hours, with the shipped setting, Pushover is held back, and a unit

@@ -26,9 +26,14 @@ AssertPathExists=/run/trend-investing/secrets/units/reporter.env
 
 [Service]
 Type=oneshot
-# Each send is bounded at 30 seconds and the journal read at 15, so a hung
-# channel ends this unit rather than leaving it activating.
-TimeoutStartSec=2min
+# Each send is bounded at 30 seconds, each systemctl or journal read at 15
+# and the record's lock at 10, so a hung channel ends this unit rather than
+# leaving it activating. The worst case, counted (a systemctl call, the lock,
+# two journal reads, then a full attempt on each of the three channels), is
+# about 2.5 minutes; this timeout covers it with margin, so a slow journal or
+# a held lock never costs a channel its attempt (docs/manual/server.md, "A
+# failed unit").
+TimeoutStartSec=4min
 User=ti-trader
 Group=ti-trader
 # Files it writes are closed to other users; its group keeps read, as

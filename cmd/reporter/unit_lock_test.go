@@ -74,10 +74,17 @@ func lockCase(t *testing.T, kind string) (path string, before []byte) {
 // is unchanged.
 func checkUnrecordedPage(t *testing.T, r *relay, err error, path string, before []byte) {
 	t.Helper()
+	checkUnrecordedPageFor(t, r, err, path, before, "lock", "could not be recorded")
+}
+
+// checkUnrecordedPageFor is checkUnrecordedPage for a cause the error names
+// (cause) and the page's full text says (note).
+func checkUnrecordedPageFor(t *testing.T, r *relay, err error, path string, before []byte, cause, note string) {
+	t.Helper()
 	if err == nil {
-		t.Error("the lock failed and the call returned no error")
-	} else if !strings.Contains(err.Error(), "lock") {
-		t.Errorf("the error does not name the lock: %v", err)
+		t.Errorf("the record failed (%s) and the call returned no error", cause)
+	} else if !strings.Contains(err.Error(), cause) {
+		t.Errorf("the error does not name the cause %q: %v", cause, err)
 	}
 	for _, host := range []string{ntfyHost, "api.pushover.net"} {
 		var pages []string
@@ -94,8 +101,8 @@ func checkUnrecordedPage(t *testing.T, r *relay, err error, path string, before 
 		}
 		// Pushover carries a short form that names the other channels for
 		// the full text, so the note is checked where the full text is.
-		if host == ntfyHost && count(pages, "could not be recorded") != 1 {
-			t.Errorf("the page on %s does not say it could not be recorded:\n%s", host, strings.Join(pages, "\n"))
+		if host == ntfyHost && count(pages, note) != 1 {
+			t.Errorf("the page on %s does not say %q:\n%s", host, note, strings.Join(pages, "\n"))
 		}
 	}
 	after, readErr := os.ReadFile(path)
@@ -236,9 +243,12 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 }
 
 // The unit-failure page's lock bound leaves the page's own delivery inside the
-// hook's TimeoutStartSec: the wait, one journal read and a 30-second attempt
-// on each of the three channels, one after another, all fit, so a held lock
-// never costs a channel its attempt. The Gateway's bound is its own.
+// hook's TimeoutStartSec, counted at its worst: a systemctl call naming the
+// failed run when systemd did not, the lock's wait, the two journal reads of
+// the page's reason (the run's own line, then systemd's), each command's
+// second to end after its timeout, and a full send attempt on each of the
+// three channels, one after another. So a held lock or a slow journal never
+// costs a channel its attempt. The Gateway's bound is its own.
 func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	values := directive(t, hookUnitPath, "[Service]", "TimeoutStartSec")
 	if len(values) != 1 {
@@ -248,11 +258,88 @@ func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
 	}
-	if budget := unitLockWait + unitCommandTimeout + 3*30*time.Second; budget >= timeout {
-		t.Errorf("unitLockWait %s + journal %s + three 30 s sends = %s, not inside %s TimeoutStartSec %s",
-			unitLockWait, unitCommandTimeout, budget, hookUnitPath, timeout)
+	const commands = 3 // systemctl show, then two journal reads
+	budget := unitLockWait + commands*(unitCommandTimeout+time.Second) + 3*unitSendTimeout
+	if budget >= timeout {
+		t.Errorf("worst case: unitLockWait %s + %d commands of %s (and a second each to end) + three %s sends = %s, not inside %s TimeoutStartSec %s",
+			unitLockWait, commands, unitCommandTimeout, unitSendTimeout, budget, hookUnitPath, timeout)
 	}
 	if gatewayBookkeepingWait != 10*time.Second {
 		t.Errorf("the Gateway's bound changed to %s", gatewayBookkeepingWait)
+	}
+}
+
+// unreadableRecord writes a unit-failure record that cannot be read (not the
+// record's format) and returns its path and bytes.
+func unreadableRecord(t *testing.T) (path string, before []byte) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "unit-failures.json")
+	before = []byte("{not the record")
+	if err := os.WriteFile(path, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, before
+}
+
+// A record the hook cannot read never withholds its page: the page goes to
+// every channel unrecorded, says the record could not be read, and the hook
+// fails with the read's error, leaving the file for the owner to move aside
+// (ADR 0019, "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestTheHookPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path, before := unreadableRecord(t)
+	dir := t.TempDir()
+	settings := map[string]string{"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+	get := func(k string) string {
+		if v := settings[k]; v != "" {
+			return v
+		}
+		if v := monitored(lockUnit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	r := &relay{sent: map[string][]string{}}
+	err := notifyUnitFailed([]string{"-state", path, "-channel", "ntfy,pushover", "-maintenance", filepath.Join(dir, "maintenance.json"), "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), lockUnit}, get, func() time.Time { return lockSaturday }, io.Discard, &http.Client{Transport: r})
+	checkUnrecordedPageFor(t, r, err, path, before, "unreadable", "could not be read")
+}
+
+// The firing's unit check pages a failed trading unit unrecorded when the
+// record cannot be read, as it does when the lock cannot be got, and fails.
+func TestTheFiringPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path, before := unreadableRecord(t)
+	r := &relay{sent: map[string][]string{}}
+	senders, setAside, err := buildSenders("ntfy,pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+	soft, hard := unitStep(path, []string{lockUnit}, nil, samples, lockSaturday, systemd.journalctl(), nil, senders, setAside, lockSaturday, func() time.Time { return lockSaturday }, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil {
+		t.Errorf("soft error: %v", soft)
+	}
+	checkUnrecordedPageFor(t, r, hard, path, before, "unreadable", "could not be read")
+}
+
+// The firing's self-resolve waits for the record's lock no longer than the
+// pages do: a held lock ends it with the lock's error within the bound, and
+// the resolve is left for the next firing (ADR 0019, "Alerting").
+func TestTheSelfResolveGivesUpOnAHeldLock(t *testing.T) {
+	shortUnitLockWait(t)
+	path, before := lockCase(t, "held")
+	done := make(chan error, 1)
+	go func() { done <- clearUnit(path, "ti-reporter@boost.service", "", nil, nil, lockSaturday) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "lock") {
+			t.Errorf("the self-resolve got no lock error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the self-resolve waited on the lock past its bound")
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the record changed (%v):\nbefore %s\nafter  %s", err, before, after)
 	}
 }
