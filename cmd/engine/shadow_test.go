@@ -295,9 +295,10 @@ func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
 }
 
 // A declaration naming a log is bound by the log's base name, so a replay
-// holding two logs of that name in different folders is refused rather than
-// let the entry cover both (fail closed, AGENTS.md;
-// docs/manual/shadow-replay.md, "Declaring an expected difference").
+// holding two logs of that name, copies in different folders or the same
+// log named twice, is refused rather than let the entry cover both (fail
+// closed, AGENTS.md; docs/manual/shadow-replay.md, "Declaring an expected
+// difference").
 func TestADeclarationNamingALogSharedByTwoReplayedLogsIsRefused(t *testing.T) {
 	log := boostDryRunLog(t)
 	record, session := firstRecordOf(t, log, event.TargetsDecidedEventType)
@@ -331,8 +332,13 @@ func TestADeclarationNamingALogSharedByTwoReplayedLogsIsRefused(t *testing.T) {
 
 	declare(entry+`,"log":"run.log"}`, entry+`,"log":"run.log"}`)
 	report, err := shadowReplayOf(t, append([]string{"-expected", expected, "-repo", filepath.Join("..", "..")}, folders...)...)
-	if err == nil || !strings.Contains(err.Error(), `2 replayed logs are named "run.log"`) {
+	if err == nil || !strings.Contains(err.Error(), `2 of the logs given have the base name "run.log"`) {
 		t.Fatalf("a declaration naming a log two replayed logs share was not refused: %v\n%s", err, report)
+	}
+	same := filepath.Join(folders[0], "run.log")
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), folders[0], same)
+	if err == nil || !strings.Contains(err.Error(), `2 of the logs given have the base name "run.log"`) || !strings.Contains(err.Error(), "named twice") {
+		t.Fatalf("a declaration naming a log given twice was not refused as named twice: %v\n%s", err, report)
 	}
 
 	// Entries naming no log are not bound, so the same folders replay.

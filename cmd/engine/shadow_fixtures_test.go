@@ -709,8 +709,10 @@ func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
 
 // TestACommittedDeclarationNoGatedLogUsesFailsTheReplay: a committed
 // declaration that covers no difference in a log under the current rules
-// fails the committed logs' replay. An entry left behind after its rules
-// version's logs are superseded names a log no longer gated, so it covers
+// fails the committed logs' replay. The entry here is one left behind after
+// its rules version's logs are superseded: it names a committed log under
+// older rules and a record that log holds, so the log is reported, not
+// gated, and the entry is listed as "declared but not seen". It covers
 // nothing and would only mislead a reader of the file; the check is a second
 // guard behind the binding to a log (docs/manual/shadow-replay.md, "In the
 // release and nightly on main").
@@ -718,15 +720,28 @@ func TestACommittedDeclarationNoGatedLogUsesFailsTheReplay(t *testing.T) {
 	expected := filepath.Join(t.TempDir(), "expected.json")
 	stale := `{"declarations":[{"reference":"docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main",` +
 		`"reason":"an entry left behind by an earlier rules version","strategy":"boost",` +
-		`"record_type":"strategy.order.planned","kind":"changed","session":"2024-01-02","record_id":"order-planned:none"}]}`
+		`"record_type":"strategy.order.planned","kind":"changed","session":"2024-01-02",` +
+		`"record_id":"order-planned:tw-9f9552d6c02157b88b0f6f8f","log":"boost-1.49.0.log"}]}`
+	if err := narrowCommittedDeclarations(mustReadDeclarations(t, stale)); err != nil {
+		t.Fatalf("the stale entry is not one the committed logs take, so it tests nothing: %v", err)
+	}
 	if err := os.WriteFile(expected, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	report, err := shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected", expected, shadowLogsDir)
 	verdict := committedReplayVerdict(report, err)
 	if verdict == nil || !strings.Contains(verdict.Error(), "declared but not seen") {
-		t.Errorf("the committed replay with a declaration no gated log uses = %v, want it refused as declared but not seen\n%s", verdict, report)
+		t.Errorf("the committed replay with a declaration bound to a log no longer gated = %v, want it refused as declared but not seen\n%s", verdict, report)
 	}
+}
+
+func mustReadDeclarations(t *testing.T, file string) []shadow.Declaration {
+	t.Helper()
+	declarations, err := shadow.ReadDeclarations(strings.NewReader(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return declarations
 }
 
 // TestACommittedDeclarationMustNameItsSessionAndRecord: a declaration for
@@ -812,9 +827,10 @@ func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
 // the engine's own result, and a failure when the report lists a committed
 // declaration as "declared but not seen". The engine declares only the
 // differences of logs under the current rules, so an unused entry is one no
-// gated log needs: it names a log no longer gated, so it covers nothing and
-// is removed, the check standing as a second guard behind the binding to a
-// log (docs/manual/shadow-replay.md, "In the release and nightly on main").
+// gated log needs: most often it names a log no longer gated, so it covers
+// nothing and is removed, the check standing as a second guard behind the
+// binding to a log (docs/manual/shadow-replay.md, "In the release and
+// nightly on main").
 func committedReplayVerdict(report string, err error) error {
 	if err != nil {
 		return err

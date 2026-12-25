@@ -338,6 +338,34 @@ func TestADeclarationNamingTheLogIsTriedBeforeOneNamingNone(t *testing.T) {
 	}
 }
 
+// Within each group an exact entry is tried before a broad one, so a broad
+// entry listed first cannot take the one difference an exact entry names
+// and leave the exact entry unused (docs/manual/shadow-replay.md,
+// "Declaring an expected difference").
+func TestAnExactDeclarationIsTriedBeforeABroadOneWhateverTheirOrder(t *testing.T) {
+	for _, log := range []string{"", "run-1.log"} {
+		broad := Declaration{Reference: "docs/adr/a.md#s", Reason: "r", Strategy: "boost", RecordType: "t", Kind: KindChanged, Log: log}
+		exact := broad
+		exact.Session, exact.RecordID = "2026-01-06", "x"
+		declared := []Declaration{broad, exact}
+		run := Run{Differences: []Difference{
+			{Kind: KindChanged, Session: "2026-01-06", Type: "t", ID: "x"},
+			{Kind: KindChanged, Session: "2026-01-06", Type: "t", ID: "y"},
+		}}
+		used := map[int]bool{}
+		Declare("boost", "run-1.log", &run, declared, used)
+		if run.Differences[0].Declared != &declared[1] {
+			t.Errorf("log %q: the difference the exact entry names was not covered by it: %+v", log, run.Differences[0].Declared)
+		}
+		if run.Differences[1].Declared != &declared[0] {
+			t.Errorf("log %q: the other difference was not covered by the broad entry: %+v", log, run.Differences[1].Declared)
+		}
+		if !used[0] || !used[1] {
+			t.Errorf("log %q: used = %v, want both entries used", log, used)
+		}
+	}
+}
+
 func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
 	declaration := Declaration{Reference: "docs/adr/0026-x.md#point-3", Reason: "the rounding changed", Strategy: "boost", RecordType: "t", Kind: KindChanged}
 	logs := []LogReport{{

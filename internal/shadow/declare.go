@@ -213,9 +213,10 @@ func (d Declaration) Matches(strategy, log string, diff Difference) bool {
 
 // Exact reports whether the declaration names one session and one exact
 // record ID (no trailing "*"). Such a declaration covers exactly one
-// difference across the whole replay: in whichever log it is first seen,
-// or, when it names a log, in that log
-// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+// difference across the whole replay, the first it is offered: when it
+// names a log, in that log; when it names none, the first matching
+// difference no entry naming its log took (docs/manual/shadow-replay.md,
+// "Declaring an expected difference").
 func (d Declaration) Exact() bool {
 	return d.Session != "" && d.RecordID != "" && !strings.HasSuffix(d.RecordID, "*")
 }
@@ -223,11 +224,13 @@ func (d Declaration) Exact() bool {
 // Declare marks each difference of a run of strategy, recorded in the log
 // with base name log, with an available matching declaration and records
 // its index in used. Declarations naming the log are tried before those
-// naming none, each group in file order, so an entry naming no log never
-// takes a difference an entry is bound to and the result does not depend
-// on the entries' order. An exact declaration covers one difference across
-// the replay (docs/manual/shadow-replay.md, "Declaring an expected
-// difference"). Share the same declarations and used map across all runs.
+// naming none, and within each, exact declarations before broad ones, each
+// in file order: so an entry naming no log never takes a difference an
+// entry is bound to, and a broad entry never takes the one difference an
+// exact entry names, wherever either is listed. An exact declaration covers
+// one difference across the replay (docs/manual/shadow-replay.md,
+// "Declaring an expected difference"). Share the same declarations and
+// used map across all runs.
 func Declare(strategy, log string, run *Run, declarations []Declaration, used map[int]bool) {
 	for i := range run.Differences {
 		declareOne(strategy, log, &run.Differences[i], declarations, used)
@@ -235,9 +238,10 @@ func Declare(strategy, log string, run *Run, declarations []Declaration, used ma
 }
 
 func declareOne(strategy, log string, diff *Difference, declarations []Declaration, used map[int]bool) {
-	for _, bound := range []bool{true, false} {
+	for _, group := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+		bound, exact := group[0], group[1]
 		for j := range declarations {
-			if (declarations[j].Log != "") != bound {
+			if (declarations[j].Log != "") != bound || declarations[j].Exact() != exact {
 				continue
 			}
 			if used[j] && declarations[j].Exact() {

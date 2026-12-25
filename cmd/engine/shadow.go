@@ -120,10 +120,12 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 }
 
 // refuseSharedBoundLogNames refuses a replay in which a declaration names a
-// log and more than one replayed log has that base name: a declaration is
-// bound to its log by base name alone, so it could not be held to one of
-// them (fail closed, AGENTS.md; docs/manual/shadow-replay.md, "Declaring an
-// expected difference").
+// log and more than one report has that base name: copies in different
+// folders, or the same log named twice. A declaration is bound to its log
+// by base name alone, so it could not be held to one of them. A report of a
+// folder that cannot be listed is counted by its base name too, which can
+// only refuse more (fail closed, AGENTS.md; docs/manual/shadow-replay.md,
+// "Declaring an expected difference").
 func refuseSharedBoundLogNames(declarations []shadow.Declaration, reports []shadow.LogReport) error {
 	named := map[string]int{}
 	for _, r := range reports {
@@ -131,7 +133,7 @@ func refuseSharedBoundLogNames(declarations []shadow.Declaration, reports []shad
 	}
 	for _, d := range declarations {
 		if d.Log != "" && named[d.Log] > 1 {
-			return fmt.Errorf("engine shadow-replay: a declaration names the log %q, but %d replayed logs are named %q in different folders, so it cannot be bound to one of them; replay them separately or rename a copy (docs/manual/shadow-replay.md, \"Declaring an expected difference\")", d.Log, named[d.Log], d.Log)
+			return fmt.Errorf("engine shadow-replay: a declaration names the log %q, but %d of the logs given have the base name %q (the same log named twice, as a file and in its folder or in two arguments, or copies in different folders), so it cannot be bound to one of them; name each log once, and replay copies separately or rename one (docs/manual/shadow-replay.md, \"Declaring an expected difference\")", d.Log, named[d.Log], d.Log)
 		}
 	}
 	return nil

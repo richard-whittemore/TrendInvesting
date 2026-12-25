@@ -630,12 +630,15 @@ log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
 twice, once per log, best with each entry naming its log in `log`.
 A difference is offered first to the entries naming its log, then to those
-naming none, so an entry naming no log never takes a difference another
-entry is bound to, whatever order the entries are listed in. A `log` is
-matched by base name, so when an entry names a log and two of the replayed
-logs have that file name (copies from two folders), the replay is refused
-before any result: replay those copies separately, or rename one and name
-it, so each entry is held to one log.
+naming none, and within each, to the exact entries (one `session` and one
+exact `record_id`) before the broader ones, so an entry naming no log never
+takes a difference another entry is bound to, and a broader entry never
+takes the one difference an exact entry names, whatever order the entries
+are listed in. A `log` is matched by base name, so when an entry names a log
+and two of the logs given have that file name (copies from two folders, or
+the same log named twice, as a file and in its folder), the replay is
+refused before any result: name each log once, and replay copies
+separately or rename one and name it, so each entry is held to one log.
 A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
 so a record committed before a crash appears again in each later log of
 the chain that copied it. A record committed after a resume is not in the
@@ -898,10 +901,12 @@ commit are each refused with nothing changed, while the same release installs
 without `--engine`. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
 refuses a committed declaration that does not name its session, record and
-committed log, `TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs` checks
-that an entry naming one log never covers the same record in another, and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
-committed declaration no log under the current rules uses fails the
-committed logs' replay. In `cmd/engine/input_refused_test.go`,
+committed log, and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay`
+checks that a committed declaration bound to a committed log under older
+rules, which no log under the current rules uses, fails the committed logs'
+replay as "declared but not seen". In `cmd/engine/shadow_test.go`,
+`TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs` checks that an
+entry naming one log never covers the same record in another. In `cmd/engine/input_refused_test.go`,
 `TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore` checks that a log
 of the rules before holding a refused fill fails undeclared and passes with
 `1.43.0.json`.
