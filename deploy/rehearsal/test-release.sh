@@ -251,6 +251,14 @@ cat >"$work/stub/ti-maintenance" <<'STUB'
 #!/bin/bash
 echo "MAINT $*" >>"$FAKE_CTL_LOG"
 state=$FAKE_CTL_LOG.maint
+# FAKE_DROP_STDOUT=DIR: the reader of ti-release's standard output goes away
+# before this close returns.
+if test "$1" = end && test -n "${FAKE_DROP_STDOUT:-}"; then
+  : >"$FAKE_DROP_STDOUT/drop"
+  until test -e "$FAKE_DROP_STDOUT/dropped"; do sleep 0.05; done
+fi
+# FAKE_MAINT_HANG=1: the close stalls.
+if test "$1" = end && test -n "${FAKE_MAINT_HANG:-}"; then exec sleep 20; fi
 if test "$1" = "${FAKE_MAINT_FAIL:-}"; then echo "ti-maintenance: refused" >&2; exit 1; fi
 case $1 in
   start)
@@ -322,6 +330,11 @@ interrupted_release() {
       local arg
       for arg in "$@"; do
         if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
+        if test "${FAKE_CLEANUP_TERM:-}" = pid && test "$arg" = "$TI_PREFIX/releases/.lock/pid"; then
+          command rm "$@" || return 1
+          kill -TERM "$$"
+          return 0
+        fi
         if test "${FAKE_CLEANUP_TERM:-}" = scratch && test "$arg" = "$TI_PREFIX/releases/.replaced"; then
           echo "remove scratch" >>"$FAKE_CTL_LOG"
           if test -z "${signalled:-}"; then
@@ -2197,6 +2210,32 @@ fresh_server
 expect "a failed close and failed scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_RM_FAIL=$TI_PREFIX/releases/.replaced run --engine v1.2.0)"
 expect "the final line reports both cleanup failures" "$outcome; ALERT: the maintenance window could not be closed; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
 test -f "$TI_PREFIX/releases/.lock/pid" || fail "cleanup dropped the lock after scratch removal failed"
+
+# TERM while the pid is unlinked still lets the lock go, never half of it.
+fresh_server
+expect "TERM during pid removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=pid run --engine v1.2.0 2>/dev/null)"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during pid removal left the lock folder"
+expect "TERM during pid removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
+
+# A stalled close is bounded and counts as a failed close.
+fresh_server
+expect "a failed release with a stalled close" 1 "$(TI_RELEASE_WAIT=1 TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 run --engine v1.2.0)"
+expect "the final line reports the stalled close" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the stalled close prevented lock removal"
+
+# A standard output with no reader left does not stop the outcome on standard error.
+fresh_server
+rm -f "$work/stdout" "$work/drop" "$work/dropped"
+mkfifo "$work/stdout"
+( exec 3<"$work/stdout"; cat <&3 >/dev/null & c=$!; exec 3<&-
+  until test -e "$work/drop"; do sleep 0.05; done
+  kill "$c"; wait "$c" || true; : >"$work/dropped" ) 2>/dev/null &
+s=0
+TI_RELEASE_WAIT=1 FAKE_MAINT_FAIL=end FAKE_DROP_STDOUT=$work "$script" --engine v1.2.0 >"$work/stdout" 2>"$work/out" || s=$?
+wait
+expect "a failed release with no stdout reader" 1 "$s"
+expect "the outcome survives a broken stdout" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "a broken stdout prevented lock removal"
 
 fresh_server
 expect "a successful release still succeeds if the close fails" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"

@@ -108,7 +108,8 @@
 # TI_PROC (the process table --status reads; default /proc), TI_RELEASE_NO_ROOT, TI_RELEASE_ANY_ARCH, TI_RELEASE_WAIT (seconds to wait
 # for the dashboard), TI_RELEASE_SETTLE (seconds between the settle checks),
 # TI_RELEASE_MAX_BYTES (the size cap of each download), TI_RELEASE_CONFIRM_WAIT
-# (whole seconds --confirm's program may take).
+# (whole seconds --confirm's program may take), TI_RELEASE_CLOSE_WAIT (whole
+# seconds the window's close may take).
 set -euo pipefail
 
 repo_slug=richard-whittemore/TrendInvesting
@@ -125,6 +126,7 @@ settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
 confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
+close_wait=${TI_RELEASE_CLOSE_WAIT:-30}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -1104,13 +1106,14 @@ ensure_window() {
 
 # close_window: ends only this run's window by id. Clearing window_id first
 # limits the attempt to one. The exit trap calls it, as does die_after_put_back
-# before its final line. A failed close logs an ALERT and returns 1, so every
-# caller must guard the result (docs/manual/server.md, "If a release fails part way").
+# before its final line. A failed close, or one that takes longer than
+# close_wait seconds, logs an ALERT and returns 1, so every caller must guard
+# the result (docs/manual/server.md, "If a release fails part way").
 close_window() {
   if test -n "$window_id"; then
     local id=$window_id
     window_id=
-    if ! "$maint" end --id "$id" >/dev/null; then
+    if ! timeout "$close_wait" "$maint" end --id "$id" >/dev/null; then
       log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
       return 1
     fi
@@ -1223,7 +1226,7 @@ cleanup_release() {
     fi
   fi
   require_install_lock || return 1
-  rm -f "$lock/pid" && test "$cleanup_interrupted" = 0 && rmdir "$lock"
+  rm -f "$lock/pid" && rmdir "$lock"
 }
 
 # Check before touching scratch and again before unlinking the pid. Stop
@@ -1934,10 +1937,12 @@ die_after_put_back() {
   message+="${4:-}"
   # Stop before the next removal without losing the outcome. Once rmdir
   # succeeds, a signal must not send us back to check a lock we gave up.
+  # Cleanup logs go to standard error with the outcome, so a reader gone from
+  # standard output cannot stop that line.
   trap 'cleanup_interrupted=1' HUP INT TERM
   trap - EXIT
-  close_window || message+="; ALERT: the maintenance window could not be closed"
-  cleanup_release full || message+="; ALERT: the release lock could not be removed"
+  close_window >&2 || message+="; ALERT: the maintenance window could not be closed"
+  cleanup_release full >&2 || message+="; ALERT: the release lock could not be removed"
   die "$message"
 }
 

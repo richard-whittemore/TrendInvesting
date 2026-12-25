@@ -168,6 +168,25 @@ test ! -e "$TI_MAINTENANCE_FILE" || fail "end --id left its own window"
 PATH="$work/unreadable:$PATH" run $t0 end --id "$id" >/dev/null || fail "end --id with no window failed"
 test ! -e "$TI_MAINTENANCE_FILE" || fail "end --id created a missing marker"
 if run $t0 end --id >/dev/null 2>&1; then fail "end --id with no id was accepted"; fi
+# end --id refuses anything at the marker's path that is not a regular file,
+# and an absence it cannot confirm (docs/manual/server.md, "If a release fails part way").
+run $t0 start --replace 5m >"$work/out"
+id=$(sed -n 's/^id //p' "$work/out")
+mv "$TI_MAINTENANCE_FILE" "$work/linked"
+ln -s "$work/linked" "$TI_MAINTENANCE_FILE"
+if run $t0 end --id "$id" >"$work/out" 2>&1; then fail "end --id followed a link at the marker"; fi
+test -L "$TI_MAINTENANCE_FILE" || fail "end --id removed a link at the marker"
+rm -f "$TI_MAINTENANCE_FILE"
+mkfifo "$TI_MAINTENANCE_FILE"
+s=0
+TI_MAINTENANCE_NOW=$t0 timeout 10 bash "$script" end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id with a FIFO at the marker" 1 "$s"
+test -p "$TI_MAINTENANCE_FILE" || fail "end --id removed a FIFO at the marker"
+rm -f "$TI_MAINTENANCE_FILE"
+: >"$work/notdir"
+s=0
+TI_MAINTENANCE_FILE=$work/notdir/maintenance.json run $t0 end --id "$id" >"$work/out" 2>&1 || s=$?
+expect "end --id when the marker's folder cannot be searched" 1 "$s"
 run $t0 start --replace 5m >/dev/null
 # A new marker is always in a folder that exists afterwards.
 rm -rf "$work/sub"
