@@ -187,6 +187,12 @@ def orders_of(body, where):
         events = o.get("events")
         if not isinstance(events, list) or not events or not all(isinstance(e, dict) for e in events):
             raise InputError("{}: order {} has no events (cmd/parity reads its fills from them)".format(where, oid))
+        for e in events:
+            # cmd/parity reads an event without a numeric fillQuantity as
+            # fills unknown: a bad download, refused here as an input error.
+            q = e.get("fillQuantity")
+            if isinstance(q, bool) or not isinstance(q, (int, float)):
+                raise InputError("{}: order {} has an event without a numeric fillQuantity".format(where, oid))
     return [by_id[k] for k in sorted(by_id)]
 
 

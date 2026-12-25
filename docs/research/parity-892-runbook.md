@@ -108,7 +108,11 @@ For each run, in the order of the table:
 Make the day's folder, named by the date the pair was run, for example
 `mkdir -p ~/Desktop/Trend_Investing/data/parity-892/2026-12-26`. If the
 folder already holds files from an earlier attempt, use a new folder
-(`2026-12-26b`); never save over them. For each finished run, from its
+(`2026-12-26b`); never save over them. A pair is always run, saved and
+compared together: if one run of a pair has to be re-run, re-run its
+partner the same day too and save both in the new folder (the comparison
+reads both runs of a pair from one folder, and their `Fundamentals`
+readings must match). For each finished run, from its
 backtest results page:
 
 | What | Where in QuantConnect | Save as (in the day's folder) |
@@ -119,7 +123,8 @@ backtest results page:
 
 The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
-The comparison needs each order's events (its fills and cancels), either
+The comparison needs each order's events (its fills and cancels, each with
+its `fillQuantity`), either
 inside each order or as a separate `orderEvents` list in the same file.
 
 Then add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
@@ -150,8 +155,9 @@ python3 research/edge-search/parity_892_compare.py compare --pair is --dir "$D" 
 `pipefail` makes the line's exit the comparison's, not `tee`'s. The pair
 passes only when **both** the last line printed is `exit 0` **and** the
 report's last line is `Overall: PASS`. After day 2, the same with `--pair oos`,
-day 2's folder and `report_oos.txt`. `--pair both` (the default) compares
-all four from one folder.
+day 2's folder and `report_oos.txt`. Always name the pair and its day's
+folder: `--pair both` (the default) needs all four runs in one folder, which
+the dated folders never hold, so it stops with exit 2.
 
 For each run it reads `<RUN>_results.json` once, writes the orders, each
 with its events, as the list `cmd/parity` reads (in a temporary folder,

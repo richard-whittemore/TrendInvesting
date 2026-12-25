@@ -321,6 +321,21 @@ class CompareTest(unittest.TestCase):
         self.assertIn("no events", out)
         self.assertEqual(runner.calls, [])
 
+    def test_an_event_without_a_fill_quantity_is_an_input_error_and_nothing_runs(self):
+        # cmd/parity reads an event without fillQuantity as fills unknown,
+        # which would show as an ira-orders FAIL instead of a bad download.
+        bad = dict(_event(1, 1))
+        bad.pop("fillQuantity")
+        for event in (bad, dict(_event(1, 1), fillQuantity=None), dict(_event(1, 1), fillQuantity="1")):
+            with self.subTest(event=event):
+                self._results("IRA_PARITY")
+                self._results("IRA_D7F_PARITY", orders={"1": {"id": 1, "tag": "x", "events": [event]}})
+                runner = _Runner({})
+                code, out = self._compare("is", runner)
+                self.assertEqual(code, 2, out)
+                self.assertIn("fillQuantity", out)
+                self.assertEqual(runner.calls, [])
+
     def test_order_events_listed_apart_are_attached_to_their_orders(self):
         for key in ("orderEvents", "OrderEvents"):
             with self.subTest(key=key):
