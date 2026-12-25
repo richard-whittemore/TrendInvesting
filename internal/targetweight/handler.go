@@ -1881,18 +1881,24 @@ func (h *Handler) refuseDryRunReport(in event.Envelope, id string) error {
 
 // contradictsClearance refuses a venue report on an order the owner
 // cleared as never sent: a report proves the order reached IBKR, so the
-// clearance was wrong, and the run stops for a person to reconcile before
-// it goes on (ADR 0026, point 2, "Boost", amended 2026-10-18; fail closed,
-// AGENTS.md).
+// clearance was wrong. The engine records the report and its refusal
+// (event.RecordsRefusal) and keeps running, neither Degraded nor Halted;
+// the adapter, which gets the refusal as EngineRejected, is what stops, for
+// a person to reconcile before a fresh run (ADR 0026, point 2, "Boost",
+// amended 2026-10-18; docs/manual/operator.md, "A report on a cleared
+// order"; fail closed, AGENTS.md).
 func (h *Handler) contradictsClearance(in event.Envelope, id string) error {
 	return fmt.Errorf("targetweight: %s %s reports order %s, which the owner cleared as never sent; the report shows it reached IBKR, so the clearance was wrong: reconcile the account with IBKR and start a fresh run", in.Type, in.ID, id)
 }
 
 // contradictsRetirement refuses a venue report on an order retired as never
-// sent: a report proves the order reached IBKR, so the retirement was wrong,
-// and the run stops for a person to reconcile before it goes on (the owner's
-// decision of 2026-10-22; ADR 0026, point 2, "Boost", amended 2026-10-22;
-// fail closed, AGENTS.md).
+// sent: a report proves the order reached IBKR, so the retirement was wrong.
+// The engine records the report and its refusal (event.RecordsRefusal) and
+// keeps running, neither Degraded nor Halted; the adapter, which gets the
+// refusal as EngineRejected, is what stops, for a person to reconcile before
+// a fresh run (the owner's decision of 2026-10-22; ADR 0026, point 2,
+// "Boost", amended 2026-10-22; docs/manual/operator.md, "A report on a
+// cleared order"; fail closed, AGENTS.md).
 func (h *Handler) contradictsRetirement(in event.Envelope, id string) error {
 	return fmt.Errorf("targetweight: %s %s reports order %s, which was retired as never sent; the report shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", in.Type, in.ID, id)
 }
