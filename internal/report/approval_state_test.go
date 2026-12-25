@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -42,7 +43,75 @@ func approvedStream(t *testing.T, strategy, state string) *stream {
 		approval.IncidentInForce = in
 	}
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), approval)
+	s.acceptIfMomentum(day(0))
 	return s
+}
+
+// acceptIfMomentum records acceptApproval's decision when the stream's
+// opening configuration is a momentum run's: the Boost engine records none.
+func (s *stream) acceptIfMomentum(at time.Time) {
+	s.t.Helper()
+	var cfg event.TargetWeightConfigurationPayload
+	if len(s.out) > 0 && s.out[0].Type == event.TargetWeightConfigurationEventType && json.Unmarshal(s.out[0].Payload, &cfg) == nil && cfg.StrategyID == event.TargetWeightStrategyMomentum {
+		s.acceptApproval(at)
+	}
+}
+
+// acceptApproval records, at at, the momentum run's decision that it
+// accepted the approval that is the log's last record: an approval it
+// refuses records none, so this decision is the only evidence it accepted
+// one (ADR 0027, note of 2026-10-28).
+func (s *stream) acceptApproval(at time.Time) {
+	s.t.Helper()
+	a := s.out[len(s.out)-1]
+	s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:"+a.ID, at, map[string]any{
+		"account_id": s.accountID(), "approval_id": a.ID, "approval_sequence": a.Sequence, "rebalance_in_progress": nil,
+	})
+}
+
+// TestAMomentumApprovalTheRunDidNotAcceptClearsNothing: a momentum run
+// records strategy.run.approval-accepted naming the approval it accepted,
+// and an approval it refuses records nothing, so that decision is the only
+// evidence of acceptance (ADR 0027, note of 2026-10-28). An IRA approval
+// straight after the configuration with no such decision, or one naming
+// another approval or another account, is not one the run applied: the
+// summary, the standing and a page's advice take neither its incident nor
+// its clearance (fail closed, AGENTS.md).
+func TestAMomentumApprovalTheRunDidNotAcceptClearsNothing(t *testing.T) {
+	refused := map[string]func(*stream){
+		"no acceptance": func(s *stream) { s.out = s.out[:2] },
+		"another approval accepted": func(s *stream) {
+			s.out = s.out[:2]
+			s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:other", day(0), map[string]any{
+				"account_id": s.accountID(), "approval_id": "operator-run-approved:other", "approval_sequence": 9, "rebalance_in_progress": nil,
+			})
+		},
+		"another account's acceptance": func(s *stream) {
+			a := s.out[1]
+			s.out = s.out[:2]
+			s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:other", day(0), map[string]any{
+				"account_id": "joint", "approval_id": a.ID, "approval_sequence": a.Sequence, "rebalance_in_progress": nil,
+			})
+		},
+	}
+	for name, refuse := range refused {
+		s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		refuse(s)
+		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
+			t.Errorf("%s, an approval carrying Halted: summary %q, %v; want its state not taken", name, got.EngineState, err)
+		}
+		if a, ok, err := report.StateAtStartAlert(s.out, nil); err != nil || ok {
+			t.Errorf("%s, an approval carrying Halted: standing %q, %v, %v; want nothing in force", name, a.Title, ok, err)
+		}
+	}
+	// The control: the same approval, accepted, is taken.
+	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+		t.Errorf("an accepted approval carrying Halted: summary %q, %v; want Halted", got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(s.out, nil); err != nil || !ok || !strings.Contains(a.Title, "state at reporter start: Halted") {
+		t.Errorf("an accepted approval carrying Halted: standing %q, %v, %v; want Halted", a.Title, ok, err)
+	}
 }
 
 // TestTheSummaryShowsTheStateAnApprovalCarries: a fresh run resumes in the
@@ -248,9 +317,10 @@ func approvedConfiguration(t *testing.T, cfg event.Envelope) event.TargetWeightC
 }
 
 // TestAnApprovalBeforeTheConfigurationClearsNothing: the second record is
-// the applied approval only when the first is the run's configuration, so
-// a journal ordered Halted, approval, configuration stays Halted in the
-// summary, the standing and a page's advice.
+// the applied approval only when the first is the run's configuration (ADR
+// 0027, amended 2026-10-17), so a journal ordered Halted, approval,
+// configuration stays Halted in the summary, the standing and a page's
+// advice (fail closed, AGENTS.md).
 func TestAnApprovalBeforeTheConfigurationClearsNothing(t *testing.T) {
 	if got, err := report.Summarize(approvalBeforeConfigurationStream(t).out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
 		t.Errorf("summary: engine state %q, %v; want Halted", got.EngineState, err)
@@ -268,8 +338,9 @@ func TestAnApprovalBeforeTheConfigurationClearsNothing(t *testing.T) {
 
 // TestAnUnreadableMisplacedApprovalStillRefusesTheJournal: an approval that
 // does not read may carry Halted, so the journal is refused wherever the
-// approval sits; the position rule decides only which readable approval
-// applies (docs/manual/alerts-and-dashboard.md).
+// approval sits, by every reader the order reader included; the position
+// rule decides only which readable approval applies
+// (docs/manual/alerts-and-dashboard.md).
 func TestAnUnreadableMisplacedApprovalStillRefusesTheJournal(t *testing.T) {
 	unreadable := map[string]any{"account_id": "joint", "approved_by": "owner"}
 	for name, build := range map[string]func() *stream{
@@ -296,6 +367,11 @@ func TestAnUnreadableMisplacedApprovalStillRefusesTheJournal(t *testing.T) {
 		}
 		if _, err := report.AlertsForDashboard(build().out, "boost"); err == nil {
 			t.Errorf("%s: AlertsForDashboard read the journal", name)
+		}
+		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+			if _, _, err := report.OrderLifecycles(entriesOf(build()), strategy); err == nil {
+				t.Errorf("%s: OrderLifecycles read the journal as %s", name, strategy)
+			}
 		}
 	}
 }

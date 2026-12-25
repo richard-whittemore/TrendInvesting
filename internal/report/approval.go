@@ -27,9 +27,35 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // approval's state, its incident in force and its fresh start, only from that
 // one, so a misplaced approval carrying no incident never shows a Halted
 // account Normal, and a misplaced one carrying an incident is not taken
-// either. A log whose first record is not the configuration is not one the
-// engine began, so its second-record approval clears nothing (fail closed,
-// AGENTS.md).
+// either. A log whose first record is not the configuration, or whose
+// configuration does not read, is not one the engine began, so its
+// second-record approval clears nothing (fail closed, AGENTS.md).
+//
+// A momentum run (an IRA) also commits an approval it refused, with no mark
+// of the refusal, so its strategy.run.approval-accepted decision naming the
+// approval and the configuration's account is the only evidence it accepted
+// one (ADR 0027, note of 2026-10-28): without that decision, the approval
+// is not applied. A decision that does not read is no evidence either.
 func appliedApproval(log []event.Envelope, i int) bool {
-	return i == 1 && log[0].Type == event.TargetWeightConfigurationEventType
+	if i != 1 || log[0].Type != event.TargetWeightConfigurationEventType {
+		return false
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if read(log[0], configurationVersions, &cfg) != nil {
+		return false
+	}
+	if !isMomentum(cfg.StrategyID) {
+		return true
+	}
+	approval := log[i]
+	for _, e := range log[i+1:] {
+		if e.Type != event.RunApprovalAcceptedEventType {
+			continue
+		}
+		p, err := event.DecodeRunApprovalAccepted(e.Payload, e.SchemaVersion)
+		if err == nil && p.ApprovalID == approval.ID && p.ApprovalSequence == approval.Sequence && p.AccountID == cfg.AccountID {
+			return true
+		}
+	}
+	return false
 }

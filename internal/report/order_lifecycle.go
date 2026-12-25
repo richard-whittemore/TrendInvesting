@@ -174,15 +174,16 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	byID := map[string]*Order{}
 	reports := event.NewOrderReports()
 	fills := newBoostFills()
-	var group string              // the input whose group the current record belongs to
-	reported := map[string]bool{} // client order IDs a venue's report names
-	unnamedReport := false        // a venue's report that names no order readably
-	var boost *boostRejections    // the Boost engine's count, to judge a clearance as it does
-	var envelopes []event.Envelope
-	for _, entry := range entries {
-		envelopes = append(envelopes, entry.Envelope)
-	}
+	var group string               // the input whose group the current record belongs to
+	reported := map[string]bool{}  // client order IDs a venue's report names
+	unnamedReport := false         // a venue's report that names no order readably
+	var boost *boostRejections     // the Boost engine's count, to judge a clearance as it does
+	var envelopes []event.Envelope // the log's records, kept for Boost's count alone
 	if isBoost(strategyID) {
+		envelopes = make([]event.Envelope, 0, len(entries))
+		for _, entry := range entries {
+			envelopes = append(envelopes, entry.Envelope)
+		}
 		account, _, _ := AccountOf(envelopes) // unknown: no clearance is judged by account
 		boost = newBoostRejections(account, strategyID)
 		boost.dryRun = dryRun(envelopes)
@@ -209,6 +210,14 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 			return nil, nil, fmt.Errorf("report: %w", refusal.Damaged)
 		} else if ok {
 			marked = errors.New(refusal.Reason)
+		}
+		// An approval that does not read may carry Halted, so the orders do
+		// not read either, wherever it sits, as every other reader refuses
+		// the journal (docs/manual/alerts-and-dashboard.md).
+		if e.Type == event.OperatorRunApprovedEventType {
+			if _, err := readApproval(e); err != nil {
+				return nil, nil, err
+			}
 		}
 		switch {
 		case boost == nil:

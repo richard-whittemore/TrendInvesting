@@ -278,7 +278,8 @@ func (s *stream) approveIncident(n int, id, state string, instruments, cash []st
 }
 
 // approveIncidentAt is approveIncident at schema version, naming orders in
-// the incident's scope too (from version 7).
+// the incident's scope too (from version 7); on an IRA's log the momentum
+// run records its acceptance after it (acceptIfMomentum).
 func (s *stream) approveIncidentAt(n int, version uint32, id, state string, instruments, orders, cash []string) {
 	s.add(event.OperatorRunApprovedEventType, version, id, day(n), event.OperatorRunApprovedPayload{
 		AccountID: s.accountID(), PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
@@ -288,6 +289,7 @@ func (s *stream) approveIncidentAt(n int, version uint32, id, state string, inst
 			ScopeInstrumentIDs: instruments, ScopeOrderIDs: orders, ScopeCashComponents: cash, SaleAttempted: new(true),
 		},
 	})
+	s.acceptIfMomentum(day(n))
 }
 
 // unknownOrdersNote is the sentence a joint-account page ends its effect

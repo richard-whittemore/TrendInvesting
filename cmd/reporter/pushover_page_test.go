@@ -44,14 +44,19 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 		ScopeInstrumentIDs: []string{instrument}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
 		Detail: "unexplained: total cash: expected -4700.00 USD, broker -4712.30 (residual -12.30); " + instrument + ": book 147, expected 147, broker 140 (residual -7)",
 	}
-	res := envelope(t, 4, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
-	res.CausationID = "r"
-	return []event.Envelope{
-		cfg,
-		envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion-1, "operator-run-approved:x", t0, approved),
-		envelope(t, 3, event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input),
-		res,
+	log := []event.Envelope{cfg, envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion-1, "operator-run-approved:x", t0, approved)}
+	if _, strategy, err := report.AccountOf(log); err != nil {
+		t.Fatal(err)
+	} else if strategy == event.TargetWeightStrategyMomentum {
+		// A momentum run records that it accepted the approval, the only
+		// evidence it did (ADR 0027, note of 2026-10-28).
+		log = append(log, envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
+			AccountID: account, ApprovalID: "operator-run-approved:x", ApprovalSequence: 2,
+		}))
 	}
+	res := envelope(t, uint64(len(log)+2), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
+	res.CausationID = "r"
+	return append(log, envelope(t, uint64(len(log)+1), event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input), res)
 }
 
 // TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo: Pushover cuts a message
