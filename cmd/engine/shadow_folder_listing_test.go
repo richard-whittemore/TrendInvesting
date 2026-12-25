@@ -508,10 +508,11 @@ func shadowCommittedPrefix(t *testing.T, recorded []byte) int {
 
 // TestALogTruncatedInPlaceDuringTheReplayIsRefused: a listed log cut in
 // place to a valid committed prefix after it is listed reads as a whole,
-// shorter run, so the replay compares its size and modification time when
-// recovery ends with those it was listed with, and refuses it on any change,
-// never passing with committed sessions lost (fail closed, AGENTS.md rule 5;
-// the shadow-replay manual, "Running it").
+// shorter run, so the replay compares its size when recovery ends with the
+// size it was listed with, and refuses it on any change, never passing with
+// committed sessions lost (fail closed, AGENTS.md rule 5; the shadow-replay
+// manual, "Running it"). The cut's modification time is put back, so only
+// the size comparison can give the refusal this test requires.
 func TestALogTruncatedInPlaceDuringTheReplayIsRefused(t *testing.T) {
 	recorded, err := os.ReadFile(boostDryRunLog(t))
 	if err != nil {
@@ -526,16 +527,36 @@ func TestALogTruncatedInPlaceDuringTheReplayIsRefused(t *testing.T) {
 	if err := os.WriteFile(path, recorded, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := false
 	shadowLogOpened = func(p string) {
 		if err := os.Truncate(p, int64(prefix)); err != nil {
 			t.Error(err)
+			return
 		}
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Error(err)
+			return
+		}
+		now, err := os.Stat(p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		restored = now.ModTime().Equal(info.ModTime())
 	}
 	t.Cleanup(func() { shadowLogOpened = nil })
 	var out strings.Builder
 	err = runShadowReplay(t.Context(), []string{dir}, &out, candidateBuild)
-	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
-		t.Fatalf("replay = %v, want the truncated log refused as changed while it was read, never PASS:\n%s", err, out.String())
+	if !restored {
+		t.Fatalf("the cut log's modification time was not put back, so the size comparison is not what is tested")
+	}
+	want := fmt.Sprintf("the log changed while it was read (listed at %d byte(s), %d byte(s) when read)", len(recorded), prefix)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), want) {
+		t.Fatalf("replay = %v, want the truncated log refused with %q, never PASS:\n%s", err, want, out.String())
 	}
 }
 
@@ -673,12 +694,22 @@ func TestAFolderRetargetedAndBackWhileALogIsOpenedIsRefused(t *testing.T) {
 // closed, AGENTS.md rule 5; the shadow-replay manual, "Running it").
 func TestAFolderReplacedByANamedPipeIsRefusedAtOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logs")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	named, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("no named pipes here: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		folder, _, err := listShadowFolder(path)
+		folder, _, err := listShadowFolder(path, named)
 		if folder != nil {
 			_ = folder.Close()
 		}
@@ -814,7 +845,11 @@ func TestAFolderReplacedWhileItIsListedLeavesNothingOpen(t *testing.T) {
 	}
 	t.Cleanup(func() { shadowFolderOpened = nil })
 	before := descriptorBaseline(t)
-	folder, _, err := listShadowFolder(link)
+	named, err := os.Stat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, _, err := listShadowFolder(link, named)
 	if folder != nil {
 		_ = folder.Close()
 	}

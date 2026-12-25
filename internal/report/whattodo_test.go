@@ -542,3 +542,38 @@ func TestPhoneAcknowledgementOnlyChangesHiddenKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestARetiredOrdersPhoneInstructionChecksIBKRFirst: the retirement title is
+// shared by Boost, Momentum and every IRA, Pushover sends only this sentence
+// (never the notice's body), and a retired order may have reached IBKR (a
+// broker listing the notice does not read may have named it). So the phone
+// never says there is nothing to do and never makes the check conditional on
+// the notice: it opens with the IBKR check of open orders and executions by
+// orderRef, says never to approve a fresh run from this notice alone, tells
+// the owner to heed any page saying approval from this history is blocked,
+// and asks why the order could not go out only when its session was over,
+// since owner retirements share the title (fail closed, AGENTS.md;
+// docs/manual/order-lifecycle.md).
+func TestARetiredOrdersPhoneInstructionChecksIBKRFirst(t *testing.T) {
+	for _, title := range []string{"joint: order tw-1 retired (session over)", "joint: order tw-1 retired (owner retired)", "trad-ira: order tw-2 retired (session over)"} {
+		got := WhatToDo(title)
+		if strings.HasPrefix(got, "Nothing") || strings.Contains(got, "operator approve") {
+			t.Errorf("%s: %q, want no all-clear and no fresh-start step", title, got)
+		}
+		if !strings.HasPrefix(got, "Before acting, check IBKR open orders and executions by orderRef") {
+			t.Errorf("%s: %q, want it to open with the IBKR check by orderRef", title, got)
+		}
+		if strings.Contains(got, "unless the notice") {
+			t.Errorf("%s: %q, want the IBKR check unconditional: the phone does not show the notice", title, got)
+		}
+		if !strings.Contains(got, "never approve a fresh run from this notice alone") {
+			t.Errorf("%s: %q, want it to forbid approving a fresh run from this notice alone", title, got)
+		}
+		if !strings.Contains(got, "approval from this history is blocked") {
+			t.Errorf("%s: %q, want it to say to heed a blocked-history page", title, got)
+		}
+		if !strings.Contains(got, "if it was retired because its session was over, find out why") {
+			t.Errorf("%s: %q, want the why-it-could-not-go-out step limited to a session-over retirement", title, got)
+		}
+	}
+}

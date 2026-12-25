@@ -121,7 +121,7 @@ class CompareTest(unittest.TestCase):
         self._runs(_RUNS)
 
     def _runs(self, text, directory=None):
-        with open(os.path.join(directory or self.dir, "runs.txt"), "w") as f:
+        with open(os.path.join(directory or self.dir, "runs.txt"), "w", encoding="utf-8") as f:
             f.write(text)
 
     def tearDown(self):
@@ -667,6 +667,16 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
 
+    def test_a_runs_file_with_undecodable_bytes_is_an_input_error(self):
+        self._pair()
+        with open(os.path.join(self.dir, "runs.txt"), "wb") as f:
+            f.write(_RUNS.encode("utf-8").replace(b"Completed", b"Comp\xffleted", 1))
+        runner = _Runner({})
+        self.assertEqual(self._compare("is", runner)[0], 2)
+        self.assertEqual(runner.calls, [])
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c.read_runs(self.dir, c.PAIRS["is"])
+
     def test_a_backtest_id_twice_in_another_case_is_an_input_error(self):
         self._runs("2020-01-06 IRA_PARITY abcdef0123456789 Completed\n"
                    "2020-01-06 IRA_D7F_PARITY ABCDEF0123456789 Completed\n")
@@ -973,6 +983,64 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("0 ", p.stdout)
         self.assertIn("done", p.stdout)
+        self.assertIn("caf\\xe9 \\\\xff done", p.stdout)
+
+    def _ascii_locale_child(self, body, fake):
+        # Runs body in a child with an ASCII locale and a fake tool first on
+        # PATH that prints a valid and an invalid UTF-8 byte sequence.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, fake)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nprintf 'caf\\303\\251 \\377 done'\nexit 0\n")
+            os.chmod(path, 0o755)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C",
+                       PATH=d + os.pathsep + os.environ.get("PATH", ""))
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\n" + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_git_output_is_read_with_undecodable_bytes_escaped(self):
+        out = self._ascii_locale_child("print(ascii(c._git(['status'])))\n", "git")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def test_go_build_output_is_read_with_undecodable_bytes_escaped(self):
+        unused = os.path.join(tempfile.gettempdir(), "unused")
+        out = self._ascii_locale_child("print(ascii(c._go_build(%r)))\n" % unused, "go")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def _ascii_child_in_dir(self, body, files):
+        # Runs body in a child with an ASCII locale and no UTF-8 mode, in a
+        # folder (named d there) holding files, a {name: bytes} map.
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\nd = %r\n" % d + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_runs_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        line = "2020-01-06 IRA_PARITY abcdef01 Compl\u00e9ted\n".encode("utf-8")
+        out = self._ascii_child_in_dir(
+            "try:\n    c.read_runs(d, ['IRA_PARITY'])\nexcept c.InputError as e:\n    print(ascii(str(e)))\n",
+            {"runs.txt": line})
+        self.assertIn("not in the form", out)
+        self.assertIn("Compl\\\\xe9ted", out)
+
+    def test_results_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        out = self._ascii_child_in_dir("print(ascii(c._load(d + '/r.json')))\n",
+                                       {"r.json": '{"name": "caf\u00e9"}'.encode("utf-8")})
+        self.assertIn("caf\\xe9", out)
+
+    def test_an_undecodable_results_file_is_an_input_error(self):
+        path = os.path.join(self.dir, "bad.json")
+        with open(path, "wb") as f:
+            f.write(b'{"name": "caf\xff"}')
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c._load(path)
 
     def test_the_build_folder_is_removed_on_close(self):
         runner = c.GoRunner(build=_script("exit 0"))

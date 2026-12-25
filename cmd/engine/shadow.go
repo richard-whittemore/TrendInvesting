@@ -195,74 +195,94 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 			visit(shadowListedLog{path: arg, info: info})
 			continue
 		}
-		folder, entries, err := listShadowFolder(arg)
-		if err != nil {
-			failures = append(failures, shadow.LogReport{Name: arg, Failure: fmt.Sprintf("the folder cannot be read: %v", err)})
+		failures = append(failures, visitShadowFolder(arg, info, visit)...)
+	}
+	return failures
+}
+
+// visitShadowFolder lists the folder arg, which was found to be the folder
+// info when its argument was stat'ed, and hands each of its logs to visit
+// in name order, as visitShadowLogs describes, returning the failures. It
+// holds the folder open while the logs are read and closes it on every way
+// out, a test hook that never returns included, so no descriptor outlives
+// the visit of its folder.
+func visitShadowFolder(arg string, info os.FileInfo, visit func(shadowListedLog)) []shadow.LogReport {
+	folder, entries, err := listShadowFolder(arg, info)
+	if err != nil {
+		return []shadow.LogReport{{Name: arg, Failure: fmt.Sprintf("the folder cannot be read: %v", err)}}
+	}
+	defer func() { _ = folder.Close() }()
+	var failures []shadow.LogReport
+	prefix := arg
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	var names []string
+	linked := map[string]bool{}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".log") {
+			names = append(names, entry.Name())
+			linked[entry.Name()] = entry.Type()&os.ModeSymlink != 0
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
+	}
+	for _, name := range names {
+		path := prefix + name
+		if linked[name] {
+			failures = append(failures, shadow.LogReport{Name: path, Failure: errShadowLogLinked.Error()})
 			continue
 		}
-		prefix := arg
-		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-			prefix += string(filepath.Separator)
+		entryInfo, err := os.Stat(path)
+		switch {
+		case err != nil:
+			failures = append(failures, shadow.LogReport{Name: path, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
+		case !entryInfo.Mode().IsRegular():
+			failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
+		default:
+			visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder})
 		}
-		var names []string
-		linked := map[string]bool{}
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".log") {
-				names = append(names, entry.Name())
-				linked[entry.Name()] = entry.Type()&os.ModeSymlink != 0
-			}
-		}
-		sort.Strings(names)
-		if len(names) == 0 {
-			failures = append(failures, shadow.LogReport{Name: arg, Missing: true, Failure: "the folder holds no durable log (*.log)"})
-		}
-		for _, name := range names {
-			path := prefix + name
-			if linked[name] {
-				failures = append(failures, shadow.LogReport{Name: path, Failure: errShadowLogLinked.Error()})
-				continue
-			}
-			entryInfo, err := os.Stat(path)
-			switch {
-			case err != nil:
-				failures = append(failures, shadow.LogReport{Name: path, Missing: os.IsNotExist(err), Failure: fmt.Sprintf("the log cannot be read: %v", err)})
-			case !entryInfo.Mode().IsRegular():
-				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
-			default:
-				visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder})
-			}
-		}
-		_ = folder.Close()
 	}
 	return failures
 }
 
 // listShadowFolder opens the folder at path, only as a folder and without
 // blocking, so a named pipe put at path is refused rather than hanging the
-// open, and returns that open folder and its entries. The caller
+// open, and returns that open folder and its entries. The folder opened must
+// be named, the folder the argument was found to be when it was stat'ed
+// (os.SameFile, which compares device and inode), so a folder, or a link
+// naming it, replaced between that stat and this open is refused, unless
+// the file system gives the new folder the old one's inode, when it is
+// listed as the folder then at path; its logs are still each checked
+// against this open folder, and read again once recovery has read one to
+// its listed size, as every log is. The caller
 // holds the folder open while its logs are read and closes it after: each
 // log is checked against the entry of that name in this open folder
 // (shadowLogInFolder), whatever path names the folder by then. The entries
 // are read through a second open of path that must be the same folder
 // (os.SameFile) and is closed before it returns, since reading entries can
 // hold a further descriptor until the folder read is closed; the folder
-// held is then one descriptor.
-func listShadowFolder(path string) (folder *os.File, entries []os.DirEntry, err error) {
+// held is then one descriptor. On every way out but returning the folder, a
+// test hook that never returns included, the folder opened is closed here.
+func listShadowFolder(path string, named os.FileInfo) (*os.File, []os.DirEntry, error) {
 	held, err := openShadowFolder(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Each refusal below returns nil for folder, so the folder opened is
-	// closed through held, not through the result.
+	returned := false
 	defer func() {
-		if err != nil {
+		if !returned {
 			_ = held.Close()
 		}
 	}()
-	folder = held
-	folderInfo, err := folder.Stat()
+	heldInfo, err := held.Stat()
 	if err != nil {
 		return nil, nil, err
+	}
+	if !os.SameFile(named, heldInfo) {
+		return nil, nil, errors.New("the folder was replaced since it was named; copy the logs again into a folder nothing else changes, name that folder itself, and re-run")
 	}
 	if shadowFolderOpened != nil {
 		shadowFolderOpened(path)
@@ -276,14 +296,15 @@ func listShadowFolder(path string) (folder *os.File, entries []os.DirEntry, err 
 	if err != nil {
 		return nil, nil, err
 	}
-	if !os.SameFile(folderInfo, listingInfo) {
+	if !os.SameFile(heldInfo, listingInfo) {
 		return nil, nil, errors.New("the folder was replaced while it was listed")
 	}
-	entries, err = listing.ReadDir(-1)
+	entries, err := listing.ReadDir(-1)
 	if err != nil {
 		return nil, nil, err
 	}
-	return folder, entries, nil
+	returned = true
+	return held, entries, nil
 }
 
 // openShadowFolder opens path only if it is a folder (O_DIRECTORY), and
