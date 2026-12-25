@@ -146,7 +146,9 @@ this run's log, or a fill the walk reaches in an earlier run's log
 (including the history it reads to complete an order), at a version this
 build never wrote or that is not a fill as the adapter records one, or
 that names another account than the one the adapter is configured for,
-or a basis that cannot be
+or a fill committed in this run's log or queued that names the same
+execution as another such fill under a different input ID, or a basis that
+cannot be
 compared with (such as a starting book in another currency). A single valid
 refusal or failure mark on a fill or another report does not stop it. The
 adapter exits 1 and the unit's failure page fires. It runs this check even
@@ -172,6 +174,35 @@ logs and queue as they are. Check which account the fill belongs to and
 which adapter wrote it (each account has its own unit, log and queue),
 then check this account's holdings and cash in IBKR and follow the manual
 recovery in [re-delivery](redelivery.md).
+
+**One execution under two input IDs.** Each fill names IBKR's execution
+ID (`fill_id`). A queued copy of a committed fill under the same input ID
+is the same input, and counts once. Two fills that name the same
+execution under different input IDs, whether both are committed in this
+run's log, one is committed and the other queued, or both are queued,
+would count that execution's shares, cash and commission twice. The
+adapter does not guess which copy is the engine's: the start or the
+reading stops with `the fill "A" in FILE and the fill "B" in FILE name
+the same execution "EXECUTION_ID", so its
+shares, cash and commission would be counted twice towards this account's
+book; ...`. Both input IDs and the execution ID are shown quoted, with any
+account number masked and anything long cut; the message never names the
+account. The adapter exits 1 and the unit's failure page fires. Leave the
+adapter stopped and keep the logs and queue as they are. Look the
+execution up in IBKR's executions for the day to see whether it was one
+trade or two, then check this account's holdings and cash in IBKR and
+follow the manual recovery in [re-delivery](redelivery.md). Do not delete
+either copy from the queue by hand to make the start pass. When both
+copies are committed in this run's log, the log is never edited: the
+stop stands for as long as this run's log is the one the adapter reads.
+
+A correction of an execution keeps every segment of its ID but the last,
+and is never another fill, so a fill whose execution ID differs from
+another's only in the last segment stops the start and the reading the
+same way. And a queued fill is set aside as a copy only when it carries
+exactly the content committed under its input ID: other content under that
+ID stops them with `the fill "A" in FILE carries other content than the
+input FILE commits under that ID, ...`; check it against IBKR as above.
 
 **A first snapshot committed without its reconciliation.** If the engine
 committed the reading's account snapshot but its paired reconciliation is
