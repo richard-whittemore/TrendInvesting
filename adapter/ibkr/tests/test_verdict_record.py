@@ -8,15 +8,18 @@ refusals); AGENTS.md rules 5 and 6 (fail closed, preserve evidence); ADR 0028
 """
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ibkr_dir = Path(__file__).resolve().parent.parent
 if str(ibkr_dir) not in sys.path:
     sys.path.insert(0, str(ibkr_dir))
 
+import verdict_record  # noqa: E402
 from verdict_record import (  # noqa: E402
     Ambiguous,
     Attributed,
@@ -32,6 +35,9 @@ from verdict_record import (  # noqa: E402
 )
 
 ACCOUNT = "DU0000001"
+# A configured account that the generic account-number pattern does not catch: only the configured value masks it.
+ODD_ACCOUNT = "QQ12AB"
+HASH = "sha256:" + "a" * 64
 
 
 def entry(**over):
@@ -44,10 +50,10 @@ def entry(**over):
         "input_event_time": "2026-01-05T14:29:59Z",
         "client_order_id": "co-1",
         "instrument_id": "SYN",
-        "side": "BUY",
+        "side": "buy",
         "quantity": "10",
         "risk_reducing": False,
-        "configuration_hash": "sha256:abc",
+        "configuration_hash": HASH,
         "read_time": "2026-01-05T14:00:00Z",
         "read_time_fresh": True,
         "read_time_source": "engine-journal-snapshot",
@@ -103,6 +109,46 @@ class CreateTest(Base):
         with self.assertRaises(VerdictFileExists):
             create_verdict_file(self.path)
         self.assertFalse(os.path.exists(target))
+
+    def test_fsyncs_the_file_and_its_directory(self):
+        kinds = []
+        real = os.fsync
+
+        def spy(fd):
+            kinds.append(stat.S_IFMT(os.fstat(fd).st_mode))
+            real(fd)
+
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=spy):
+            create_verdict_file(self.path)
+        self.assertEqual(kinds, [stat.S_IFREG, stat.S_IFDIR])
+
+    def test_a_failing_directory_fsync_is_unrecorded(self):
+        with mock.patch.object(verdict_record, "_fsync_dir", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictUnrecorded):
+                create_verdict_file(self.path)
+
+    def test_exists_message_masks_the_path(self):
+        acct_dir = os.path.join(self.dir.name, "DU7654321")
+        os.mkdir(acct_dir)
+        path = os.path.join(acct_dir, "pending.json.verdicts")
+        create_verdict_file(path)
+        with self.assertRaises(VerdictFileExists) as cm:
+            create_verdict_file(path)
+        self.assertNotIn("DU7654321", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+
+    def test_a_close_failure_is_unrecorded_and_keeps_the_file(self):
+        real = os.close
+
+        def failing(fd):
+            real(fd)
+            raise OSError(5, "io")
+
+        with mock.patch.object(verdict_record.os, "close", side_effect=failing):
+            with self.assertRaises(VerdictUnrecorded):
+                create_verdict_file(self.path)
+        self.assertEqual(self.raw(), b"")
 
     def test_missing_directory_is_unrecorded(self):
         with self.assertRaises(VerdictUnrecorded):
@@ -164,6 +210,31 @@ class AppendTest(Base):
             entry(mirror={"outcome": "refused", "limit": None, "detail": None}),
             entry(attempt_kind="resend"),
             entry(read_time_fresh="yes"),
+            entry(at="TTTTTTTTTTTTTTTTTTTZ"),
+            entry(at="2026-13-45T99:99:99Z"),
+            entry(at="2026-01-05T14:30:00"),
+            entry(at="2026-01-05T14:30:00.5Z"),
+            entry(at="2026-1-5T14:30:00Z"),
+            entry(at="2026-02-30T14:30:00Z"),
+            entry(read_time="2026-01-05 14:00:00Z"),
+            entry(input_event_time="yesterday"),
+            entry(side="BUY"),
+            entry(side="sideways"),
+            entry(quantity="0"),
+            entry(quantity="000"),
+            entry(quantity="010"),
+            entry(quantity="1.50"),
+            entry(input_sequence=-1),
+            entry(input_sequence=2 ** 63),
+            entry(read_time=None, read_time_fresh=True),
+            entry(read_time=None, read_time_fresh=None),
+            entry(read_time=None, read_time_source="engine-journal-snapshot", read_time_fresh=False),
+            entry(read_time_source="none"),
+            entry(run="run\nb"),
+            entry(configuration_hash="sha256:abc"),
+            entry(configuration_hash="sha256:" + "A" * 64),
+            entry(configuration_hash=None),
+            entry(input_id="\ud83d\ude00"),
         ):
             with self.subTest(bad=bad), self.assertRaises(VerdictUnrecorded):
                 self.log().append(bad)
@@ -177,6 +248,115 @@ class AppendTest(Base):
         self.assertIn("<account>", stored)
         self.assertEqual(len(stored.splitlines()), 1)
         self.assertNotIn(ACCOUNT.encode(), self.raw())
+
+    def test_accepts_the_edges_of_each_field(self):
+        log = self.log()
+        log.append(entry(quantity="0.5", input_sequence=0, side="sell"))
+        log.append(entry(client_order_id="co-2", quantity="12.25", input_sequence=2 ** 63 - 1, input_event_time=None,
+                         read_time=None, read_time_fresh=False, read_time_source="none"))
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 2)
+
+    def test_refuses_an_account_number_in_any_field_and_writes_nothing(self):
+        for account, number in ((ACCOUNT, ACCOUNT), (ACCOUNT, "U7654321"), (ODD_ACCOUNT, ODD_ACCOUNT)):
+            for bad in (
+                entry(run="run-" + number),
+                entry(input_id=number),
+                entry(client_order_id="co-" + number),
+                entry(instrument_id=number),
+                entry(configuration_hash="acct " + number),
+                entry(reservations={"mirror": [number], "mirror_applied": True}),
+            ):
+                with self.subTest(account=account, bad=bad):
+                    with self.assertRaises(VerdictUnrecorded) as cm:
+                        VerdictLog(self.path, account).append(bad)
+                    self.assertNotIn(number, str(cm.exception))
+        self.assertEqual(self.raw(), b"")
+
+    def test_masks_the_configured_account_where_the_pattern_misses_it(self):
+        detail = "over for {} today".format(ODD_ACCOUNT)
+        log = VerdictLog(self.path, ODD_ACCOUNT)
+        log.append(entry(mirror={"outcome": "refused", "limit": "gross " + ODD_ACCOUNT, "detail": detail}))
+        stored = read_verdicts(self.path).lines[0]["mirror"]
+        self.assertEqual(stored["detail"], "over for <account> today")
+        self.assertEqual(stored["limit"], "gross <account>")
+        self.assertNotIn(ODD_ACCOUNT.encode(), self.raw())
+
+    def test_flattens_control_characters(self):
+        self.log().append(entry(mirror={"outcome": "refused", "limit": "gross", "detail": "a\x00b\x1bc\x7fd"}))
+        self.assertEqual(read_verdicts(self.path).lines[0]["mirror"]["detail"], "a b c d")
+
+    def test_fsyncs_the_file_on_append(self):
+        kinds = []
+        real = os.fsync
+
+        def spy(fd):
+            kinds.append(stat.S_IFMT(os.fstat(fd).st_mode))
+            real(fd)
+
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=spy):
+            self.log().append(entry())
+        self.assertEqual(kinds, [stat.S_IFREG])
+
+    def test_a_failing_fsync_is_unrecorded(self):
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                self.log().append(entry())
+        self.assertIn("sync", str(cm.exception))
+
+    def test_allows_no_hash_on_a_refused_or_error_verdict(self):
+        self.log().append(entry(configuration_hash=None,
+                                mirror={"outcome": "error", "limit": "ConfigurationUnusable", "detail": "d"}))
+        self.assertIsNone(read_verdicts(self.path).lines[0]["configuration_hash"])
+
+    def test_refuses_a_retry_whose_order_differs(self):
+        self.log().append(entry())
+        before = self.raw()
+        for over in ({"instrument_id": "SYN2"}, {"side": "sell"}, {"quantity": "11"}, {"risk_reducing": True}):
+            with self.subTest(over=over), self.assertRaises(VerdictUnrecorded):
+                self.log().append(entry(attempt_kind="resend", **over))
+        self.assertEqual(self.raw(), before)
+        self.log().append(entry(attempt_kind="resend", at="2026-01-05T14:31:00Z"))
+
+    def test_a_write_error_is_unrecorded_and_keeps_earlier_bytes(self):
+        self.log().append(entry())
+        before = self.raw()
+        with mock.patch.object(verdict_record.os, "write", side_effect=OSError(28, "full")):
+            with self.assertRaises(VerdictUnrecorded):
+                self.log().append(entry(client_order_id="co-2"))
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 1)
+
+    def test_a_short_write_is_unrecorded(self):
+        with mock.patch.object(verdict_record.os, "write", return_value=3):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                self.log().append(entry())
+        self.assertIn("short write", str(cm.exception))
+
+    def test_refuses_a_fifo_at_the_path(self):
+        os.unlink(self.path)
+        os.mkfifo(self.path)
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            self.log().append(entry())
+        self.assertIn("not a regular file", str(cm.exception))
+
+    def test_a_deeply_nested_line_is_unrecorded_and_found(self):
+        self.put(b"[" * 200000 + b"\n")
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            self.log().append(entry())
+        self.assertIs(find_unrecorded(cm.exception), cm.exception)
+        self.assertIsInstance(cm.exception.__cause__, VerdictRecordInvalid)
+
+    def test_a_line_on_disk_from_a_crash_refuses_a_retry_as_first(self):
+        # A crash between write and fsync can leave the line in the file: the retry as first is refused and the file
+        # is kept as it is, for a person to read.
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictUnrecorded):
+                self.log().append(entry())
+        before = self.raw()
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            self.log().append(entry())
+        self.assertIn("attempt_kind first does not fit attempt 2", str(cm.exception))
+        self.assertEqual(self.raw(), before)
 
     def test_attempts_counted_per_order_across_resends(self):
         log = self.log()
@@ -232,11 +412,81 @@ class ReaderTest(Base):
         self.put(line.replace('{"at"', '{"at":"x","at"', 1).encode())
         self.assertInvalid()
 
-    def test_nan_and_non_canonical(self):
+    def test_non_canonical(self):
         obj = self.good_line()
         self.put(json.dumps(obj, sort_keys=True).encode() + b"\n")
         self.assertInvalid()
-        self.put(self.raw().replace(b'"input_sequence":7', b'"input_sequence":NaN'))
+
+    def test_nan_and_infinity(self):
+        self.good_line()
+        good = self.raw()
+        for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            with self.subTest(constant=constant):
+                bad = good.replace(b'"input_sequence":7', b'"input_sequence":' + constant)
+                self.assertNotEqual(bad, good)
+                self.put(bad)
+                self.assertIn("not one JSON object", str(self.assertInvalid()))
+
+    def test_deeply_nested_line(self):
+        self.put(b"[" * 200000 + b"\n")
+        self.assertIn("not one JSON object", str(self.assertInvalid()))
+
+    def test_account_number_in_any_string_is_refused(self):
+        for over in (
+            {"run": "run-U1234567"},
+            {"instrument_id": "U1234567"},
+            {"configuration_hash": "acct U1234567"},
+            {"input_id": "DU1234567"},
+            {"reservations": {"mirror": ["U1234567"], "mirror_applied": True, "independent": "not_built"}},
+            {"mirror": {"outcome": "refused", "limit": "U1234567", "detail": "d"}},
+        ):
+            with self.subTest(over=over):
+                self.write_obj(self.good_line(**over))
+                err = self.assertInvalid()
+                self.assertNotIn("1234567", str(err))
+                os.unlink(self.path)
+
+    def test_bad_times_sides_quantities_and_reading_fields(self):
+        for over in (
+            {"at": "TTTTTTTTTTTTTTTTTTTZ"},
+            {"read_time": "2026-13-45T99:99:99Z"},
+            {"input_event_time": "x"},
+            {"side": "BUY"},
+            {"quantity": "007"},
+            {"input_sequence": -10 ** 30},
+            {"read_time": None, "read_time_fresh": True, "read_time_source": "none"},
+            {"run": "a\x1bb"},
+            {"configuration_hash": "sha256:abc"},
+            {"configuration_hash": None},
+        ):
+            with self.subTest(over=over):
+                self.write_obj(self.good_line(**over))
+                self.assertInvalid()
+                os.unlink(self.path)
+
+    def test_repeated_name_is_not_quoted(self):
+        self.good_line()
+        line = self.raw().decode()
+        self.put(line.replace('{"at"', '{"secretname":1,"secretname":1,"at"', 1).encode())
+        self.assertNotIn("secretname", str(self.assertInvalid()))
+
+    def test_lines_of_one_order_with_different_orders_are_invalid(self):
+        create_verdict_file(self.path)
+        self.log().append(entry())
+        self.log().append(entry(attempt_kind="resend"))
+        first, second = self.raw().splitlines(keepends=True)
+        obj = json.loads(second)
+        obj["quantity"] = "11"
+        self.put(first + (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode())
+        self.assertInvalid()
+
+    def test_fifo_directory_and_missing_are_invalid_without_blocking(self):
+        os.mkfifo(self.path)
+        self.assertInvalid()
+        os.unlink(self.path)
+        os.mkdir(self.path)
+        self.assertInvalid()
+        os.rmdir(self.path)
         self.assertInvalid()
 
     def test_version_and_kind(self):
@@ -336,6 +586,23 @@ class MarkerTest(unittest.TestCase):
         mark_unrecorded(original, failure)
         self.assertIs(find_unrecorded(original), failure)
         self.assertIsInstance(original, Refused)
+
+    def test_found_inside_an_exception_group_cycle_safe(self):
+        failure = VerdictUnrecorded("x", account_id=ACCOUNT)
+        inner = ExceptionGroup("inner", [ValueError("v")])
+        outer = ExceptionGroup("outer", [inner, KeyError("k")])
+        inner.__context__ = outer
+        self.assertIsNone(find_unrecorded(outer))
+        self.assertIs(find_unrecorded(ExceptionGroup("g", [ValueError("v"), failure])), failure)
+        marked = mark_unrecorded(ValueError("v"), failure)
+        self.assertIs(find_unrecorded(ExceptionGroup("g", [marked])), failure)
+
+    def test_mark_refuses_a_non_marker(self):
+        with self.assertRaises(TypeError):
+            mark_unrecorded(ValueError("v"), ValueError("not a marker"))
+
+    def test_message_masks_a_configured_account_the_pattern_misses(self):
+        self.assertNotIn(ODD_ACCOUNT, str(VerdictUnrecorded("disk for " + ODD_ACCOUNT, account_id=ODD_ACCOUNT)))
 
     def test_chain_walk_is_cycle_safe(self):
         a = ValueError("a")

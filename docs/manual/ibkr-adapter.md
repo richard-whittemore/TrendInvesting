@@ -979,17 +979,35 @@ refusals).
 - **The file.** `pending.json.verdicts`, beside the pending file. One line
   per decision on an order: the mirrored check's outcome as it was given,
   and, in this first version, "not built" for the adapter's own check, and
-  "not compared" for any disagreement. No account number is written; free
-  text is masked and kept to one line.
-- **Created once, never replaced.** The upgrade step creates an empty file
-  and refuses if anything is already there, a link included. Nothing deletes,
+  "not compared" for any disagreement. No account number is written: the
+  mirrored check's limit and detail are masked, and any other field that
+  holds the configured account, or anything shaped like an account number,
+  is refused and nothing is written. Every text is kept to one line.
+- **Created once, never replaced.** No step creates the file yet. The
+  upgrade step, when it is built, will create an empty file and refuse if
+  anything is already there, a link included. A refused creation is not an
+  error to clear by removing the file: an existing file, even an empty one
+  from an earlier attempt, is kept and used as it is. Nothing deletes,
   empties, rewrites or renames the file, after a migration review or ever
   (AGENTS.md rule 6). Removing it is not a step of any procedure.
 - **Read strictly.** A torn last line, a field stated twice, an unknown
-  version, a gap in the line numbers, a field it does not know or an account
-  number in the text makes the whole file unreadable, and nothing more is
-  added to it until a person has looked. Removing whole lines from the end
+  version, a gap in the line numbers, a field it does not know, a time not
+  written exactly as `2026-01-05T14:30:00Z`, a side other than buy or sell,
+  an order whose instrument, side, quantity or risk class changes between
+  attempts, or an account number in any text makes the whole file
+  unreadable, and nothing more is added to it until a person has looked.
+  Anything at the path that is not a plain file (a pipe, a folder) is
+  refused at once, without waiting. Removing whole lines from the end
   cannot be detected from the file alone.
+- **One writer at a time.** Each write must happen while the relay holds
+  its exclusive close lock (that wiring is a later step). Two writes at the
+  same moment would leave two lines with one number, and the file would
+  then be refused for good: it fails closed, it does not guess.
+- **After a crash or a failed sync.** The line may already be in the file
+  even though the write was reported as failed. Writing the same decision
+  again as a first attempt is then refused, because the order already has
+  attempt 1. The file is kept as it is and a person reads it to decide what
+  happened; there is no automatic repair.
 - **Orders and attempts are counted apart.** A resend, a held retry and a
   re-check after a refusal each add a numbered attempt to the same order.
   A passed line is never proof an order was sent; when one order has more

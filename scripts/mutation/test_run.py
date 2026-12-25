@@ -489,6 +489,7 @@ class Targets(unittest.TestCase):
         self.assertEqual(set(run.PY_SOURCES) & set(run.PY_NOT_COVERED), set())
         for name, reason in run.PY_NOT_COVERED.items():
             self.assertTrue(reason.strip(), name)
+        self.assertEqual(list(run.PY_NOT_COVERED), sorted(run.PY_NOT_COVERED), "PY_NOT_COVERED is kept in name order")
 
     def test_a_module_left_out_because_nothing_calls_it_is_imported_by_none(self):
         for module in ("late_reading", "verdict_record"):

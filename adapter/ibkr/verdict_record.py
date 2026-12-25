@@ -21,11 +21,19 @@ no other key is allowed:
                        (input_id, client_order_id); attempt_kind says why:
                        "first" (attempt 1 only), "resend", "held-retry" or
                        "recheck" (later attempts only)
-  at, mode             the decision's UTC time "...Z"; "paper" or "dry-run"
-  run, input_id, input_sequence, input_event_time
-  client_order_id, instrument_id, side, quantity (a decimal string),
-  risk_reducing
-  configuration_hash, read_time, read_time_fresh, read_time_source
+  at, mode             the decision's UTC time, exactly YYYY-MM-DDTHH:MM:SSZ
+                       and a real calendar time; "paper" or "dry-run"
+  run, input_id, input_sequence (null or 0..2**63-1), input_event_time
+                       (null or a UTC time as at)
+  client_order_id, instrument_id, side ("buy" or "sell", the adapter's
+  values), quantity (a canonical positive decimal string: no leading or
+  trailing zero), risk_reducing; instrument_id, side, quantity and
+  risk_reducing are the same on every attempt of one order
+  configuration_hash   "sha256:" and 64 lower-case hex (ADR 0016), or null
+                       on a refused or error mirror only
+  read_time, read_time_fresh, read_time_source
+                       a UTC time, true or false, "engine-journal-snapshot";
+                       or null, false, "none" when there was no reading
   mirror               {"outcome": passed|refused|error, "limit", "detail"};
                        passed carries null and null, the others both set
   reservations         {"mirror": [client_order_id...], "mirror_applied",
@@ -42,11 +50,30 @@ descriptor, and writes one whole line with one write, then fsyncs. A line is
 a decision attempt, never proof of a send; attribution() reports an order
 with more than one passed attempt as Ambiguous rather than picking one.
 Deleting a whole suffix of lines is not detectable from the file alone.
+
+No account number is written (ADR 0028): the mirror's limit and detail are
+masked; any other string holding the configured account or anything shaped
+like an account number is refused, and the reader refuses a file with one in
+any string. Every string is one line with no control character.
+
+Caller precondition. append must be called only while the caller holds the
+relay's exclusive close lock for the whole call (wired in a later slice):
+append reads, numbers and writes without a lock of its own, so two concurrent
+appends would both write the same line number, and the strict reader would
+then refuse the file for good, failing closed.
+
+Recovery after a crash. If the process dies, or the sync fails, after the
+write, the whole line may be in the file though append never returned. A
+retry of that decision as "first" is then refused (the order already has
+attempt 1); the file is kept as it is and a person reads it to decide. There
+is no automatic recovery.
 """
 import json
 import os
 import re
 import stat
+
+from datetime import datetime
 
 from masking import mask_accounts, mask_account_numbers
 
@@ -56,6 +83,10 @@ RECORD_KIND = "send-verdict"
 MESSAGE_LIMIT = 500
 
 _MODES = ("paper", "dry-run")
+_SIDES = ("buy", "sell")
+_SEQUENCE_MAX = 2 ** 63 - 1
+# The order's own fields: a later attempt of the same order key must repeat them.
+_ORDER_FIELDS = ("instrument_id", "side", "quantity", "risk_reducing")
 _OUTCOMES = ("passed", "refused", "error")
 _LATER_KINDS = ("resend", "held-retry", "recheck")
 _READ_SOURCES = ("engine-journal-snapshot", "none")
@@ -85,7 +116,10 @@ class VerdictUnrecorded(Exception):
 
 
 class VerdictFileExists(Exception):
-    """create_verdict_file found something at the destination and left it untouched."""
+    """create_verdict_file found something at the destination and left it untouched. Its message is masked and flat."""
+
+    def __init__(self, path):
+        super().__init__(_one_line(mask_account_numbers("{} exists; it is left as it is".format(path))))
 
 
 class VerdictRecordInvalid(Exception):
@@ -96,13 +130,18 @@ class VerdictRecordInvalid(Exception):
 
 
 def mark_unrecorded(exc, failure):
-    """Attach failure (a VerdictUnrecorded) to exc without changing exc's type; returns exc."""
+    """Attach failure (a VerdictUnrecorded) to exc without changing exc's type; returns exc. TypeError otherwise."""
+    if not isinstance(failure, VerdictUnrecorded):
+        raise TypeError("mark_unrecorded takes a VerdictUnrecorded")
     exc.verdict_unrecorded = failure
     return exc
 
 
 def find_unrecorded(exc):
-    """The VerdictUnrecorded in exc, its marker, __cause__ or __context__ chain, or None. Safe on a cyclic chain."""
+    """The VerdictUnrecorded in exc, its marker, __cause__ or __context__ chain or ExceptionGroup members, or None.
+
+    Safe on a cyclic chain.
+    """
     seen = set()
     stack = [exc]
     while stack:
@@ -116,6 +155,9 @@ def find_unrecorded(exc):
         if isinstance(marker, VerdictUnrecorded):
             return marker
         stack.extend((cur.__context__, cur.__cause__))
+        members = getattr(cur, "exceptions", ())
+        if isinstance(members, tuple):
+            stack.extend(members)
     return None
 
 
@@ -136,17 +178,23 @@ def create_verdict_file(path):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags, 0o640)
-    except FileExistsError as err:
-        raise VerdictFileExists("{} exists; it is left as it is".format(path)) from err
+    except FileExistsError:
+        raise VerdictFileExists(path) from None
     except OSError as err:
         raise VerdictUnrecorded("cannot create {}: {}".format(path, err)) from err
     try:
         os.fchmod(fd, 0o640)
         os.fsync(fd)
     except OSError as err:
-        raise VerdictUnrecorded("cannot sync {}: {}".format(path, err)) from err
-    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise VerdictUnrecorded("cannot sync {}; the file is kept: {}".format(path, err)) from err
+    try:
         os.close(fd)
+    except OSError as err:
+        raise VerdictUnrecorded("cannot close {}; the file is kept: {}".format(path, err)) from err
     try:
         _fsync_dir(path)
     except OSError as err:
@@ -183,19 +231,41 @@ def _is_str(v):
     return isinstance(v, str) and v != ""
 
 
+_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_UTC_SHAPE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
 def _utc(v):
-    return isinstance(v, str) and len(v) >= 20 and v.endswith("Z") and "T" in v
+    """A UTC time in exactly one format, YYYY-MM-DDTHH:MM:SSZ, that names a real calendar time."""
+    if not isinstance(v, str) or _UTC_SHAPE.fullmatch(v) is None:
+        return False
+    try:
+        return datetime.strptime(v, _UTC_FORMAT).strftime(_UTC_FORMAT) == v
+    except ValueError:
+        return False
+
+
+def _sequence(v):
+    return _is_int(v) and 0 <= v <= _SEQUENCE_MAX
+
+
+_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _hash(v):
+    return isinstance(v, str) and _HASH.fullmatch(v) is not None
 
 
 def _opt(check):
     return lambda v: v is None or check(v)
 
 
-_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_DECIMAL = re.compile(r"(?:[1-9][0-9]*(?:\.[0-9]*[1-9])?|0\.[0-9]*[1-9])")
 
 
 def _quantity(v):
-    """A non-negative decimal string, digits with an optional fraction: never a float, a sign or an exponent."""
+    """A positive decimal string in one canonical spelling: no leading zero, no trailing fraction zero, never a
+    float, a sign or an exponent."""
     return isinstance(v, str) and _DECIMAL.fullmatch(v) is not None
 
 
@@ -206,16 +276,16 @@ _ENTRY_CHECKS = {
     "mode": lambda v: v in _MODES,
     "run": _opt(_is_str),
     "input_id": _is_str,
-    "input_sequence": _opt(_is_int),
-    "input_event_time": _opt(_is_str),
+    "input_sequence": _opt(_sequence),
+    "input_event_time": _opt(_utc),
     "client_order_id": _is_str,
     "instrument_id": _is_str,
-    "side": _is_str,
+    "side": lambda v: v in _SIDES,
     "quantity": _quantity,
     "risk_reducing": lambda v: isinstance(v, bool),
-    "configuration_hash": _opt(_is_str),
+    "configuration_hash": _opt(_hash),
     "read_time": _opt(_utc),
-    "read_time_fresh": _opt(lambda v: isinstance(v, bool)),
+    "read_time_fresh": lambda v: isinstance(v, bool),
     "read_time_source": lambda v: v in _READ_SOURCES,
     "attempt_kind": lambda v: v == "first" or v in _LATER_KINDS,
 }
@@ -251,11 +321,51 @@ def _check_fields(obj):
     for name, check in _ENTRY_CHECKS.items():
         if not check(obj[name]):
             return "field {} is not valid".format(name)
-    return _check_mirror(obj["mirror"])
+    if obj["read_time_source"] == "none":
+        if obj["read_time"] is not None or obj["read_time_fresh"] is not False:
+            return "with no reading, read_time is null and read_time_fresh false"
+    elif obj["read_time"] is None:
+        return "a reading carries its read_time"
+    why = _check_mirror(obj["mirror"])
+    if why is None and obj["mirror"]["outcome"] == "passed" and obj["configuration_hash"] is None:
+        return "a passed mirror carries the configuration hash"
+    return why
 
 
-def _check_line(obj, number, attempts):
-    """Why obj is not line number of a v1 record whose earlier order keys counted attempts, or None."""
+def _strings(value):
+    """Every string in a parsed or entry value; nesting is bounded by the schema checks that run first."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _clean_text(text, account_id=None):
+    """Whether text holds no account number (configured or shaped like one), no line break or control character and no
+    lone surrogate (which would not read back as written)."""
+    return (mask_accounts(text, account_id) == text and _one_line(text) == text
+            and not any(0xD800 <= ord(c) <= 0xDFFF for c in text))
+
+
+def _order_conflict(obj, earlier):
+    """Why obj differs from an earlier attempt of its order in the order's own fields, or None."""
+    if earlier is None:
+        return None
+    for name in _ORDER_FIELDS:
+        if obj[name] != earlier[name]:
+            return "field {} differs from an earlier attempt of the same order".format(name)
+    return None
+
+
+def _check_line(obj, number, attempts, orders):
+    """Why obj is not line number of a v1 record whose earlier order keys counted attempts, or None.
+
+    orders maps an order key to its first line, for the order's own fields."""
     if not isinstance(obj, dict) or set(obj) != _LINE_KEYS:
         return "the key set is not exactly the v1 schema's"
     if not _is_int(obj["version"]) or obj["version"] != VERDICT_VERSION:
@@ -276,10 +386,9 @@ def _check_line(obj, number, attempts):
         return "attempt is not {} for its order".format(want)
     if (obj["attempt_kind"] == "first") != (want == 1):
         return "attempt_kind first belongs to attempt 1 only"
-    for text in (obj["mirror"]["detail"], obj["mirror"]["limit"]):
-        if text is not None and (mask_account_numbers(text) != text or _one_line(text) != text):
-            return "free text holds an account number or a line break"
-    return None
+    if not all(_clean_text(text) for text in _strings(obj)):
+        return "a string holds an account number, a line break or a control character"
+    return _order_conflict(obj, orders.get((obj["input_id"], obj["client_order_id"])))
 
 
 class Attributed:
@@ -340,30 +449,47 @@ def _parse(path, data):
         raise VerdictRecordInvalid(path, data.count(b"\n") + 1, "the last line is torn (no line end)")
     lines = []
     attempts = {}
+    orders = {}
     for number, raw in enumerate(data.split(b"\n")[:-1], start=1):
         try:
             text = raw.decode("utf-8")
             obj = json.loads(text, object_pairs_hook=_stated_once, parse_constant=_no_constant)
-        except _Twice as err:
-            raise VerdictRecordInvalid(path, number, "a name is stated twice: {}".format(err)) from None
-        except ValueError:
+        except _Twice:
+            # The name is not quoted: it could hold an account number the pattern does not catch (ADR 0028).
+            raise VerdictRecordInvalid(path, number, "a name is stated twice") from None
+        except (ValueError, RecursionError):
             raise VerdictRecordInvalid(path, number, "not one JSON object in UTF-8") from None
-        why = _check_line(obj, number, attempts)
+        why = _check_line(obj, number, attempts, orders)
         if why is None and _canonical(obj) != text:
             why = "not written in the canonical form"
         if why:
             raise VerdictRecordInvalid(path, number, why)
         key = (obj["input_id"], obj["client_order_id"])
         attempts[key] = obj["attempt"]
+        orders.setdefault(key, obj)
         lines.append(obj)
     return VerdictRecord(lines)
 
 
 def read_verdicts(path):
-    """The record at path, read strictly (VerdictRecordInvalid on any departure from what VerdictLog writes)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    """The record at path, read strictly (VerdictRecordInvalid on any departure from what VerdictLog writes).
+
+    Opened without blocking and without following a link; anything but a regular file, or a file that cannot be
+    opened or read, is VerdictRecordInvalid (line 0).
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
     try:
-        return _parse(path, _read_all(fd))
+        fd = os.open(path, flags)
+    except OSError as err:
+        raise VerdictRecordInvalid(path, 0, "cannot open: {}".format(err.strerror)) from None
+    try:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise VerdictRecordInvalid(path, 0, "not a regular file")
+            data = _read_all(fd)
+        except OSError as err:
+            raise VerdictRecordInvalid(path, 0, "cannot read: {}".format(err.strerror)) from None
+        return _parse(path, data)
     finally:
         os.close(fd)
 
@@ -396,6 +522,12 @@ class VerdictLog:
         entry holds every _ENTRY_CHECKS field plus mirror and reservations
         ({"mirror", "mirror_applied"}). Any failure is VerdictUnrecorded and,
         except a failed write or sync, leaves the file byte-identical.
+
+        Precondition: the caller holds the relay's exclusive close lock for
+        the whole call (see the module docstring); without it concurrent
+        appends make the file unreadable, failing closed. After a failed
+        write or sync, or a crash, the line may be in the file: a retry as
+        "first" is then refused and a person reads the file.
         """
         if not isinstance(entry, dict) or set(entry) != frozenset(_ENTRY_CHECKS) | {"mirror", "reservations"}:
             self._fail("the entry does not hold exactly the verdict fields")
@@ -408,7 +540,9 @@ class VerdictLog:
         why = _check_fields(obj) or _check_reservations(obj["reservations"], {"mirror", "mirror_applied"})
         if why:
             self._fail(why)
-        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        if not all(_clean_text(text, self.account_id) for text in _strings(obj)):
+            self._fail("a field holds an account number, a line break, a control character or a lone surrogate")
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
         try:
             fd = os.open(self.path, flags)
         except OSError as err:
@@ -451,9 +585,14 @@ class VerdictLog:
             line = (_canonical(obj) + "\n").encode("utf-8")
         except (TypeError, ValueError) as err:
             self._fail("cannot serialise: {}".format(err), err)
-        why = _check_line(obj, len(record.lines) + 1, {key: attempt - 1})
+        earlier = next((x for x in record.lines if (x["input_id"], x["client_order_id"]) == key), None)
+        why = _check_line(obj, len(record.lines) + 1, {key: attempt - 1}, {key: earlier} if earlier else {})
         if why:
             self._fail(why)
+        try:
+            _parse(self.path, data + line)
+        except VerdictRecordInvalid as err:
+            self._fail("the line would make the record fail the strict reader; nothing appended", err)
         try:
             written = os.write(fd, line)
             if written != len(line):
