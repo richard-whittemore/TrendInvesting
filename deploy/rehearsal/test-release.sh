@@ -4225,8 +4225,31 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256))" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
 rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
-says "$what" "ALERT: the copy $TI_PREFIX/releases/v1.1.0/.starter-installed kept with v1.1.0 and its checksum could not be removed and $TI_PREFIX/releases/installing is kept, so the next install is NOT refused for that copy"
+says "$what" "ALERT: these copies kept with v1.1.0 could not be removed, nor their checksums: $TI_PREFIX/releases/v1.1.0/.starter-installed; $TI_PREFIX/releases/installing is kept, so the next install is NOT refused for them"
 unfinished "$what" previous "a copy kept with v1.1.0 could not be removed, $TI_PREFIX/releases/installing could not be removed"
+# When every kept copy and its checksum are left, the ALERT names each one:
+# removing only some would leave the rest for a later failed install to put
+# back (docs/manual/server.md, "If a release fails part way").
+what="a failed install that leaves every kept copy and its mark"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$TI_PREFIX/releases/v1.1.0/.*-installed?(.sha256))" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+unfinished "$what" previous "a copy kept with v1.1.0 could not be removed, $TI_PREFIX/releases/installing could not be removed"
+alert=$(grep -F "is NOT refused" "$work/out" || true)
+n=0
+for k in "$TI_PREFIX"/releases/v1.1.0/.*-installed; do
+  test -f "$k.sha256" || fail "$what: the checksum of $k was removed"
+  n=$((n + 1))
+  case $alert in
+    *" $k"[,\;\ ]*) ;;
+    *) fail "$what: the ALERT does not name $k: $alert" ;;
+  esac
+done
+expect "$what: the copies left, one per weekend program" "$(xargs -n1 <<<"$weekend" | wc -l | tr -d ' ')" "$n"
+# kept_v110_left: the copies kept with v1.1.0 and their checksums still there.
+kept_v110_left() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do if test -e "$f"; then echo "$f"; fi; done); }
 # With the mark kept, a copy left without its checksum is still refused by the
 # next install's check, and a checksum left alone has no copy to put back, so
 # neither is said to be one the next install could put back.
@@ -4246,10 +4269,18 @@ for how in copy checksum; do
   if test "$how" = copy; then
     expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
     says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+  else
+    # Only checksums are left, with no copy beside them, and the next install
+    # keeps fresh copies over them, so its own put-back succeeds and leaves
+    # the programs as they were.
+    expect "$what: what is left" "$(cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed.sha256; do echo "$f"; done)" "$(kept_v110_left)"
+    test -n "$(kept_v110_left)" || fail "$what: no checksum was left"
+    expect "$what: the next install" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.3.0)"
+    rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+    says "$what: the next install" "the previous build (v1.1.0) was put back"
+    on "$what: the next install" v1.1.0 v1.0.0
   fi
 done
-# kept_v110_left: the copies kept with v1.1.0 and their checksums still there.
-kept_v110_left() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do if test -e "$f"; then echo "$f"; fi; done); }
 # When neither a kept copy nor its checksum can be removed, or only its
 # checksum is left, the next install is refused until both are removed by
 # hand: a program installed meanwhile would otherwise be replaced by that old

@@ -1871,20 +1871,21 @@ left_kept() {
   return 1
 }
 
-# paired_kept NAME: prints the first copy kept with NAME that is there with its
-# checksum, and fails if there is none. Only such a copy passes check_kept, so
-# only it could be put back while the unfinished-run mark skips left_kept.
+# paired_kept NAME: prints every copy kept with NAME that is there with its
+# checksum, comma-separated on one line, and fails if there is none. Only such
+# a copy passes check_kept, so only these could be put back while the
+# unfinished-run mark skips left_kept, and each must be removed by hand.
 paired_kept() {
-  local p k
+  local p k found=''
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && test -f "$k.sha256"; then
-      printf '%s\n' "$k"
-      return 0
+      found+="${found:+, }$k"
     fi
   done
-  return 1
+  test -n "$found" || return 1
+  printf '%s\n' "$found"
 }
 
 # restored_kept NAME: every program the unfinished run's mark names that NAME
@@ -1998,13 +1999,14 @@ put_back() {
       put_back_unfinished+="${put_back_unfinished:+, }the build folder could not be forced to disk"
       log "WARNING: the folder $releases/$1 could not be forced to disk after its kept copies were removed, so $releases/installing is kept and the next --rollback will be refused; check the disk, then run $remedy"
     fi
-    # The next install skips left_kept while the mark is there, so a copy
-    # left with its checksum is not refused then. A copy left without one is
-    # still refused by check_kept, and a checksum left alone has nothing to
-    # put back (docs/manual/server.md, "If a release fails part way").
+    # The next install skips left_kept while the mark is there, so no copy
+    # left with its checksum is refused then, and the ALERT names every one.
+    # A copy left without one is still refused by check_kept, and a checksum
+    # left alone has nothing to put back (docs/manual/server.md, "If a
+    # release fails part way").
     local paired
     if test "$dropped" = 0 && test "$marked" = 1 && paired=$(paired_kept "$1"); then
-      log "ALERT: the copy $paired kept with $1 and its checksum could not be removed and $releases/installing is kept, so the next install is NOT refused for that copy and a later failed install could put it back: once the programs installed now are known good, remove $paired and $paired.sha256 by hand before running $remedy"
+      log "ALERT: these copies kept with $1 could not be removed, nor their checksums: $paired; $releases/installing is kept, so the next install is NOT refused for them and a later failed install could put them back: once the programs installed now are known good, remove each of these copies and its .sha256 by hand before running $remedy"
     fi
   fi
   if ! restart_dashboard_verified; then
