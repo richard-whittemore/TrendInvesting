@@ -160,8 +160,10 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 // TestMarkAsInputRefusesWhenTheStrategyIsUnknown: a log whose strategy is
 // missing or unknown gets Boost's check, so a refusal mark recorded as an
 // input beside a retirement, fill or order status refuses every approval
-// reader, naming the mark (ADR 0019, amended 2026-10-15; fail closed,
-// AGENTS.md). RebalanceAtEnd refuses any such mark in such a log.
+// reader (sale attempt, latch, incident, pending cash), naming the mark and
+// saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
+// closed, AGENTS.md; docs/manual/restart.md, "A refusal mark recorded as an
+// input"). RebalanceAtEnd refuses any such mark in such a log.
 func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 	retired := retiredEntry(t, "joint-sale-1")
 	base := started(append(endedWithAnUnsentSale(t), retired, asInputMark(t, "mark:1", retired))...)
@@ -173,9 +175,12 @@ func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 			entries := withConfiguration(base, payload)
 			_, err := restart.ReadEndState(entries, "joint", "run-1.log")
 			wantNamed(t, "ReadEndState", err, "mark:1")
-			wantNamed(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), "mark:1")
-			wantNamed(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
-			wantNamed(t, "CheckPendingCash", restart.CheckPendingCash(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
+			wantReadBack(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), "mark:1")
+			latched := saleApproval(true, 0)
+			latched.Boost.Latched = new(false)
+			wantReadBack(t, "CheckApprovedLatch", restart.CheckApprovedLatch(entries, latched, "run-1.log"), "mark:1")
+			wantReadBack(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
+			wantReadBack(t, "CheckPendingCash", restart.CheckPendingCash(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
 		})
 	}
 }
