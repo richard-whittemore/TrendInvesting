@@ -222,6 +222,9 @@ exec "$real_sleep" "\$@"
 STUB
 chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
 export PATH="$work/path:$PATH"
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 
 # fresh_server: a prefix with an earlier hand-installed build, like a server
 # provisioned before the first release.
@@ -906,6 +909,32 @@ for takeover in .replaced/TAG current cleanup; do
     diff -qr "$TI_PREFIX/bin" "$TI_PREFIX/releases/.replaced" || fail "release cleanup lost the new owner's saved build"
   fi
 done
+
+# A takeover while a release is paused just before its first program rename:
+# the runbook removes the pid folder, a second installer is refused by the
+# kernel lock the paused run still holds, and another holder's pid is
+# recorded. The paused command then returns successfully, and the run
+# publishes nothing (server.md, Installing a build).
+mkdir "$work/paused"
+cat >"$work/paused/install" <<STUB
+#!/bin/bash
+if test "\${PAUSE_TAKEOVER:-0}" = 1 && test "\${*: -1}" = "\$TI_PREFIX/bin/.ti-reporter.new"; then
+  /bin/rm -r "\$TI_PREFIX/releases/.lock"
+  if PAUSE_TAKEOVER=0 "$script" --auto-only v1.0.0 >"$work/paused-second" 2>&1; then echo ran >"$work/paused-ran"; fi
+  /bin/mkdir "\$TI_PREFIX/releases/.lock"
+  echo 999999 >"\$TI_PREFIX/releases/.lock/pid"
+fi
+exec "$(command -v install)" "\$@"
+STUB
+chmod +x "$work/paused/install"
+fresh_server
+rm -f "$work/paused-ran"
+expect "a release that lost the lock while paused" nonzero "$(nonzero "$(PATH=$work/paused:$PATH PAUSE_TAKEOVER=1 run --auto-only v1.0.0)")"
+test ! -e "$work/paused-ran" || fail "a second release ran while the paused one held the kernel lock: $(cat "$work/paused-second")"
+grep -Fq "$TI_PREFIX/releases/.install.flock" "$work/paused-second" || fail "the second release did not name the kernel lock: $(cat "$work/paused-second")"
+all_are "a release that lost the lock while paused" hand
+says "a release that lost the lock while paused" "cannot confirm ownership"
+grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "the paused release disturbed the new holder's lock"
 
 # TERM while completing the same tag must leave the only saved build intact
 # (server.md, If a release fails part way).

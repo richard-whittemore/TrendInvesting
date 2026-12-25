@@ -72,6 +72,9 @@ seal "$work/dist"
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 export work
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 export TI_UNIT_DIR=$work/root/etc/systemd/system TI_LINK_DIR=$work/root/usr/local/bin TI_PROC=$work/proc
 cat >"$work/scenario.sh" <<'SCENARIO'
   # shellcheck source=/dev/null
@@ -152,6 +155,16 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   }
   sync() {
     record sync "$@"
+    # The installer pauses in the sync of its staged operator while the
+    # runbook's stale-lock takeover runs: the folder is removed, a second
+    # installer tries its luck, and another holder's pid is recorded. The
+    # sync then returns successfully (docs/manual/server.md, Installing a build).
+    if test "${TAKEOVER:-0}" = 1 && [[ ${*: -1} = "$bin"/.operator.* ]]; then
+      command rm -r "$lock"
+      if TAKEOVER=0 bash -e "$work/scenario.sh" >"$work/takeover-out" 2>&1; then echo ran >"$work/takeover-ran"; fi
+      command mkdir "$lock"
+      printf '999999\n' >"$lock/pid"
+    fi
     case ${FAIL_SYNC:-} in
       operator) [[ ${*: -1} != "$bin"/.operator.* ]] ;;
       backup)
@@ -518,7 +531,8 @@ run_scenario
 test "$status" != 0 || fail 'services installed a staged reporter that refuses its own unit'
 if grep -q '^install ' "$work/calls"; then fail 'services wrote files for an older staged reporter'; fi
 mv "$work/saved-program" "$work/dist/ti-reporter"
-if test -d "$releases"; then rmdir "$releases"; fi
+# The install lock file outlives every run, so its inode stays stable.
+if test -d "$releases"; then rm -f "$releases/.install.flock"; rmdir "$releases"; fi
 mv "$work/kept-releases" "$releases"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A current release whose checksums are missing is refused loudly.
@@ -1029,6 +1043,22 @@ run_services
 test ! -e "$first_stage" || fail 'retry leaked interrupted operator stage'
 grep -qx unrelated "$bin/.operator.other" || fail 'retry disturbed an unrelated file'
 rm -f "$first_stage" "$bin/.operator.other"
+# A takeover while the installer is paused: the kernel lock it still holds
+# refuses the second installer, and once the paused command returns the
+# installer finds its pid record gone and publishes nothing (server.md,
+# Installing a build).
+reset_operator
+rm -f "$work/takeover-ran"
+TAKEOVER=1 run_scenario
+test "$status" != 0 || fail 'an installer that lost the lock while paused succeeded'
+test ! -e "$work/takeover-ran" || fail "a second installer ran while the paused one held the kernel lock: $(cat "$work/takeover-out")"
+grep -Fq "$releases/.install.flock" "$work/takeover-out" || fail "the second installer did not name the kernel lock: $(cat "$work/takeover-out")"
+operator_kept 'operator after a takeover while paused'
+grep -Fq 'cannot confirm ownership' "$work/out" || fail "missing lost-ownership diagnostic: $(cat "$work/out")"
+grep -Fq 'operator unchanged' "$work/out" || fail "lost ownership did not say operator is unchanged: $(cat "$work/out")"
+grep -qx 999999 "$lock/pid" || fail 'the paused installer disturbed the new holder'
+rm -rf "$lock"
+rm -f "$(cat "$work/staged-path")"
 for failure in sync rename; do
   reset_operator
   printf 'unrelated\n' >"$bin/.operator.new"
@@ -1164,6 +1194,13 @@ test "$(awk '{ print $2 }' "$dist/checksums.txt" | sort | paste -sd ' ' -)" = "$
 '''
 subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist'), '', str(work / 'programs')], check=True)
 PYCODE
+
+# Both installers take the same kernel lock, word for word (server.md,
+# Installing a build).
+lock_fn() { sed -n '/^take_install_flock() {/,/^}/p' "$1"; }
+test -n "$(lock_fn "$here/../provision.sh")" || fail 'provision.sh has no take_install_flock'
+test "$(lock_fn "$here/../provision.sh")" = "$(lock_fn "$here/../release.sh")" ||
+  fail 'take_install_flock differs between provision.sh and release.sh'
 
 if test "$failures" -gt 0; then echo "$failures provisioning program test(s) failed" >&2; exit 1; fi
 echo 'provision programs tests passed'

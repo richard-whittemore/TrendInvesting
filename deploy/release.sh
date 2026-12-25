@@ -1229,6 +1229,23 @@ require_install_lock() {
   fi
 }
 
+# take_install_flock: both installers hold an exclusive kernel lock on one
+# file that is never removed, so its inode is stable, for the whole run
+# including the exit trap; the kernel drops it when the installer ends. A
+# second installer refuses at once, even after the pid folder is taken over
+# by hand; without flock(1) nothing is installed (server.md, Installing a
+# build). Keep provision.sh and release.sh in step.
+take_install_flock() {
+  local file=$releases/.install.flock
+  command -v flock >/dev/null 2>&1 || die "flock (util-linux) is required to take the install lock and is not installed; nothing installed"
+  test ! -L "$file" || die "$file is a symbolic link; leave it for the owner to check; nothing installed"
+  (umask 077; : >>"$releases/.install.flock") || die "cannot create the install lock $file; nothing installed"
+  # Descriptor 8 stays open to the end; the rehearsals' bash 3.2 has no {var}.
+  exec 8>>"$releases/.install.flock" || die "cannot open the install lock $file; nothing installed"
+  test -f "$file" && test ! -L "$file" || die "$file is not a regular file; leave it for the owner to check; nothing installed"
+  flock -n 8 || die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed"
+}
+
 # The lock comes first, so a second run during another run's legitimate swap
 # (which holds the old build at .replaced for a moment) is told another release
 # is running, not given a false ALERT (server.md, If a release fails part way).
@@ -1237,6 +1254,7 @@ test ! -L "$releases" || die "$releases is a symbolic link, so nothing changed. 
 if test ! -e "$releases"; then install -d -m 0755 "$releases"; fi
 test -d "$releases" || die "$releases is not a directory; nothing changed. Check it before retrying"
 lock=$releases/.lock
+take_install_flock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
 trap cleanup_release EXIT
 printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothing installed"
@@ -1512,7 +1530,10 @@ verify_attested() {
 # process keeps the file it started from and no half-written program is ever
 # executed; a program the build lacks is left as it is. Every step is checked
 # (this runs where set -e is off) and the installed files are compared with
-# the checksums, so a failed copy or rename returns non-zero.
+# the checksums, so a failed copy or rename returns non-zero. Each rename
+# first checks again that the pid record still names this run, so a run
+# that lost the lock while paused publishes nothing (server.md, Installing
+# a build).
 install_from() {
   local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine}
   if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
@@ -1529,9 +1550,13 @@ install_from() {
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
     install -m 0755 "$dir/$p" "$bin/.$p.new" || return 1
+    require_install_lock || return 1
     mv -f "$bin/.$p.new" "$bin/$p" || { rm -f "$bin/.$p.new"; return 1; }
   done
-  if test "$include_engine" = 1; then mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1; fi
+  if test "$include_engine" = 1; then
+    require_install_lock || return 1
+    mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1
+  fi
   install -d -m 0755 "$link_dir" || return 1
   for p in operator journal-query; do
     if test -x "$bin/$p"; then ln -sfn "$bin/$p" "$link_dir/$p" || return 1; fi
@@ -1558,6 +1583,7 @@ match_operator() {
       return 1
     fi
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
+    require_install_lock || return 1
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
     cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
   fi
@@ -1729,7 +1755,7 @@ restore_kept() {
         log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
         return 1
       fi
-      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+      if ! install -m 0755 "$k" "$bin/.$p.new" || ! require_install_lock || ! mv -f "$bin/.$p.new" "$bin/$p"; then
         log "ALERT: the previous $p could not be put back"
         return 1
       fi

@@ -367,6 +367,10 @@ folder with no Go program needs neither file.
 Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
 ([Installing a build](docs/manual/server.md#installing-a-build)).
+Both installers hold a kernel lock (`flock`) on
+`/opt/trend-investing/releases/.install.flock` for their whole run, so a
+second one refuses even after a stale-lock takeover, and an installer that
+finds its lock taken over publishes nothing more.
 
 ## Quick start
 

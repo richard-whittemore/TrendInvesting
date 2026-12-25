@@ -217,8 +217,15 @@ the installer writes its PID or just after it removes it.
    is running, a check failed or you are unsure, stop and leave the lock in place.
 3. Only after confirming both installers have stopped, remove the stale folder
    with `sudo rm -r /opt/trend-investing/releases/.lock`. It can still contain
-   a private build copy. Deal with any `.replaced` build as above and check
+   a private build copy. Never remove `releases/.install.flock`: it is the
+   kernel lock both installers hold while they run, and the kernel frees it
+   when they end. Deal with any `.replaced` build as above and check
    status again. Finish any unfinished release before running services.
+   If an installer was in fact only paused, the next one still refuses and
+   names the kernel lock: stop and find that installer (there is no need to
+   put the folder back). When it resumes it finds its `pid` file gone and
+   stops with `lost the install lock before publishing`, replacing nothing
+   more ([server](../manual/server.md), "Installing a build").
 
 ## Restart drill
 
