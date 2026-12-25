@@ -119,7 +119,7 @@ class LoggedEngine:
             # log's committed groups (ADR 0027 sections 5 and 6): the
             # header names the run, and a log with bytes after its last
             # commit is one no engine appends to (it resumes into a new log).
-            header, committed, groups, self._chain = _recover(self.path)
+            header, committed, groups, self._chain, _ = _recover(self.path)
             if self.path.read_bytes() != committed:
                 raise EngineRefused("log {} holds a torn tail after its last commit; an engine resumes it into a "
                                     "new log (LoggedEngine.resumed)".format(self.path))
@@ -189,9 +189,13 @@ class LoggedEngine:
         its input is committed when the adapter sends it again. An input the
         crashed run committed is answered from the copy, its decisions with
         the schema versions they were recorded under, never committed again.
-        A damaged log is refused (EngineRefused) before the new log is made.
+        A damaged log, and a cleanly stopped one, is refused (EngineRefused)
+        before the new log is made, as cmd/engine refuses -resume of either.
         """
-        _, committed, groups, _ = _recover(crashed_log)
+        _, committed, groups, _, stopped = _recover(crashed_log)
+        if stopped:
+            raise EngineRefused("log {} ends in the mark of a clean stop: its run did not crash, so it is not resumed "
+                                "(ADR 0027, amended 2026-12-15)".format(crashed_log))
         Path(log_path).write_bytes(committed)
         engine = cls(log_path, decisions)
         for group in groups:
@@ -298,14 +302,18 @@ class LoggedEngine:
 
 
 def _recover(path):
-    """(header, committed bytes, committed groups, chain) of the durable log at path, read as RecoverLog reads it.
+    """(header, committed bytes, committed groups, chain, stopped) of the durable log at path, as RecoverLog reads it.
 
     internal/journal RecoverLog's truncated-tail rule (ADR 0027 section 5):
     a complete valid header, then committed groups whose every line is
     complete and valid, the chain intact and the sequence contiguous from
     1, then optionally a torn tail of complete valid records of one group
-    with no commit and at most one final fragment with no newline (a clean
-    stop's mark is such a fragment too, ADR 0027 amendment 2026-12-15).
+    with no commit and at most one final fragment with no newline. Only a
+    newline ends a line. A final fragment that is exactly the mark of a
+    clean stop for the last commit, with no record after it, makes stopped
+    true; bytes after that mark are damage (ADR 0027, amended 2026-12-15).
+    Each record's envelope is checked as internal/event Envelope.Validate
+    checks the fields read here.
     committed is the file's bytes up to and including its last commit; each
     group is its records ({"sequence", "kind", "envelope", "record_hash"});
     chain is the last commit's record hash as raw bytes (the header's seed
@@ -313,7 +321,10 @@ def _recover(path):
     trimming it could drop a committed group whose orders were sent.
     """
     data = Path(path).read_bytes()
-    lines = data.splitlines(keepends=True)
+    lines = [line + b"\n" for line in data.split(b"\n")]
+    lines[-1] = lines[-1][:-1]
+    if not lines[-1]:
+        lines.pop()
     if not lines or not lines[0].endswith(b"\n"):
         raise EngineRefused("log {} has no complete header line".format(path))
     header = _strict_json(path, 1, lines[0])
@@ -325,8 +336,16 @@ def _recover(path):
     chain = committed_chain = log_chain_seed(header)
     sequence, offset, committed_end = 0, len(lines[0]), len(lines[0])
     groups, pending = [], []
+    stopped = False
     for n, raw in enumerate(lines[1:], 2):
         if not raw.endswith(b"\n"):
+            mark = '{{"stopped":{{"sequence":{},"record_hash":"{}"}}}}'.format(
+                sequence, groups[-1][-1]["record_hash"]).encode() if groups and not pending else None
+            if mark is not None and raw.startswith(mark):
+                if raw != mark:
+                    raise EngineRefused("log {} line {}: bytes follow the mark of a clean stop, which is the last "
+                                        "thing the engine writes".format(path, n))
+                stopped = True
             break
         offset += len(raw)
         line = _strict_json(path, n, raw)
@@ -336,6 +355,7 @@ def _recover(path):
                 raise EngineRefused("log {} line {}: the sequence does not follow {}".format(path, n, sequence))
             if record.get("kind") != ("decision" if pending else "input"):
                 raise EngineRefused("log {} line {}: a group is one input followed by its decisions".format(path, n))
+            _check_envelope(path, n, record.get("envelope"))
             digest = log_chain_next(chain, record["kind"], record.get("envelope"), _stored_payload(path, n, raw, record))
             if digest is None or "sha256:" + digest.hex() != record.get("record_hash"):
                 raise EngineRefused("log {} line {}: the record hash chain is broken".format(path, n))
@@ -348,7 +368,19 @@ def _recover(path):
             pending, committed_chain, committed_end = [], chain, offset
         else:
             raise EngineRefused("log {} line {}: a line is exactly one of a record and a commit".format(path, n))
-    return header, data[:committed_end], groups, committed_chain
+    return header, data[:committed_end], groups, committed_chain, stopped
+
+
+def _check_envelope(path, n, envelope):
+    """EngineRefused unless envelope has the fields internal/event Envelope.Validate requires that are read here."""
+    def positive(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    if (not isinstance(envelope, dict)
+            or not all(isinstance(envelope.get(k), str) and envelope[k] for k in (
+                "id", "type", "source", "strategy_version", "configuration_hash", "event_time", "recorded_at"))
+            or envelope.get("envelope_version") != 1
+            or not positive(envelope.get("schema_version")) or not positive(envelope.get("sequence"))):
+        raise EngineRefused("log {} line {}: the record's envelope is not a valid event envelope".format(path, n))
 
 
 def _strict_json(path, n, raw):

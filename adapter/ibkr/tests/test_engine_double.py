@@ -124,6 +124,49 @@ class ResumedTests(unittest.TestCase):
             LoggedEngine.resumed(self.crashed, self.resumed_log)
         self.assertFalse(Path(self.resumed_log).exists())
 
+    def stop_mark(self):
+        """The mark a clean stop leaves after the log's last commit, with no newline (ADR 0027, amended 2026-12-15)."""
+        last = json.loads(Path(self.crashed).read_text(encoding="utf-8").splitlines()[-1])["commit"]
+        return '{{"stopped":{{"sequence":{},"record_hash":"{}"}}}}'.format(last["sequence"], last["record_hash"]).encode()
+
+    def test_a_cleanly_stopped_log_is_not_resumed(self):
+        self.crashed_run()
+        mark = self.stop_mark()
+        with open(self.crashed, "ab") as f:
+            f.write(mark)
+        with self.assertRaises(EngineRefused):
+            LoggedEngine.resumed(self.crashed, self.resumed_log)
+        self.assertFalse(Path(self.resumed_log).exists())
+
+    def test_bytes_after_a_clean_stops_mark_are_damage(self):
+        self.crashed_run()
+        mark = self.stop_mark()
+        with open(self.crashed, "ab") as f:
+            f.write(mark + b'{"rec')
+        with self.assertRaises(EngineRefused):
+            LoggedEngine.resumed(self.crashed, self.resumed_log)
+        self.assertFalse(Path(self.resumed_log).exists())
+
+    def test_a_carriage_return_inside_a_committed_line_ends_no_line(self):
+        # JSON whitespace may hold a carriage return; only a newline ends a
+        # line of the durable log, as internal/journal reads it.
+        self.crashed_run()
+        lines = Path(self.crashed).read_bytes().splitlines(keepends=True)
+        first_commit = next(i for i, line in enumerate(lines) if line.startswith(b'{"commit"'))
+        lines[first_commit] = lines[first_commit].replace(b'{"commit":', b'{"commit":\r', 1)
+        Path(self.crashed).write_bytes(b"".join(lines))
+        resumed = LoggedEngine.resumed(self.crashed, self.resumed_log)
+        self.assertEqual(sorted(resumed.copied)[-2:], ["input-1", "input-2"])
+        self.assertEqual(Path(self.resumed_log).read_bytes(), b"".join(lines))
+
+    def test_a_decision_envelope_without_a_positive_schema_version_is_refused(self):
+        # internal/event Envelope.Validate: the schema version must be positive.
+        engine = LoggedEngine(self.crashed, decisions={"input-1": [dict(WHOLE, schema_version=0)]})
+        engine.decide(envelope(engine, "input-1"))
+        with self.assertRaises(EngineRefused):
+            LoggedEngine.resumed(self.crashed, self.resumed_log)
+        self.assertFalse(Path(self.resumed_log).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
