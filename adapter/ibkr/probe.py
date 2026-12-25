@@ -67,6 +67,8 @@ import report_versions
 from relay import FILL_TYPE, LOG_DECISION, LOG_INPUT, RELEASED, ResolveRefused, _committed_groups
 from wire import kinds
 
+# The modes an operator may state with --mode; the probe has no default.
+MODES = ("dry-run", "paper", "live")
 STARTED = re.compile(r"ibkr adapter starting mode=(\S+) client_id=(\d+) sending=(on|off) ibapi=(\S+)")
 CONNECTED = re.compile(r"ibkr link state=connected reason=(\S*) client_id=(\d+)")
 SERVER_VERSION = re.compile(r"ibkr gateway server_version=(\S+) contract_data=(\S+)")
@@ -258,9 +260,10 @@ def check_journal(lines, client_id, mode, report, expect_batch=False):
                     "one start (journalctl _SYSTEMD_INVOCATION_ID=...)".format(len(started)))
     else:
         got_mode, got_id, sending = started[0].group(1), int(started[0].group(2)), started[0].group(3)
-        if got_id != client_id or (mode and got_mode != mode) or (sending == "on" and got_mode != "paper"):
+        # The stated mode is always compared: an empty or unknown one fails, never skips the check.
+        if got_id != client_id or mode not in MODES or got_mode != mode or (sending == "on" and got_mode != "paper"):
             report.fail("the adapter started mode={} client_id={} sending={}; want mode={} client_id={} and sending "
-                        "on only in paper".format(got_mode, got_id, sending, mode or got_mode, client_id))
+                        "on only in paper".format(got_mode, got_id, sending, mode, client_id))
         else:
             report.ok("the adapter started: mode={} client_id={} sending={} ibapi={}".format(
                 got_mode, got_id, sending, started[0].group(4)))
@@ -459,7 +462,7 @@ def _check_batch(inputs, snapshot_version, report):
             len(marks), want, len(closes), closes[-1]["payload"].get("period_end")))
 
 
-def run(journal_path, engine_log_path, client_id, snapshot_version=4, mode="dry-run", account="", expect_batch=False):
+def run(journal_path, engine_log_path, client_id, snapshot_version, mode, account="", expect_batch=False):
     """(lines, status) of the probe: every check's line, then passed (0) or FAILED (1)."""
     report = Report()
     queued, latest, answered = False, [], []
