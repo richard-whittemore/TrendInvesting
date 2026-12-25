@@ -176,11 +176,12 @@ def _no_duplicates(pairs):
     # non-ASCII key is refused outright: Go folds some non-ASCII letters
     # (the dotless i, the dotted capital I) to ASCII ones that Python's
     # casefold keeps apart, so such a key could be a duplicate Go reads
-    # and this check misses (fail closed, AGENTS.md rule 5).
+    # and this check misses (fail closed, AGENTS.md rule 5). The key is
+    # shown escaped (!a) so an ASCII-only output stream can print it.
     out, seen = {}, set()
     for k, v in pairs:
         if not k.isascii():
-            raise ValueError("non-ASCII key {!r} (only ASCII field names are read)".format(k))
+            raise ValueError("non-ASCII key {!a} (only ASCII field names are read)".format(k))
         if k.casefold() in seen:
             raise ValueError("duplicate key {!r}".format(k))
         seen.add(k.casefold())
@@ -211,7 +212,9 @@ ABSENT = object()
 def _one(body, name, where, absent=None):
     # Any ASCII letter case, as Go's encoding/json matches field names. A
     # non-ASCII name that only Unicode folding makes this one (a ligature,
-    # the Kelvin or long s sign) is refused, never read nor ignored. Go's
+    # the Kelvin or long s sign) is refused, never read nor ignored; the
+    # refusal happens at load, in _no_duplicates, and this check is kept
+    # as a second guard. Go's
     # encoding/json would read the Kelvin and long s spellings as this
     # field; refusing them is deliberately stricter than Go (fail closed,
     # AGENTS.md rule 5).
@@ -316,8 +319,9 @@ def ira_records(orders, where):
                 raise InputError("{}: order {}'s IRA record cannot be read: {}".format(where, o["id"], e))
             if not isinstance(record, dict):
                 raise InputError("{}: order {}'s IRA record is not an object".format(where, o["id"]))
-            # The template writes ASCII field names only; any other name
-            # could be read by Go's case folding as a setting unseen here.
+            # The template writes ASCII field names only. _no_duplicates
+            # already refused any other name when the record was decoded
+            # above; this check is kept as a second guard.
             odd = [k for k in record if not k.isascii()]
             if odd:
                 raise InputError("{}: order {}'s IRA record has a non-ASCII field {!r}".format(where, o["id"], odd[0]))
@@ -368,8 +372,9 @@ def settings_differ(records, want):
     (the parity chapter, "The one rule: no mismatch is ever excused"; ADR
     0026, D7-F and its amendment of 2026-10-31 for the D7-F fields).
     Field names are matched in any ASCII letter case, as Go's encoding/json
-    reads them (keys are unique case-folded, _no_duplicates; a non-ASCII
-    name is refused, ira_records)."""
+    reads them (keys are unique case-folded, and a non-ASCII name is refused
+    at load, both in _no_duplicates; ira_records re-checks as a second
+    guard)."""
     for record in records:
         record = {k.lower(): v for k, v in record.items()}
         for k, v in want.items():

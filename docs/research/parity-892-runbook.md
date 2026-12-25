@@ -98,6 +98,18 @@ not, or its value is empty, `null`, contains any other character or
 differs from the page's ID, **stop and tell the supervisor before spending
 any credits**: the comparison would refuse every run's file with exit 2.
 
+Also check, on the same file, that no field name anywhere in it contains
+a non-ASCII character (the comparison refuses the whole file otherwise).
+In Terminal, with the file's path in place of `FILE`, this prints every
+such name, and prints nothing when there is none:
+
+```
+python3 -c 'import json,sys; json.load(open(sys.argv[1]), object_pairs_hook=lambda p: [print(ascii(k)) for k,_ in p if not k.isascii()] and None or dict(p))' FILE
+```
+
+If it prints any name, **stop and tell the supervisor before spending any
+credits**.
+
 ## Step 2: set up a project in QuantConnect (once per run)
 
 For each run, in the order of the table:
@@ -149,8 +161,8 @@ backtest results page:
 The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
 The comparison needs each order's events (its fills and cancels, each with
-its `orderId`, `orderEventId` and `fillQuantity`), either inside every
-order or as a separate `orderEvents` list (its name in any ASCII letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. The comparison script itself reads `backtestId`, `orders` and `orderEvents` in the results file, and the execution settings in each IRA export record, in any ASCII letter case. The other fields it checks (an order's `id` and `tag`, an event's `orderId`, `orderEventId` and `fillQuantity`, and the runtime statistics) it reads in their exact case only. Every other field is passed unchanged to cmd/parity, whose Go decoder matches field names its own way (ASCII letter case ignored). Any field name anywhere in the file that contains a non-ASCII character (a ligature, the Kelvin sign, a long s, a dotless i, a dotted capital I, or any other) is refused with exit 2, whether or not it looks like a field the comparison reads.
+its `orderId`, `orderEventId` and `fillQuantity`), either nested in every
+order under a key named `events` (exact case), or as a separate `orderEvents` list (its name in any ASCII letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. The comparison script itself reads `backtestId`, `orders` and `orderEvents` in the results file, and the execution settings in each IRA export record, in any ASCII letter case. The other fields it checks (an order's `id`, `tag` and nested `events`, an event's `orderId`, `orderEventId` and `fillQuantity`, and the runtime statistics) it reads in their exact case only. What it hands to cmd/parity is only the list of orders, each with its events attached; every field inside those orders and events is passed unchanged, and cmd/parity's Go decoder matches field names its own way (ASCII letter case ignored). Nothing else in the file is passed on. Any field name anywhere in the file that contains a non-ASCII character (a ligature, the Kelvin sign, a long s, a dotless i, a dotted capital I, or any other) is refused with exit 2, whether or not it looks like a field the comparison reads, and including the parts it otherwise ignores (for example chart or series names).
 
 Then record each finished run in the day's folder, in a plain text file
 named `runs.txt` (TextEdit: Format, Make Plain Text), one line per run,

@@ -7,6 +7,7 @@ synthetic. Standard library only.
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -693,8 +694,9 @@ class CompareTest(unittest.TestCase):
 
     def test_a_field_name_that_only_unicode_folds_to_one_read_is_an_input_error(self):
         # Field names are matched in ASCII letter case only; a look-alike
-        # (a ligature, the Kelvin or long s sign) is refused by name, never
-        # read nor ignored.
+        # (a ligature, the Kelvin or long s sign) is refused at load, in
+        # _no_duplicates, by name, never read nor ignored. The later
+        # look-alike check in _one is kept as a second guard.
         for name in ("backte\ufb06Id", "bac\u212atestId", "backte\u017ftId"):
             with self.subTest(name=name):
                 self._pair()
@@ -705,14 +707,14 @@ class CompareTest(unittest.TestCase):
                 runner = _Runner({})
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
-                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(name)):
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(name))):
                     c._load(self._path("IRA_PARITY"))
         # Alongside valid nested events: refused, not ignored as a second
         # event source.
         orders = _orders("IRA_PARITY")
         events = [dict(e) for o in orders.values() for e in o["events"]]
         self._results("IRA_PARITY", orders=orders, extra={"orderEvent\u017f": events})
-        with self.assertRaisesRegex(c.InputError, "non-ASCII key 'orderEvent\u017f'"):
+        with self.assertRaisesRegex(c.InputError, "non-ASCII key 'orderEvent\\\\u017f'"):
             self._orders_of("IRA_PARITY")
 
     def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
@@ -739,7 +741,7 @@ class CompareTest(unittest.TestCase):
                 runner = _Runner({})
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
-                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(key)):
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(key))):
                     self._orders_of("IRA_PARITY")
         for name in ("backtest\u0131d", "backtest\u0130d"):
             with self.subTest(name=name):
@@ -748,8 +750,31 @@ class CompareTest(unittest.TestCase):
                 runner = _Runner({})
                 self.assertEqual(self._compare("is", runner)[0], 2)
                 self.assertEqual(runner.calls, [])
-                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + repr(name)):
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(name))):
                     c._load(self._path("IRA_PARITY"))
+
+    def test_a_non_ascii_key_is_reported_escaped_on_an_ascii_only_stream(self):
+        # The refusal prints the key; a printable non-ASCII character must
+        # not make an ASCII-only output raise instead of exiting 2.
+        self._pair()
+        self._results("IRA_PARITY", extra={"orderEvent\u017f": []})
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+        code = c.compare(self.dir, "is", self.calendar, _Runner({}), out)
+        out.flush()
+        self.assertEqual(code, 2)
+        self.assertIn("non-ASCII key 'orderEvent\\u017f'", raw.getvalue().decode("ascii"))
+
+    def test_a_non_ascii_key_in_ignored_results_metadata_is_an_input_error(self):
+        # A chart or series name the comparison never reads is still refused:
+        # the whole file is decoded under the same rule.
+        self._pair()
+        self._results("IRA_PARITY", extra={"charts": {"Equity\u017f": {"series": {}}}})
+        runner = _Runner({})
+        code, out = self._compare("is", runner)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(runner.calls, [])
+        self.assertIn("non-ASCII key 'Equity\\u017f'", out)
 
     def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
         self._pair()
