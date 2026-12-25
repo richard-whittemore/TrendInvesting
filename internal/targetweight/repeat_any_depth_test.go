@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -201,18 +202,56 @@ func prefixHandler(t *testing.T, inputs []event.Envelope, decideFrom time.Time) 
 	return h, decisions
 }
 
-// assertAmbiguousCopyStops applies, to a handler holding inputs, a copy of
-// fill with a key repeated below its top level, and checks the stopping
+// repeatedCopies are the copies of fill whose payload repeats a key, each
+// with its refusal's cause: below the top level; a real field at the top
+// level, the same scalar stated twice, which read clean would be counted
+// last-wins; and the same field stated again as null, which read clean
+// would keep the first scalar (ADR 0027, "How it is read").
+func repeatedCopies(t *testing.T, fill event.Envelope) map[string]struct {
+	in    event.Envelope
+	cause string
+} {
+	t.Helper()
+	var p struct {
+		Quantity int64 `json:"quantity"`
+	}
+	decode(t, fill, &p)
+	trailingNull := fill
+	trailingNull.Payload = append(append([]byte{}, fill.Payload[:len(fill.Payload)-1]...), []byte(`,"quantity":null}`)...)
+	trailingNull.PayloadHash = event.HashPayload(trailingNull.Payload)
+	topLevel := fill.Type + ` payload: key "quantity" is stated more than once, at quantity`
+	return map[string]struct {
+		in    event.Envelope
+		cause string
+	}{
+		"nested repeat":        {withExtension(fill, `"x":{"a":1,"a":2}`), fill.Type + ` payload: key "a" is stated more than once, at x.a`},
+		"top-level same value": {withExtension(fill, `"quantity":`+strconv.FormatInt(p.Quantity, 10)), topLevel},
+		"top-level then null":  {trailingNull, topLevel},
+	}
+}
+
+// assertAmbiguousCopyStops applies, to a handler holding inputs, each copy
+// of fill that repeats a key (repeatedCopies), and checks the stopping
 // refusal, that no order is released, and that the handler is left as it
 // was before the copy, a momentum run's report on every order it released
 // included.
 func assertAmbiguousCopyStops(t *testing.T, inputs []event.Envelope, fill event.Envelope, decideFrom time.Time, momentum bool) {
 	t.Helper()
+	for name, c := range repeatedCopies(t, fill) {
+		t.Run(name, func(t *testing.T) {
+			assertCopyStops(t, inputs, c.in, c.cause, decideFrom, momentum)
+		})
+	}
+}
+
+// assertCopyStops is assertAmbiguousCopyStops for one copy, in, refused
+// with cause.
+func assertCopyStops(t *testing.T, inputs []event.Envelope, in event.Envelope, cause string, decideFrom time.Time, momentum bool) {
+	t.Helper()
 	before, decisions := prefixHandler(t, inputs, decideFrom)
 	live, _ := prefixHandler(t, inputs, decideFrom)
-	in := withExtension(fill, `"x":{"a":1,"a":2}`)
 	out, err := live.Apply(t.Context(), in)
-	assertStoppingRefusal(t, in, out, err, fill.Type+` payload: key "a" is stated more than once, at x.a`)
+	assertStoppingRefusal(t, in, out, err, cause)
 	if got := ofType(out, event.OrderReleasedEventType); len(got) != 0 {
 		t.Errorf("the refused fill released %d orders, want none", len(got))
 	}
@@ -280,6 +319,25 @@ func TestAnAmbiguousBoostFillOnAnOpenOrderStops(t *testing.T) {
 			t.Fatalf("setup: the fill is version %d, want the current %d", in.SchemaVersion, event.FillTargetWeightVersion)
 		}
 		assertAmbiguousCopyStops(t, r.inputs[:i], in, sessionEnd(0), false)
+		return
+	}
+	t.Fatal("setup: the Boost run made no fill")
+}
+
+// TestAnAmbiguousCopyOfACountedFillOnlyStops: a copy, under a new ID, of a
+// fill the run has already counted is refused whole when its payload
+// repeats a key: one version 1 mark and a stopping error, and the books
+// as before it, with no second count of the execution (ADR 0027, "How it
+// is read"; fail closed, AGENTS.md).
+func TestAnAmbiguousCopyOfACountedFillOnlyStops(t *testing.T) {
+	r := simulate(t, options{})
+	for i, in := range r.inputs {
+		if in.Type != event.FillEventType {
+			continue
+		}
+		again := in
+		again.ID += ":again"
+		assertAmbiguousCopyStops(t, r.inputs[:i+1], again, sessionEnd(0), false)
 		return
 	}
 	t.Fatal("setup: the Boost run made no fill")
