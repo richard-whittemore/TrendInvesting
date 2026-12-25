@@ -190,7 +190,7 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 
 // unreadableNote is said in a page sent because the unit-failure record could
 // not be read.
-const unreadableNote = "\nThe unit-failure record could not be read, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand, and move the record aside (docs/manual/alerts-and-dashboard.md, troubleshooting)."
+const unreadableNote = "\nThe unit-failure record could not be read, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand. If the record is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons, fix the access and leave it in place (docs/manual/alerts-and-dashboard.md, troubleshooting)."
 
 // pageUnrecorded pages run, a failed run of unit, when the unit-failure
 // record's lock could not be opened or got in time, or the record could not
@@ -1169,11 +1169,23 @@ func allTook(senders []sender, key string, seen map[string]bool) bool {
 // clearUnit resolves and forgets the page of every failed run of unit but
 // current (the reporter's own run, which is not failed while it runs), under
 // the record's lock. It waits for the lock no longer than the pages do
-// (unitLockWait), so a stalled holder never keeps the firing running; when
-// the lock is not got its error fails the firing and the resolve waits for
-// the next firing. It sends no page, so none is withheld (ADR 0019,
-// "Alerting").
+// (unitLockWait), so a stalled holder never keeps the firing running. When
+// the lock is not got it says so on stderr and skips the resolve, leaving it
+// for a later firing; the firing is not failed, since the hook or the other
+// reporter may hold the lock for a healthy reason. It sends no page, so none
+// is withheld (ADR 0019, "Alerting"). An unreadable record, or any other
+// error, is returned.
 func clearUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time) error {
+	err := resolveUnit(path, unit, current, senders, setAside, at)
+	if locked := (lockError{}); errors.As(err, &locked) && !locked.unreadable {
+		fmt.Fprintf(os.Stderr, "reporter: the self-resolve of %s was skipped because the unit-failure record's lock was held; a later firing resolves it: %v\n", unit, err)
+		return nil
+	}
+	return err
+}
+
+// resolveUnit is clearUnit's resolve under the record's lock.
+func resolveUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time) error {
 	return withUnitStateWait(path, at, unitLockWait, func(u *unitState) error {
 		var failures []error
 		// The unit's own held failures are seen well: handled, not forgotten, so

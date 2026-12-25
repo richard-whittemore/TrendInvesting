@@ -2686,7 +2686,7 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-within a minute of the stop (up to 10 seconds more if it waits on a held record lock), not after two sessions of silence.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 2.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
 
 The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
 minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
@@ -2782,7 +2782,9 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   many firings fail after it (with the hourly reminder), and resolved by the
   next firing that finishes without a fault.
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
-  no channel took the page; the reporter's next firing tries again.
+  no channel may have taken the page; the reporter's next firing tries again.
+  The hook can also fail after delivering an unrecorded page, when the
+  record's lock was not got or the record could not be read.
 
 ## What can go wrong, and what happens then
 

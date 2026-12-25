@@ -323,23 +323,80 @@ func TestTheFiringPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
 	checkUnrecordedPageFor(t, r, hard, path, before, "unreadable", "could not be read")
 }
 
-// The firing's self-resolve waits for the record's lock no longer than the
-// pages do: a held lock ends it with the lock's error within the bound, and
-// the resolve is left for the next firing (ADR 0019, "Alerting").
-func TestTheSelfResolveGivesUpOnAHeldLock(t *testing.T) {
+// A self-resolve that cannot get the lock within its bound skips the resolve
+// and lets the firing succeed: it sends no page, so none is withheld, and a
+// later firing with the lock free resolves (ADR 0019, "Alerting"; manual,
+// "Alerts, the daily summary and the dashboard").
+func TestTheSelfResolveSkipsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
 	shortUnitLockWait(t)
-	path, before := lockCase(t, "held")
+	const unit = "ti-adapter-boost.service"
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	key := "ntfy|unit-failed:" + unit + "/" + firstRun
+	if err := saveState(path, map[string]bool{key: true}, map[string]time.Time{key: lockSaturday.Add(-time.Hour)}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	stderr := captureStderr(t)
 	done := make(chan error, 1)
-	go func() { done <- clearUnit(path, "ti-reporter@boost.service", "", nil, nil, lockSaturday) }()
+	go func() { done <- clearUnit(path, unit, "", nil, nil, lockSaturday) }()
 	select {
 	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "lock") {
-			t.Errorf("the self-resolve got no lock error: %v", err)
+		if err != nil {
+			t.Errorf("a held lock failed the firing: %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the self-resolve waited on the lock past its bound")
 	}
+	if said := stderr(); !strings.Contains(said, "skipped") || !strings.Contains(said, "lock") {
+		t.Errorf("the skipped resolve was not said on stderr: %q", said)
+	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the record changed (%v):\nbefore %s\nafter  %s", err, before, after)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearUnit(path, unit, "", nil, nil, lockSaturday.Add(5*time.Minute)); err != nil {
+		t.Fatalf("the later self-resolve failed: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
+		t.Errorf("the later firing left the failure unresolved (%v): %s", err, after)
+	}
+}
+
+// captureStderr sends os.Stderr to a pipe until the test ends; the returned
+// func gives what was written so far and restores os.Stderr.
+func captureStderr(t *testing.T) func() string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stderr
+	os.Stderr = w
+	restored := false
+	restore := func() {
+		if !restored {
+			restored = true
+			os.Stderr = was
+			_ = w.Close()
+		}
+	}
+	t.Cleanup(func() { restore(); _ = r.Close() })
+	return func() string {
+		restore()
+		b, _ := io.ReadAll(r)
+		return string(b)
 	}
 }
