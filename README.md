@@ -16,7 +16,9 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 
 The Traditional IRA runs D7-F at a one-share increment. D7-L is retired
 and kept for replay (ADR 0026). Buy scaling with the cash buffer has its
-own tests. Its [backtest comparison](docs/manual/parity.md) is still pending.
+own tests. Its [backtest comparison](docs/manual/parity.md) is still pending:
+the owner runs it by hand from
+[a runbook](docs/research/parity-892-runbook.md).
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
