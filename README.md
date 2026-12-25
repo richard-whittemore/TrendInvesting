@@ -112,8 +112,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   broker snapshot if an open-order row repeats a field or lists a `tw-`
   ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
   check IBKR and cancel working `tw-` orders or let them finish first.
-  Other nested rows, such as positions, still lack this duplicate-field
-  check (`docs/manual/reconciliation.md`).
+  From Boost rules 1.50.0 and Momentum rules 1.51.0 (built, not yet
+  installed) the engine refuses, before reading it, any broker snapshot,
+  reconciliation, fill, order status, retirement or clearance that repeats
+  a key at any depth, states a key outside ASCII or nests deeper than 9997
+  levels, and stops ([engine](docs/manual/engine.md#an-input-that-repeats-a-key));
+  until that build is installed, nested rows such as positions still lack
+  this check on the server (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate, and
@@ -291,13 +296,24 @@ pages at once and stops the outside heartbeat, even inside a window
 A wider rule, no heartbeat ping while any capital-safety incident is open, is
 not built yet.
 
+**A release closes only a window it can confirm (built, not yet installed on
+the server).** `ti-maintenance end --id` reads the marker only when it is a
+regular file. A symlink, folder or FIFO there, or a lookup that fails for any
+reason but "not found", makes it refuse with "could not look up ... to close
+window" and fail, so `ti-release` says the window could not be closed instead
+of reporting success. No marker, or no marker folder, still means nothing to
+close ([server](docs/manual/server.md), "Installing a release").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under
 its lock (waiting up to 50 seconds for another reporter); otherwise it logs
 one "heartbeat withheld" line and sends no ping
 ([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows),
-"The clock at the ping").
+"The clock at the ping"). Just before the ping it also makes one try, without
+waiting, at the unit-failure record's lock and withholds the ping when the lock
+is busy or the record shows a failure recorded during the firing on a unit it
+sampled healthy ("The unit record at the ping").
 
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
@@ -320,7 +336,12 @@ when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
 dashboard will warn "Retirements not read". An order retired that day may
 then show as released or be missing. If a mark says the engine failed on an
-input, that update pages instead of sending a summary. When something goes wrong, start with
+input, that update pages instead of sending a summary. Boost's routine
+"order ... retired" message is also built and not yet installed in its new
+wording: it says the order may have reached IBKR and asks you to check IBKR
+open orders and executions by orderRef, instead of saying it was never sent,
+and the phone asks every account for that check first
+([order lifecycle](docs/manual/order-lifecycle.md)). When something goes wrong, start with
 `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (an annotated

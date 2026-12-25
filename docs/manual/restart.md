@@ -89,15 +89,67 @@ otherwise, so the reader refuses the log instead of reading the last copy.
 The message names the log, the line and where the key is, never a value,
 and says to stop for a person, keep the log unchanged where it is, and not
 quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
-"A log that repeats a key"). Not covered yet: there is no general recursive
-check on live inputs, so a live input whose payload repeats a nested key is
-still decided, on whichever copy the decoder keeps (the later one, an earlier
-one, or the two merged), and only the next start refuses its log. The
-one existing exception is the Momentum open-order check above: from Momentum
-1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
-a field, and stops. Bytes the reader never decodes (an incomplete header,
+"A log that repeats a key"). From Boost rules 1.50.0 and Momentum rules 1.51.0 the live engine checks
+the same way before it reads an input: an `account.broker.snapshot`,
+`account.reconciliation`, `execution.fill`, `execution.order.lifecycle`,
+`execution.order.retired` or `operator.rebalance.cleared` whose payload
+repeats a key at any depth, states a key outside ASCII, or nests deeper than
+9997 levels is refused whole, before any check reads it. The engine commits
+the input with one `strategy.input.refused` mark and stops; a fill or order
+status so refused names every order released before it, so none is retired
+as never sent ([engine](engine.md), "An input that repeats a key"). The next
+start refuses that log as above. A clearance from the operator inbox is
+refused earlier, before it is recorded: the inbox does not decode a file
+that repeats a field or is not the record the operator tool writes, so the
+run stops with `engine: operator record <file> cannot be decoded`, no input
+or mark is committed, and the file stays pending; keep it unchanged. 9997 is the deepest payload whose log line,
+three objects deeper, a later start can read back; a deeper one the socket
+admits is not written to the durable log at all, so neither it nor its mark
+is committed there: the run stops on the recording failure, the durable log
+reads clean to its previous commit, and the next start does not refuse it by
+itself. The end-of-run journal, whose records enclose the payload in two
+objects, can still hold a payload of 9998 levels and its mark; keep it
+unchanged. A payload of 10000 levels or more is rejected by the socket as
+`invalid_frame` before the check, records nothing and does not stop the
+engine; the adapter stops on that reply. The stop sentence below still
+applies, with the stop message, the adapter's pending input and any such
+journal as the evidence.
+Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
+
+#### The stop sentence
+
+**If this log holds, or may hold, a stopping refusal, do not use the steps
+below, whichever message, row or section sent you here, even if the log
+reads back.** This sentence comes before every other instruction, including
+one that says a fresh run, a resume or another row takes precedence: the
+engine manual's rows for a duplicate top-level key, a decision timeout and
+an unwritten journal included. A stopping refusal is held or suspected when
+any of these exists: a `strategy.input.refused` mark that stopped its run,
+whether intact, torn or missing; the engine's stop error naming a refused
+input, or a recording failure on one (`journalctl -u ti-engine@<instance>`);
+a refused reply that identifies a stopping refusal, or any refusal not yet
+explained, since an ordinary refusal also stops the adapter; or a decision
+timeout, an abandoned decision, a frame refused while a decision ran, or a
+recording failure, while the adapter's pending input is an
+`account.broker.snapshot`, `account.reconciliation`, `execution.fill`,
+`execution.order.lifecycle` or `execution.order.retired` not yet shown to be
+free of a repeated key, a key outside ASCII and deeper nesting than the
+engine checks. This holds even if no byte of that input reached the log: a
+log that reads clean to its last commit, and a missing mark, rule nothing
+out, and the pending input and end-of-run journal may be the only evidence.
+Keep both programs stopped. Keep the log, pending input, outbox and journals
+unchanged. Do not settle the pending input as from an ended run, start a
+fresh run, resume, or move a log. Follow `docs/runbooks/durable-log.md`, "A
+log that repeats a key", steps 1-3. If the log is already in the quarantine
+folder, leave it there and go no further. The ordinary procedure applies
+only once every indication above is resolved: each refusal shown to be
+ordinary, and a pending input shown clean only where that unchecked input
+was the sole reason for suspicion. A clean pending input alone clears
+nothing else: a broker snapshot free of repeated keys can still be a
+stopping refusal (one listing an order already retired, for example), and
+a recording failure can leave its mark out of the log.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**
@@ -592,6 +644,9 @@ runbook"); the section is named where there is one.
 
 ### Starting a fresh run
 
+Before step 1, read [the stop sentence](#the-stop-sentence): it overrides
+this procedure when a stopping refusal is held or suspected.
+
 1. Before approving a Momentum fresh run, check IBKR for working `tw-`
    orders. Cancel them or let them finish first. Confirm they have ended
    and reconcile the account.
@@ -771,6 +826,8 @@ An approval cannot carry a latch change recorded only in the set-aside log
 (ADR 0026, point 5).
 
 ### Resuming after a crash
+
+Before anything here, read [the stop sentence](#the-stop-sentence).
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
