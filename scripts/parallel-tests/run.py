@@ -10,9 +10,10 @@ gets one for each of its classes, and a --split class one for each of its tests
 (its setUpClass then runs in each); an --alone module runs with no other beside
 it. It exits 0 only when every process exited 0 with a report of its tests and
 the tests run are exactly the ones one discovery of the whole suite finds, each
-the same number of times. It signals only the processes it started, through
-their Popen handles, and only when it is itself interrupted
-(docs/development.md, "Ending processes").
+the same number of times. It signals only the processes it started and still
+holds, and only when it is itself interrupted: its signal handler sends TERM to
+each by its exact pid, and its ending sends TERM, then KILL, through their Popen
+handles (docs/development.md, "Ending processes").
 """
 import argparse
 from collections import Counter
@@ -29,6 +30,8 @@ import unittest
 
 PATTERN = "test_*.py"
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+# The one name through which this script sends a signal by pid: the handler's, in interrupted() below.
+kill = os.kill
 
 
 def flatten(suite):
@@ -82,6 +85,10 @@ class Unit:
         self.name, self.pattern, self.only, self.listing = name, pattern, only, listing
         self.ids, self.skipped, self.problem, self.seconds, self.output = [], 0, None, 0.0, ""
         self.tmp = self.process = None
+        # True from just before any Popen call that can reap the child (poll, wait, terminate, kill) until a poll
+        # returns None; once a call has read a status, or the ending has begun, it stays True. The handler never
+        # signals a unit with it set, since the child's pid may then be free for another process.
+        self.reaped = False
 
     def start(self, args, work):
         self.folder = Path(tempfile.mkdtemp(dir=work))
@@ -119,25 +126,40 @@ class Unit:
                 self.problem = "no tests"
         self.remove_tmp()
 
+    def ended(self):
+        """Whether the child has ended, by a poll made with the reaped flag set (and cleared only if it runs on)."""
+        self.reaped = True
+        if self.process.poll() is None:
+            self.reaped = False
+            return False
+        return True
+
     def terminate(self):
-        """Ask the child, if it is still running, to end."""
-        if self.process is not None and self.process.poll() is None:
-            self.process.terminate()
+        """Ask the child, if it is still running, to end. From here on the unit is never the handler's."""
+        if self.process is not None:
+            self.reaped = True
+            if self.process.poll() is None:
+                self.process.terminate()
 
     def stop(self):
-        """Wait for a child told to terminate, kill it if it does not end, and print what it had printed."""
+        """Wait for a child told to terminate, kill it if it does not end, and remove its temporary folder."""
         if self.process is not None:
+            self.reaped = True
             try:
                 self.process.wait(10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        self.remove_tmp()
+
+    def show(self):
+        """Print what an ended child had printed."""
+        if self.process is not None:
             try:
                 print("parallel-tests: interrupted: ending {}".format(self.name), flush=True)
                 print((self.folder / "output").read_text(errors="replace"), flush=True)
             except OSError:
-                pass  # its output cannot be read or shown; the other children must still be ended
-        self.remove_tmp()
+                pass  # its output cannot be read or shown; the other children's must still be tried
 
     def remove_tmp(self):
         if self.tmp is not None:
@@ -146,7 +168,10 @@ class Unit:
 
 def run_units(units, workers, args, work):
     """Run the units, at most workers at once, printing each one's name as it starts and its result as it ends."""
+    global RUNNING
     waiting, running = list(units), []
+    # The handler's view of the running units: this same list, bound before any unit joins it.
+    RUNNING = running
     try:
         while waiting or running:
             check_interrupted()
@@ -156,7 +181,9 @@ def run_units(units, workers, args, work):
                 running.append(unit)  # before it starts, so an interruption in between still ends it
                 print("start {:21}{}".format("", unit.name), flush=True)
                 unit.start(args, work)
-            ended = [unit for unit in running if unit.process.poll() is not None]
+            ended = [unit for unit in running if unit.ended()]
+            # The handler skips a unit being polled; this check stops the run before any write after such a skip.
+            check_interrupted()
             for unit in ended:
                 running.remove(unit)
                 unit.finish()
@@ -172,12 +199,19 @@ def run_units(units, workers, args, work):
                 time.sleep(.02)
     finally:
         if running:  # interrupted: end every child, whatever else arrives meanwhile
+            # Ignored before the first terminate, and never handled again in this run.
             for number in SIGNALS:
                 signal.signal(number, signal.SIG_IGN)
             for unit in running:
                 unit.terminate()
+            # Every child is ended before any output is printed, so no KILL waits behind a write that blocks.
             for unit in running:
                 unit.stop()
+            for unit in running:
+                unit.show()
+        # Not reached if stop() raised; the reference then keeps its units, which is safe only because the
+        # signals stay ignored on that path, so no handler runs.
+        RUNNING = []
 
 
 def split(module, ids, split_classes):
@@ -243,17 +277,36 @@ def parent(args, work):
     return 0 if ok else 1
 
 
-# The first signal that asked this run to end: a list, empty until one arrives. The handler only records it:
-# an exception raised from inside the handler could surface in the middle of a Popen call (just after poll took
-# the handle's waitpid lock, say), leaving the handle unusable and the later wait on that child unable to return.
+# The first signal that asked this run to end: a list, empty until one arrives. The handler raises nothing: an
+# exception raised from inside the handler could surface in the middle of a Popen call (just after poll took the
+# handle's waitpid lock, say), leaving the handle unusable and the later wait on that child unable to return.
 # The run ends at its own check instead, between one Popen call and the next (docs/development.md, "Ending
 # processes").
 INTERRUPTED = []
+# The running units, the same list object run_units appends to and removes from. Handlers run between bytecodes
+# or inside C calls that check for signals; list append, remove and copy do not, so the handler's copy is whole.
+# Unit must not define __eq__, so remove compares by identity.
+RUNNING = []
 
 
 def interrupted(signum, frame):
+    """Record the first signal, then send TERM to each running child that cannot have been reaped, by its exact
+    pid. The handler also runs inside a write blocked on a full pipe, where the run's checks do not, so the
+    children must end from here. It never calls into Popen (its poll can reap a pid before setting returncode),
+    never waits, prints or takes a lock, and lets no exception out."""
     if not INTERRUPTED:
         INTERRUPTED.append(signum)
+    for unit in list(RUNNING):
+        process = unit.process
+        if process is None or unit.reaped:
+            continue
+        pid = process.pid
+        if type(pid) is not int or not 1 < pid <= 2 ** 31 - 1:
+            continue  # never -1 (every process), 0 (this group), 1, or a pid kill(2) would narrow to one
+        try:
+            kill(pid, signal.SIGTERM)
+        except Exception:
+            pass  # gone already, or refused: the run's own ending still waits for it
 
 
 def check_interrupted():
@@ -277,6 +330,9 @@ def main():
         return child(args)
     if args.jobs < 1:
         parser.error("-j must be at least 1")
+    # A child stays a zombie, its pid not reusable, until its poll reaps it, only while SIGCHLD has its default
+    # action: an ignored one (inherited across exec on Linux) would free its pid and lose its status.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for number in SIGNALS:
         signal.signal(number, interrupted)
     with tempfile.TemporaryDirectory(prefix="p") as work:

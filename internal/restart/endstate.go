@@ -466,9 +466,17 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 // "a refused venue report is marked in the log"). A mark is misplaced
 // before any input or in another input's group, where the ID or type it
 // names differs from that of the input it follows. An unreadable or missing
-// type counts as a mismatch. A later misplaced mark for the same ID
-// replaces the earlier one. The second result names the last mark whose
-// input ID cannot be read, if any.
+// type counts as a mismatch. A mark stating input_id or input_type more than
+// once, in any case, has no readable identity: encoding/json matches keys
+// case-insensitively and keeps the last copy, so which input it names would
+// depend on the reader. It is misplaced for every input ID any copy names,
+// its own group's included, and never matches its group's input. It has
+// no readable input ID when no copy of input_id reads, none stated included,
+// or any copy does not read as a non-empty string, though it stays
+// misplaced for every copy that does read (ADR 0015, fail closed;
+// docs/manual/engine.md, "A venue report the engine refuses").
+// A later misplaced mark for the same ID replaces the earlier one. The
+// second result names the last mark whose input ID cannot be read, if any.
 func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 	misplaced := map[string]error{}
 	var unreadableID error
@@ -480,6 +488,15 @@ func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 		}
 		mark := entry.Envelope
 		if mark.Type != event.InputRefusedEventType {
+			continue
+		}
+		if ids, unreadable, repeated := statedIdentity(mark.Payload); repeated {
+			for _, id := range ids {
+				misplaced[id] = fmt.Errorf("%s %s states its input ID or type more than once, so which input it names is unknown (one copy names %s)", mark.Type, mark.ID, id)
+			}
+			if unreadable {
+				unreadableID = fmt.Errorf("%s %s has no readable input ID", mark.Type, mark.ID)
+			}
 			continue
 		}
 		var fields map[string]json.RawMessage
@@ -499,6 +516,50 @@ func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 		}
 	}
 	return misplaced, unreadableID
+}
+
+// statedIdentity reads payload, a mark's, as one JSON object and returns the
+// value of every key matching input_id case-insensitively (strings.EqualFold,
+// as encoding/json matches a field), whether any of those values is not a
+// non-empty string, and whether input_id or input_type is stated more than
+// once in any case. A repeated payload with no readable input_id copy, none
+// stated included, is unreadable, so a repeated input_type alone never
+// leaves a mark with no ID unflagged (ADR 0015, fail closed). A payload that
+// is not one valid object is not repeated: MisplacedRefusalMarks reads it as
+// it reads any other mark.
+func statedIdentity(payload json.RawMessage) (ids []string, unreadable, repeated bool) {
+	if !json.Valid(payload) {
+		return nil, false, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false, false
+	}
+	var idKeys, typeKeys int
+	for dec.More() {
+		// payload is one valid object, so each member reads as a string key
+		// and a value; this guard only fails closed should that ever not hold.
+		tok, err := dec.Token()
+		key, isKey := tok.(string)
+		var raw json.RawMessage
+		if err != nil || !isKey || dec.Decode(&raw) != nil {
+			return ids, true, true
+		}
+		switch {
+		case strings.EqualFold(key, "input_type"):
+			typeKeys++
+		case strings.EqualFold(key, "input_id"):
+			idKeys++
+			var id string
+			if json.Unmarshal(raw, &id) != nil || id == "" {
+				unreadable = true
+				continue
+			}
+			ids = append(ids, id)
+		}
+	}
+	repeated = idKeys > 1 || typeKeys > 1
+	return ids, unreadable || (repeated && len(ids) == 0), repeated
 }
 
 // refuse records that the log or this build refuses a retirement of the

@@ -210,21 +210,28 @@ def market_open(at):
 def _settle(path):
     """How a person settles the refused file at path (docs/manual/market-data.md, "What happens to the file").
 
-    Boost's data job writes a file moved out again from its recordings. An
-    IRA's never writes one its manifest lists again, and stops while one is
-    gone (ADR 0027: an input the engine may have read is never rewritten). A
-    run of it still going may list the file only when it ends, so the message
-    gives no step that moves it: the manual's steps stop the job's timer and
-    wait for a running job before the manifest is read. Those steps name the
-    Traditional IRA's units, so another IRA's message gives the name to put in
-    them.
+    Boost's data job writes a file moved out again from its recordings. A
+    run of it still going lists the run's files when it starts and writes
+    the next from the session after the last it listed, and this adapter
+    checks only that a file starts after the last session it delivered; so
+    Boost's steps stop the job's timer and wait for a running job to end
+    before the move, else the next file could skip the moved one's sessions
+    and be delivered. An IRA's never writes one its manifest lists again,
+    and stops while one is gone (ADR 0027: an input the engine may have read
+    is never rewritten). A run of it still going may list the file only
+    when it ends, so the message gives no step that moves it: the manual's
+    steps stop the job's timer and wait for a running job before the
+    manifest is read. Those steps name the Traditional IRA's units, so
+    another IRA's message gives the name to put in them.
     """
     manual = " (docs/manual/market-data.md, \"What happens to the file\")"
     instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
     if instance == BOOST:
-        return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
-                "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
-                "again (sudo systemctl start ti-adapter-boost)" + manual)
+        return ("with the adapter stopped, stop the data job's timer (sudo systemctl stop ti-data.timer) and wait "
+                "until a running job has ended (repeat systemctl is-active ti-data.service until it says inactive or "
+                "failed), then move the file out of the run's stream folder (keep it: it is evidence, never edit it), "
+                "run the data job again (sudo systemctl start ti-data.service), start its timer again (sudo systemctl "
+                "start ti-data.timer), and start the adapter again (sudo systemctl start ti-adapter-boost)" + manual)
     rename = "" if instance == MANUAL_IRA else ", with this account's name ({}) in place of {}".format(
         instance, MANUAL_IRA)
     return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "

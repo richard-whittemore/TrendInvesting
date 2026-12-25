@@ -368,31 +368,53 @@ func TestAnExactDeclarationIsTriedBeforeABroadOneWhateverTheirOrder(t *testing.T
 
 // Every exact entry is tried before any broad one, whether either names a
 // log, so a broad entry naming the log cannot take the one difference an
-// exact entry naming no log names and leave that exact entry free to cover
-// an identical, unexpected difference in another log: that second
-// difference stays undeclared and fails the replay, and the broad entry is
-// listed as declared but not seen (docs/manual/shadow-replay.md,
-// "Declaring an expected difference").
+// exact entry naming no log names. That exact entry covers the first
+// matching difference in the order the logs are given: with run-1.log
+// first it takes run-1.log's, the identical difference in run-2.log stays
+// undeclared and fails the replay, and the broad entry is listed as
+// declared but not seen; with run-2.log first it takes run-2.log's, and
+// the broad entry naming run-1.log covers run-1.log's, so both are covered
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
 func TestAnExactDeclarationNamingNoLogIsTriedBeforeABroadOneNamingTheLog(t *testing.T) {
 	broad := Declaration{Reference: "docs/adr/a.md#s", Reason: "r", Strategy: "boost", RecordType: "t", Kind: KindChanged, Log: "run-1.log"}
 	exact := broad
 	exact.Log, exact.Session, exact.RecordID = "", "2026-01-06", "x"
 	declared := []Declaration{broad, exact}
 	diff := Difference{Kind: KindChanged, Session: "2026-01-06", Type: "t", ID: "x"}
-	used := map[int]bool{}
-	first := Run{Differences: []Difference{diff}}
-	Declare("boost", "run-1.log", &first, declared, used)
-	second := Run{Differences: []Difference{diff}}
-	Declare("boost", "run-2.log", &second, declared, used)
-	if first.Differences[0].Declared != &declared[1] {
-		t.Errorf("run-1.log's difference was not covered by the exact entry naming it: %+v", first.Differences[0].Declared)
-	}
-	if second.Differences[0].Declared != nil {
-		t.Errorf("run-2.log's unexpected difference was covered: %+v", second.Differences[0].Declared)
-	}
-	if used[0] || !used[1] {
-		t.Errorf("used = %v, want only the exact entry used", used)
-	}
+
+	t.Run("run-1.log first", func(t *testing.T) {
+		used := map[int]bool{}
+		first := Run{Differences: []Difference{diff}}
+		Declare("boost", "run-1.log", &first, declared, used)
+		second := Run{Differences: []Difference{diff}}
+		Declare("boost", "run-2.log", &second, declared, used)
+		if first.Differences[0].Declared != &declared[1] {
+			t.Errorf("run-1.log's difference was not covered by the exact entry naming it: %+v", first.Differences[0].Declared)
+		}
+		if second.Differences[0].Declared != nil {
+			t.Errorf("run-2.log's unexpected difference was covered: %+v", second.Differences[0].Declared)
+		}
+		if used[0] || !used[1] {
+			t.Errorf("used = %v, want only the exact entry used", used)
+		}
+	})
+
+	t.Run("run-2.log first", func(t *testing.T) {
+		used := map[int]bool{}
+		first := Run{Differences: []Difference{diff}}
+		Declare("boost", "run-2.log", &first, declared, used)
+		second := Run{Differences: []Difference{diff}}
+		Declare("boost", "run-1.log", &second, declared, used)
+		if first.Differences[0].Declared != &declared[1] {
+			t.Errorf("run-2.log's difference was not covered by the exact entry naming no log: %+v", first.Differences[0].Declared)
+		}
+		if second.Differences[0].Declared != &declared[0] {
+			t.Errorf("run-1.log's difference was not covered by the broad entry naming it: %+v", second.Differences[0].Declared)
+		}
+		if !used[0] || !used[1] {
+			t.Errorf("used = %v, want both entries used", used)
+		}
+	})
 }
 
 func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
