@@ -1563,12 +1563,16 @@ below), and an instance must not use the joint Gateway's own ports, 4001 (live)
 or 4002 (paper): the Traditional IRA uses 4003 and the Roth reserves 4004. The
 joint Gateway, when it overrides its port at all, must use 4001 or 4002, never
 an instance's 4003 or 4004. Any
-other value stops the Gateway before it starts: `journalctl -u
-ti-gateway@trad-ira` shows `render-ibc-config: API port … is outside the
-guarded ports 4001-4004`, `… is the joint Gateway's (4001 live, 4002 paper)`, or
-`… belongs to a Gateway instance` for the joint Gateway.
-Set the port back to 4003 by rerunning `sudo deploy/provision.sh services`,
-which rewrites the file.
+other value stops that Gateway before it starts. For the Traditional IRA's
+Gateway, `journalctl -u ti-gateway@trad-ira` shows `render-ibc-config: API
+port … is outside the guarded ports 4001-4004` or `… is the joint Gateway's
+(4001 live, 4002 paper)`; set the port back to 4003 by rerunning
+`sudo deploy/provision.sh services`, which rewrites
+`/etc/trend-investing/gateway-trad-ira.env`. For the joint Gateway,
+`journalctl -u ti-gateway` shows `… is outside the guarded ports 4001-4004` or
+`… belongs to a Gateway instance`; remove `TI_GATEWAY_API_PORT` from
+`/etc/trend-investing/gateway.env` (rerunning `sudo deploy/provision.sh
+services` rewrites that file without it).
 
 Provisioning refuses symlinked instance directories, including `Jts`, and
 creates the instance's `Jts` settings directory owned by `ti-gateway`.
