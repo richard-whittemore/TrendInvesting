@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,6 +194,10 @@ func TestAnAmbiguousMomentumReconciliationStopsTheRunAndBothStarts(t *testing.T)
 	if !errors.As(err, &repeated) || repeated.Key != "quantity" {
 		t.Fatalf("the log reads back as %v, want the repeated key refused", err)
 	}
+	refused, err := os.ReadFile(opts.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, start := range map[string]options{"resume": momentumOptions(t, dir), "fresh run": momentumOptions(t, dir)} {
 		start.mode, start.configPath = modePaper, opts.configPath
 		start.outPath, start.logPath = filepath.Join(dir, "next.journal"), filepath.Join(dir, "next.log")
@@ -205,5 +211,8 @@ func TestAnAmbiguousMomentumReconciliationStopsTheRunAndBothStarts(t *testing.T)
 			})
 		}
 		refuse(t, name, start, "stop for a person, keep the log unchanged")
+		if now, err := os.ReadFile(opts.logPath); err != nil || !bytes.Equal(now, refused) {
+			t.Errorf("%s: the refused start changed the refused log (%v), want it byte-identical", name, err)
+		}
 	}
 }
