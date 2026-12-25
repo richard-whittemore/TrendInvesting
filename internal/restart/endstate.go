@@ -1065,8 +1065,8 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // reconciliation input, explained or unexplained (risklimit's settlement).
 // A result that cannot be read at its schema version refuses, naming it in
 // logName (readDecision), and so does a settlement of a pending difference
-// classified other than explained or unexplained (ADR 0019, note of
-// 2026-12-25).
+// classified other than explained or unexplained, or naming no pending
+// difference still open earlier in the log (ADR 0019, note of 2026-12-25).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	var pending []PendingCashRead
 	for _, entry := range entries {
@@ -1080,6 +1080,9 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		}
 		if strings.Contains(env.ID, pendingCashSettlementMark) && p.Classification != event.ReconciliationExplained && p.Classification != event.ReconciliationUnexplained {
 			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles a pending cash difference only explained or unexplained, and it is %s", p.Classification))
+		}
+		if strings.Contains(env.ID, pendingCashSettlementMark) && !slices.ContainsFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID }) {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles no open pending cash difference earlier in this log (input %s)", p.InputID))
 		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })
