@@ -35,7 +35,7 @@ import math
 import socket
 from json.decoder import scanstring
 
-from flex import _stated_once
+from json_names import stated_once
 from relay import ENVELOPE_VERSION, EngineUnavailable
 
 MAX_FRAME_BYTES = 1 << 20
@@ -101,9 +101,9 @@ def _float_sized_int(text):
 
 
 def _read_reply(text):
-    """The JSON value of text, read as the engine writes it: no name stated twice (_stated_once), no NaN or
+    """The JSON value of text, read as the engine writes it: no name stated twice (stated_once), no NaN or
     infinity, and no number, integer or not, too large for a float."""
-    return json.loads(text, object_pairs_hook=_stated_once, parse_constant=_refuse_constant,
+    return json.loads(text, object_pairs_hook=stated_once, parse_constant=_refuse_constant,
                       parse_float=_finite_float, parse_int=_float_sized_int)
 
 
@@ -117,7 +117,7 @@ def _member(text, at, name):
     """The (start, end) in text of member name's value in the JSON object at text[at].
 
     text has already been read whole by _read_reply with no name stated twice
-    (_stated_once), so the one member called name is the one json.loads
+    (stated_once), so the one member called name is the one json.loads
     kept. EngineUnavailable when the object has no such member.
     """
     decoder = json.JSONDecoder()

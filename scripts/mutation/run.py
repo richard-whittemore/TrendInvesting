@@ -69,6 +69,8 @@ PY_NOT_COVERED = {
         "the rest reads the cash and costs ledgers once a day and sends no order; not mutated yet",
     "ibapi_pin.py": "checks the installed ibapi build before the start; decides no order",
     "incomplete_read.py": "waits and reads again; sends nothing while it waits",
+    "json_names.py": "on the send path: its repeated-name refusal binds the engine reply's decision payload to its "
+        "hash, so the relay reads the payload the hash names; also reads the Flex ledgers; not mutated yet",
     "late_reading.py": "judges whether a late account reading stands for the close; nothing calls it yet, so it decides no order",
     "loop.py": "on the send path: wires the sender, the limit check and the relay together and decides when they run; "
                "left out for its size and its waits, and the whole-day scenarios that test it are too slow per mutant",

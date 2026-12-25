@@ -64,8 +64,9 @@ stop being checked without a word. It also fails when a module of
 begins "on the send path" marks a module that sending depends on and the
 run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
 `config.py`, `snapshot.py`, `account.py`, `margin_reading.py`,
-`urgent_snapshot.py`, `order_id_mark.py` and `flex.py` (for the write the
-order-ID mark uses), and the
+`urgent_snapshot.py`, `order_id_mark.py`, `flex.py` (for the write the
+order-ID mark uses) and `json_names.py` (its repeated-name refusal binds
+the engine reply's payload to its hash), and the
 small `quantities.py`, `spelling.py`, `values.py` and `wire.py`. Three things the check cannot see:
 
 - a new function in `relay.py`, which must be added to `RELAY_FUNCTIONS` by
