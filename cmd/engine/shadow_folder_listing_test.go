@@ -245,8 +245,9 @@ func descriptorBaseline(t *testing.T) int {
 
 // TestAReplayHoldsOneLogOpenAtATime: each log is closed before the next is
 // opened, so a replay of many logs, each read, verified, re-decided and
-// compared in full, holds one descriptor at a time and is never capped by the
-// descriptor limit (the shadow-replay manual, "Running it").
+// compared in full, holds one log and the folder it was listed from open at
+// a time and is never capped by the descriptor limit (the shadow-replay
+// manual, "Running it").
 func TestAReplayHoldsOneLogOpenAtATime(t *testing.T) {
 	const logs = 64
 	// heldPerLog is what the replay may hold open beyond the baseline while
@@ -722,5 +723,101 @@ func TestALogRewrittenAtItsSizeDuringTheReplayIsRefused(t *testing.T) {
 	err = runShadowReplay(t.Context(), []string{filepath.Dir(path)}, &out, candidateBuild)
 	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "changed while it was read") {
 		t.Fatalf("replay = %v, want the log refused as changed while it was read, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestAFolderRetargetedWithLinkedEntriesIsRefused: a log listed from a
+// folder is refused unless the folder's path still names the folder held
+// open, so a link pointed at another folder for good cannot pass that
+// folder's logs even when each entry is itself a link through the folder's
+// path, which the check through the held folder alone would follow to the
+// same file (fail closed, AGENTS.md rule 5; the shadow-replay manual,
+// "Running it").
+func TestAFolderRetargetedWithLinkedEntriesIsRefused(t *testing.T) {
+	recorded, err := os.ReadFile(boostDryRunLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	listed, other := filepath.Join(root, "listed"), filepath.Join(root, "other")
+	for _, dir := range []string{listed, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "data"), recorded, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(listed, "a.log"), recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "logs")
+	if err := os.Symlink(listed, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("..", "logs", "data"), filepath.Join(listed, "b.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("data", filepath.Join(other, "b.log")); err != nil {
+		t.Fatal(err)
+	}
+	// While a.log is replayed the link is pointed at the other folder, and
+	// left there.
+	shadowLogOpened = func(p string) {
+		if filepath.Base(p) == "a.log" {
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+			if err := os.Symlink(other, link); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Cleanup(func() { shadowLogOpened = nil })
+	var out strings.Builder
+	err = runShadowReplay(t.Context(), []string{link}, &out, candidateBuild)
+	if err == nil || strings.Contains(out.String(), "PASS") || !strings.Contains(out.String(), "was replaced since it was listed") {
+		t.Fatalf("replay = %v, want b.log refused as read from a folder replaced since it was listed, never PASS:\n%s", err, out.String())
+	}
+}
+
+// TestAFolderReplacedWhileItIsListedLeavesNothingOpen: a folder whose path
+// names another folder by the time its entries are read is refused, and the
+// folder opened first is closed with it.
+func TestAFolderReplacedWhileItIsListedLeavesNothingOpen(t *testing.T) {
+	root := t.TempDir()
+	listed, other := filepath.Join(root, "listed"), filepath.Join(root, "other")
+	for _, dir := range []string{listed, other} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "logs")
+	if err := os.Symlink(listed, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	shadowFolderOpened = func(string) {
+		if err := os.Remove(link); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(other, link); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { shadowFolderOpened = nil })
+	before := descriptorBaseline(t)
+	folder, _, err := listShadowFolder(link)
+	if folder != nil {
+		_ = folder.Close()
+	}
+	if err == nil {
+		t.Fatal("listShadowFolder listed a folder replaced while it was listed")
+	}
+	after, err := openDescriptors()
+	if err != nil {
+		t.Fatalf("counting open descriptors after the listing: %v", err)
+	}
+	if leaked := after - before; leaked > 0 {
+		t.Fatalf("%d descriptor(s) left open by a refused listing", leaked)
 	}
 }

@@ -220,7 +220,7 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 			case !entryInfo.Mode().IsRegular():
 				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
 			default:
-				visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder})
+				visit(shadowListedLog{path: path, info: entryInfo, name: name, folder: folder, folderPath: arg})
 			}
 		}
 		_ = folder.Close()
@@ -239,19 +239,24 @@ func visitShadowLogs(args []string, visit func(shadowListedLog)) []shadow.LogRep
 // hold a further descriptor until the folder read is closed; the folder
 // held is then one descriptor.
 func listShadowFolder(path string) (folder *os.File, entries []os.DirEntry, err error) {
-	folder, err = openShadowFolder(path)
+	held, err := openShadowFolder(path)
 	if err != nil {
 		return nil, nil, err
 	}
+	// Each refusal below returns nil for folder, so the folder opened is
+	// closed through held, not through the result.
 	defer func() {
 		if err != nil {
-			_ = folder.Close()
-			folder = nil
+			_ = held.Close()
 		}
 	}()
+	folder = held
 	folderInfo, err := folder.Stat()
 	if err != nil {
 		return nil, nil, err
+	}
+	if shadowFolderOpened != nil {
+		shadowFolderOpened(path)
 	}
 	listing, err := openShadowFolder(path)
 	if err != nil {
@@ -310,17 +315,38 @@ func shadowLogInFolder(file, folder *os.File, name string) error {
 	return nil
 }
 
+// shadowFolderStillAtPath reports whether path, as given, still names the
+// open folder (os.SameFile), so a link pointed at another folder since the
+// listing is refused.
+func shadowFolderStillAtPath(folder *os.File, path string) error {
+	held, err := folder.Stat()
+	if err != nil {
+		return fmt.Errorf("the folder cannot be read: %w", err)
+	}
+	atPath, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the folder cannot be read: %w", err)
+	case !os.SameFile(held, atPath):
+		return errors.New("the folder was replaced since it was listed; copy the logs again into a folder nothing else changes, name that folder itself, and re-run")
+	}
+	return nil
+}
+
 // shadowListedLog is a durable log as visitShadowLogs found it: its path
 // and the stat of the regular file found there, which the file opened to
 // read it must be (openShadowLog), and the size and modification time it
 // must still have when it has been read (readShadowLog). A log listed from a
 // folder also carries its entry name and the folder held open since it was
-// listed, whose entry of that name the open log must be (shadowLogInFolder).
+// listed, whose entry of that name the open log must be (shadowLogInFolder),
+// and the folder's path as given, which must still name that folder
+// (shadowFolderStillAtPath).
 type shadowListedLog struct {
-	path   string
-	info   os.FileInfo
-	name   string
-	folder *os.File
+	path       string
+	info       os.FileInfo
+	name       string
+	folder     *os.File
+	folderPath string
 }
 
 // openShadowLog opens the log at path for reading and returns the open file
@@ -394,6 +420,12 @@ var shadowLogDescriptorChecked func(path string)
 // openShadowLog has returned its file, before anything else is checked or
 // read. Only tests set it, to change the paths on disk at that point.
 var shadowLogPathChecked func(path string)
+
+// shadowFolderOpened, when set, is called with a folder's path once
+// listShadowFolder has opened the folder it holds, before the folder is
+// opened again to read its entries. Only tests set it, to replace the folder
+// at its path at that point.
+var shadowFolderOpened func(path string)
 
 // shadowLog re-decides one durable log.
 func shadowLog(ctx context.Context, log shadowListedLog, build string) shadow.LogReport {
@@ -638,9 +670,11 @@ func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 // A damaged log is refused whole (ADR 0027 §5); a torn tail is reported to
 // the caller. A log listed from a folder is refused unread unless, once it
 // is open, it is the entry of its name in the folder held open since the
-// listing (shadowLogInFolder), so a link pointed at another folder after the
-// listing, and back, cannot substitute that folder's logs. A log whose size or modification time, read from the open
-// file once recovery ends, differs from those it was listed with is refused
+// listing (shadowLogInFolder), and the folder's path still names that
+// folder (shadowFolderStillAtPath), so a link pointed at another folder after
+// the listing, whether left there or pointed back, cannot substitute that folder's logs. A
+// log whose size or modification time, read from the open file once recovery
+// ends, differs from those it was listed with is refused
 // whatever recovery made of it: a log cut in place to an earlier commit reads
 // as a whole shorter run, and would otherwise pass with committed sessions
 // lost (fail closed, AGENTS.md rule 5; the shadow-replay manual, "Running
@@ -656,6 +690,13 @@ func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
 	}
 	if log.folder != nil {
 		if err := shadowLogInFolder(file, log.folder, log.name); err != nil {
+			return journal.Recovery{}, err
+		}
+		// The held folder's entry may itself be a link through the folder's
+		// path, which a link pointed at another folder for good makes lead
+		// to that folder's file, so the path must also still name the held
+		// folder.
+		if err := shadowFolderStillAtPath(log.folder, log.folderPath); err != nil {
 			return journal.Recovery{}, err
 		}
 	}

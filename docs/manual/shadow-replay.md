@@ -119,13 +119,18 @@ commit:
    the size and the modification time is not noticed, so copy the logs
    into a folder nothing else writes.
 
-   A folder named through a link is opened once, as a folder only (a
-   named pipe put in its place is refused at once, never waited on), and
-   held open while its logs are read. Each log, once opened, must be the
-   entry of that name in the held folder, looked up through the held
-   folder and not through the path. A link pointed at another folder after
-   the listing, even if pointed back before the check, fails each log read
-   through it with `the folder was replaced since it was listed`, so
+   A folder named through a link is opened as a folder only (a named pipe
+   put in its place is refused at once, never waited on) and held open
+   while its logs are read, so a replay holds that one folder and one log
+   open at a time; its entries are read through a second open of the same
+   path, which must be the same folder and is closed once they are read.
+   Each log, once opened, must be the entry of that name in the held
+   folder, looked up through the held folder and not through the path, and
+   the folder's path must still name the held folder. A link pointed at
+   another folder after the listing, whether left there or pointed back
+   before the check, fails each log read through it with `the folder was
+   replaced since it was listed` (or, if the held folder no longer has an
+   entry of that name, `the log is no longer in the folder listed`), so
    another folder's log of the same name is not read in its place.
 
 A log may end in a **torn tail**: the part after its last commit that a
@@ -848,7 +853,7 @@ of the rules before holding a refused fill fails undeclared and passes with
 | `cannot be replayed: the log was replaced since it was listed` | Fails the replay: the file at the path when it was opened is not the one listed there; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `cannot be replayed: the log was replaced while it was opened` | Fails the replay: the file at the path just after it was opened is not the file opened; it is closed unread | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
 | `cannot be replayed: the log changed while it was read` | Fails the replay: the log's size or modification time, once read, is not what it was when the log was found, so what was read may have lost committed sessions; the line gives both sizes | Find what is changing the copied logs while the replay runs and stop it; copy the logs again into a folder nothing else writes, and re-run |
-| `cannot be replayed: the folder was replaced since it was listed` | Fails the replay: once a log was opened, the folder's path no longer named the folder listed (a link to it was pointed elsewhere, or the folder was moved or replaced); that log is closed unread | Find what is changing the link or folder and stop it; copy the logs again into a folder nothing else changes, name that folder itself rather than a link to it, and re-run |
+| `cannot be replayed: the folder was replaced since it was listed` (alone, or after `the log opened is not the folder's:`), or `the log is no longer in the folder listed` | Fails the replay: once a log was opened, it was not the entry of its name in the folder held open since the listing, or that entry was gone, or the folder's path no longer named that folder (a link to it was pointed elsewhere, the folder was moved or replaced, or the entry was replaced inside it); that log is closed unread | Find what is changing the link or folder and stop it; copy the logs again into a folder nothing else changes, name that folder itself rather than a link to it, and re-run |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
 | `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `does not carry its header's strategy identity`, or `its header's strategy version cannot be read`, or `the log's header records rules version "…", which is not dot-separated numbers` (for a log holding only its header: `its header records rules version "…", which is not dot-separated numbers, so it cannot be ordered against the other logs' rules`) | Fails the replay before any input is applied, whatever rules version the header records and whatever is declared: a committed record, input or decision, names another strategy or rules version than the header, `1.2` and `1.2.0` counted as different, or a version that cannot be read. Every committed record is checked: the opening configuration input, every later input (the run approval and Flex inputs the engine stamps, and the adapter's inputs, all of which carry the run's own strategy version) and every decision, refusal marks included. Only the build may differ. The candidate is compared with the recorded version, so such a log proves nothing, and its rules are not classified, so it never makes other logs look older. The message names the first such record by its position. A torn tail is not checked, as it is never replayed (ADR 0027) | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
