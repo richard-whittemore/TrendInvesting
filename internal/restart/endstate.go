@@ -470,10 +470,11 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 // once, in any case, has no readable identity: encoding/json matches keys
 // case-insensitively and keeps the last copy, so which input it names would
 // depend on the reader. It is misplaced for every input ID any copy names,
-// its own group's included, and never matches its group's input; one with
-// no readable copy of input_id, none stated included, has no readable input
-// ID (ADR 0015, fail closed; docs/manual/engine.md, "A venue report the
-// engine refuses").
+// its own group's included, and never matches its group's input. It has
+// no readable input ID when no copy of input_id reads, none stated included,
+// or any copy does not read as a non-empty string, though it stays
+// misplaced for every copy that does read (ADR 0015, fail closed;
+// docs/manual/engine.md, "A venue report the engine refuses").
 // A later misplaced mark for the same ID replaces the earlier one. The
 // second result names the last mark whose input ID cannot be read, if any.
 func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {

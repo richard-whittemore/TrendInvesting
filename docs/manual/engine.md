@@ -653,9 +653,11 @@ strategies do. The refusal still reaches the adapter, which still stops.
   in any case (`Input_ID` beside `input_id`, say), names no one input: the
   command reads it as misplaced for every input any copy of `input_id`
   names, its own group's too, whichever copy comes first. One that names no
-  input ID at all, or none that can be read (`input_type` twice and no
-  `input_id`, say), has no readable input ID and stops the command as any
-  mark with no readable ID does. A fill or status with
+  input ID at all, or whose `input_id` copies are not all readable (`input_type`
+  twice and no `input_id`, say, or one `input_id` copy that is a number beside
+  one that is text), has no readable input ID and stops the command as any
+  mark with no readable ID does. It is still misplaced for each copy that
+  does read. A fill or status with
   an unknown order ID may name any order already released. Any mark that cannot be fully validated stops
   `operator approve` before these checks, wherever it stands and whatever it
   names: stop for a person. The `CHECK IBKR FIRST` warning and its book
