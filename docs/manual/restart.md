@@ -105,12 +105,13 @@ bytes that are not JSON; bytes past that point, or past the prefix the reader
 keeps of an oversized line (its first 8 MiB, and one byte more for a partial
 line at the end of a log), keep their outcome below. A line with anything else after
 its object is refused as damage.
-A partial line at the end longer than 8 MiB is damage too, but when the
-log's committed records hold a refusal that stops both starts, that refusal
+A partial line at the end longer than 8 MiB is damage too, even one that
+begins with a clean stop's mark, but when the log's committed records hold a refusal that stops both starts, that refusal
 answers: the engine says `<log> refuses a start: the run stopped for a person
-at ...` and stops, whichever log that is. An older log behind a newer run
-stops every start the same way, `...; every log in the directory is read to
-find the latest run, so no start goes on`, and is never set aside.
+at ...` and stops, whichever log that is. Every start reads every log in the
+folder first, so the message ends `...; every log in the directory is read to
+find the latest run, so no start goes on`. An older log behind a newer run
+stops every start the same way, and is never set aside.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**

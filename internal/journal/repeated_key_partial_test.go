@@ -205,9 +205,35 @@ func TestARepeatClosedOnTheByteKeptPastTheBoundIsARepeat(t *testing.T) {
 	if len(fragment) != lineBound+1 {
 		t.Fatalf("fragment is %d bytes, want %d", len(fragment), lineBound+1)
 	}
-	data := append(append([]byte(nil), committed...), fragment...)
-	var repeated *journal.RepeatedKeyError
-	if _, err := journal.RecoverLog(bytes.NewReader(data)); !errors.As(err, &repeated) {
-		t.Fatalf("err = %v, want the repeat closed on the kept byte", err)
+	// Bytes after the fragment arrive in the same read as its last byte,
+	// and the kept byte is kept from that read too.
+	for name, suffix := range map[string][]byte{
+		"nothing after":    nil,
+		"a byte after":     []byte(":"),
+		"a buffer after":   bytes.Repeat([]byte(":"), 4096),
+		"a megabyte after": bytes.Repeat([]byte(" "), 1<<20),
+	} {
+		data := append(append(append([]byte(nil), committed...), fragment...), suffix...)
+		var repeated *journal.RepeatedKeyError
+		if _, err := journal.RecoverLog(bytes.NewReader(data)); !errors.As(err, &repeated) {
+			t.Errorf("%s: err = %v, want the repeat closed on the kept byte", name, err)
+		}
+	}
+}
+
+// The exact mark of a clean stop followed by bytes that take the fragment
+// past the line bound is damage, returned beside what was committed before
+// it, the same as any other overlong fragment, so a caller that stops on a
+// committed refusal still sees it (ADR 0027, note of 2026-12-25, second).
+func TestAMarkThenAnOverlongRegionKeepsTheCommittedRecords(t *testing.T) {
+	_, log, committed := markedLog(t)
+	data := append(append(bytes.Clone(committed), stoppedMark(3, log.FinalRecordHash())...), make([]byte, 9<<20)...)
+	recovery, err := journal.RecoverLog(bytes.NewReader(data))
+	var damage *journal.LogDamageError
+	if !errors.As(err, &damage) {
+		t.Fatalf("err = %v, want damage", err)
+	}
+	if recovery.Stopped || recovery.Torn == nil || len(recovery.Entries) != 3 {
+		t.Errorf("recovery = Stopped %t, Torn %+v, %d entries; want the 3 committed records and a torn tail", recovery.Stopped, recovery.Torn, len(recovery.Entries))
 	}
 }

@@ -576,7 +576,7 @@ reads as a crash; bytes after the whole mark are damage, since the engine
 writes none. A partial line at the end that repeats a key, the mark's own
 keys included, is not a torn tail either: it is refused as in "A log that
 repeats a key". A partial line at the end longer than the line bound
-(8 MiB) is not a torn tail: the writer never writes a line that long, and it
+(8 MiB), even one that begins with a clean stop's mark, is not a torn tail: the writer never writes a line that long, and it
 is damage, refused as in "An unrecoverable log". A power loss can still leave
 one, as a zero-filled region with no newline, on a filesystem that keeps a
 file's new length before its data; it is refused as damage too, failing

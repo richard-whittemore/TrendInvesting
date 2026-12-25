@@ -332,8 +332,12 @@ func (e *LogReadError) Error() string { return e.Err.Error() }
 func (e *LogReadError) Unwrap() error { return e.Err }
 
 // LogDamageError reports a durable log that is damaged in a way a crash
-// during an Append cannot cause. Nothing is recovered from it: the bytes a
-// repair would drop may hold a committed group whose orders were sent.
+// during an Append cannot cause, or that is refused as damage to fail closed.
+// Nothing is replayed from it: the bytes a repair would drop may hold a
+// committed group whose orders were sent. Beside a final fragment past the
+// line bound, the committed records read before it are still returned, only
+// so a caller can stop on a committed refusal (ADR 0027, note of 2026-12-25,
+// second).
 type LogDamageError struct {
 	Line   int
 	Offset int64
@@ -556,14 +560,17 @@ func (s *logScan) finalFragment(header LogHeader, fragment logLineRead, line int
 	if err := refuseRepeatInPart(fragment.bytes, line, s.offset); err != nil {
 		return Recovery{}, err
 	}
-	if reason != "" {
-		return Recovery{}, &LogDamageError{Line: line, Offset: s.offset, Reason: reason}
-	}
 	offset := s.offset
-	s.offset += fragment.n
 	if fragment.n > maxLineBytes {
+		// Checked before bytes after the mark, so a fragment that begins
+		// with the mark keeps the committed recovery beside its damage too.
+		s.offset += fragment.n
 		return s.recovery(header, false), &LogDamageError{Line: line, Offset: offset, Reason: fmt.Sprintf("a final fragment of %d bytes is longer than the %d bytes the writer writes on a line", fragment.n, maxLineBytes)}
 	}
+	if reason != "" {
+		return Recovery{}, &LogDamageError{Line: line, Offset: offset, Reason: reason}
+	}
+	s.offset += fragment.n
 	return s.recovery(header, false), nil
 }
 
@@ -655,7 +662,8 @@ func (s *logScan) acceptCommit(commit logCommit, end int64) string {
 
 // logLineRead is one line read from a durable log: its bytes without the
 // newline, whether a newline ended it, whether it ran past maxLineBytes
-// (its bytes are then truncated), and how many bytes it took in the file.
+// (its bytes are then cut to maxLineBytes+1), and how many bytes it took in
+// the file.
 type logLineRead struct {
 	bytes    []byte
 	complete bool
@@ -679,7 +687,10 @@ func readLogLine(r *bufio.Reader, guard *readFaultGuard) (logLineRead, error) {
 		}
 		line.n += int64(len(chunk))
 		if !line.tooLong {
-			if len(line.bytes)+len(chunk) > maxLineBytes+1 {
+			if room := maxLineBytes + 1 - len(line.bytes); len(chunk) > room {
+				// The part of the chunk within the bound is kept, so a
+				// fragment's walk sees every byte up to it (finalFragment).
+				line.bytes = append(line.bytes, chunk[:room]...)
 				line.tooLong = true
 			} else {
 				line.bytes = append(line.bytes, chunk...)
