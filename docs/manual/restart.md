@@ -107,6 +107,94 @@ pending input and its `.run` file unchanged. Check IBKR and open an issue.
 Do not resequence, discard the input with ended-run settlement or start
 a replacement run.
 
+## A listing that could name the sale
+
+A Boost incident's sale back to 98% is tried once. A released sale stays
+attempted unless it is retired as never sent (ADR 0019, amended
+2026-10-17, reading 4). A broker snapshot recorded after that release
+lists IBKR's open orders. If the listing cannot show which orders it
+holds, the sale may be on it, so no approval can say the sale was never
+sent.
+
+So `operator approve -log` refuses the log when a snapshot recorded after
+the release of the incident's sale, or of an order named in the
+`-never-sent` file it is given, has an open-order listing as below. The
+engine's own approval check repeats the refusal only for what the approval
+carries: the incident's sale and the settlements carried with it. A
+settlement of any other order (in a run with no incident, say) is checked
+by `operator approve` alone, so keep the settlement file and always supply
+it. The listing refuses when it:
+
+- is left out, `null`, or declared unreadable (`"unreadable"` lists
+  `open-orders`). An absent or `null` declaration is accepted; any other
+  must be a list of recognised component names in strictly ascending
+  order, or the listing refuses;
+- is in a snapshot at a schema version this engine does not read, even one
+  that looks clear;
+- does not decode (a number where an account, client order ID or
+  instrument belongs, or a list that is not a list), or has a row that is
+  not an object or does not decode as a broker order;
+- has no account, or a row without a client order ID or instrument, or one
+  that is empty, blank or has spaces around it;
+- states any field of the snapshot, or of a row, twice, even in another
+  case;
+- spells the account, the `unreadable` declaration, the list, or a row's
+  client order ID or instrument in another case (such as `Unreadable`),
+  which the engine would still read as that field; or
+- holds an account, client order ID or instrument that does not decode
+  exactly (invalid UTF-8, a lone surrogate escape, or the replacement
+  character itself).
+
+The refusal reads `engine: the sale attempt in <log> cannot be read back:
+broker snapshot <input> may list order(s) <ids>, released before it, but
+the open-order listing <why>`. The tool writes no approval file and the
+engine does not start. The first such listing decides. A later clear
+listing, a retirement, a `-never-sent` settlement, `-sale-attempted`, a
+stated book or `-clear-incident` does not change the refusal. A listing
+recorded before the sale's release does not refuse the log, and nor does
+one in a log with no incident and no `-never-sent` file. One exception:
+in a log that is checked, a snapshot that does not decode as a broker
+snapshot at all (a number where an account, client order ID or instrument
+belongs, or a list that is not a list) refuses the log even before the
+release, with the decode error as the reason.
+
+**Keep the adapter and engine stopped.** Leave the log, the adapter's
+pending input and any `.never-sent` file in place. Check IBKR's open
+orders, order history and executions by orderRef for each order named.
+Keep the log and what IBKR shows private, on the server: the code
+repository is public, so never paste a log, account data or IBKR's orders
+and executions into an issue there. Open an issue that only describes the
+refusal: the log's file name, the snapshot's input ID and the orders named,
+with any account number replaced by `<account>`. Anything more goes in the
+private alerts repository ([alerts](alerts-and-dashboard.md), "Two
+repositories"). Do not start from an
+older log, or leave out the settlement file, to get past the refusal.
+
+**What this costs.** A routine event can leave such a listing: a change in
+the connection to IBKR while the list is read, or an order placed by hand,
+which has no orderRef. After that, the only way on is a first run that the
+owner approves from the book read in IBKR (`operator approve -first-run`,
+[operator](operator.md)). A first run carries nothing over from the old
+run. It states the boost not latched and no incident, and it starts with
+the kill switch released, whatever the old log held.
+
+Before that first run:
+
+1. Check that the adapter holds no input awaiting a reply, and no unsent
+   or held report. If it does, keep it on the server, note in the issue
+   that it exists (not its content) and stay stopped.
+2. Check that IBKR shows no open order and no trade of today in the joint
+   account. The new run cannot explain them, and its adapter stops.
+3. If the kill switch was engaged, record it again in Boost's inbox
+   ([the kill switch](states-and-kill-switch.md#the-kill-switch)).
+4. Move each of Boost's logs, unchanged, into the quarantine folder
+   ([An unrecoverable log](../runbooks/durable-log.md#an-unrecoverable-log),
+   steps 1 and 2). A first run is refused while an earlier log is in the
+   folder.
+
+A running engine is unchanged: it reads each listing as before, and a
+crash resume replays the log as recorded. Only a new approval is refused.
+
 ## What the approval says
 
 A small file `operator approve` writes for you from the previous log
