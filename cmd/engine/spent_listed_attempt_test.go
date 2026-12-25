@@ -14,9 +14,9 @@ import (
 )
 
 // TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval: a Halted
-// incident's sale back to 98% withheld beside a sell IBKR lists spends the
-// incident's one attempt (ADR 0019, note of 2026-12-25, rules 1 and 3). The
-// run journals the withhold; the restart check reads the attempt from that
+// incident's sale back to 98% withheld beside a sell IBKR lists (ADR 0019,
+// note of 2026-12-25, rule 1) spends the incident's one attempt (rule 2),
+// and the attempt stays spent into a fresh run (rule 3). The run journals the withhold; the restart check reads the attempt from that
 // log (restart.ReadEndState), the approval it proposes states it spent, and
 // the fresh run started on that approval, with the listing cleared and the
 // account still above 98%, plans and releases no sale for the incident.
