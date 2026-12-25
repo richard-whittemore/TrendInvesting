@@ -1075,7 +1075,8 @@ refusals).
   a first attempt is then refused, because the order already has attempt
   1. Writing it again as a resend, held retry or re-check is accepted, and
   would count one decision as two attempts that the record cannot tell
-  apart, so nothing is retried until a person has read the file. The file
+  apart. The record does not stop that resend, so the caller must not
+  retry until a person has read the file. The file
   is kept as it is and a person reads it to decide what happened; there is
   no automatic repair.
 - **Orders and attempts are counted apart.** A resend, a held retry and a

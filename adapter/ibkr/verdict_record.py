@@ -30,10 +30,11 @@ no other key is allowed:
                        uint64, internal/event/envelope.go), input_event_time
                        (null or a UTC time as at)
   client_order_id, instrument_id, side ("buy" or "sell", the adapter's
-  values), quantity (a canonical positive decimal string: no leading or
-  trailing zero, at most four places; a whole number of shares within
-  int64, a fractional one within int64 ten-thousandths, as
-  internal/event/quantity.go reads it), risk_reducing; mode,
+  values), quantity (a canonical positive decimal string: no leading
+  zero, no trailing zero in the fractional part, at most four places; a
+  whole number of shares within int64, a fractional one within int64
+  ten-thousandths, as FormatQuantity in internal/event/quantity.go
+  writes it), risk_reducing; mode,
   input_sequence, input_event_time, instrument_id, side, quantity and
   risk_reducing are the same on every attempt of one order (a retry
   carries its input unchanged)

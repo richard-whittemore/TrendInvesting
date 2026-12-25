@@ -128,10 +128,19 @@ class CreateTest(Base):
                 create_verdict_file(self.path)
 
     def test_a_failing_file_fsync_is_unrecorded_unchained_and_keeps_the_file(self):
-        with mock.patch.object(verdict_record.os, "fsync", side_effect=OSError(5, "io")):
+        real = os.fsync
+
+        def failing(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(5, "io")
+            real(fd)
+
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=failing):
             with self.assertRaises(VerdictUnrecorded) as cm:
                 create_verdict_file(self.path)
-        self.assertIn("sync", str(cm.exception))
+        self.assertIn("cannot sync", str(cm.exception))
+        self.assertIn("the file is kept", str(cm.exception))
+        self.assertNotIn("directory", str(cm.exception))
         self.assertIsNone(cm.exception.__cause__)
         self.assertTrue(cm.exception.__suppress_context__)
         self.assertEqual(self.raw(), b"")
@@ -457,10 +466,12 @@ class AppendTest(Base):
             real(fd)
             raise OSError(5, "io")
 
-        with mock.patch.object(verdict_record.os, "write", side_effect=OSError(28, "full")), \
-                mock.patch.object(verdict_record.os, "close", side_effect=failing):
+        with mock.patch.object(verdict_record.os, "write", side_effect=OSError(28, "full")) as write, \
+                mock.patch.object(verdict_record.os, "close", side_effect=failing) as close:
             with self.assertRaises(VerdictUnrecorded) as cm:
                 self.log().append(entry())
+        write.assert_called_once()
+        close.assert_called_once_with(write.call_args.args[0])
         self.assertIn("cannot write or sync", str(cm.exception))
         self.assertNotIn("cannot close", str(cm.exception))
         self.assertIsNone(cm.exception.__cause__)
