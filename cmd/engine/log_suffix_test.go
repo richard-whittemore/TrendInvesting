@@ -114,8 +114,9 @@ func TestLogSuffixAJournalNamedAsADurableLogIsRefused(t *testing.T) {
 // where the journal is to be installed would take that path for the whole
 // run. A -log must end in .log and a -out must not, in any case, so a -log
 // and a -out naming one .log file are refused by the -out suffix rule,
-// before anything is created (ADR 0027). This pins the one spelling the
-// server's unit could produce: the same path given twice.
+// before anything is created (ADR 0027). This pins the plainest spelling,
+// the same path given twice; the server's unit never names one file for
+// both, since it passes <run>.log and <run>.journal.
 func TestLogSuffixALogAtTheJournalPathIsRefusedForTheSuffix(t *testing.T) {
 	dir := t.TempDir()
 	opts := boostOptions(t, dir)
