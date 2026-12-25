@@ -312,6 +312,17 @@ func writeLine(w *bufio.Writer, v any, what string) error {
 func Read(r io.Reader) (Header, []Record, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+	// consumed is how many bytes the last Scan took from the file, line
+	// ending included: bufio.ScanLines strips a CRLF line's carriage return
+	// from the token, so the token's length undercounts the line.
+	var consumed int
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if token != nil {
+			consumed = advance
+		}
+		return advance, token, err
+	})
 
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {
@@ -319,6 +330,12 @@ func Read(r io.Reader) (Header, []Record, error) {
 		}
 		return Header{}, nil, errors.New("journal: the file is empty; a journal begins with a header line")
 	}
+	// A repeated key at any depth refuses the journal before anything is
+	// decoded (ADR 0027, "How it is read").
+	if err := readLineRepeats(scanner, scanner.Bytes(), 1, 0, "header"); err != nil {
+		return Header{}, nil, err
+	}
+	offset := int64(consumed)
 	var header Header
 	if err := json.Unmarshal(scanner.Bytes(), &header); err != nil {
 		// bufio.Scanner hands back the partial line it holds when the reader
@@ -336,8 +353,13 @@ func Read(r io.Reader) (Header, []Record, error) {
 
 	var records []Record
 	for line := 2; scanner.Scan(); line++ {
+		start := offset
+		offset += int64(consumed)
 		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
 			continue
+		}
+		if err := readLineRepeats(scanner, scanner.Bytes(), line, start, fmt.Sprintf("the record on line %d", line)); err != nil {
+			return header, nil, err
 		}
 		var record Record
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {

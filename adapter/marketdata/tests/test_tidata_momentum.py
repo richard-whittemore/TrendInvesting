@@ -1161,6 +1161,11 @@ class RunLockTest(unittest.TestCase):
                 status, out, err = job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")
             self.assertEqual((status, out), (0, ""), err)
             self.assertIn("another run of the trad-ira data job holds its lock", err)
+            # A warm-up or a run by hand has no OnFailure, so the holder is not promised to page
+            # (docs/live-trading/lessons-2026-10.md L2): the operator inspects it instead.
+            self.assertNotIn("pages", err)
+            self.assertIn("inspect the run holding the lock", err)
+            self.assertIn("verify that the session's file was published before the 09:00 cutoff", err)
             self.assertFalse(job.stream_dir().exists())
 
 
@@ -1583,8 +1588,8 @@ class ManifestRecoveryTest(unittest.TestCase):
             self.assertFalse((job.stream_dir() / "manifest.json").exists())
 
 
-class LastFiringLockTest(unittest.TestCase):
-    def test_at_the_last_morning_firing_a_held_lock_fails_the_firing(self):
+class EndedWaitLockTest(unittest.TestCase):
+    def test_after_the_sessions_wait_a_held_lock_fails_the_firing(self):
         import fcntl
         with tempfile.TemporaryDirectory() as root:
             job = warmed(root)
@@ -1593,7 +1598,12 @@ class LastFiringLockTest(unittest.TestCase):
                 status, _, err = job.main(dt.datetime(2026, 12, 1, 8, 15, tzinfo=nyse_calendar.NEW_YORK))
             self.assertEqual(status, 1, err)
             self.assertIn("holds its lock", err)
-            self.assertIn("last morning firing", err)
+            self.assertIn("the wait for this session ended at 08:00 New York on 2026-12-01, so this firing fails", err)
+            self.assertNotIn("last morning firing", err)
+            self.assertNotIn("nothing asks again", err)
+            self.assertNotIn("fails and pages", err)
+            self.assertIn("inspect the run holding the lock", err)
+            self.assertIn("verify that the session's file was published before the 09:00 cutoff", err)
 
 
 

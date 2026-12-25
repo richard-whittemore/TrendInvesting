@@ -467,6 +467,23 @@ whether it is the crashed run. The message says which case it is.
 4. If the engine then reads the log and finds its content unrecoverable,
    follow "An unrecoverable log".
 
+## A log that repeats a key
+
+A complete line of a durable log, or of an end-of-run journal, that states one key twice in one object, at any depth and in any spelling `encoding/json` would match (another letter case, an escaped spelling, or any key outside ASCII), is refused whole by the shared reader. The engine's starts, resume and fresh run alike, read every log first, so one such log stops every start. The message names the log, the line, the byte where the line starts and where the key is, never a value, and says: stop for a person; keep the log unchanged where it is; do not quarantine, edit, delete or restore over it. The engine's message says the log "repeats a key", or "states a key outside ASCII" when one key outside ASCII is the cause.
+
+What to do:
+
+1. Do not move the log into the quarantine folder, and do not edit, delete or restore a backup over it. It is evidence (AGENTS.md rule 6; ADR 0018).
+2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
+3. Leave the engine stopped until the owner decides.
+
+There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
+
+Known exceptions, not covered yet:
+
+- **The live path.** There is no general recursive check on live inputs yet: the engine refuses a repeated key on a live input only at the top level. The one existing exception is the Traditional IRA's broker snapshot: from Momentum 1.48.0 the engine refuses a snapshot whose open-order row repeats a field, checking each row's own fields, and stops ([restart](../manual/restart.md), "When the engine refuses a broker snapshot or reconciliation"). Any other input whose payload repeats a nested key is still decided and committed, and which copy counts is not known from the line alone: `encoding/json` may keep the later copy, keep an earlier one (a `null` after a number leaves the number), or merge two objects. The next start then refuses the log as above.
+- **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
+
 ## An unrecoverable log
 
 Every `*.log` in the root of the account's state directory,

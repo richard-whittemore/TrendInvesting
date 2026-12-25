@@ -94,8 +94,8 @@ func TestUnmarkedObservationsAddNoRows(t *testing.T) {
 
 func TestRefusalsListsUnreadableObservations(t *testing.T) {
 	for _, in := range []rec{
-		{journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, wireAt, json.RawMessage(`{"open_orders":[],"open_orders":[]}`)},
-		{journal.KindInput, event.ReconciliationEventType, event.ReconciliationSchemaVersion, wireAt, json.RawMessage(`{"total_cash":123,"total_cash":456}`)},
+		{journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, wireAt, json.RawMessage(`{"open_orders":{}}`)},
+		{journal.KindInput, event.ReconciliationEventType, event.ReconciliationSchemaVersion, wireAt, json.RawMessage(`{"total_cash":"123"}`)},
 	} {
 		const version = "boost/1.46.0+test"
 		mark := markOf("e1", in.typ)
@@ -272,6 +272,13 @@ func TestADamagedMarkIsRefused(t *testing.T) {
 		"stating two outcomes": {[]rec{first, second, dec(event.InputRefusedEventType, event.InputProcessingFailedVersion, wireAt,
 			json.RawMessage(`{"input_id":"e2","input_type":"`+event.FillEventType+`","outcome":"refused","reason":"broken","outcome":"`+event.OutcomeProcessingFailed+`"}`))}, nil},
 	} {
+		// A mark that repeats a key is refused by the shared reader at
+		// load, before any report reads it (ADR 0027, "How it is read").
+		if name == "naming two inputs" || name == "naming two inputs in another case" || name == "stating its reason twice under folding" || name == "stating two outcomes" {
+			loadRefused(t, name+"/log", buildLogVersion(t, markVersion, false, c.recs...), 0)
+			loadRefused(t, name+"/journal", buildVersion(t, markVersion, c.recs...), 0)
+			continue
+		}
 		for format, js := range inBothFormats(t, c.recs...) {
 			t.Run(name+"/"+format, func(t *testing.T) {
 				for report, query := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
@@ -963,18 +970,19 @@ func TestARefusedObservationIsListedUnderItsOwnAccount(t *testing.T) {
 	accounts := map[string]struct {
 		payload  string
 		ofI, ofB bool
+		repeats  bool
 	}{
 		// BODY is the observation's other field; stated twice, it makes
 		// the payload invalid while its account stays readable.
-		"names B":            {`{"account_id":"DU7654321",BODY}`, false, true},
-		"names B, invalid":   {`{"account_id":"DU7654321",BODY,BODY}`, false, true},
-		"names no account":   {`{BODY}`, true, true},
-		"names it twice":     {`{"account_id":"DU7654321","account_id":"I",BODY}`, true, true},
-		"names it in a case": {`{"account_id":"DU7654321","Account_ID":"I",BODY}`, true, true},
-		"names a number":     {`{"account_id":7654321,BODY}`, true, true},
-		"names it empty":     {`{"account_id":"",BODY}`, true, true},
-		"names null":         {`{"account_id":null,BODY}`, true, true},
-		"is not an object":   {`[{BODY}]`, true, true},
+		"names B":            {`{"account_id":"DU7654321",BODY}`, false, true, false},
+		"names B, invalid":   {`{"account_id":"DU7654321",BODY,BODY}`, false, true, true},
+		"names no account":   {`{BODY}`, true, true, false},
+		"names it twice":     {`{"account_id":"DU7654321","account_id":"I",BODY}`, true, true, true},
+		"names it in a case": {`{"account_id":"DU7654321","Account_ID":"I",BODY}`, true, true, true},
+		"names a number":     {`{"account_id":7654321,BODY}`, true, true, false},
+		"names it empty":     {`{"account_id":"",BODY}`, true, true, false},
+		"names null":         {`{"account_id":null,BODY}`, true, true, false},
+		"is not an object":   {`[{BODY}]`, true, true, false},
 	}
 	for setup, before := range journals {
 		for typ, body := range observations {
@@ -989,6 +997,12 @@ func TestARefusedObservationIsListedUnderItsOwnAccount(t *testing.T) {
 					"journal": buildVersion(t, version, recs...),
 				} {
 					t.Run(setup+"/"+typ+"/"+name+"/"+format, func(t *testing.T) {
+						// A repeated key is refused by the shared reader at
+						// load (ADR 0027, "How it is read").
+						if c.repeats {
+							loadRefused(t, format, raw, 0)
+							return
+						}
 						js := []journalquery.Journal{load(t, format, raw)}
 						for account, want := range map[string]bool{"I": c.ofI, "DU7654321": c.ofB, "DU1111111": c.ofI && c.ofB} {
 							got, err := journalquery.Refusals(js, journalquery.Filter{Account: account})
