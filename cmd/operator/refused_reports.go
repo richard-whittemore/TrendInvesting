@@ -288,36 +288,56 @@ func readLateStatus(entries []journal.Entry, notRead map[string]bool, o report.O
 // or reconciliation"; fail closed, AGENTS.md). The engine's rule lives in
 // its own command, so this applies it here through the same validation. The
 // refusal says which it found: a refusal, a processing failure (the engine
-// counted the reading, then failed), or a mark it cannot verify.
+// counted the reading, then failed), or a mark it cannot verify, which
+// includes one recorded as an input (named itself, as the engine does) and
+// an observation whose group holds more than one mark. The engine's third
+// arm, a committed record whose line repeats a key, is the log reader's:
+// journal.RecoverLog refuses such a log whole before any record reaches
+// this check.
 func refusedObservation(name string, entries []journal.Entry) error {
 	const remedy = "Stop for a person: keep the log and the adapter's pending input unchanged, where they are. There is no built route on from this log yet (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")"
 	var input event.Envelope
-	for _, entry := range entries {
+	unverifiable := func(mark event.Envelope, against string, err error) error {
+		return fmt.Errorf("operator: no approval is written from %s: it holds %s record %s, which cannot be verified against its own group's input%s (%w), so whether the engine refused that input or counted it is unknown, and the engine stops both starts on it for a person. %s",
+			name, mark.Type, mark.ID, against, err, remedy)
+	}
+	for i, entry := range entries {
 		mark := entry.Envelope
-		if entry.Kind == journal.KindInput && mark.Type != event.InputRefusedEventType {
+		if entry.Kind == journal.KindInput && mark.Type == event.InputRefusedEventType {
+			// The engine names the mark itself here: recorded as an
+			// input, it opens its own group and has no input beside it.
+			return unverifiable(mark, "", errors.New("it is recorded as an input, not a decision, so it opens its own group"))
+		}
+		if entry.Kind == journal.KindInput {
 			input = mark
 			continue
 		}
 		if mark.Type != event.InputRefusedEventType {
 			continue
 		}
-		_, err := event.RefusalMarkReason(input, mark)
-		switch {
-		case entry.Kind != journal.KindDecision || err != nil:
-			if err == nil {
-				err = errors.New("it is recorded as an input, not a decision")
-			}
-			return fmt.Errorf("operator: no approval is written from %s: it holds %s record %s, which cannot be verified against its own group's input, %s %s (%w), so whether the engine refused that input or counted it is unknown, and the engine stops both starts on it for a person. %s",
-				name, mark.Type, mark.ID, input.Type, input.ID, err, remedy)
-		case !event.RefusalStopsRun(input.Type):
+		against := ", " + input.Type + " " + input.ID
+		if _, err := event.RefusalMarkReason(input, mark); err != nil {
+			return unverifiable(mark, against, err)
+		}
+		if !event.RefusalStopsRun(input.Type) {
 			continue
-		case mark.SchemaVersion == event.InputProcessingFailedVersion:
+		}
+		// Marks that disagree on one observation say nothing definite
+		// about whether the engine counted it (journal.ErrMoreThanOneMark).
+		for _, later := range entries[i+1:] {
+			if later.Kind == journal.KindInput {
+				break
+			}
+			if later.Envelope.Type == event.InputRefusedEventType {
+				return unverifiable(mark, against, fmt.Errorf("its group holds more than one refusal mark, %s and %s", mark.ID, later.Envelope.ID))
+			}
+		}
+		if mark.SchemaVersion == event.InputProcessingFailedVersion {
 			return fmt.Errorf("operator: no approval is written from %s: its engine counted %s %s and then failed (record %s), which stopped that run for a person, and the log cannot say what state that failure left, so a fresh run approved from it could start blind to the account. %s",
 				name, input.Type, input.ID, mark.ID, remedy)
-		default:
-			return fmt.Errorf("operator: no approval is written from %s: its engine refused %s %s (record %s), which stopped that run for a person, and the log cannot say what that reading showed, so a fresh run approved from it could start blind to the account. %s",
-				name, input.Type, input.ID, mark.ID, remedy)
 		}
+		return fmt.Errorf("operator: no approval is written from %s: its engine refused %s %s (record %s), which stopped that run for a person, and the log cannot say what that reading showed, so a fresh run approved from it could start blind to the account. %s",
+			name, input.Type, input.ID, mark.ID, remedy)
 	}
 	return nil
 }

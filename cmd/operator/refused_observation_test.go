@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -130,7 +131,12 @@ func TestAnyUnverifiableMarkRefusesTheApproval(t *testing.T) {
 			decision(withPayload(misplaced, `{"input_id":"a:snapshot","reason":"synthetic refusal"}`))}, unverifiable},
 		{"an unreadable mark", []journal.Entry{input(snapshot), decision(withPayload(misplaced, `{not json`))}, unverifiable},
 		{"an unreadable mark beside a fill", []journal.Entry{input(fill), decision(withPayload(refusalMark(t, fill, event.InputRefusedSchemaVersion), `{not json`))}, unverifiable},
-		{"a mark recorded as an input", []journal.Entry{input(session), input(misplaced)}, unverifiable},
+		{"a mark recorded as an input", []journal.Entry{input(session), input(misplaced)},
+			append([]string{event.InputRefusedEventType + " record input-refused:a:snapshot", "recorded as an input"}, unverifiable...)},
+		{"a refusal then a processing failure on one snapshot", []journal.Entry{input(snapshot), decision(refusalMark(t, snapshot, event.InputRefusedSchemaVersion)),
+			decision(refusalMark(t, snapshot, event.InputProcessingFailedVersion))}, append([]string{"more than one refusal mark"}, unverifiable...)},
+		{"a processing failure then a refusal on one snapshot", []journal.Entry{input(snapshot), decision(refusalMark(t, snapshot, event.InputProcessingFailedVersion)),
+			decision(refusalMark(t, snapshot, event.InputRefusedSchemaVersion))}, append([]string{"more than one refusal mark"}, unverifiable...)},
 		{"a mark whose causation names another input", []journal.Entry{input(snapshot), decision(withCausation(misplaced, "session:2"))}, unverifiable},
 		{"a refused fill's valid mark", []journal.Entry{input(fill), decision(refusalMark(t, fill, event.InputRefusedSchemaVersion))}, nil},
 	} {
@@ -156,9 +162,93 @@ func TestAnyUnverifiableMarkRefusesTheApproval(t *testing.T) {
 					t.Errorf("refusal %q names %q", err, never)
 				}
 			}
+			if c.name == "a mark recorded as an input" && strings.Contains(err.Error(), "session:2") {
+				t.Errorf("refusal %q names the previous group's input for a mark recorded as an input", err)
+			}
+			if strings.Contains(err.Error(), "its engine counted") || strings.Contains(err.Error(), "its engine refused") {
+				if strings.Contains(c.name, "on one snapshot") {
+					t.Errorf("refusal %q gives a definite account of an observation whose marks disagree", err)
+				}
+			}
 			if strings.Contains(err.Error(), "counted") && strings.Contains(err.Error(), "its engine refused") {
 				t.Errorf("refusal %q says both that the engine refused and counted the input", err)
 			}
 		})
+	}
+}
+
+// TestALogWhoseLineRepeatsAKeyIsRefused: the engine stops both starts on a
+// committed record whose line repeats a key (docs/manual/restart.md, "A log
+// with a complete line that repeats a key stops both starts for a person").
+// refusedObservation leaves that arm to the log reader, which refuses such a
+// log before decoding it, so `operator approve -log` writes no approval from
+// it and says to stop for a person (fail closed, AGENTS.md).
+func TestALogWhoseLineRepeatsAKeyIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	observed := event.Envelope{ID: "a:fill", Type: event.FillEventType, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})}
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, nil, observed)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, "{") {
+		t.Fatalf("last line %q is not an object", last)
+	}
+	lines[len(lines)-1] = `{"repeated":1,"repeated":1,` + last[1:]
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil {
+		t.Fatalf("approved from a log whose line repeats a key; printed %q", said)
+	}
+	for _, want := range []string{"cannot be read as a durable log", `states "repeated" twice in one object`, "stop for a person"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not contain %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Errorf("an approval was written (%v)", statErr)
+	}
+}
+
+// TestALogOfOnlyARefusalMarkIsNotResumed: a log whose only committed record
+// is a refusal mark is no start cut short: the engine stops both starts on
+// it for a person, so `operator approve -log` says so, never says to resume
+// it, and writes nothing (docs/manual/restart.md, "Any refusal mark that
+// cannot be fully validated also stops both starts for a person"; fail
+// closed, AGENTS.md).
+func TestALogOfOnlyARefusalMarkIsNotResumed(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := event.Envelope{ID: "a:snapshot", Type: event.BrokerSnapshotEventType, SchemaVersion: 1}
+	mark := refusalMark(t, snapshot, event.InputRefusedSchemaVersion)
+	when := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
+	mark.EnvelopeVersion, mark.EventTime, mark.RecordedAt, mark.Sequence, mark.Source = event.CurrentEnvelopeVersion, when, when, 1, "engine"
+	mark.StrategyVersion, mark.ConfigurationHash, mark.PayloadHash = "boost/1.6.0+test", "sha256:cfg", event.HashPayload(mark.Payload)
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: mark}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil {
+		t.Fatalf("approved from a log of only a refusal mark; printed %q", said)
+	}
+	if !strings.Contains(err.Error(), "Stop for a person") || strings.Contains(err.Error(), "resume") {
+		t.Errorf("refusal %q, want a stop for a person and no resume", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Errorf("an approval was written (%v)", statErr)
 	}
 }

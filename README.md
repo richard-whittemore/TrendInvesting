@@ -116,8 +116,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   check (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
-  will start on that log or one with a refusal mark it cannot validate.
-  [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  will start on that log or one with a refusal mark it cannot validate, and
+  `operator approve -log` writes no approval from it.
+  [Stop for a person](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
+  keep the log and the adapter's pending input unchanged. There is no built
+  route on from that log yet.
 - **The adapter needs readable cash for both post-close comparisons.**
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null

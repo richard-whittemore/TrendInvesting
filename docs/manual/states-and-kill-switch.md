@@ -843,10 +843,12 @@ account (for the Traditional IRA, see the end of this section):
    cannot be read, or a mark names it from the wrong place or names no
    record readably, the tool refuses the log, the reporter pages that it
    cannot read the journal, and the dashboard's warning that the orders
-   cannot be read still says to leave the flag out. A damaged mark beside
-   another order's record does not stop the tool, so there the dashboard,
-   like the tool, still lets the sale's own retirement take the attempt back,
-   beside its warning. A retirement with no mark that the engine's own rule
+   cannot be read still says to leave the flag out. Any mark that cannot be
+   fully validated, beside another order's record too, stops `operator
+   approve` for a person before the flag is read. Other unreadable order
+   evidence beside another order does not stop the tool, so there the
+   dashboard, like the tool, still lets the sale's own retirement take the
+   attempt back, beside its warning. A retirement with no mark that the engine's own rule
    still refuses (an order IBKR had acknowledged or filled, say) takes
    nothing back either. Rules 1.41.0 and earlier could plan a later sale of
    the incident after such a refused retirement, or after a marked one; once

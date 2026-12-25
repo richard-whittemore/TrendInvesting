@@ -337,17 +337,14 @@ report on a sale"). `-positions` takes whole shares only: if the account holds a
 fraction of a share, don't start the run, and open an issue.
 
 If a mark on an order report or clearance is damaged or names the wrong
-input, [keep both programs stopped](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
-Even if `operator approve` writes an approval, the engine refuses it.
-For the Traditional IRA, `operator approve` reports `cannot be read back`
-when it cannot tell whether the engine counted a report. For Boost,
-the command refuses the log if a damaged mark stands beside or names
-a retirement, fill or order status that may identify an incident sale or
-an order being settled, or the input a settlement names. If the mark's input
-ID is unreadable, either a planned sale of the incident or any settlement
-for the log is enough to refuse the reading. The command checks the
-sales of the incident the log ended in, even when the approval clears it
-or states the attempt spent.
+input, [stop for a person](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
+`operator approve` writes no approval from that log, for either strategy and
+wherever the mark stands, and the engine would refuse to start on it anyway.
+For a valid mark it can read, the command still checks the rest: for the
+Traditional IRA it reports `cannot be read back` when it cannot tell whether
+the engine counted a report, and for Boost it checks the sales of the
+incident the log ended in, even when the approval clears it or states the
+attempt spent.
 Neither `-clear-incident` nor `-sale-attempted` bypasses a refusal. Leave
 the log unchanged, check every open order at IBKR and open an issue.
 
