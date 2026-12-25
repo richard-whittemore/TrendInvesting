@@ -12,6 +12,7 @@ from account import TOTAL_CASH, Money
 from fake_tws import ACCOUNT
 from unittest import mock
 
+import outbox_guard
 import relay
 from snapshot import BROKER_SNAPSHOT_TYPE, AccountReading, reconciliation_record
 from test_outbox_guard import AT, SNAPSHOTS, account, reading, snapshot, stage
@@ -23,6 +24,7 @@ NET = "net-liquidation"
 CHECK_ANY = "check IBKR for any order this input released."
 HIDDEN = "xDU1234567"
 MASKED = "x<account>"
+DIFFER = "the entry and its envelope state different content"
 
 
 def shown(value):
@@ -196,17 +198,16 @@ class StructureCases:
 
     def test_malformed_values_are_shown_masked(self):
         for value in (HIDDEN, [HIDDEN], {"a": HIDDEN}):
-            with self.subTest(value=value, where="event type"):
-                if isinstance(value, str):
-                    continue
-                self.prepare()
-                envelope = self.waiting(snapshot())
-                envelope["type"] = value
-                self.loop.pending.save(envelope)
-                with self.assertRaises(relay.OutboxInvalid) as caught:
-                    self.advance()
-                self.assertNotIn("DU1234567", str(caught.exception))
-                self.assertIn(shown(value), str(caught.exception))
+            if not isinstance(value, str):  # text is a valid event type
+                with self.subTest(value=value, where="event type"):
+                    self.prepare()
+                    envelope = self.waiting(snapshot())
+                    envelope["type"] = value
+                    self.loop.pending.save(envelope)
+                    with self.assertRaises(relay.OutboxInvalid) as caught:
+                        self.advance()
+                    self.assertNotIn("DU1234567", str(caught.exception))
+                    self.assertIn(shown(value), str(caught.exception))
             with self.subTest(value=value, where="balance"):
                 entry = snapshot()
                 entry["payload"].update(unreadable=[EXCESS], excess_liquidity=value)
@@ -215,11 +216,11 @@ class StructureCases:
                 with self.assertRaises(relay.OutboxInvalid) as caught:
                     self.advance()
                 self.assertNotIn("DU1234567", str(caught.exception))
-                self.assertIn(f"(excess_liquidity is {shown(value)})",
-                              str(caught.exception))
+                expected = relay._shown_name(value) if isinstance(value, str) else shown(value)
+                self.assertIn(f"(excess_liquidity is {expected})", str(caught.exception))
 
-    def test_outer_entry_is_judged_beside_its_envelope(self):
-        """Both stored payloads are judged: false is not a placeholder zero (ADR 0019, fail closed, AGENTS.md)."""
+    def test_outer_entry_must_state_its_envelope_s_json(self):
+        """An entry whose two copies differ as JSON is refused: false is not 0 (ADR 0019, fail closed, AGENTS.md)."""
         for outer, inner in ((False, 0), (0, False)):
             with self.subTest(outer=outer, inner=inner):
                 loop = self.prepare()
@@ -230,8 +231,7 @@ class StructureCases:
                                                              copy.deepcopy(entry["payload"]), 1)
                 entry["payload"]["excess_liquidity"] = outer
                 loop.outbox.append(entry)
-                bad = outer if type(outer) is bool else inner
-                self.reject(f"(excess_liquidity is {json.dumps(bad)})", f"outbox {loop.outbox.path}")
+                self.reject(f"cannot be judged: {DIFFER}", f"outbox {loop.outbox.path}")
 
     def test_unreadable_must_be_a_list_of_strings(self):
         for names in (None, {}, [1]):
@@ -308,6 +308,43 @@ class StartStructureTests(StructureCases, unittest.TestCase):
         loop = self.prepare()
         Path(loop.pending.path).write_text("{")
         self.reject(loop.pending.path, CHECK_ANY, exception=json.JSONDecodeError)
+
+    def test_staged_entry_whose_copies_differ_is_refused(self):
+        """The staged reader does not compare the copies, so the start check does (fail closed, AGENTS.md; ADR 0019)."""
+        for change in (dict(excess_liquidity=1e300, net_liquidation=1e-300, read_net_liquidation=1e-300),
+                       dict(excess_liquidity=0), dict(market_open=0)):
+            with self.subTest(change=change):
+                loop = self.prepare()
+                entry = snapshot()
+                entry.pop("run")
+                entry["envelope"] = guard.fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT,
+                                                             copy.deepcopy(entry["payload"]), 1)
+                entry["payload"].update(change)
+                stage(loop, [entry])
+                self.reject(f"cannot be judged: {DIFFER}", f"staged {loop.delivery.staged.path} line 1")
+
+    def test_staged_entry_whose_copies_agree_passes(self):
+        loop = self.prepare()
+        entry = snapshot()
+        entry.pop("run")
+        entry["envelope"] = guard.fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT,
+                                                     copy.deepcopy(entry["payload"]), 1)
+        stage(loop, [entry])
+        self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+
+    def test_pending_reader_failure_of_any_kind_gets_the_check(self):
+        """A pending file the reader cannot load stops with its own error type and the check-IBKR line."""
+        loop = self.prepare()
+        Path(loop.pending.path).write_text('{"id": %s}' % ("9" * 5000))
+        message = self.reject(CHECK_ANY, exception=ValueError)
+        self.prepare()
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch.object(relay.PendingInput, "load", side_effect=denied), \
+                self.assertRaises(PermissionError) as caught:
+            self.loop.start()
+        for word in (CHECK_ANY, guard.STOP):
+            self.assertIn(word, str(caught.exception))
+        self.assertEqual(caught.exception.errno, 13)
 
     def test_staged_value_on_unreadable_excess_liquidity(self):
         loop = self.prepare()
