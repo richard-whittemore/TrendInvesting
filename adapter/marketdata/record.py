@@ -10,7 +10,9 @@ Installation follows ADR 0018: the hard link is the commit point, and the
 name is durable only once its directory is synced, so after the link the
 destination directory and the parent of every directory created to reach it
 are synced, innermost first. A sync that fails after the link leaves the
-file recorded and says so (NotDurable): re-recording would be refused.
+file recorded and says so (NotDurable): re-recording would be refused. The
+sync is made even when removing the temporary file fails after the link;
+that failure is raised once the sync succeeds.
 """
 import hashlib
 import json
@@ -99,14 +101,36 @@ def write(directory, record):
             os.link(tmp, final)   # fails if the recording exists
         except FileExistsError:
             raise AlreadyRecorded(final) from None
-    finally:
-        os.remove(tmp)
+    except BaseException as failure:
+        remove_temporary(tmp, failure)
+        raise
+    removal = remove_temporary(tmp)
     try:
         for d in [os.path.abspath(directory)] + [os.path.dirname(c) for c in created]:
             _sync_dir(d)
     except OSError as e:
-        raise NotDurable(final, e) from None
+        raise NotDurable(final, e) from removal
+    if removal is not None:
+        raise removal
     return final
+
+
+def remove_temporary(tmp, failure=None):
+    """Removes the temporary file tmp and returns the error if it cannot, or None.
+
+    After the link the caller still makes the directory sync that makes the
+    name durable (ADR 0018), then raises the returned error. With failure,
+    the exception that stopped the install, a removal error is only noted on
+    failure, which the caller re-raises: why nothing was installed is what is
+    reported, never the stray file's removal.
+    """
+    try:
+        os.remove(tmp)
+    except OSError as e:
+        if failure is not None:
+            failure.add_note("the temporary file could not be removed: {}".format(e.strerror or e))
+        return e
+    return None
 
 
 def read(path):

@@ -752,6 +752,40 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(record.read(path), self.rec())
             self.assertEqual(os.listdir(d), ["universe_2026-03-27.json"])
 
+    def test_a_failed_temporary_removal_after_the_link_still_syncs_and_is_raised(self):
+        # ADR 0018: the name is durable only once its directory is synced, so
+        # the sync is not skipped when removing the temporary file fails.
+        with tempfile.TemporaryDirectory() as d:
+            removal = OSError(13, "EACCES")
+            with mock.patch.object(record.os, "remove", side_effect=removal), \
+                    mock.patch.object(record, "_sync_dir") as sync:
+                with self.assertRaises(OSError) as cm:
+                    record.write(d, self.rec())
+            self.assertIs(cm.exception, removal)
+            self.assertEqual([c.args[0] for c in sync.call_args_list], [d])
+            self.assertEqual(record.read(os.path.join(d, "universe_2026-03-27.json")), self.rec())
+
+    def test_a_failed_temporary_removal_and_a_failed_sync_say_the_file_is_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            removal = OSError(13, "EACCES")
+            with mock.patch.object(record.os, "remove", side_effect=removal), \
+                    mock.patch.object(record, "_sync_dir", side_effect=OSError(5, "EIO")):
+                with self.assertRaises(record.NotDurable) as cm:
+                    record.write(d, self.rec())
+            self.assertEqual(cm.exception.path, os.path.join(d, "universe_2026-03-27.json"))
+            self.assertIs(cm.exception.__cause__, removal)
+
+    def test_a_failed_temporary_removal_never_hides_why_the_link_failed(self):
+        # An existing recording is still reported as one (AlreadyRecorded),
+        # not as the stray temporary file's removal error.
+        with tempfile.TemporaryDirectory() as d:
+            record.write(d, self.rec())
+            removal = OSError(13, "EACCES")
+            with mock.patch.object(record.os, "remove", side_effect=removal):
+                with self.assertRaises(record.AlreadyRecorded) as cm:
+                    record.write(d, self.rec())
+            self.assertEqual(cm.exception.__notes__, ["the temporary file could not be removed: EACCES"])
+
     def test_no_partial_file_is_left_when_serialising_fails(self):
         bad = self.rec()
         bad["bars"] = [object()]
