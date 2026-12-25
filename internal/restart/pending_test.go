@@ -285,3 +285,35 @@ func TestOnlyExplainedOrUnexplainedSettlesAPendingDifference(t *testing.T) {
 		}
 	}
 }
+
+// A settlement names an earlier pending difference still open in the same
+// log; one that names none is a broken group, refused whether or not a
+// starting book is stated (ADR 0019, note of 2026-12-25).
+func TestASettlementOfNoOpenPendingRefusesTheFreshRun(t *testing.T) {
+	const log = "run-1.log"
+	pending := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)
+	matched := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationExplained)
+	settle := func(trigger string) journal.Entry {
+		return settlementEntry(t, "reconciliation-result:joint:"+trigger, "reconciliation:7", event.ReconciliationExplained)
+	}
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for name, entries := range map[string][]journal.Entry{
+		"missing":                     {settle("reconciliation:8")},
+		"never pending":               {matched, settle("reconciliation:8")},
+		"already settled":             {pending, settle("reconciliation:8"), settle("reconciliation:8")},
+		"already settled later group": {pending, settle("reconciliation:8"), settle("reconciliation:9")},
+		"pending later in the log":    {settle("reconciliation:8"), pending},
+	} {
+		for _, startingBook := range []*event.StartingBook{nil, book} {
+			proposal := boostApprovalPayload(false, false)
+			proposal.StartingBook = startingBook
+			err := restart.CheckPendingCash(entries, proposal, log)
+			for _, part := range []string{log, ":pending-cash:reconciliation:7", "settles no open pending cash difference earlier in this log", "stop for a person"} {
+				if err == nil || !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckPendingCash(%s, book=%t) = %v, want %q", name, startingBook != nil, err, part)
+					break
+				}
+			}
+		}
+	}
+}
