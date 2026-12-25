@@ -967,6 +967,35 @@ What of the adapter is built, and what is not, is in the one table in the
 [README](README.md#built-today-and-not-built-yet). The first-paper-order
 runbook marks the steps that wait on unbuilt pieces.
 
+## The send-verdict record
+
+Built, not yet wired: nothing in the adapter calls it, so no order is sent,
+held or refused differently because of it. It is the record ADR 0026's
+amendment of 2026-12-24 asks for while the adapter's own check runs beside
+the mirrored one on paper (decision 8, and the hard-limits proposal's
+"Migration", step 2: record both results and preserve existing logs and
+refusals).
+
+- **The file.** `pending.json.verdicts`, beside the pending file. One line
+  per decision on an order: the mirrored check's outcome as it was given,
+  and, in this first version, "not built" for the adapter's own check, and
+  "not compared" for any disagreement. No account number is written; free
+  text is masked and kept to one line.
+- **Created once, never replaced.** The upgrade step creates an empty file
+  and refuses if anything is already there, a link included. Nothing deletes,
+  empties, rewrites or renames the file, after a migration review or ever
+  (AGENTS.md rule 6). Removing it is not a step of any procedure.
+- **Read strictly.** A torn last line, a field stated twice, an unknown
+  version, a gap in the line numbers, a field it does not know or an account
+  number in the text makes the whole file unreadable, and nothing more is
+  added to it until a person has looked. Removing whole lines from the end
+  cannot be detected from the file alone.
+- **Orders and attempts are counted apart.** A resend, a held retry and a
+  re-check after a refusal each add a numbered attempt to the same order.
+  A passed line is never proof an order was sent; when one order has more
+  than one passed attempt, the record says so (ambiguous) and does not pick
+  one.
+
 ## The saved order number
 
 Every order goes to IBKR under an order number, and IBKR's own numbering

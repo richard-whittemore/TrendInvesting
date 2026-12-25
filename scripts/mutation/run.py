@@ -94,6 +94,7 @@ PY_NOT_COVERED = {
     "tws.py": "the interface real_client.py implements; holds no rule of its own",
     "urgent_snapshot.py": "on the send path: decides when the extra full snapshot is read that lets the engine make the urgent sale; "
         "not mutated yet",
+    "verdict_record.py": "records each send verdict on paper; nothing calls it yet, so it decides no order",
     "values.py": "on the send path: reads a number as an exact decimal; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
     "wire.py": "on the send path: loads the trading calendar the sender, the relay and the limit check use, the relay's "
