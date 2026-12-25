@@ -84,8 +84,10 @@ in stream order"), so it gets no calendar and no universe snapshot.
 
 The stream file is written in full or not at all: a temporary file in the
 same folder is synced, then hard-linked to the final name, which must not
-exist, and the folder is synced (ADR 0018, as record.write does). A failed
-write leaves nothing under the final name, so a retry can write it.
+exist, and the folder is synced (ADR 0018, as record.write does). A write
+that fails before the link leaves nothing under the final name, so a retry
+can write it; one that raises record.NotDurable or record.NotCleanedUp has
+already installed the stream (write_stream).
 
 Envelopes carry the run identity the caller gives (each engine's own
 configuration hash and strategy version) and contiguous sequences from
@@ -1339,8 +1341,8 @@ def write_stream(path, envelopes, check=None):
     in full or not at all (see above). Raises FileExistsError if ``path``
     exists, and record.NotDurable if the folder sync fails after the file is
     installed. If removing the temporary file fails after the link, the
-    folder is still synced and the removal's OSError is then raised with the
-    stream installed (record.remove_temporary). ``check``, if given, is
+    folder is still synced and record.NotCleanedUp is then raised, naming
+    the installed stream (record.remove_temporary). ``check``, if given, is
     called with the whole, synced temporary file before it is installed as
     ``path``; if it raises, nothing is installed and its exception is the
     one raised."""
@@ -1364,5 +1366,5 @@ def write_stream(path, envelopes, check=None):
     except OSError as e:
         raise record.NotDurable(path, e) from removal
     if removal is not None:
-        raise removal
+        raise record.NotCleanedUp(path, tmp, removal) from removal
     return path

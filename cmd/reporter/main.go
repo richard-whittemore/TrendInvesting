@@ -474,6 +474,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
+	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record)...)
 	// A repeating alert the owner has acknowledged closes its issue, as an
 	// alert for information that cleared does.
 	if err := closeAcknowledged(senders, alerts, seen); err != nil {

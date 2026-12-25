@@ -125,6 +125,8 @@ func episodeSentence(unit string) string {
 	return "You are told once for this failure; a run that fails again before the unit is seen well is not paged again, only reminded under the configured paging policy, and the incident is resolved when the unit is seen well."
 }
 
+const unitFailedReasonLabel = " The failed run's last journal line: "
+
 // UnitFailedAlert is the urgent page for a failed run of a unit: its name,
 // the reason (the failed run's own last line, or systemd's line about it,
 // already cleaned by UnitFailedReason) and the manual row to read. It carries
@@ -136,7 +138,7 @@ func UnitFailedAlert(host, unit, invocation, reason string, at time.Time) Alert 
 	return Alert{
 		Key: UnitFailedKey(unit, invocation), Kind: KindUnitFailed, Severity: Urgent, AccountID: host, At: at,
 		Title:      fmt.Sprintf("%s: %s failed", host, unit),
-		Body:       head + " The failed run's last journal line: " + reason + "\n" + tail,
+		Body:       head + unitFailedReasonLabel + reason + "\n" + tail,
 		PublicBody: head + " Its last journal line is on the server only.\n" + tail,
 	}
 }
