@@ -97,13 +97,15 @@ const maxUnitRecordAtPing = 64 << 10
 // or a unit name, since it is logged. It makes one non-blocking try at the
 // record's lock and never retries, sleeps or waits (ADR 0019, "Alerting":
 // the outside heartbeat). Its hold is one stat, open and read of at most
-// maxUnitRecordAtPing bytes; a failure hook that meets it retries after its
-// 50 ms step within its 10 s lock wait, so a page is held up by at most that
-// step and never withheld by this check. A stalled disk would stall the
-// hook's own read of the same record anyway. It never makes the lock file,
-// never writes the record, and releases the lock before it returns, so
-// before the ping is sent. A unit sampled failed is left to the maintenance
-// hold, as before.
+// maxUnitRecordAtPing bytes. A failure hook, or a sibling reporter's unit
+// step or all-clear, that meets it retries after its 50 ms step within its
+// 10 s lock wait (withUnitStateWait), so it is held up by at most that step;
+// a try at or after that wait's deadline that meets it gives up instead: the
+// hook's page still goes on time, unrecorded (pageUnrecorded), and a
+// sibling's unit step or all-clear fails its firing. A page is never withheld
+// by this check. It never makes the lock file, never writes the record, and
+// releases the lock before it returns, so before the ping is sent. A unit
+// sampled failed is left to the maintenance hold.
 func unitsAtPing(path string, units []string, failedNow map[string]bool) string {
 	const lockFault = "the unit-failure lock could not be taken"
 	lock, err := os.OpenFile(path+".lock", os.O_RDWR, 0)

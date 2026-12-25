@@ -1153,8 +1153,9 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 	return stateFromRaw(path, raw)
 }
 
-// stateFromRaw decodes a state file's bytes as loadState does; no bytes is an
-// empty state. The unit record's check at the ping shares it.
+// stateFromRaw decodes a state file's bytes as loadState does. A nil raw (no
+// file) is an empty state; an empty file's bytes are not nil, and are refused
+// as unreadable. The unit record's check at the ping shares it.
 func stateFromRaw(path string, raw []byte) (seen map[string]bool, sent map[string]time.Time, repeats map[string]int, baselines map[string]time.Time, err error) {
 	seen, sent, repeats, baselines = map[string]bool{}, map[string]time.Time{}, map[string]int{}, map[string]time.Time{}
 	if raw == nil {

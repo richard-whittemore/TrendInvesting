@@ -152,28 +152,30 @@ func openEpisode(t *testing.T, path, unit string) bool {
 	return episodeOpen(&unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, unit)
 }
 
-// Red first: a hook incident recorded mid-firing, after the unit step, on a
-// unit sampled healthy withholds the ping.
+// A hook incident recorded mid-firing, after the unit step, on a unit
+// sampled healthy withholds the ping, and the ping's check leaves the record
+// as the hook wrote it.
 func TestUnitIncidentMidFiringWithholdsThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
 	_, hookServer := newStandInEndpoint(t)
+	var before []byte
 	beforePing(t, func() {
 		f.systemd.fail(pingUnit)
 		f.hook(t, hookServer.URL, pingUnit, f.at.Add(time.Second))
+		before = readRecord(t, f.unitPath())
 	})
 	e, out, err := f.fire(t)
-	before := readRecord(t, f.unitPath())
 	wantUnitWithheld(t, e, out, err, reasonOpen)
 	if !openEpisode(t, f.unitPath(), pingUnit) {
 		t.Error("the hook's episode is not open after the firing")
 	}
 	if after := readRecord(t, f.unitPath()); !bytes.Equal(before, after) {
-		t.Error("the record changed after the firing")
+		t.Error("the record changed between the hook and the end of the firing")
 	}
 }
 
-// Red first: an incident recorded before the unit step but not older than the
-// sample is kept by the unit step and withholds the ping. The record is
+// An incident recorded before the unit step but not older than the sample is
+// kept by the unit step and withholds the ping. The record is
 // prepared before the firing.
 func TestUnitIncidentKeptByTheUnitStepWithholdsThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
@@ -188,8 +190,8 @@ func TestUnitIncidentKeptByTheUnitStepWithholdsThePing(t *testing.T) {
 	}
 }
 
-// Red first: a lock busy at the one try withholds the ping. The holder lets go
-// 300 ms later, so any retry would get the lock and ping.
+// A lock busy at the one try withholds the ping. The holder lets go 300 ms
+// later, so any retry would get the lock and ping.
 func TestUnitLockBusyAtTheOneTryWithholdsThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
 	old := unitPingLockOpened
@@ -209,7 +211,7 @@ func TestUnitLockBusyAtTheOneTryWithholdsThePing(t *testing.T) {
 	wantUnitWithheld(t, e, out, err, reasonBusy)
 }
 
-// Red first: the lock is not held across the ping's request.
+// The lock is not held across the ping's request.
 func TestUnitLockIsFreeAtThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
 	lockFree := make(chan error, 1)
@@ -254,8 +256,8 @@ func TestUnitLockIsFreeAtThePing(t *testing.T) {
 	}
 }
 
-// Red first: a lock file removed and made again after the open is not the
-// lock the other takers use.
+// A lock file removed and made again after the open is not the lock the
+// other takers use, and withholds the ping.
 func TestUnitLockReplacedWithholdsThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
 	old := unitPingLockOpened
@@ -277,8 +279,8 @@ func TestUnitLockReplacedWithholdsThePing(t *testing.T) {
 	}
 }
 
-// Red first: a lock that cannot be opened or taken withholds the ping; a
-// missing lock file is not made.
+// A lock that cannot be opened or taken withholds the ping; a missing lock
+// file is not made.
 func TestUnitLockFaultWithholdsThePing(t *testing.T) {
 	for name, fault := range map[string]func(string){
 		"directory": func(lock string) { _ = os.Remove(lock); _ = os.Mkdir(lock, 0o700) },
@@ -303,8 +305,8 @@ func padRecord(p string, size int) {
 	_ = os.WriteFile(p, raw, 0o600)
 }
 
-// Red first: a record that cannot be read withholds the ping, and a FIFO in
-// its place never holds the firing. A record past the 64 KiB read limit is
+// A record that cannot be read withholds the ping, and a FIFO in its place
+// never holds the firing. A record past the 64 KiB read limit is
 // refused with a reason that names the limit.
 func TestUnitRecordFaultWithholdsThePing(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -363,8 +365,7 @@ func TestUnitRecordAtTheReadLimitPings(t *testing.T) {
 	}
 }
 
-// Guard (green before and after). A missing record is
-// read as empty, as loadState does, and the ping goes.
+// A missing record is read as empty, as loadState does, and the ping goes.
 func TestUnitRecordMissingAtThePingPings(t *testing.T) {
 	f := newUnitPingFiring(t)
 	beforePing(t, func() { _ = os.Remove(f.unitPath()) })
@@ -372,8 +373,8 @@ func TestUnitRecordMissingAtThePingPings(t *testing.T) {
 	wantUnitPinged(t, e, out, err)
 }
 
-// Guard (green before and after): a healthy trading unit whose only record
-// is an episode that is over still pings.
+// A healthy trading unit whose only record is an episode that is over still
+// pings.
 func TestUnitOverEpisodeStillPings(t *testing.T) {
 	f := newUnitPingFiring(t)
 	_, hookServer := newStandInEndpoint(t)
@@ -391,8 +392,8 @@ func TestUnitOverEpisodeStillPings(t *testing.T) {
 	wantUnitPinged(t, e, out, err)
 }
 
-// Guard (green before and after): an open episode of a unit not in -units is
-// not this check's to judge, and the ping goes.
+// An open episode of a unit not in -units is not this check's to judge, and
+// the ping goes.
 func TestUnitOpenEpisodeOutsideTheUnitsStillPings(t *testing.T) {
 	f := newUnitPingFiring(t)
 	_, hookServer := newStandInEndpoint(t)
@@ -407,8 +408,8 @@ func TestUnitOpenEpisodeOutsideTheUnitsStillPings(t *testing.T) {
 	}
 }
 
-// Guard (green before and after): with the heartbeat off, no URL or no
-// -units, the check is not reached and makes no lock.
+// With the heartbeat off, no URL or no -units, the check is not reached and
+// makes no lock.
 func TestUnitCheckNotReachedMakesNoLock(t *testing.T) {
 	for name, set := range map[string]func(*unitPingFiring){
 		"off":      func(f *unitPingFiring) { f.env = map[string]string{"TI_HEARTBEAT": "off"} },

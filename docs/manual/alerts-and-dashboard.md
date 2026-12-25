@@ -879,7 +879,12 @@ stat, open and read of at most 64 KiB; a failure hook that tries the lock
 during it meets it once and retries after its usual 50-millisecond step,
 within its 10-second lock wait, so the hook's page is delayed by at most that
 step. A stalled disk would stall the hook's own read of the same record
-anyway. A busy lock withholds only that firing's ping; the next
+anyway. The one exception is a hook whose last try, at or after the end of
+its 10-second wait (another holder kept the lock that long), lands on the
+look's hold: it gives up instead of retrying, so its page still goes on time
+but unrecorded, and may repeat later. A sibling reporter's unit check or
+all-clear that meets the hold on its last try the same way fails its firing,
+and that firing's own failure hook pages. A busy lock withholds only that firing's ping; the next
 firing, five minutes later, tries again. Healthchecks (period 5 minutes,
 grace 15 minutes) absorbs one or two withheld firings in a row, and a third
 in a row can page, since the fourth firing's ping lands at about the
