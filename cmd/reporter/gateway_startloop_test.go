@@ -308,3 +308,140 @@ func TestAStopAfterTheHandOverSavePagesAtTheNextFiring(t *testing.T) {
 		t.Fatalf("%d logout pages at the firing after a stop before delivery, want one per channel", got)
 	}
 }
+
+// stepGateway runs gatewayStep at a firing of the given clock, with the
+// unit sample and senders the test sets, under the schedule sched.
+type stepGateway struct {
+	t       *testing.T
+	g       standInGateway
+	path    string
+	sched   gatewaySchedule
+	unit    gatewayUnitSample
+	senders []sender
+}
+
+func newStepGateway(t *testing.T, getenv func(string) string, senders ...sender) *stepGateway {
+	t.Helper()
+	sched, err := gatewayScheduleFrom(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStandInGateway(t)
+	g.ibc()
+	return &stepGateway{t: t, g: g, path: filepath.Join(t.TempDir(), "gateway.json"), sched: sched, senders: senders}
+}
+
+func (s *stepGateway) at(at time.Time) {
+	s.t.Helper()
+	unit := s.unit
+	if err := gatewayStep(s.path, gatewayJournalChecker(s.g.path(), nil), func() (gatewayUnitSample, error) { return unit, nil },
+		"synthetic", s.sched, nil, "", nil, s.senders, nil, func() time.Time { return at }, nil); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// handOverAt runs a standalone start loop that ends quiet and is handed to
+// the logout's handling by an IBC refusal two minutes before the firing at.
+func (s *stepGateway) handOverAt(at time.Time) {
+	s.t.Helper()
+	start := at.Add(-25 * time.Minute)
+	s.unit = gatewayUnitSample{active: true}
+	s.at(start.Add(-5 * time.Minute)) // the restart baseline
+	s.unit = gatewayUnitSample{restarts: 3}
+	s.at(start)
+	s.at(start.Add(10 * time.Minute))
+	s.unit = gatewayUnitSample{restarts: 3, active: true}
+	s.at(start.Add(15 * time.Minute))
+	s.at(start.Add(20 * time.Minute))
+	s.g.ibc(stamp(at.Add(-2*time.Minute), ibcRefused))
+	s.at(at)
+}
+
+func logoutAlerts(p *policyRecorder) int {
+	n := 0
+	for _, a := range p.alerts {
+		if strings.Contains(a.Title, "IB Gateway is logged out") {
+			n++
+		}
+	}
+	return n
+}
+
+// The hand-over waives only the grace counted from its own start: after a
+// later restart window the page waits the ten minutes from the window's end
+// again (docs/manual/server.md, "The Gateway is logged out").
+func TestAHandOverDoesNotWaiveALaterRestartWindowsGrace(t *testing.T) {
+	p := &policyRecorder{channel: "ntfy"}
+	s := newStepGateway(t, func(string) string { return "" }, p)
+	s.handOverAt(tuesday(22, 25))
+	if logoutAlerts(p) != 1 {
+		t.Fatalf("want the hand-over's page at once, got %+v", p.alerts)
+	}
+	// The nightly window runs 23:40 to 00:30; the reminder falls due inside it.
+	for at := tuesday(22, 30); !at.After(tuesday(24, 45)); at = at.Add(5 * time.Minute) {
+		before := logoutAlerts(p)
+		s.at(at)
+		if logoutAlerts(p) > before && at.After(tuesday(23, 30)) && at.Before(tuesday(24, 40)) {
+			t.Fatalf("a logout page at %s, before the grace after the window's end (00:40)", at.Format("15:04"))
+		}
+	}
+	if logoutAlerts(p) != 3 {
+		t.Fatalf("want the page, a reminder before the window and one after its grace, got %+v", p.alerts)
+	}
+}
+
+// After a reset wait that follows a hand-over the page waits the ten minutes
+// from the reset night's end, the announced retry (docs/manual/server.md,
+// "The retry is bounded").
+func TestAHandOverDoesNotWaiveTheGraceAfterAResetNight(t *testing.T) {
+	p := &policyRecorder{channel: "ntfy"}
+	// The nightly restart is moved to the morning so no window touches the night.
+	s := newStepGateway(t, func(name string) string {
+		if name == "TI_GATEWAY_RESTART_TIME" {
+			return "11:45 AM"
+		}
+		return ""
+	}, p)
+	s.handOverAt(tuesday(23, 3))
+	if logoutAlerts(p) != 1 {
+		t.Fatalf("want the hand-over's page at once, got %+v", p.alerts)
+	}
+	for at := tuesday(23, 8); !at.After(tuesday(25, 15)); at = at.Add(5 * time.Minute) {
+		if at.Equal(tuesday(23, 53)) {
+			s.g.ibc(stamp(tuesday(23, 1), ibcRefused), stamp(tuesday(23, 50), ibcRefused),
+				stamp(tuesday(23, 50), "host gateway-start[1]: gateway-start: reset wait: login refused at 23:50 ET inside IBKR's nightly reset hour; waiting 15m until 00:05 ET"))
+		}
+		before := logoutAlerts(p)
+		s.at(at)
+		if logoutAlerts(p) > before && at.After(tuesday(23, 50)) && at.Before(tuesday(25, 10)) {
+			t.Fatalf("a logout page at %s, before the grace after the reset night's end (01:10)", at.Format("15:04"))
+		}
+	}
+	if logoutAlerts(p) < 2 {
+		t.Fatalf("no logout page after the reset night's grace: %+v", p.alerts)
+	}
+}
+
+// A login completed before the incident's start cannot close a start loop
+// that ended within one firing interval: the refusal pages and reminds
+// (docs/manual/server.md, "The Gateway is logged out").
+func TestALoginBeforeTheStartCannotCloseAShortStartLoop(t *testing.T) {
+	p := &policyRecorder{channel: "ntfy"}
+	s := newStepGateway(t, func(string) string { return "" }, p)
+	start := tuesday(12, 0)
+	s.unit = gatewayUnitSample{active: true}
+	s.at(start.Add(-5 * time.Minute))
+	s.g.login(start.Add(-2 * time.Minute))
+	s.unit = gatewayUnitSample{restarts: 3, active: true}
+	for _, minutes := range []int{0, 5, 10, 15, 70} {
+		s.at(start.Add(time.Duration(minutes) * time.Minute))
+	}
+	if len(p.alerts) != 2 {
+		t.Fatalf("want the refusal page and its reminder, got %+v", p.alerts)
+	}
+	for _, a := range p.alerts {
+		if a.Title != "synthetic: IB Gateway: "+startLoopRefusal {
+			t.Fatalf("title %q, want the refusal", a.Title)
+		}
+	}
+}

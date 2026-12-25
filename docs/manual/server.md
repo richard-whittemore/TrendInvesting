@@ -2485,10 +2485,13 @@ close it: it stays open until a later completed login, or a restored or
 reconciled link. A lost link alone keeps the refusal. Only IBC's own logout or refused login
 hands the incident to the logged-out remedy above; if the loop had already
 ended, that is a new outage: its start moves to that observation, so older
-recovery cannot close it, and its page skips the ten-minute grace and the
-paging policy's escalation delay, even when a send fails or the reporter
-stops before it goes (restart windows, maintenance holds and the policy's
-quiet routing still hold it). An
+recovery cannot close it, and its own first page skips the ten-minute grace
+and the paging policy's escalation delay, and so does its retry when a send
+fails or the reporter stops before it goes (restart windows, maintenance holds
+and the policy's quiet routing still hold it). The waiver covers only that
+page: a later grace (the ten minutes after a reset night's end or after a
+later restart window) and a later escalation delay apply as to any other
+outage. An
 outage the journal evidenced from its first observation (a refused login, a
 login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If

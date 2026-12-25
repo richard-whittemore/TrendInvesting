@@ -254,12 +254,14 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// A restart-only incident (RestartOnly) never gives the hand restart and
 	// is never closed by quiet: two quiet firings end the start loop only, and
-	// the incident then closes as any other, on a completed login or restored
-	// link at or after its start. Link loss keeps it. Only IBC's own logout or
-	// refused-login evidence hands it to the logout's handling. Once the loop
-	// has ended that evidence is a new outage: the start moves to this
-	// observation, so older recovery cannot close it, and each channel's
-	// reminder clock restarts, so its page goes at once (docs/manual/server.md,
+	// the incident then closes as any other, on a completed login or a
+	// restored or reconciled link at or after its start. Link loss keeps it.
+	// Only IBC's own logout or refused-login evidence hands it to the logout's
+	// handling. Once the loop has ended that evidence is a new outage: the
+	// start moves to this observation, so older recovery cannot close it, and
+	// each channel's reminder clock restarts, so its page skips only the grace
+	// and the escalation delay counted from the hand-over (restart windows,
+	// maintenance holds and quiet routing still apply; docs/manual/server.md,
 	// "The Gateway is logged out"; ADR 0019, "Alerting").
 	handedOver := false
 	if ev.ibcOut && h.RestartOnly {
@@ -526,8 +528,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	})
 	// A failed send or a stop after the hand-over's save cannot withhold its
 	// page: the saved observed clock, older than the moved start, keeps the
-	// waiver for every later firing of the incident.
-	if first := sent[channelKey("observed", key)]; !first.IsZero() && first.Before(*h.Since) {
+	// waiver at later firings. It waives only the grace and delay counted
+	// from the moved start: once a reset night's end or a restart window's
+	// end moves the grace past it, the page waits as any other
+	// (docs/manual/server.md, "The Gateway is logged out").
+	if first := sent[channelKey("observed", key)]; !first.IsZero() && first.Before(*h.Since) && !grace.After(*h.Since) {
 		handedOver = true
 	}
 	waitForGrace := !handedOver && savedStart && !pagedAfterGrace && now.Sub(grace) < gatewayPagesAfter
