@@ -1543,7 +1543,14 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   file ... ends at ..., before ..., the last session the engine's log ...
   has read, so a file the job published is gone; write nothing, stop every
   data timer, keep the run's files as they are and bring it to the owner;
-  never restore a server snapshot for it". A log it cannot read refuses
+  never restore a server snapshot for it". It also refuses unless every
+  market-data input the log has committed is in a file left: a file opens
+  with its calendar, and a retraction may be the first thing the engine
+  reads from it, so an engine that committed only those from the newest
+  file before it was lost has read no session past the files left
+  ("--rebuild-manifest refused: the engine's log ... has read the input
+  ..., which no stream file of the run holds, so a file the job published
+  is gone", with the same remedy). A log it cannot read refuses
   the same way ("--rebuild-manifest refused: the engine's log cannot be
   read to check the run's files against it: ..."), and so does a log
   holding a market-data input whose session cannot be read ("... whose
@@ -1551,10 +1558,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   of a kind this job does not write, so the session it belongs to is not
   known": an input kind from a newer build, say, which may belong to a
   session it cannot see). If every stream file was lost with the manifest,
-  the run's folder is empty but its log has read sessions: both the rebuild
+  the run's folder is empty but its log has read sessions, or only a
+  calendar or retraction: both the rebuild
   and the warm-up refuse, writing nothing ("--rebuild-manifest refused: the
   run has no stream file, but the engine's log ... has read sessions
-  through ..., so the files the job published are gone and no warm-up is
+  through ... (or "has read the input ..."), so the files the job
+  published are gone and no warm-up is
   to be run for the run", or the same after "nothing is written for the run
   ..." for the warm-up), since a warm-up would write again the history the
   engine has read; keep the run's folder and the engine's log as they are.

@@ -1759,23 +1759,91 @@ class ManifestRecoveryTest(unittest.TestCase):
 
     def test_a_rebuild_takes_in_files_the_engine_has_not_read_yet(self):
         # The adapter may not have delivered the newest files yet (manual, Market data, "A job for the IRAs").
-        # A calendar's ID ends in the day its rules run through, and a retraction's in the day it retracts, here
-        # both past the newest file: neither is a session the engine has read. The engine is partway into the
-        # newest file, which opens with its calendar.
+        # A calendar's ID ends in the day its rules run through, here past the newest file: not a session the
+        # engine has read. The engine is partway into the newest file, which opens with its calendar.
         with tempfile.TemporaryDirectory() as root:
             job = warmed(root)
             read = [e for d in (D(2026, 11, 25), D(2026, 11, 27), D(2026, 11, 30)) for e in job.envelopes(d)
                     if e["type"] == "market.session.calendar"
                     or (e["type"] == "market.session.closed" and d < D(2026, 11, 30))]
             self.assertIn("marketdata:calendar:2026-11-23:2026-12-01", [e["id"] for e in read])
-            inputs = [(e["type"], e["schema_version"], e["payload"], e["id"]) for e in read]
-            inputs.append(("market.session.retracted", 1, {"source": "synthetic", "session": "2026-12-03",
-                                                           "reason": "synthetic"}, "marketdata:retracted:2026-12-03"))
-            job.write_log(inputs)
+            job.write_log([(e["type"], e["schema_version"], e["payload"], e["id"]) for e in read])
             os.remove(job.stream_dir() / "manifest.json")
             status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
             self.assertEqual(status, 0, err)
             self.assertEqual(len(json.loads((job.stream_dir() / "manifest.json").read_text())["files"]), 3)
+
+    def logged(self, job, envelopes):
+        job.write_log([(e["type"], e["schema_version"], e["payload"], e["id"]) for e in envelopes])
+
+    def test_a_rebuild_takes_in_every_input_the_encoder_wrote_once_the_engine_has_read_them_all(self):
+        # Every envelope of the run's files under the ID the encoder gives it, a month-end file's close histories
+        # included: the rebuild reads each ID's kind and session as the encoder writes them.
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            read = [e for d in (D(2026, 11, 25), D(2026, 11, 27), D(2026, 11, 30)) for e in job.envelopes(d)]
+            kinds_read = {e["type"] for e in read}
+            for kind in ("market.session.calendar", "market.bar.completed", "market.universe.snapshot",
+                         "market.close.history", "market.session.closed"):
+                self.assertIn(kind, kinds_read)
+            self.logged(job, read)
+            os.remove(job.stream_dir() / "manifest.json")
+            status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+            self.assertEqual(status, 0, err)
+            self.assertEqual(len(json.loads((job.stream_dir() / "manifest.json").read_text())["files"]), 3)
+
+    def test_a_rebuild_refuses_when_the_engine_read_a_universe_or_history_of_a_lost_newest_file(self):
+        for kind in ("market.universe.snapshot", "market.close.history"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                read = [e for d in (D(2026, 11, 25), D(2026, 11, 27)) for e in job.envelopes(d)]
+                read += [e for e in job.envelopes(D(2026, 11, 30)) if e["type"] == kind][:1]
+                self.logged(job, read)
+                os.remove(job.stream_dir() / "manifest.json")
+                os.remove(job.path(D(2026, 11, 30)))
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+                self.assertEqual(status, 1, err)
+                self.assertIn("ends at 2026-11-27, before 2026-11-30, the last session the engine's log", err)
+                assert_stops_for_the_owner(self, err)
+                self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_a_rebuild_refuses_when_the_engine_read_a_calendar_or_retraction_no_file_left_holds(self):
+        # A file opens with its calendar, and a retraction may be the first thing the engine reads from it: if
+        # the engine committed only that before the file was lost with the manifest, no session past the files
+        # left was read, but an input the job published is gone (ADR 0027).
+        retraction = {"type": "market.session.retracted", "schema_version": 1, "id": "marketdata:retracted:2026-12-03",
+                      "payload": {"source": "synthetic", "session": "2026-12-03", "reason": "synthetic"}}
+        for opening in ("calendar", "retraction"):
+            with self.subTest(opening=opening), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                read = [e for d in (D(2026, 11, 25), D(2026, 11, 27)) for e in job.envelopes(d)]
+                lost = ([e for e in job.envelopes(D(2026, 11, 30)) if e["type"] == "market.session.calendar"]
+                        if opening == "calendar" else [retraction])
+                self.logged(job, read + lost)
+                os.remove(job.stream_dir() / "manifest.json")
+                os.remove(job.path(D(2026, 11, 30)))
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), "--rebuild-manifest")
+                self.assertEqual(status, 1, err)
+                self.assertIn("--rebuild-manifest refused: the engine's log {} has read the input {}, which no "
+                              "stream file of the run holds, so a file the job published is gone".format(
+                                  job.log, lost[0]["id"]), err)
+                assert_stops_for_the_owner(self, err)
+                self.assertFalse((job.stream_dir() / "manifest.json").exists())
+
+    def test_every_stream_file_lost_after_the_engine_read_only_a_calendar_stops_for_the_owner(self):
+        for extra in (("--rebuild-manifest",), ("--backfill-from", "2026-11-23")):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as root:
+                job = warmed(root)
+                calendar = [e for e in job.envelopes(D(2026, 11, 25)) if e["type"] == "market.session.calendar"]
+                self.logged(job, calendar)
+                for name in os.listdir(job.stream_dir()):
+                    os.remove(job.stream_dir() / name)
+                status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=600), *extra)
+                self.assertEqual(status, 1, err)
+                self.assertIn("the run has no stream file, but the engine's log {} has read the input {}, so the "
+                              "files the job published are gone".format(job.log, calendar[0]["id"]), err)
+                assert_stops_for_the_owner(self, err)
+                self.assertEqual(os.listdir(job.stream_dir()), [])
 
     def test_a_rebuild_refuses_when_the_engine_read_bars_of_a_session_past_the_newest_file(self):
         # The adapter stopped partway through the newest file's last session: the engine committed its bars but
