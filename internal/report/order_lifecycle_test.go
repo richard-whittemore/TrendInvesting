@@ -712,39 +712,68 @@ func TestAStrategyThatIsNeitherBoostNorMomentumReadsNoClearance(t *testing.T) {
 }
 
 // TestAClearanceIsJudgedAgainstTheCurrentRunsCountAndOwnAccount: a fresh
-// run's approval ends the count, so a clearance of an order the last run
-// released is refused after it, and another account's clearance is no
-// business of this one's (ADR 0026, point 2, "Boost", amended 2026-10-18;
-// ADR 0027).
+// run's log opens with its configuration and then its approval, and its
+// count starts empty, so a clearance of an order the last run released is
+// refused in it; a misplaced approval the engine refuses leaves the count as
+// it is, so an outstanding order stays clearable; and another account's
+// clearance is no business of this one's (ADR 0026, point 2, "Boost",
+// amended 2026-10-18; ADR 0027, amended 2026-10-17).
 func TestAClearanceIsJudgedAgainstTheCurrentRunsCountAndOwnAccount(t *testing.T) {
 	never := orderplan.ClientOrderID("targets:1", "SPY", event.OrderSideBuy)
 	clearOrder := func(l *boostLog, id, account string) {
 		l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, id, day(3), event.RebalanceClearedPayload{
 			AccountID: account, AsOf: day(3), DecisionID: "targets:1", ClientOrderIDs: []string{never}, Operator: "owner", Detail: "never sent"})
 	}
+	approve := func(l *boostLog) {
+		l.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approved:2", day(2), *approvalOf("", ""))
+	}
 	for name, c := range map[string]struct {
-		approve bool
-		account string
-		want    int
-		refused bool
+		fresh, misplaced bool
+		account          string
+		want             int
+		refused          bool
 	}{
-		"same run":          {false, "joint", 0, false},
-		"after a fresh run": {true, "joint", 1, true},
-		"another account":   {true, "other", 1, true},
+		"same run":                   {false, false, "joint", 0, false},
+		"a fresh run's own log":      {true, false, "joint", 1, true},
+		"a misplaced approval":       {false, true, "joint", 0, false},
+		"another account":            {false, false, "other", 1, true},
+		"another account, misplaced": {false, true, "other", 1, true},
 	} {
 		l := newBoostLog(t)
+		if c.fresh {
+			approve(l)
+		}
 		l.decide(0)
-		l.decide(1, never)
-		if c.approve {
-			l.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approved:2", day(2), *approvalOf("", ""))
+		if !c.fresh {
+			l.decide(1, never)
+		}
+		if c.misplaced {
+			approve(l)
 		}
 		clearOrder(l, "cleared:x", c.account)
-		_, unread, err := report.OrderLifecycles(entriesOf(l.stream), event.TargetWeightStrategyBoost)
+		orders, unread, err := report.OrderLifecycles(entriesOf(l.stream), event.TargetWeightStrategyBoost)
 		if err != nil || len(unread) != c.want {
 			t.Errorf("%s: unread %+v, %v; want %d", name, unread, err, c.want)
 		}
 		if len(unread) == 1 && unread[0].Refused != c.refused {
 			t.Errorf("%s: refused %v, want %v: the engine refuses it, so it is paged as refused", name, unread[0].Refused, c.refused)
+		}
+		if c.misplaced && c.account == "joint" {
+			// The misplaced approval leaves the order's lifecycle as it is
+			// without it: the clearance retires it.
+			l2 := newBoostLog(t)
+			l2.decide(0)
+			l2.decide(1, never)
+			clearOrder(l2, "cleared:x", c.account)
+			plain, _, err2 := report.OrderLifecycles(entriesOf(l2.stream), event.TargetWeightStrategyBoost)
+			if err2 != nil || len(plain) != len(orders) {
+				t.Fatalf("%s: orders %+v, %v; want %+v", name, orders, err2, plain)
+			}
+			for i := range plain {
+				if plain[i].ClientOrderID != orders[i].ClientOrderID || plain[i].State != orders[i].State || plain[i].Retirement != orders[i].Retirement {
+					t.Errorf("%s: order %+v, want %+v: a misplaced approval changes no lifecycle", name, orders[i], plain[i])
+				}
+			}
 		}
 	}
 }

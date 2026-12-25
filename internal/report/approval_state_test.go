@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -200,5 +201,101 @@ func TestTheSummaryRefusesAnApprovalItCannotRead(t *testing.T) {
 	})
 	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil {
 		t.Errorf("an unreadable approval: engine state %q, want the journal refused", got.EngineState)
+	}
+}
+
+// TestAMisplacedApprovalKeepsBoostsCountInTheStanding: the engine refuses an
+// approval that is not the log's second record (ADR 0027, amended
+// 2026-10-17), so one between the first venue rejection and the second
+// leaves the count as it is: the second rejection still stops Boost's buys
+// and the page names both orders (ADR 0026, point 2, "Boost", amended
+// 2026-10-18).
+func TestAMisplacedApprovalKeepsBoostsCountInTheStanding(t *testing.T) {
+	l := newBoostLog(t)
+	l.decide(0, "tw-6", "tw-7")
+	l.report(1, "tw-6", event.OrderLifecycleStatusInvalid)
+	addMisplacedClearing(t, l.stream, event.TargetWeightStrategyBoost)
+	l.report(2, "tw-7", event.OrderLifecycleStatusInvalid)
+	a, ok := stateAtStart(t, l.stream)
+	if !ok || !strings.Contains(a.Body, "buys are stopped") || !strings.Contains(a.Body, "tw-6") || !strings.Contains(a.Body, "tw-7") {
+		t.Errorf("a misplaced approval between two rejections: %+v, %v; want the stop naming tw-6 and tw-7", a, ok)
+	}
+}
+
+// approvalBeforeConfigurationStream is a Boost log ordered Halted state,
+// then an approval carrying no incident, then the configuration: the
+// engine records an approval only straight after the configuration that
+// opens its log (ADR 0027, amended 2026-10-17), so this approval is not one
+// it applied and clears nothing (fail closed, AGENTS.md).
+func approvalBeforeConfigurationStream(t *testing.T) *stream {
+	t.Helper()
+	cfg := newStream(t).out[0]
+	s := &stream{t: t, account: "joint"}
+	s.engineState(0, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(0), approvalCarrying(t, event.TargetWeightStrategyBoost, ""))
+	s.add(cfg.Type, cfg.SchemaVersion, cfg.ID, day(0), approvedConfiguration(t, cfg))
+	return s
+}
+
+// approvedConfiguration is the configuration payload cfg carries.
+func approvedConfiguration(t *testing.T, cfg event.Envelope) event.TargetWeightConfigurationPayload {
+	t.Helper()
+	var p event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(cfg.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestAnApprovalBeforeTheConfigurationClearsNothing: the second record is
+// the applied approval only when the first is the run's configuration, so
+// a journal ordered Halted, approval, configuration stays Halted in the
+// summary, the standing and a page's advice.
+func TestAnApprovalBeforeTheConfigurationClearsNothing(t *testing.T) {
+	if got, err := report.Summarize(approvalBeforeConfigurationStream(t).out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+		t.Errorf("summary: engine state %q, %v; want Halted", got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(approvalBeforeConfigurationStream(t).out, nil); err != nil || !ok || !strings.Contains(a.Title, "state at reporter start: Halted") {
+		t.Errorf("standing %q, %v, %v; want Halted", a.Title, ok, err)
+	}
+	s := approvalBeforeConfigurationStream(t)
+	s.mismatchAlone(2, "reconciliation:1")
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil || len(got) == 0 || !strings.Contains(got[len(got)-1].Body, "The account is Halted") {
+		t.Errorf("alerts %+v, %v; want the page to say Halted", got, err)
+	}
+}
+
+// TestAnUnreadableMisplacedApprovalStillRefusesTheJournal: an approval that
+// does not read may carry Halted, so the journal is refused wherever the
+// approval sits; the position rule decides only which readable approval
+// applies (docs/manual/alerts-and-dashboard.md).
+func TestAnUnreadableMisplacedApprovalStillRefusesTheJournal(t *testing.T) {
+	unreadable := map[string]any{"account_id": "joint", "approved_by": "owner"}
+	for name, build := range map[string]func() *stream{
+		"after a bar": func() *stream {
+			s := newStream(t)
+			s.bar(0, "SPY", 100)
+			s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:bad", day(1), unreadable)
+			return s
+		},
+		"after a valid approval": func() *stream {
+			s := approvedStream(t, event.TargetWeightStrategyBoost, "")
+			s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:bad", day(1), unreadable)
+			return s
+		},
+	} {
+		if _, err := report.Summarize(build().out, "2024-01-03", "SPY"); err == nil {
+			t.Errorf("%s: Summarize read the journal", name)
+		}
+		if _, _, err := report.StateAtStartAlert(build().out, nil); err == nil {
+			t.Errorf("%s: StateAtStartAlert read the journal", name)
+		}
+		if _, err := report.Alerts(build().out, "boost"); err == nil {
+			t.Errorf("%s: Alerts read the journal", name)
+		}
+		if _, err := report.AlertsForDashboard(build().out, "boost"); err == nil {
+			t.Errorf("%s: AlertsForDashboard read the journal", name)
+		}
 	}
 }

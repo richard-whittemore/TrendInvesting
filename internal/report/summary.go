@@ -431,7 +431,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			if err != nil {
 				return Summary{}, err
 			}
-			if !appliedApproval(i) {
+			if !appliedApproval(envelopes, i) {
 				continue
 			}
 			s.EngineState = StateNormal

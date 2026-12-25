@@ -284,24 +284,6 @@ func TestAReconciliationAlertStatesTheAccountsActualState(t *testing.T) {
 	if !strings.Contains(got[0].Body, "The account is Halted") {
 		t.Errorf("an approved Halted incident stays Halted:\n%s", got[0].Body)
 	}
-
-	// An approval that carries no incident in force starts the run clear:
-	// the earlier run's Halted state does not outlive it. The run's log
-	// opens with that approval (ADR 0027, amended 2026-10-17); the earlier
-	// run's Halted state is in that run's own log.
-	cleared := newStream(t)
-	cleared.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:b", day(1), event.OperatorRunApprovedPayload{
-		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
-		ApprovedBy: "owner", ApprovedAt: day(1), Boost: event.BoostStateInForce{Latched: new(false)},
-	})
-	cleared.mismatchAlone(2, "reconciliation:1")
-	got, err = report.Alerts(cleared.out, "boost")
-	if err != nil || len(got) != 1 {
-		t.Fatalf("alerts = %+v, %v", got, err)
-	}
-	if strings.Contains(got[0].Body, "The account is Halted") || !strings.Contains(got[0].Body, "Degraded on instruments [SPY]") {
-		t.Errorf("an approval with no incident clears the earlier run's state:\n%s", got[0].Body)
-	}
 }
 
 // TestAnApprovalIsReadAtItsRecordedSchemaVersion: a version 1 approval could

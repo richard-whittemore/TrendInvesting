@@ -178,11 +178,11 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	reported := map[string]bool{} // client order IDs a venue's report names
 	unnamedReport := false        // a venue's report that names no order readably
 	var boost *boostRejections    // the Boost engine's count, to judge a clearance as it does
+	var envelopes []event.Envelope
+	for _, entry := range entries {
+		envelopes = append(envelopes, entry.Envelope)
+	}
 	if isBoost(strategyID) {
-		var envelopes []event.Envelope
-		for _, entry := range entries {
-			envelopes = append(envelopes, entry.Envelope)
-		}
 		account, _, _ := AccountOf(envelopes) // unknown: no clearance is judged by account
 		boost = newBoostRejections(account, strategyID)
 		boost.dryRun = dryRun(envelopes)
@@ -215,7 +215,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		case marked != nil && (e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType):
 			boost.refusedReport(e)
 		default:
-			boost.observe(e, entry.Kind)
+			boost.observe(e, entry.Kind, appliedApproval(envelopes, i))
 		}
 		if entry.Kind == journal.KindInput {
 			group = e.ID

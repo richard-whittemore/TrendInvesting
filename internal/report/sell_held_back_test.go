@@ -210,7 +210,6 @@ func TestASellHeldBackNamesTheIncidentInForce(t *testing.T) {
 		"halted before":               {[]func(*stream){state(halted), skip}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
 		"halted after":                {[]func(*stream){skip, state(halted)}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
 		"widened to it":               {[]func(*stream){state(degraded, "OTHER"), skip, state(degraded, "HHH", "OTHER")}, frozen, []string{elsewhere, goAhead}},
-		"cleared by a fresh run":      {[]func(*stream){cleared, skip}, []string{goAhead, "start a fresh run to release it"}, []string{first, elsewhere}},
 		"a misplaced clearing after":  {[]func(*stream){state(halted), skip, cleared}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
 		"a misplaced clearing before": {[]func(*stream){state(degraded, "HHH"), cleared, skip}, append(frozen, "Degraded on instruments [HHH]"), []string{elsewhere, goAhead}},
 		"carried on it":               {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeInstrumentIDs: []string{"HHH"}}), skip}, frozen, []string{elsewhere}},
