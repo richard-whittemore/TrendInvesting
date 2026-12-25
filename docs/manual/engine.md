@@ -544,20 +544,31 @@ the key while the bytes state another, so nothing in it is trusted.
   where it ends: ...`), and the durable log reads clean to its previous
   commit, with no byte of the input. The refusal's reason, `<type> payload
   cannot be walked for repeated keys, so it is refused whole`, is in the
-  stop error and the adapter's log, never in a committed mark. The engine
-  still holds the input and that mark in memory and writes its end-of-run
-  journal on the way out; a journal record encloses the payload in two
-  objects, not three, so a payload of 9998 levels can appear there with
-  its mark; keep it unchanged. The next start does not refuse the durable
-  log by itself; the stop error, the adapter's pending input and any such
-  journal are the evidence, so the stop sentence still applies.
-- The socket admits a payload only while the whole request, which encloses
-  it in one object, nests within `encoding/json`'s 10000 levels. A payload
-  of 10000 levels or more is rejected before it reaches this check: the
-  engine replies `invalid_frame`, records nothing, does not stop and keeps
-  serving. An adapter sent that reply stops, as on any error the engine
-  states, with the input still pending; follow the stop sentence the same
-  way.
+  stop error and the adapter's log, never in a committed mark. What the
+  end-of-run journal holds depends on the depth, since a journal record
+  encloses the payload in two objects, not three:
+  - **9998 levels:** the durable log write fails, but the journal is
+    written on the way out and holds the input and its version 1
+    `strategy.input.refused` mark. Keep it unchanged.
+  - **9999 levels** (the deepest the socket admits): the journal write
+    fails too. No journal is installed, and the stop error adds `the
+    journal was not written; this run's decisions are not on disk`.
+
+  The next start does not refuse the durable log by itself; the stop
+  error, the adapter's pending input and any such journal are the
+  evidence, so the stop sentence still applies.
+- **10000 levels or more:** the socket admits a payload only while the
+  whole request, which encloses it in one object, nests within
+  `encoding/json`'s 10000 levels. A deeper payload is rejected before it
+  reaches this check: the engine replies `invalid_frame`, records nothing,
+  does not stop and keeps serving. Only the adapter stops, as on any error
+  the engine states, with the input still pending; follow the stop
+  sentence the same way. The engine is then still running, so stopping
+  it is a clean stop: it writes the end-of-run journal and appends the
+  clean-stop mark to the durable log ([restart](restart.md), "What the
+  engine cannot tell"). That change to the log is expected and is not
+  tampering; the next start refuses a marked log for resuming as it does
+  after any clean stop.
 
 What you do: follow [the stop sentence](restart.md#the-stop-sentence). Keep
 both programs stopped and the pending input unchanged; do not settle it as

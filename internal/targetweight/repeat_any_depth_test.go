@@ -274,7 +274,7 @@ func assertCopyStops(t *testing.T, inputs []event.Envelope, in event.Envelope, c
 // TestAnAmbiguousFillOnTheLastOpenSellReleasesNoBuys: a current-version
 // fill that completes a Momentum rebalance's last open sell, which read
 // clean releases the rebalance's buys, is refused whole and stops the run
-// when a key is repeated below its top level: no buy is released and the
+// when a key is repeated at or below its top level: no buy is released and the
 // books are as before it (ADR 0026, point 3; ADR 0027, "How it is read";
 // fail closed, AGENTS.md).
 func TestAnAmbiguousFillOnTheLastOpenSellReleasesNoBuys(t *testing.T) {
@@ -306,7 +306,7 @@ func TestAnAmbiguousFillOnTheLastOpenSellReleasesNoBuys(t *testing.T) {
 
 // TestAnAmbiguousBoostFillOnAnOpenOrderStops: a current-version fill on an
 // order a Boost run released and still has open, read clean, is counted;
-// with a key repeated below its top level it is refused whole, stops the
+// with a key repeated at or below its top level it is refused whole, stops the
 // run, and leaves the books as before it (ADR 0027, "How it is read"; fail
 // closed, AGENTS.md).
 func TestAnAmbiguousBoostFillOnAnOpenOrderStops(t *testing.T) {

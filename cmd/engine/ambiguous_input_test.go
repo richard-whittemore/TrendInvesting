@@ -77,8 +77,9 @@ func TestAnAmbiguousBrokerSnapshotStopsTheRunAndBothStarts(t *testing.T) {
 // level deeper than event.LivePayloadKeyDepth cannot be encoded into a log
 // line, so its refusal and mark are never durable: the run stops on the
 // recording failure, the log reads clean to its previous commit with no byte
-// of the input, and the stop sentence and the adapter's pending input are
-// the evidence. A resume from that log, sent the same input at its original
+// of the input, and the stop sentence, the adapter's pending input and the
+// end-of-run journal, which holds the input and its version 1 mark, are the
+// evidence. A resume from that log, sent the same input at its original
 // sequence, stops the same way and leaves the log unchanged (ADR 0027, "How
 // it is read"; docs/manual/engine.md, "An input that repeats a key"; fail
 // closed, AGENTS.md).
@@ -165,6 +166,7 @@ func testTooDeepInputStops(t *testing.T, eventType string, version uint32, id st
 		}
 	}
 	assertCleanTo("first run", opts.logPath)
+	assertJournalHoldsRefusal(t, "first run", opts.outPath, id, deep)
 	stopped, err := os.ReadFile(opts.logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +191,7 @@ func testTooDeepInputStops(t *testing.T, eventType string, version uint32, id st
 		t.Errorf("the resumed run changed the stopped log (%v), want it byte-identical", err)
 	}
 	assertCleanTo("resume", resume.logPath)
+	assertJournalHoldsRefusal(t, "resume", resume.outPath, id, deep)
 }
 
 // assertCommittedRefusal reads the durable log at path line by line, apart
