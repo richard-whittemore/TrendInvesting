@@ -174,12 +174,13 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	byID := map[string]*Order{}
 	reports := event.NewOrderReports()
 	fills := newBoostFills()
-	var group string              // the input whose group the current record belongs to
-	reported := map[string]bool{} // client order IDs a venue's report names
-	unnamedReport := false        // a venue's report that names no order readably
-	var boost *boostRejections    // the Boost engine's count, to judge a clearance as it does
+	var group string               // the input whose group the current record belongs to
+	reported := map[string]bool{}  // client order IDs a venue's report names
+	unnamedReport := false         // a venue's report that names no order readably
+	var boost *boostRejections     // the Boost engine's count, to judge a clearance as it does
+	var envelopes []event.Envelope // the log's records, kept for Boost's count alone
 	if isBoost(strategyID) {
-		var envelopes []event.Envelope
+		envelopes = make([]event.Envelope, 0, len(entries))
 		for _, entry := range entries {
 			envelopes = append(envelopes, entry.Envelope)
 		}
@@ -210,12 +211,36 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		} else if ok {
 			marked = errors.New(refusal.Reason)
 		}
+		// An approval that does not read may carry Halted, so the orders do
+		// not read either, wherever it sits, as every other reader refuses
+		// the journal (docs/manual/alerts-and-dashboard.md).
+		if e.Type == event.OperatorRunApprovedEventType {
+			if _, err := readApproval(e); err != nil {
+				return nil, nil, err
+			}
+		}
 		switch {
 		case boost == nil:
+			// The second-record approval must fit its configuration and,
+			// for an IRA, its run's acceptance, as Boost's count below
+			// checks (appliedApproval); only that count keeps the log.
+			if i == 1 && e.Type == event.OperatorRunApprovedEventType {
+				log := make([]event.Envelope, 0, len(entries))
+				for _, entry := range entries {
+					log = append(log, entry.Envelope)
+				}
+				if _, err := appliedApproval(log, i); err != nil {
+					return nil, nil, err
+				}
+			}
 		case marked != nil && (e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType):
 			boost.refusedReport(e)
 		default:
-			boost.observe(e, entry.Kind)
+			applied, err := appliedApproval(envelopes, i)
+			if err != nil {
+				return nil, nil, err
+			}
+			boost.observe(e, entry.Kind, applied)
 		}
 		if entry.Kind == journal.KindInput {
 			group = e.ID

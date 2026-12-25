@@ -779,11 +779,11 @@ type githubTracker struct {
 
 // ghIssue is the part of an issue the channel reads.
 type ghIssue struct {
-	Number      int             `json:"number"`
-	Body        string          `json:"body"`
-	State       string          `json:"state"`
-	Comments    int             `json:"comments"`
-	PullRequest json.RawMessage `json:"pull_request"`
+	Number      int       `json:"number"`
+	Body        string    `json:"body"`
+	State       string    `json:"state"`
+	Comments    int       `json:"comments"`
+	PullRequest *struct{} `json:"pull_request"`
 }
 
 // errTooManyComments is an issue whose comments are too many to read whole.
@@ -902,7 +902,7 @@ func (g *githubTracker) callURL(ctx context.Context, method, target string, limi
 			// An answer that stops on the way is a timeout like any other.
 			return nil, fmt.Errorf("GitHub's answer did not arrive whole (%w)", errUnavailable)
 		case isDecodeFault(err):
-			return nil, errors.New("GitHub's answer was not understood")
+			return nil, errAnswerNotUnderstood
 		default:
 			return nil, fmt.Errorf("GitHub's answer did not arrive whole (%w)", errUnavailable)
 		}
@@ -918,6 +918,10 @@ func isDecodeFault(err error) bool {
 	var kind *json.UnmarshalTypeError
 	return errors.Is(err, io.EOF) || errors.Is(err, errTrailingData) || errors.As(err, &syntax) || errors.As(err, &kind)
 }
+
+// errAnswerNotUnderstood marks an answer the reporter cannot read, including
+// a null in place of a list (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
+var errAnswerNotUnderstood = errors.New("GitHub's answer was not understood")
 
 // errTrailingData is an answer with more after its JSON value.
 var errTrailingData = errors.New("data after the JSON value")
@@ -949,8 +953,11 @@ func (g *githubTracker) load(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if issues == nil {
+			return errAnswerNotUnderstood
+		}
 		for _, i := range issues {
-			if len(i.PullRequest) > 0 {
+			if i.PullRequest != nil {
 				continue
 			}
 			// An issue the listing does not describe whole is an error, never
@@ -1007,8 +1014,11 @@ func (g *githubTracker) Listed(ctx context.Context) (map[int]bool, error) {
 	return maps.Clone(g.listed), nil
 }
 
-// Closed reads the issue itself (https://docs.github.com/en/rest/issues/issues#get-an-issue),
-// so a label taken off it does not make it look gone; GitHub's 404 and 410 are gone.
+// Closed reads the issue itself so removing a label cannot make it look gone.
+// GitHub's 404 and 410 mean gone (https://docs.github.com/en/rest/issues/issues#get-an-issue).
+// An answer that omits the requested number, names another issue or gives
+// neither "open" nor "closed" is an error, never read as either state
+// (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
 func (g *githubTracker) Closed(ctx context.Context, number int) (bool, error) {
 	var issue ghIssue
 	_, err := g.call(ctx, http.MethodGet, fmt.Sprintf("/issues/%d", number), maxItemAnswerBytes, nil, &issue)
@@ -1018,6 +1028,9 @@ func (g *githubTracker) Closed(ctx context.Context, number int) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if issue.Number != number || (issue.State != "open" && issue.State != "closed") {
+		return false, errAnswerNotUnderstood
 	}
 	return issue.State == "closed", nil
 }
@@ -1068,12 +1081,15 @@ func (g *githubTracker) OwnComments(ctx context.Context, number int) ([]string, 
 			return nil, errTooManyComments
 		}
 		var comments []struct {
-			Body string  `json:"body"`
+			Body *string `json:"body"`
 			User *ghUser `json:"user"`
 		}
 		h, err := g.call(ctx, http.MethodGet, fmt.Sprintf("/issues/%d/comments?per_page=%d&page=%d", number, commentsPageSize, page), maxCommentsAnswerBytes, nil, &comments)
 		if err != nil {
 			return nil, err
+		}
+		if comments == nil {
+			return nil, errAnswerNotUnderstood
 		}
 		seen += len(comments)
 		if seen > maxComments {
@@ -1086,7 +1102,10 @@ func (g *githubTracker) OwnComments(ctx context.Context, number int) ([]string, 
 				return nil, errNoAuthor
 			}
 			if c.User.ID == g.self {
-				bodies = append(bodies, c.Body)
+				if c.Body == nil {
+					return nil, errAnswerNotUnderstood
+				}
+				bodies = append(bodies, *c.Body)
 			}
 		}
 		if !nextPage(h) {
