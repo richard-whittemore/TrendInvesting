@@ -581,6 +581,15 @@ class FakeTWS(TWSApi):
         self.callbacks.open_order(order_id, contract_, echo, SimpleNamespace(status=status))
         self.status(order_id, status, filled="0", remaining=str(echo.totalQuantity))
 
+    def accept_unacknowledged(self, order_id, contract_, order_, status="Submitted"):
+        """IBKR takes the order and it works, but its acknowledgement never reaches this session: no openOrder and
+        no orderStatus now, though a later read of IBKR's open orders shows it with its status, as accept leaves it."""
+        echo = self.echoed(order_id, order_)
+        self.open_orders = [o for o in self.open_orders if o[0] != order_id]
+        self.open_orders.append((order_id, contract_, echo, SimpleNamespace(status=status)))
+        self.order_statuses[order_id] = (order_id, status, "0", str(echo.totalQuantity), 0.0, 9000 + order_id, 0, 0.0,
+                                         self.client_id, "", 0.0)
+
     def reject(self, order_id, contract_, order_, message="Order rejected - reason: synthetic"):
         """IBKR refuses the order: code 201, then Inactive. It never becomes an open order."""
         self.callbacks.error(order_id, 201, message)

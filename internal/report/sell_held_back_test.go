@@ -158,18 +158,22 @@ func TestAnUnreadableSkippedTradeRefusesTheAlerts(t *testing.T) {
 }
 
 // approveHeldBack journals a fresh run's approval carrying in in force, or
-// none when in is nil: the owner cleared the incident, or there was none.
+// none when in is nil: the owner cleared the incident, or there was none;
+// the run records its acceptance after it (acceptApproval).
 func approveHeldBack(s *stream, n int, in *event.IncidentInForce) {
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(n), event.OperatorRunApprovedPayload{
 		AccountID: iraInstance, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Momentum: &event.MomentumStateInForce{}, IncidentInForce: in,
 	})
+	s.acceptApproval(day(n))
 }
 
 // TestASellHeldBackNamesTheIncidentInForce: the gate refuses every order
 // while Halted and an instrument's sells while Degraded on it, and a fresh
 // run carries the incident in force unless its approval clears it (ADR 0019,
-// amended 2026-09-24), so while one freezes the holding the page says to
+// amended 2026-09-24), and the engine applies only an approval recorded as
+// the log's second record (ADR 0027, amended 2026-10-17), so a misplaced
+// one clears nothing. While one freezes the holding the page says to
 // clear it first. Degraded elsewhere refuses only buys and the frozen
 // instruments' orders, so the fresh run alone still releases the sell, which
 // then goes only sized from a readable broker snapshot. The
@@ -208,8 +212,8 @@ func TestASellHeldBackNamesTheIncidentInForce(t *testing.T) {
 		"halted before":               {[]func(*stream){state(halted), skip}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
 		"halted after":                {[]func(*stream){skip, state(halted)}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
 		"widened to it":               {[]func(*stream){state(degraded, "OTHER"), skip, state(degraded, "HHH", "OTHER")}, frozen, []string{elsewhere, goAhead}},
-		"cleared by a fresh run":      {[]func(*stream){state(halted), skip, cleared}, []string{goAhead, "start a fresh run to release it"}, []string{first, elsewhere}},
-		"cleared before the sell":     {[]func(*stream){state(degraded, "HHH"), cleared, skip}, []string{goAhead}, []string{first, elsewhere}},
+		"a misplaced clearing after":  {[]func(*stream){state(halted), skip, cleared}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
+		"a misplaced clearing before": {[]func(*stream){state(degraded, "HHH"), cleared, skip}, append(frozen, "Degraded on instruments [HHH]"), []string{elsewhere, goAhead}},
 		"carried on it":               {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeInstrumentIDs: []string{"HHH"}}), skip}, frozen, []string{elsewhere}},
 		"carried, halted":             {[]func(*stream){carried(event.IncidentInForce{State: halted}), skip}, frozen, []string{elsewhere}},
 		"carried, cash only":          {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeCashComponents: []string{"cash"}}), skip}, free, []string{first}},
