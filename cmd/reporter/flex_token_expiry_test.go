@@ -1,13 +1,17 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // Each firing reloads the reporter settings and the same delivery record.
@@ -254,19 +258,111 @@ func TestFlexTokenFailureHook(t *testing.T) {
 }
 
 // Each step starts from disk, including firings where no sender was eligible.
-func flexStep(t *testing.T, path, date string, at time.Time, ch sender) {
+func flexStep(t *testing.T, path, date string, at time.Time, channels ...sender) {
+	t.Helper()
+	if errs := flexFaultyStep(t, path, date, at, channels...); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+}
+
+// flexFaultyStep is flexStep for a firing in which a channel may fail: the
+// state is saved all the same, and the delivery faults are returned.
+func flexFaultyStep(t *testing.T, path, date string, at time.Time, channels ...sender) []error {
+	t.Helper()
+	return flexPolicyStep(t, path, &pagingPolicy{after: 30 * time.Minute, flexExpiry: map[string]string{"boost": date}}, at, channels...)
+}
+
+// flexPolicyStep is flexFaultyStep under the paging policy p.
+func flexPolicyStep(t *testing.T, path string, p *pagingPolicy, at time.Time, channels ...sender) []error {
 	t.Helper()
 	seen, sent, repeats, baselines, err := loadState(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	save := func() error { return saveState(path, seen, sent, repeats, baselines) }
-	p := &pagingPolicy{after: 30 * time.Minute, flexExpiry: map[string]string{"boost": date}}
-	if errs := p.flexTokenStep("boost", "ledger", []sender{ch}, nil, seen, sent, repeats, at, save); len(errs) != 0 {
-		t.Fatal(errs)
-	}
+	errs := p.flexTokenStep("boost", "ledger", channels, nil, seen, sent, repeats, at, save)
 	if err := save(); err != nil {
 		t.Fatal(err)
+	}
+	return errs
+}
+
+// flexOutage records what it takes, and refuses every alert while down.
+type flexOutage struct {
+	policyRecorder
+	down bool
+}
+
+func (s *flexOutage) send(a report.Alert, n int) error {
+	if s.down {
+		return errors.New("synthetic outage")
+	}
+	return s.policyRecorder.send(a, n)
+}
+
+func flexKeys(alerts []report.Alert) []string {
+	var keys []string
+	for _, a := range alerts {
+		keys = append(keys, a.Key)
+	}
+	return keys
+}
+
+// A missing date keeps the stage of a saved weekly warning moving: the
+// saved date still brings its page within seven days of expiry.
+func TestFlexTokenMissingDateEscalatesSavedWarning(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	note, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+	flexStep(t, path, "2026-10-29", time.Date(2026, 10, 5, 14, 0, 0, 0, time.UTC), note, phone)
+	if got := flexKeys(note.alerts); len(got) != 1 || got[0] != "flex-token-expiry:boost:routine:2026-10-29" || len(phone.alerts) != 0 {
+		t.Fatalf("expected one weekly warning, got %v and %v", got, flexKeys(phone.alerts))
+	}
+	// Friday 10:00 in New York, six days before the saved expiry.
+	flexStep(t, path, "", time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC), note, phone)
+	if got := flexKeys(phone.alerts); len(got) != 1 || got[0] != "flex-token-expiry:boost:urgent:2026-10-29" {
+		t.Errorf("the saved date should still page, got %v (ntfy %v)", got, flexKeys(note.alerts))
+	}
+}
+
+// Pushover taking a page does not excuse a channel that failed: it is sent
+// the page once it works, while the date is still invalid.
+func TestFlexTokenInvalidDateRetriesFailedChannel(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	note, phone := &flexOutage{policyRecorder{channel: "ntfy"}, true}, &policyRecorder{channel: "pushover"}
+	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
+	if errs := flexFaultyStep(t, path, "2026-10-29", at, note, phone); len(errs) == 0 || len(phone.alerts) != 1 {
+		t.Fatalf("expected the page on Pushover and a failure on ntfy, got %v, %v", errs, flexKeys(phone.alerts))
+	}
+	flexFaultyStep(t, path, "bad-input", at.Add(time.Minute), note, phone)
+	note.down = false
+	flexStep(t, path, "bad-input", at.Add(2*time.Minute), note, phone)
+	const page = "flex-token-expiry:boost:urgent:2026-10-29"
+	if got := flexKeys(note.alerts); !slices.Contains(got, page) || len(phone.alerts) != 1 {
+		t.Errorf("ntfy should be sent %s once it works, got %v (Pushover %v)", page, got, flexKeys(phone.alerts))
+	}
+}
+
+// A renewed token's page is over even while its issue is not yet closed: a
+// later missing date does not page it again.
+func TestFlexTokenMissingDateAfterRenewalDoesNotRepage(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	tr := &fakeTracker{}
+	phone := &policyRecorder{channel: "pushover"}
+	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
+	flexStep(t, path, "2026-10-29", at, phone, newIssues(tr))
+	if len(phone.alerts) != 1 || len(tr.issues) != 1 {
+		t.Fatalf("expected one page and one issue, got %v, %d", flexKeys(phone.alerts), len(tr.issues))
+	}
+	tr.closeFailing = errors.New("synthetic close failure")
+	if errs := flexFaultyStep(t, path, "2027-12-31", at.Add(time.Minute), phone, newIssues(tr)); len(errs) == 0 {
+		t.Fatal("expected the failed close to be reported")
+	}
+	if seen, _, _, _, err := loadState(path); err != nil || !seen[channelKey(issuesChannel, "flex-token-expiry:boost:urgent:2026-10-29")] {
+		t.Fatalf("the issue's record should be kept to retry its close: %v, %v", seen, err)
+	}
+	flexFaultyStep(t, path, "", at.Add(2*time.Minute), phone, newIssues(tr))
+	if len(phone.alerts) != 1 {
+		t.Errorf("renewed token paged again: %v", flexKeys(phone.alerts))
 	}
 }
 
@@ -353,5 +449,25 @@ func TestFlexTokenIssuesResolveOnce(t *testing.T) {
 				t.Errorf("%q: unexpected issue %+v", tc.stage, issue)
 			}
 		}
+	}
+}
+
+// With the paging policy bypassed, a page that only the issue took is still
+// open: a later missing date sends it to the phone channels that failed.
+func TestFlexTokenBypassedPageOnlyOnIssueStaysOpen(t *testing.T) {
+	// A fault in the reporter settings leaves the paging policy bypassed.
+	bypassed := func(date string) *pagingPolicy {
+		return &pagingPolicy{bypass: true, flexExpiry: map[string]string{"boost": date}}
+	}
+	path := t.TempDir() + "/state.json"
+	note, phone := &flexOutage{policyRecorder{channel: "ntfy"}, true}, &flexOutage{policyRecorder{channel: "pushover"}, true}
+	at := time.Date(2026, 10, 24, 14, 0, 0, 0, time.UTC)
+	flexPolicyStep(t, path, bypassed("2026-10-29"), at, note, phone, newIssues(&fakeTracker{}))
+	note.down, phone.down = false, false
+	if errs := flexPolicyStep(t, path, bypassed(""), at.Add(time.Minute), note, phone, newIssues(&fakeTracker{})); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if got := flexKeys(phone.alerts); len(got) != 1 || got[0] != "flex-token-expiry:boost:urgent:2026-10-29" {
+		t.Errorf("the open page should reach Pushover, got %v", got)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -33,17 +34,30 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		if a.Severity == report.Routine {
 			channels = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == "pushover" })
 		}
+		// An alert is observed when first sent, even with the paging policy
+		// bypassed, so the clock marks it open until it is resolved.
+		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
+			sent[observed] = at
+		}
 		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {
 			failures = append(failures, err)
 		}
 	}
 
 	prefix := string(report.KindFlexExpiry) + ":" + instance + ":"
-	keys := map[string]bool{}
+	// keys holds every recorded alert, active only those still open. A
+	// resolution forgets every record but a closing channel's own (one set
+	// aside, or whose close failed) and a page's receipt and its
+	// cancellation, kept to retry them (resolveAndForget); those prove no
+	// open alert, so they never restore a stage or a page.
+	keys, active := map[string]bool{}, map[string]bool{}
 	collect := func(k string) {
-		_, key, _ := strings.Cut(k, "|")
+		channel, key, _ := strings.Cut(k, "|")
 		if strings.HasPrefix(key, prefix) {
 			keys[key] = true
+			if !canResolve(channel) && !strings.HasPrefix(channel, "receipt:") && !strings.HasPrefix(channel, "cancel:") {
+				active[key] = true
+			}
 		}
 	}
 	for k := range seen {
@@ -54,16 +68,21 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 	for k := range sent {
 		collect(k)
 	}
-	a, due, valid := report.FlexTokenExpiryAlert(instance, date, at, keys)
+	a, due, valid := report.FlexTokenExpiryAlert(instance, date, at, active)
 	if !valid {
 		// A configuration fault cannot withhold a deferred page or prove
-		// recovery (reconciliation.md, "Flex token expiry").
-		for key := range keys {
-			saved, urgent := strings.CutPrefix(key, prefix+string(report.Urgent)+":")
-			if urgent && !seen[channelKey("pushover", key)] {
-				if pending, _, _ := report.FlexTokenExpiryAlert(instance, saved, at, keys); pending.Key == key {
-					send(pending)
-				}
+		// recovery: each open alert's saved date keeps its stage moving as
+		// if it were configured, and every channel that has not taken it is
+		// still sent it (reconciliation.md, "Flex token expiry").
+		dates := map[string]bool{}
+		for key := range active {
+			if _, saved, dated := strings.Cut(strings.TrimPrefix(key, prefix), ":"); dated {
+				dates[saved] = true
+			}
+		}
+		for _, saved := range slices.Sorted(maps.Keys(dates)) {
+			if pending, due, ok := report.FlexTokenExpiryAlert(instance, saved, at, active); ok && due {
+				send(pending)
 			}
 		}
 		// A standalone journal report without a ledger or date needs no setup notice.

@@ -1330,10 +1330,14 @@ Each account's reporter checks its own date on every firing. The server
 supplies `-account` and `-cash-ledger`. The reporter never needs the Flex
 token. A missing or empty date gives one routine notice. An invalid date
 gives one routine notice explaining the format without quoting the input.
-Neither notice clears an existing expiry warning or cancels a page. If an
-urgent alert is waiting for Pushover, the reporter keeps trying at eligible
-firings using the saved expiry date. Restoring the same date keeps the
-earlier delivery on record.
+Neither notice clears an existing expiry warning or cancels a page. While
+the date is missing or invalid, the reporter keeps using the date of the
+warning it already sent: the weekly warning still repeats, it still becomes
+the urgent alert and page at 7 days, and a channel that failed to take an
+alert (or Pushover, still waiting for session time) is sent it at the next
+eligible firing. A warning for a token you already renewed does not come
+back, even if its alerts issue has not closed yet. Restoring the same date
+keeps the earlier delivery on record.
 
 Starting **30 calendar days** before expiry the reporter warns on ntfy and
 the alerts issue, then repeats seven days after each successful delivery.
