@@ -86,16 +86,21 @@ var unitPingLockOpened = func() {}
 var unitPingLockHeld = func() {}
 
 // maxUnitRecordAtPing is the most of the unit-failure record the ping's
-// check reads, so its hold of the lock stays a short local read.
+// check reads, so its hold of the lock stays a short local read. A record
+// past it withholds the ping with a reason that names the limit
+// (alerts-and-dashboard.md, "The unit record at the ping").
 const maxUnitRecordAtPing = 64 << 10
 
 // unitsAtPing judges the unit-failure record for the heartbeat ping
 // (alerts-and-dashboard.md, "The unit record at the ping"). It returns "" to
 // let the ping go, or one fixed reason, never built from the path, an error
 // or a unit name, since it is logged. It makes one non-blocking try at the
-// record's lock and never retries, sleeps or waits, so a page is never
-// withheld or held up by it beyond the hook's own step between tries (ADR
-// 0019, "Alerting": the outside heartbeat). It never makes the lock file,
+// record's lock and never retries, sleeps or waits (ADR 0019, "Alerting":
+// the outside heartbeat). Its hold is one stat, open and read of at most
+// maxUnitRecordAtPing bytes; a failure hook that meets it retries after its
+// 50 ms step within its 10 s lock wait, so a page is held up by at most that
+// step and never withheld by this check. A stalled disk would stall the
+// hook's own read of the same record anyway. It never makes the lock file,
 // never writes the record, and releases the lock before it returns, so
 // before the ping is sent. A unit sampled failed is left to the maintenance
 // hold, as before.
@@ -123,9 +128,9 @@ func unitsAtPing(path string, units []string, failedNow map[string]bool) string 
 		return "the unit-failure lock was replaced"
 	}
 	unitPingLockHeld()
-	u, ok := readUnitRecordAtPing(path)
-	if !ok {
-		return "the unit-failure record cannot be read"
+	u, reason := readUnitRecordAtPing(path)
+	if reason != "" {
+		return reason
 	}
 	for _, unit := range units {
 		if !failedNow[unit] && episodeOpen(u, unit) {
@@ -135,31 +140,41 @@ func unitsAtPing(path string, units []string, failedNow map[string]bool) string 
 	return ""
 }
 
-// readUnitRecordAtPing reads the unit-failure record without blocking: a
-// FIFO or device in its place, a record past maxUnitRecordAtPing, or one that
-// does not decode is not read. A missing record is empty, as loadState reads
-// it.
-func readUnitRecordAtPing(path string) (*unitState, bool) {
+// readUnitRecordAtPing reads the unit-failure record without blocking and
+// returns it, or "" and one fixed reason it was not read: a FIFO or device in
+// its place, or one that does not decode, cannot be read; one past
+// maxUnitRecordAtPing is refused with a reason that names the limit, so the
+// journal line says what is wrong. A missing record is empty, as loadState
+// reads it.
+func readUnitRecordAtPing(path string) (record *unitState, refusal string) {
+	const unreadable = "the unit-failure record cannot be read"
+	const oversize = "the unit-failure record is larger than the ping's 64 KiB read limit"
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		seen, sent, repeats, baselines, _ := stateFromRaw(path, nil)
-		return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, true
+		return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, ""
 	}
 	if err != nil {
-		return nil, false
+		return nil, unreadable
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxUnitRecordAtPing {
-		return nil, false
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, unreadable
+	}
+	if info.Size() > maxUnitRecordAtPing {
+		return nil, oversize
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxUnitRecordAtPing+1))
-	if err != nil || len(raw) > maxUnitRecordAtPing {
-		return nil, false
+	if err != nil {
+		return nil, unreadable
+	}
+	if len(raw) > maxUnitRecordAtPing {
+		return nil, oversize
 	}
 	seen, sent, repeats, baselines, err := stateFromRaw(path, raw)
 	if err != nil {
-		return nil, false
+		return nil, unreadable
 	}
-	return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, true
+	return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}, ""
 }

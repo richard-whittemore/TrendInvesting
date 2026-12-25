@@ -860,16 +860,26 @@ record (the failure hook recorded it during the firing) withholds the ping;
 a unit the firing sampled failed is left to the hold above. Otherwise the
 ping goes. Each refusal logs the one fixed line
 `reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
-the firing still succeeds. The five reasons are: the unit-failure lock was
+the firing still succeeds. The six reasons are: the unit-failure lock was
 busy; the unit-failure lock was replaced (removed and made again); the
 unit-failure lock could not be taken (it is missing, or cannot be opened or
-locked); the unit-failure record cannot be read (not a regular file, larger
-than 64 KiB, unreadable, or not the record's layout); a trading unit sampled
-healthy has an open failure in the unit-failure record. None names a path, a
-unit or an error. A page is never withheld or skipped for this look: it comes
-after every delivery of the firing, and a failure hook that tries the lock
-during the short read meets it once and takes its usual 50-millisecond step
-before trying again. A busy lock withholds only that firing's ping; the next
+locked); the unit-failure record cannot be read (not a regular file,
+unreadable, or not the record's layout); the unit-failure record is larger
+than the ping's 64 KiB read limit; a trading unit sampled healthy has an open
+failure in the unit-failure record. None names a path, a unit or an error.
+The 64 KiB limit keeps the look's hold of the lock short; a record of exactly
+64 KiB is read, and one byte more is refused. The record is shared by the
+Boost and IRA reporters, so a record past the limit withholds the ping of
+each of them that watches trading units, at every firing until it shrinks,
+and Healthchecks pages after its grace (fail closed). If you see that line,
+check why `unit-failures.json` grew (an episode or receipt that is never
+dropped, or another writer) and fix the cause. A page is never withheld or skipped for this look: it comes
+after every delivery of the firing. The look's hold of the lock is one
+stat, open and read of at most 64 KiB; a failure hook that tries the lock
+during it meets it once and retries after its usual 50-millisecond step,
+within its 10-second lock wait, so the hook's page is delayed by at most that
+step. A stalled disk would stall the hook's own read of the same record
+anyway. A busy lock withholds only that firing's ping; the next
 firing, five minutes later, tries again. Healthchecks (period 5 minutes,
 grace 15 minutes) absorbs one or two withheld firings in a row, and a third
 in a row can page, since the fourth firing's ping lands at about the

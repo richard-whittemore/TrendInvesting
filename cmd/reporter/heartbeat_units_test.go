@@ -23,6 +23,7 @@ const (
 	reasonReplaced   = "the unit-failure lock was replaced"
 	reasonLockFault  = "the unit-failure lock could not be taken"
 	reasonUnreadable = "the unit-failure record cannot be read"
+	reasonOversize   = "the unit-failure record is larger than the ping's 64 KiB read limit"
 	reasonOpen       = "a trading unit sampled healthy has an open failure in the unit-failure record"
 )
 
@@ -55,6 +56,16 @@ func (f *unitPingFiring) hook(t *testing.T, serverURL, unit string, at time.Time
 // stand-in endpoint.
 func (f *unitPingFiring) fire(t *testing.T) (*standInEndpoint, string, error) {
 	t.Helper()
+	e, firing := f.prepare(t)
+	out, err := firing()
+	return e, out, err
+}
+
+// prepare builds one reporter firing on the test goroutine and returns the
+// stand-in endpoint and the firing, which uses no t and so may run on
+// another goroutine.
+func (f *unitPingFiring) prepare(t *testing.T) (endpoint *standInEndpoint, firing func() (string, error)) {
+	t.Helper()
 	e, server := newStandInEndpoint(t)
 	heartbeat := f.heartbeat
 	if heartbeat == "" {
@@ -69,9 +80,12 @@ func (f *unitPingFiring) fire(t *testing.T) (*standInEndpoint, string, error) {
 		args = append(args, "-units", f.units)
 	}
 	args = withPassingClock(t, args)
-	var out bytes.Buffer
-	err := run(args, env(environment), func() time.Time { return f.at }, &out, server.Client())
-	return e, out.String(), err
+	at, client := f.at, server.Client()
+	return e, func() (string, error) {
+		var out bytes.Buffer
+		err := run(args, env(environment), func() time.Time { return at }, &out, client)
+		return out.String(), err
+	}
 }
 
 // beforePing runs fn once, at the clock gate's attempt at its lock: after
@@ -279,17 +293,28 @@ func TestUnitLockFaultWithholdsThePing(t *testing.T) {
 	}
 }
 
+// padRecord pads the unit-failure record with trailing spaces, which decode
+// as the same record, to exactly size bytes.
+func padRecord(p string, size int) {
+	raw, _ := os.ReadFile(p)
+	if len(raw) < size {
+		raw = append(raw, bytes.Repeat([]byte(" "), size-len(raw))...)
+	}
+	_ = os.WriteFile(p, raw, 0o600)
+}
+
 // Red first: a record that cannot be read withholds the ping, and a FIFO in
-// its place never holds the firing.
+// its place never holds the firing. A record past the 64 KiB read limit is
+// refused with a reason that names the limit.
 func TestUnitRecordFaultWithholdsThePing(t *testing.T) {
-	for name, fault := range map[string]func(string){
-		"fifo":      func(p string) { _ = os.Remove(p); _ = syscall.Mkfifo(p, 0o600) },
-		"directory": func(p string) { _ = os.Remove(p); _ = os.Mkdir(p, 0o700) },
-		"invalid":   func(p string) { _ = os.WriteFile(p, []byte("{not json"), 0o600) },
-		"oversize": func(p string) {
-			raw, _ := os.ReadFile(p)
-			_ = os.WriteFile(p, append(raw, bytes.Repeat([]byte(" "), 64<<10)...), 0o600)
-		},
+	for name, c := range map[string]struct {
+		fault  func(string)
+		reason string
+	}{
+		"fifo":      {func(p string) { _ = os.Remove(p); _ = syscall.Mkfifo(p, 0o600) }, reasonUnreadable},
+		"directory": {func(p string) { _ = os.Remove(p); _ = os.Mkdir(p, 0o700) }, reasonUnreadable},
+		"invalid":   {func(p string) { _ = os.WriteFile(p, []byte("{not json"), 0o600) }, reasonUnreadable},
+		"oversize":  {func(p string) { padRecord(p, 64<<10+1) }, reasonOversize},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newUnitPingFiring(t)
@@ -298,20 +323,43 @@ func TestUnitRecordFaultWithholdsThePing(t *testing.T) {
 				if _, err := os.Stat(f.unitPath()); err != nil {
 					_ = os.WriteFile(f.unitPath(), []byte(`{"keys":[]}`), 0o600)
 				}
-				fault(f.unitPath())
+				c.fault(f.unitPath())
 			})
-			done := make(chan struct{})
-			var e *standInEndpoint
-			var out string
-			var err error
-			go func() { e, out, err = f.fire(t); close(done) }()
+			// The firing uses no t, so it alone runs on the other goroutine.
+			e, firing := f.prepare(t)
+			type result struct {
+				out string
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				out, err := firing()
+				done <- result{out, err}
+			}()
 			select {
-			case <-done:
+			case r := <-done:
+				wantUnitWithheld(t, e, r.out, r.err, c.reason)
 			case <-time.After(5 * time.Second):
 				t.Fatal("the firing hung on the record")
 			}
-			wantUnitWithheld(t, e, out, err, reasonUnreadable)
 		})
+	}
+}
+
+// Guard: a record of exactly the 64 KiB read limit, which the unit step
+// accepts, is read and the ping goes.
+func TestUnitRecordAtTheReadLimitPings(t *testing.T) {
+	f := newUnitPingFiring(t)
+	beforePing(t, func() {
+		if _, err := os.Stat(f.unitPath()); err != nil {
+			_ = os.WriteFile(f.unitPath(), []byte(`{"keys":[]}`), 0o600)
+		}
+		padRecord(f.unitPath(), 64<<10)
+	})
+	e, out, err := f.fire(t)
+	wantUnitPinged(t, e, out, err)
+	if info, statErr := os.Stat(f.unitPath()); statErr != nil || info.Size() != 64<<10 {
+		t.Errorf("record = %v, %v; want exactly 64 KiB", info, statErr)
 	}
 }
 
