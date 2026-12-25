@@ -78,7 +78,6 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 		return err
 	}
 	logs, reports := shadowLogPaths(flags.Args())
-	defer closeShadowLogs(logs)
 	for _, log := range logs {
 		reports = append(reports, shadowLog(ctx, log, build))
 	}
@@ -164,9 +163,8 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 // as a log that cannot be replayed. This is the fail-closed rule (AGENTS.md rule 5; the shadow-replay
 // manual, "Running it"): an argument that cannot be read, a folder that
 // cannot be listed or holds no log, and such an entry are reported, never
-// skipped. Each regular file listed is opened as it is listed
-// (openShadowLog), and the caller closes every file returned
-// (closeShadowLogs).
+// skipped. Each regular file listed keeps the stat that found it; it is
+// opened only when it is read (readShadowLog), one log at a time.
 func shadowLogPaths(args []string) ([]shadowListedLog, []shadow.LogReport) {
 	var paths []shadowListedLog
 	var failures []shadow.LogReport
@@ -181,11 +179,7 @@ func shadowLogPaths(args []string) ([]shadowListedLog, []shadow.LogReport) {
 				failures = append(failures, shadow.LogReport{Name: arg, Failure: "the log is not a regular file"})
 				continue
 			}
-			if log, failure := openShadowLog(arg); failure != nil {
-				failures = append(failures, *failure)
-			} else {
-				paths = append(paths, log)
-			}
+			paths = append(paths, shadowListedLog{arg, info})
 			continue
 		}
 		entries, err := os.ReadDir(arg)
@@ -216,11 +210,7 @@ func shadowLogPaths(args []string) ([]shadowListedLog, []shadow.LogReport) {
 			case !entryInfo.Mode().IsRegular():
 				failures = append(failures, shadow.LogReport{Name: path, Failure: "the log is not a regular file"})
 			default:
-				if log, failure := openShadowLog(path); failure != nil {
-					failures = append(failures, *failure)
-				} else {
-					paths = append(paths, log)
-				}
+				paths = append(paths, shadowListedLog{path, entryInfo})
 			}
 		}
 	}
@@ -228,44 +218,40 @@ func shadowLogPaths(args []string) ([]shadowListedLog, []shadow.LogReport) {
 }
 
 // shadowListedLog is a durable log as shadowLogPaths listed it: its path
-// and the regular file opened there, the one file the replay reads it from
-// (readShadowLog).
+// and the stat of the regular file found there, which the file opened to
+// read it must be (openShadowLog).
 type shadowListedLog struct {
 	path string
-	file *os.File
+	info os.FileInfo
 }
 
-// openShadowLog opens the file at path for reading as it is listed, and
-// keeps it only if the open file is a regular file. The log is then read
-// through that open file, never opened by path again, so a path replaced
-// after it was listed (a named pipe, a device, a new file, even one given
-// the old file's inode) changes nothing read (fail closed, AGENTS.md rule
-// 5; the shadow-replay manual, "Running it"). It opens non-blocking, so a
-// named pipe swapped in after its stat cannot hang the open before the
-// check; that flag changes nothing in reading a regular file.
-func openShadowLog(path string) (shadowListedLog, *shadow.LogReport) {
+// openShadowLog opens the log at path for reading and returns the open file
+// only if it is a regular file and the very file listed there
+// (os.SameFile): a path replaced since it was listed, by a named pipe, a
+// device or another file, is refused and closed unread (fail closed,
+// AGENTS.md rule 5; the shadow-replay manual, "Running it"). It opens
+// non-blocking, so a named pipe cannot hang the open before that check;
+// the flag changes nothing in reading a regular file. The log is then read
+// only through the file returned, which the caller closes.
+func openShadowLog(path string, listed os.FileInfo) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return shadowListedLog{}, &shadow.LogReport{Name: path, Missing: errors.Is(err, os.ErrNotExist), Failure: fmt.Sprintf("the log cannot be read: %v", err)}
+		return nil, fmt.Errorf("the log cannot be read: %w", err)
 	}
 	info, err := file.Stat()
 	switch {
 	case err != nil:
-		_ = file.Close()
-		return shadowListedLog{}, &shadow.LogReport{Name: path, Failure: fmt.Sprintf("the log cannot be read: %v", err)}
+		err = fmt.Errorf("the log cannot be read: %w", err)
 	case !info.Mode().IsRegular():
+		err = errors.New("the log is not a regular file")
+	case !os.SameFile(info, listed):
+		err = errors.New("the log was replaced since it was listed; copy the logs again and re-run with nothing changing them")
+	}
+	if err != nil {
 		_ = file.Close()
-		return shadowListedLog{}, &shadow.LogReport{Name: path, Failure: "the log is not a regular file"}
+		return nil, err
 	}
-	return shadowListedLog{path, file}, nil
-}
-
-// closeShadowLogs closes every listed log's file. A file readShadowLog
-// already closed is closed again harmlessly.
-func closeShadowLogs(logs []shadowListedLog) {
-	for _, l := range logs {
-		_ = l.file.Close()
-	}
+	return file, nil
 }
 
 // shadowLog re-decides one durable log.
@@ -282,9 +268,9 @@ func shadowLog(ctx context.Context, log shadowListedLog, build string) shadow.Lo
 	}
 	recovery, err := readShadowLog(log)
 	if err != nil {
-		// A log gone when it is opened, such as a dangling link, was
-		// reported missing as it was listed (openShadowLog); a log read
-		// here was open, so its failure is never missing evidence.
+		// A log gone when it is opened is missing evidence, as when the
+		// path itself is absent.
+		report.Missing = errors.Is(err, os.ErrNotExist)
 		return fail("%v", err)
 	}
 	// A torn tail is what a crash, or a copy taken while the engine runs,
@@ -505,12 +491,16 @@ func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 		id, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 
-// readShadowLog reads a copied durable log under ADR 0027's recovery rule
-// from the file opened when it was listed (openShadowLog), never by its
-// path again and never for writing, and closes it. A damaged log is refused
-// whole (ADR 0027 §5); a torn tail is reported to the caller.
+// readShadowLog reads a copied durable log under ADR 0027's recovery rule,
+// never opening it for writing, through the one file openShadowLog checked,
+// and closes it before returning, so a replay holds one log open at a time.
+// A damaged log is refused whole (ADR 0027 §5); a torn tail is reported to
+// the caller.
 func readShadowLog(log shadowListedLog) (journal.Recovery, error) {
-	file := log.file
+	file, err := openShadowLog(log.path, log.info)
+	if err != nil {
+		return journal.Recovery{}, err
+	}
 	defer func() { _ = file.Close() }()
 	reader := &faultRecordingReader{r: file}
 	recovery, err := journal.RecoverLog(reader)

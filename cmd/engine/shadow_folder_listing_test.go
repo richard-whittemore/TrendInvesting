@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,14 +26,12 @@ func writeListed(t *testing.T, dir, name string) string {
 	return path
 }
 
-// listedPaths is the path of each listed log, in listing order. It closes
-// the listed files, which these tests never read.
+// listedPaths is the path of each listed log, in listing order.
 func listedPaths(listed []shadowListedLog) []string {
 	paths := []string{}
 	for _, l := range listed {
 		paths = append(paths, l.path)
 	}
-	closeShadowLogs(listed)
 	return paths
 }
 
@@ -43,7 +42,6 @@ func listedLog(t *testing.T, path string) shadowListedLog {
 	if len(listed) != 1 || len(failures) != 0 {
 		t.Fatalf("listing %s: %v, %+v, want one log", path, listedPaths(listed), failures)
 	}
-	t.Cleanup(func() { closeShadowLogs(listed) })
 	return listed[0]
 }
 
@@ -217,23 +215,82 @@ func TestALogNamedDirectlyThatIsNotARegularFileFails(t *testing.T) {
 	}
 }
 
-// TestALogSwappedAfterItIsListedIsReadAsListed: each log is opened when it
-// is listed and read through that open file, so replacing its path
-// afterwards, by a named pipe that would block a reader or by a new file
-// (which may reuse the listed file's inode), changes nothing read: the
-// replay re-decides the log as listed (AGENTS.md rule 5; the shadow-replay
-// manual, "Running it").
-func TestALogSwappedAfterItIsListedIsReadAsListed(t *testing.T) {
+// openDescriptors counts this process's open file descriptors.
+func openDescriptors(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Skipf("cannot count open descriptors here: %v", err)
+	}
+	return len(entries)
+}
+
+// TestListingHoldsNoLogOpen: listing opens no log for later, so a replay
+// of many logs holds one descriptor at a time and is never capped by the
+// descriptor limit (the shadow-replay manual, "Running it").
+func TestListingHoldsNoLogOpen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	for i := 0; i < 64; i++ {
+		writeListed(t, dir, fmt.Sprintf("run-%02d.log", i))
+	}
+	before := openDescriptors(t)
+	listed, failures := shadowLogPaths([]string{dir})
+	held := openDescriptors(t) - before
+	if len(listed) != 64 || len(failures) != 0 || held > 4 {
+		t.Fatalf("listing 64 logs: %d listed, failures %+v, %d descriptor(s) held, want 64 listed and none held", len(listed), failures, held)
+	}
+}
+
+// TestOpeningANamedPipeIsRefusedAtOnce: the open of a named pipe with no
+// writer returns at once, refused as not a regular file, and leaves no
+// descriptor open (fail closed, AGENTS.md rule 5).
+func TestOpeningANamedPipeIsRefusedAtOnce(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe.log")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	info, err := os.Stat(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := openDescriptors(t)
+	done := make(chan error, 1)
+	go func() {
+		file, err := openShadowLog(pipe, info)
+		if err == nil {
+			_ = file.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Fatalf("openShadowLog = %v, want it refused as not a regular file", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("opening a named pipe blocked")
+	}
+	if leaked := openDescriptors(t) - before; leaked > 0 {
+		t.Fatalf("%d descriptor(s) left open", leaked)
+	}
+}
+
+// TestALogSwappedAfterItIsListedIsRefused: each log is opened in turn just
+// before it is read, and the open file must be the regular file the listing
+// found at its path (os.SameFile). A path replaced after it was listed, by
+// a named pipe that would block a reader or by a new file, is refused and
+// never read (AGENTS.md rule 5; the shadow-replay manual, "Running it").
+func TestALogSwappedAfterItIsListedIsRefused(t *testing.T) {
 	recorded, err := os.ReadFile(boostDryRunLog(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		swap func(path string) error
+		name, want string
+		swap       func(path string) error
 	}{
-		{"a named pipe", func(path string) error { return syscall.Mkfifo(path, 0o600) }},
-		{"a new empty file", func(path string) error { return os.WriteFile(path, nil, 0o600) }},
+		{"a named pipe", "is not a regular file", func(path string) error { return syscall.Mkfifo(path, 0o600) }},
+		{"a new file", "replaced since it was listed", func(path string) error { return os.WriteFile(path, recorded, 0o600) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "run.log")
@@ -241,6 +298,11 @@ func TestALogSwappedAfterItIsListedIsReadAsListed(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := listedLog(t, path)
+			// The listed file is kept under another name, so the file
+			// swapped in cannot be given its inode.
+			if err := os.Link(path, path+".kept"); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
@@ -251,11 +313,11 @@ func TestALogSwappedAfterItIsListedIsReadAsListed(t *testing.T) {
 			go func() { done <- shadowLog(t.Context(), log, candidateBuild) }()
 			select {
 			case report := <-done:
-				if report.Failure != "" || report.Run.Records == 0 {
-					t.Fatalf("failure = %q, records = %d, want the log as listed re-decided", report.Failure, report.Run.Records)
+				if !strings.Contains(report.Failure, tc.want) || report.Run.Records != 0 {
+					t.Fatalf("failure = %q, records = %d, want it refused: the log %s", report.Failure, report.Run.Records, tc.want)
 				}
 			case <-time.After(30 * time.Second):
-				t.Fatal("reading the listed log blocked")
+				t.Fatal("reading the swapped log blocked")
 			}
 		})
 	}
