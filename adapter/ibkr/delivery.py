@@ -118,7 +118,7 @@ from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
 from relay import (LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_text, _shown_id,
-                   head_identity, read_engine_log, run_identity)
+                   _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
 
@@ -435,8 +435,10 @@ class StagedBatch:
         """The input ID of every entry of the staged file staged names, in order, holding only the IDs."""
         return self._scan(staged, lambda n: True, lambda entry: entry["id"])
 
-    def _scan(self, staged, wanted, keep):
-        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file."""
+    def _scan(self, staged, wanted, keep, texts=False):
+        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file.
+
+        With texts, keep(entry, text), text the line as decoded."""
         digest, lines, out = hashlib.sha256(), 0, []
         try:
             with open(self.path, "rb") as f:
@@ -444,12 +446,13 @@ class StagedBatch:
                     digest.update(line)
                     if wanted(lines):
                         try:
-                            entry = json.loads(line.decode("utf-8"))
+                            text = line.decode("utf-8")
+                            entry = json.loads(text)
                         except ValueError:
                             raise self._invalid("line {} is not JSON".format(lines + 1)) from None
                         if not isinstance(entry, dict) or not _is_text(entry.get("id")):
                             raise self._invalid("line {} is not an outbox entry".format(lines + 1))
-                        out.append(keep(entry))
+                        out.append(keep(entry, text) if texts else keep(entry))
                     lines += 1
         except FileNotFoundError:
             raise self._invalid("it does not exist") from None
@@ -473,31 +476,56 @@ def _text(entry):
 _STREAM_TYPES = frozenset(kind for kind, _ in kinds.KINDS)
 
 
+def _named(pairs, name):
+    """The value of the field of pairs (an engine_log._Pairs) the engine's case-insensitive match reads as name."""
+    return next((value for key, value in pairs if key.casefold() == name), None)
+
+
 def _saved_key_fault(item):
     """Why the engine could read a saved data-job input's field names differently from the adapter, else None.
 
-    item is a pending envelope or an outbox or staged entry. The rule is the
-    stream reader's (engine_log._key_fault, docs/manual/market-data.md, "What
-    happens to the file"), applied to every object item holds: the engine
-    keeps the last of two fields it matches case-insensitively, so it could
-    read a different close from the one the adapter marks. Any other input
-    is not judged here.
+    item is a pending envelope or an outbox or staged entry, decoded with
+    every pair it states kept (engine_log._Pairs): a plain JSON reader keeps
+    only the last of two exact repeats, so the check would never see them.
+    The rule is the stream reader's (engine_log._key_fault,
+    docs/manual/market-data.md, "What happens to the file"), applied to every
+    object item holds: the engine keeps the last of two fields it matches
+    case-insensitively, so it could read a different close from the one the
+    adapter marks. item and its envelope are judged before their type is
+    read, and the type is read as the engine reads it, case-insensitively,
+    so no spelling of the type field can class a bar as another input. Any
+    other input's own objects are not judged here. Each name is quoted as the
+    margin stops quote an ID (relay._shown_name; ADR 0028).
     """
-    envelope = item.get("envelope")
-    named = (item.get("type"), item.get("event_type"), envelope.get("type") if isinstance(envelope, dict) else None)
+    envelope = _named(item, "envelope")
+    heads = [item] + ([envelope] if isinstance(envelope, engine_log._Pairs) else [])
+    for head in heads:
+        fault = engine_log._key_fault(head, _shown_name)
+        if fault is not None:
+            return fault
+    named = [_named(item, "type"), _named(item, "event_type")] + [_named(h, "type") for h in heads[1:]]
     if not any(isinstance(kind, str) and kind in _STREAM_TYPES for kind in named):
         return None
     objects = [item]
     while objects:
         value = objects.pop()
-        if isinstance(value, dict):
-            fault = engine_log._key_fault(list(value.items()))
+        if isinstance(value, engine_log._Pairs):
+            fault = engine_log._key_fault(value, _shown_name)
             if fault is not None:
                 return fault
-            objects.extend(value.values())
+            objects.extend(v for _, v in value)
         elif isinstance(value, list):
             objects.extend(value)
     return None
+
+
+def _pending_text(pending):
+    """The pending file's text, or None when there is none; check_at_start has already refused one not UTF-8."""
+    try:
+        with open(pending.path, "rb") as f:
+            return f.read().decode("utf-8")
+    except FileNotFoundError:
+        return None
 
 
 def check_saved_keys(pending, outbox, delivery):
@@ -506,32 +534,45 @@ def check_saved_keys(pending, outbox, delivery):
 
     Reads the pending input, every outbox entry and, through the start scan
     (Deliverer.scan_staged_at_start), every staged line the run could
-    resume, after check_at_start has read each strictly. A line the data
-    job wrote always passes; one an earlier build or a hand edit saved may
-    not. Nothing is written: a refusal stops for a person, the files kept as
-    evidence (ADR 0015, fail closed; AGENTS.md rule 6).
+    resume, after check_at_start has read each strictly, each from its own
+    text. A line the data job wrote always passes; one an earlier build or a
+    hand edit saved may not. Nothing is written: a refusal stops for a
+    person, the files kept as evidence (ADR 0015, fail closed; AGENTS.md
+    rule 6). Its last line, the one a failed-unit page shows, says first
+    that a pending input may already have released orders whenever a pending
+    file is there, then names every file the next start reads, as the
+    margin stops do (docs/manual/ibkr-adapter.md, "The margin ratio").
     """
+    # Imported here: outbox_guard imports this module.
+    import outbox_guard
+
     refusals = []
 
-    def judge(item, where):
-        if isinstance(item, dict):
+    def judge(text, where):
+        try:
+            item = json.loads(text, object_pairs_hook=engine_log._Pairs)
+        except ValueError:
+            refusals.append("{}: cannot be read as JSON".format(where))
+            return
+        if isinstance(item, engine_log._Pairs):
             fault = _saved_key_fault(item)
             if fault is not None:
-                refusals.append("{}: {} {}".format(where, _shown_id(item.get("id")), fault))
+                refusals.append("{}: {} {}".format(where, _shown_id(dict(item).get("id")), fault))
 
-    judge(pending.load(), "pending {}".format(pending.path))
-    for n, entry in enumerate(outbox.load(), 1):
-        judge(entry, "outbox {} element {}".format(outbox.path, n))
-    files = [pending.path, outbox.path]
+    text = _pending_text(pending)
+    if text is not None:
+        judge(text, "pending {}".format(pending.path))
+    for n, (_, text) in enumerate(outbox.load_texts(), 1):
+        judge(text, "outbox {} element {}".format(outbox.path, n))
     if delivery is not None:
-        delivery.scan_staged_at_start(lambda entry, path, line: judge(entry, "staged {} line {}".format(path, line)))
-        files.extend((delivery.record.path, delivery.staged.path))
+        delivery.scan_staged_at_start(
+            lambda entry, path, line, text: judge(text, "staged {} line {}".format(path, line)), texts=True)
     if refusals:
+        check = outbox_guard._CHECK_PENDING + " " if outbox_guard._pending_there(pending) else ""
         raise OutboxInvalid("\n".join(
             ["Saved market-data inputs refused at start: the engine could read a field other than the adapter "
              "marks (docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
-             "Nothing is resumed or sent. Developer intervention required; do not edit the files: "
-             + ", ".join(files)]))
+             "Nothing is resumed or sent: " + check + outbox_guard._do_not_edit(pending, outbox, delivery)]))
 
 
 def run_name(engine_log_path):
@@ -774,8 +815,11 @@ class Deliverer:
                     self.folder, self.run))
         self.record.load()
 
-    def scan_staged_at_start(self, visit):
+    def scan_staged_at_start(self, visit, texts=False):
         """Visit every line this run could resume, before a move can strike copies (ADR 0027).
+
+        visit(entry, path, line), or with texts visit(entry, path, line, text),
+        text the line as decoded, for a check that reads every pair it states.
 
         _finish can queue a QUEUING file again from zero. For a QUEUED
         file with more to deliver, check its prefix as well as its rest.
@@ -792,13 +836,13 @@ class Deliverer:
 
         line = 0
 
-        def keep(entry):
+        def keep(entry, *text):
             nonlocal line
             line += 1
-            visit(entry, self.staged.path, line)
+            visit(entry, self.staged.path, line, *text)
 
         try:
-            self.staged._scan(batch["staged"], lambda n: True, keep)
+            self.staged._scan(batch["staged"], lambda n: True, keep, texts)
         except OSError as err:
             raise self.staged._invalid(str(err)) from None
 
