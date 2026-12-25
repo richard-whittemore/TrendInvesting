@@ -178,7 +178,7 @@ func TestAStateFileFromWhenPagerDutyWasAChannelStillLoads(t *testing.T) {
 				t.Fatal(err)
 			}
 			samples := map[string]unitSample{unit: {state: "active", invocation: "x"}}
-			if _, err := unitStep(states[2], []string{unit}, nil, samples, at(15), systemd.journalctl(), nil, senders, setAside, at(15), sessionNear(at(15)), time.Hour, nil, nil, nil, nil); err != nil {
+			if _, err := unitStep(states[2], []string{unit}, nil, samples, at(15), systemd.journalctl(), nil, senders, setAside, at(15), nil, sessionNear(at(15)), time.Hour, nil, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			b.want(t, "once the unit is well", unitIssue, false)

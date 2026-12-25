@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -606,7 +607,7 @@ func TestTheWindowIsAskedAtEachUnitsDecision(t *testing.T) {
 		return time.Time{} // closed by the second
 	}
 	samples := map[string]unitSample{a: {failed: true, invocation: firstRun}, b: {failed: true, invocation: firstRun}}
-	if _, err := unitStep(path, []string{a, b}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, sessionNear(at), time.Hour, window, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{a, b}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if asked < 2 {
@@ -708,7 +709,7 @@ func TestAHealthySampleOlderThanAHeldFailureDoesNotRecoverIt(t *testing.T) {
 	}
 	sampled := map[string]unitSample{unit: {state: "active"}}
 	// Sampled a minute BEFORE the hook recorded the failure, judged after the window.
-	if _, err := unitStep(path, []string{unit}, nil, sampled, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), sessionNear(at.Add(20*time.Minute)), time.Hour, nil, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, sampled, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), nil, sessionNear(at.Add(20*time.Minute)), time.Hour, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	rec := recordText(t, path[:len(path)-len("unit-failures.json")], "unit-failures.json")
@@ -1228,7 +1229,7 @@ func TestAReleaseLeavesNoHeldLineForAPagedFailure(t *testing.T) {
 	}
 	failed := map[string]unitSample{unit: {failed: true, state: "failed", invocation: firstRun}}
 	// Sampled a minute before the hook held the run, judged after the window.
-	if _, err := unitStep(path, []string{unit}, nil, failed, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), false, time.Hour, nil, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, failed, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), nil, false, time.Hour, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := pagesFor(r, ntfyHost, unit); n != 1 {
@@ -1236,7 +1237,7 @@ func TestAReleaseLeavesNoHeldLineForAPagedFailure(t *testing.T) {
 	}
 	var lines []string
 	healthy := map[string]unitSample{unit: {state: "active"}}
-	if _, err := unitStep(path, []string{unit}, nil, healthy, at.Add(25*time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(25*time.Minute), false, time.Hour, nil, nil, func(l string) { lines = append(lines, l) }, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, healthy, at.Add(25*time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(25*time.Minute), nil, false, time.Hour, nil, nil, func(l string) { lines = append(lines, l) }, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, l := range lines {
@@ -1383,7 +1384,7 @@ func TestAFiringCrossingTheSessionOpenDoesNotHoldAnEngineFailure(t *testing.T) {
 	if near {
 		t.Fatal("the firing's own readings are near; the test needs them before 05:30 ET")
 	}
-	if _, err := unitStep(path, []string{unit}, nil, samples, sampledAt, systemd.journalctl(), nil, senders, setAside, decision, near, time.Hour, window, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, samples, sampledAt, systemd.journalctl(), nil, senders, setAside, decision, nil, near, time.Hour, window, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
@@ -1415,7 +1416,7 @@ func TestAnUnnamedHoldThatRecoversDoesNotSilenceALaterUnnamedFailure(t *testing.
 	healthy := map[string]unitSample{unit: {state: "active"}}
 	step := func(samples map[string]unitSample, when time.Time, window func() time.Time) {
 		t.Helper()
-		if _, err := unitStep(path, []string{unit}, nil, samples, when, systemd.journalctl(), nil, senders, setAside, when, sessionNear(when), time.Hour, window, nil, nil, nil); err != nil {
+		if _, err := unitStep(path, []string{unit}, nil, samples, when, systemd.journalctl(), nil, senders, setAside, when, nil, sessionNear(when), time.Hour, window, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1452,7 +1453,7 @@ func TestAHookThatPagesDropsTheUnitsHolds(t *testing.T) {
 	step := func(samples map[string]unitSample, sampledAt, at time.Time) {
 		t.Helper()
 		near := sessionNear(sampledAt)
-		_, _ = unitStep(path, []string{unit}, nil, samples, sampledAt, systemd.journalctl(), nil, senders, setAside, at, near, time.Hour, open, nil, nil, nil)
+		_, _ = unitStep(path, []string{unit}, nil, samples, sampledAt, systemd.journalctl(), nil, senders, setAside, at, nil, near, time.Hour, open, nil, nil, nil)
 	}
 	_ = notifyAt(t, f, dir, systemd, monitored(unit, firstRun), tuesday(4, 0), unit)
 	step(map[string]unitSample{unit: {failed: true, invocation: firstRun}}, tuesday(4, 10), tuesday(4, 10))
@@ -1469,5 +1470,151 @@ func TestAHookThatPagesDropsTheUnitsHolds(t *testing.T) {
 	step(map[string]unitSample{unit: {failed: true, invocation: secondRun}}, tuesday(5, 40), tuesday(5, 40))
 	if n := pagesFor(f.relay, pdHost, unit); n != 1 {
 		t.Errorf("the incidents channel took %d pages of the episode after the stale firing, want 1", n)
+	}
+}
+
+// A hook that releases a held failure for delivery still pages when the
+// record cannot be saved: the page says so, and the hook then fails with the
+// save's error (ADR 0019, "Alerting": a page is never withheld because a save
+// failed; alerts-and-dashboard.md, "Maintenance windows").
+func TestAHookWhoseHoldDropCannotBeSavedStillPages(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	openWindow(t, dir, tuesday(5, 25), tuesday(5, 50))
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), tuesday(5, 25), unit); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Fatal("the window held nothing")
+	}
+	saved := syncFile
+	syncFile = func(*os.File) error { return errors.New("disk full") }
+	defer func() { syncFile = saved }()
+	err := notifyAt(t, r, dir, systemd, monitored(unit, secondRun), tuesday(5, 31), unit)
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("err = %v, want the failed save", err)
+	}
+	if n := pagesFor(r, ntfyHost, unit); n != 1 {
+		t.Fatalf("ntfy took %d pages, want 1", n)
+	}
+	if body := strings.Join(r.to(ntfyHost), "\n"); !strings.Contains(body, "could not be saved") {
+		t.Errorf("the page does not say the record could not be saved:\n%s", body)
+	}
+}
+
+// A hook with no working channel and a failure that must be delivered keeps
+// the unit's held records, so a later firing still knows the held run (ADR
+// 0019, "Alerting": fail closed; alerts-and-dashboard.md, "Maintenance
+// windows").
+func TestAHookWithNoWorkingChannelKeepsTheUnitsHolds(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	openWindow(t, dir, tuesday(5, 25), tuesday(5, 50))
+	hook := func(invocation string, at time.Time) error {
+		t.Helper()
+		getenv := func(k string) string {
+			switch k {
+			case "MONITOR_UNIT":
+				return unit
+			case "MONITOR_INVOCATION_ID":
+				return invocation
+			}
+			return ""
+		}
+		args := []string{"notify-unit-failed", "-state", filepath.Join(dir, "unit-failures.json"), "-channel", "ntfy", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), unit}
+		return run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: &relay{sent: map[string][]string{}}})
+	}
+	if err := hook(firstRun, tuesday(5, 25)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Fatal("the window held nothing")
+	}
+	if err := hook(secondRun, tuesday(5, 31)); err == nil {
+		t.Error("a failure that must be delivered, with no channel, did not fail the hook")
+	}
+	if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Error("the hook with no channel dropped the unit's holds")
+	}
+}
+
+// A unit step whose own start was before 05:30 ET but whose decision, read
+// from the clock under the lock, is after it does not hold an engine failure:
+// a lock wait or earlier units' deliveries cannot carry the step's start past
+// the session's opening (alerts-and-dashboard.md, "Maintenance windows": a
+// capital-safety unit failure is never held).
+func TestAUnitStepDecidesOnTheClockAtTheDecision(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	start := tuesday(5, 29).Add(40 * time.Second)
+	decision := tuesday(5, 30).Add(30 * time.Second)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := func() time.Time { return decision.Add(20 * time.Minute) }
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+	if sessionNear(start) {
+		t.Fatal("the step's start is near; the test needs it before 05:30 ET")
+	}
+	if _, err := unitStep(path, []string{unit}, nil, samples, start, systemd.journalctl(), nil, senders, setAside, start, func() time.Time { return decision }, false, time.Hour, window, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+		t.Error("the step held an engine failure decided after 05:30 ET")
+	}
+	if n := pagesFor(r, ntfyHost, unit); n != 1 {
+		t.Errorf("%s was paged %d times, want 1", unit, n)
+	}
+}
+
+// A firing whose sample and first readings were before 05:30 ET, and whose
+// unit step pages an engine failure after it, withholds the outside
+// heartbeat: the ping is judged with the clock at the ping too, so the
+// failure the step paged as capital-safety is not counted as held there
+// (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019, "Alerting": the
+// outside heartbeat).
+func TestAFiringCrossingTheSessionOpenWithholdsTheHeartbeatForAPagedEngineFailure(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	for name, c := range map[string]struct {
+		after     time.Time
+		wantPings int
+		wantPages int
+	}{
+		"still before 05:30, held": {tuesday(5, 29), 1, 0},
+		"crosses 05:30, paged":     {tuesday(5, 31), 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			dir := t.TempDir()
+			openWindow(t, dir, tuesday(5, 25), tuesday(5, 50))
+			calls := 0
+			clock := func() time.Time {
+				calls++
+				if calls <= 5 {
+					return tuesday(5, 29) // the sample and the readings up to the firing's own time
+				}
+				return c.after // the unit step and the ping
+			}
+			environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost, "TI_HEARTBEAT_URL": "https://hc.test/ping/x"}
+			args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+			if err := run(args, env(environment), clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+				t.Fatal(err)
+			}
+			if n := pagesFor(r, ntfyHost, unit); n != c.wantPages {
+				t.Errorf("%s was paged %d times, want %d", unit, n, c.wantPages)
+			}
+			if n := len(r.to("hc.test")); n != c.wantPings {
+				t.Errorf("pings = %d, want %d", n, c.wantPings)
+			}
+		})
 	}
 }

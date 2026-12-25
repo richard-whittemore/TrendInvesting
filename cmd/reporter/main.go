@@ -496,7 +496,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the hook also waits on; unitsErr has already failed the firing, so the
 	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
-		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), near, *repeat, windowNow, func(unit string) (unitSample, error) {
+		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), now, near, *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
@@ -580,13 +580,17 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// without a fault and found no trading unit failed unless maintenance
 	// holds that failure: a ping means every step ran and the engine and the
 	// reporter are healthy (ADR 0019, "Alerting": the outside heartbeat;
-	// alerts-and-dashboard.md, "Maintenance windows"). A ping that fails is
-	// logged by pingHeartbeat and never fails the run.
+	// alerts-and-dashboard.md, "Maintenance windows"). The hold is judged
+	// with the firing's classification and the clock at the ping, so a
+	// failure the unit step paged after the session became near never counts
+	// as held here. A ping that fails is logged by pingHeartbeat and never
+	// fails the run.
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
+	pingNear := near || sessionNear(now())
 	for unit, failed := range failedNow {
-		if failed && holdFor(unitFailure(unit), near, windowNow).IsZero() {
+		if failed && holdFor(unitFailure(unit), pingNear, windowNow).IsZero() {
 			return nil
 		}
 	}

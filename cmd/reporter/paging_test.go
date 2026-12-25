@@ -309,7 +309,7 @@ func TestPagingRecoveryBeforeDelayNeverReachesPushover(t *testing.T) {
 		t.Fatal(err)
 	}
 	healthy := map[string]unitSample{unit: {state: "active"}}
-	soft, hard := unitStep(path, []string{unit}, nil, healthy, start.Add(time.Minute), systemd.journalctl(), nil, senders, nil, start.Add(time.Minute), sessionNear(start.Add(time.Minute)), time.Hour, func() time.Time { return time.Time{} }, nil, nil, policy)
+	soft, hard := unitStep(path, []string{unit}, nil, healthy, start.Add(time.Minute), systemd.journalctl(), nil, senders, nil, start.Add(time.Minute), nil, sessionNear(start.Add(time.Minute)), time.Hour, func() time.Time { return time.Time{} }, nil, nil, policy)
 	if soft != nil || hard != nil {
 		t.Fatal(soft, hard)
 	}
@@ -381,7 +381,7 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	healthy := map[string]unitSample{unit: {state: "active"}}
-	soft, hard := unitStep(path, []string{unit}, nil, healthy, start.Add(time.Minute), systemd.journalctl(), nil, []sender{p}, nil, start.Add(time.Minute), sessionNear(start.Add(time.Minute)), time.Hour, func() time.Time { return time.Time{} }, nil, nil, policy)
+	soft, hard := unitStep(path, []string{unit}, nil, healthy, start.Add(time.Minute), systemd.journalctl(), nil, []sender{p}, nil, start.Add(time.Minute), nil, sessionNear(start.Add(time.Minute)), time.Hour, func() time.Time { return time.Time{} }, nil, nil, policy)
 	if soft != nil || hard != nil {
 		t.Fatal(soft, hard)
 	}

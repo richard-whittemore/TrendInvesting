@@ -705,6 +705,9 @@ the window, the first check that still finds the unit failed releases the hold
 and pages. A release drops every hold the window recorded for that unit and
 marks none of their runs as handled, so the failure pages and is reminded like
 any other; a failure hook that pages drops the unit's holds the same way. A
+hook with no working channel keeps them for the next check. A drop the hook
+cannot save never stops its page: the page says the unit-failure record could
+not be saved, and the hook then fails. A
 held failure systemd named no run for never marks a later unnamed failure
 handled when it recovers, so that failure still pages. A late hook for a run the window held may then page once more after
 the unit recovers: a repeated page, never one silently dropped.
@@ -717,11 +720,13 @@ pings. One firing judges whether a session is near once: from the moment it
 asks systemd for the units at its start, and it also counts as near when the
 clock is near as it begins to deliver. It uses that one answer for the
 state-at-start page, every hold, the unit check's routes (Pushover included)
-and its Pushover receipts, and the ping, so a firing that runs across 05:30
+and its Pushover receipts, and the ping, which also counts as near when the
+clock is near at the ping, so a firing that runs across 05:30
 or 16:00 New York time never pages a failure and also pings, or holds it and
 stops the ping, and a failure it classified capital-safety still reaches
 Pushover if the delivery comes after 16:00. The unit check also counts as
-near when the clock is near at its own decision. The failure hook likewise
+near when the clock, read under the unit-state lock at each unit's decision,
+is near. The failure hook likewise
 decides the hold and the route once, under the unit-state lock, and counts as
 near when either its first reading or the reading under the lock is near. A
 broader rule, no ping while any capital-safety incident is open on any
