@@ -145,8 +145,8 @@ class VerdictFileExists(Exception):
 class VerdictRecordInvalid(Exception):
     """The record is not exactly what VerdictLog writes; the message names the path and the line."""
 
-    def __init__(self, path, line, why):
-        super().__init__(_one_line(mask_account_numbers("{} line {}: {}".format(path, line, why))))
+    def __init__(self, path, line, why, account_id=None):
+        super().__init__(_one_line(mask_accounts("{} line {}: {}".format(path, line, why), account_id)))
 
 
 def mark_unrecorded(exc, failure):
@@ -271,6 +271,11 @@ def _utc(v):
         return False
 
 
+def _instant(v):
+    """A valid _utc string as a key that orders exactly: its seconds, then its fraction as nine digits."""
+    return v[:19], v[20:-1].ljust(9, "0")
+
+
 def _sequence(v):
     return _is_int(v) and 1 <= v <= _SEQUENCE_MAX
 
@@ -291,11 +296,13 @@ _DECIMAL = re.compile(r"(?:[1-9][0-9]*(?:\.[0-9]*[1-9])?|0\.[0-9]*[1-9])")
 
 def _quantity(v):
     """A positive decimal string in one canonical spelling: no leading zero, no trailing fraction zero, never a
-    float, a sign or an exponent; at most four places and within int64 ten-thousandths (internal/event/quantity.go)."""
+    float, a sign or an exponent; what FormatQuantity writes (internal/event/quantity.go): whole shares within
+    int64, or at most four places within int64 ten-thousandths. Digits are counted before any int() conversion."""
     if not isinstance(v, str) or _DECIMAL.fullmatch(v) is None:
         return False
     whole, _, fraction = v.partition(".")
-    return len(fraction) <= 4 and int(whole + fraction.ljust(4, "0")) <= _UNITS_MAX
+    units = whole + fraction.ljust(4, "0") if fraction else whole
+    return len(fraction) <= 4 and len(units) <= len(str(_UNITS_MAX)) and int(units) <= _UNITS_MAX
 
 
 # The caller's fields and their checks; the writer adds version, record, line, attempt, independent, disagreement
@@ -365,7 +372,8 @@ def _check_pass(obj):
     """Why the mirrored check (limits.py, check_order) could not have passed obj, or None.
 
     It refuses a risk-reducing buy, and anything but a risk-reducing sell without a fresh snapshot's net
-    liquidation; a risk-reducing sell with no snapshot is exempt.
+    liquidation; a risk-reducing sell with no snapshot is exempt. Fresh is limits.py _fresh: a triggering input
+    with a sequence and an event time, and a snapshot not taken after that time (ADR 0019: stale is never fresh).
     """
     if obj["configuration_hash"] is None:
         return "a passed mirror carries the configuration hash"
@@ -373,6 +381,10 @@ def _check_pass(obj):
         return "a passed mirror is never a risk-reducing buy" if obj["side"] != "sell" else None
     if obj["read_time_source"] == "none" or obj["read_time_fresh"] is not True:
         return "a passed mirror that is not a risk-reducing sell carries a fresh reading"
+    if obj["input_sequence"] is None or obj["input_event_time"] is None:
+        return "a passed mirror that is not a risk-reducing sell names its input's sequence and event time"
+    if _instant(obj["read_time"]) > _instant(obj["input_event_time"]):
+        return "a passed mirror's reading is not taken after its input's event time"
     return None
 
 
@@ -397,12 +409,19 @@ def _clean_text(text, account_id=None):
 
 
 def _order_conflict(obj, earlier):
-    """Why obj differs from an earlier attempt of its order in the order's own fields, or None."""
+    """Why obj differs from an earlier attempt of its order in the order's own fields, or None.
+
+    earlier also holds the first configuration_hash any attempt named: a retry naming another is refused, since
+    the mirrored check passed it under other limits. run is not compared: a resend after a restart is a new run.
+    """
     if earlier is None:
         return None
     for name in _ORDER_FIELDS:
         if obj[name] != earlier[name]:
             return "field {} differs from an earlier attempt of the same order".format(name)
+    if None not in (obj["configuration_hash"], earlier["configuration_hash"]):
+        if obj["configuration_hash"] != earlier["configuration_hash"]:
+            return "field configuration_hash differs from an earlier attempt of the same order"
     return None
 
 
@@ -491,7 +510,7 @@ class VerdictRecord:
 def _parse(path, data, account_id=None):
     """VerdictRecord from the file's bytes, or VerdictRecordInvalid. Never skips or repairs a line."""
     if data and not data.endswith(b"\n"):
-        raise VerdictRecordInvalid(path, data.count(b"\n") + 1, "the last line is torn (no line end)")
+        raise VerdictRecordInvalid(path, data.count(b"\n") + 1, "the last line is torn (no line end)", account_id)
     lines = []
     attempts = {}
     orders = {}
@@ -501,17 +520,19 @@ def _parse(path, data, account_id=None):
             obj = json.loads(text, object_pairs_hook=_stated_once, parse_constant=_no_constant)
         except _Twice:
             # The name is not quoted: it could hold an account number the pattern does not catch (ADR 0028).
-            raise VerdictRecordInvalid(path, number, "a name is stated twice") from None
+            raise VerdictRecordInvalid(path, number, "a name is stated twice", account_id) from None
         except (ValueError, RecursionError):
-            raise VerdictRecordInvalid(path, number, "not one JSON object in UTF-8") from None
+            raise VerdictRecordInvalid(path, number, "not one JSON object in UTF-8", account_id) from None
         why = _check_line(obj, number, attempts, orders, account_id)
         if why is None and _canonical(obj) != text:
             why = "not written in the canonical form"
         if why:
-            raise VerdictRecordInvalid(path, number, why)
+            raise VerdictRecordInvalid(path, number, why, account_id)
         key = (obj["input_id"], obj["client_order_id"])
         attempts[key] = obj["attempt"]
-        orders.setdefault(key, obj)
+        first = orders.setdefault(key, dict(obj))
+        if first["configuration_hash"] is None:
+            first["configuration_hash"] = obj["configuration_hash"]
         lines.append(obj)
     return VerdictRecord(lines)
 
@@ -527,14 +548,14 @@ def read_verdicts(path, account_id=None):
     try:
         fd = os.open(path, flags)
     except OSError as err:
-        raise VerdictRecordInvalid(path, 0, "cannot open: {}".format(err.strerror)) from None
+        raise VerdictRecordInvalid(path, 0, "cannot open: {}".format(err.strerror), account_id) from None
     try:
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise VerdictRecordInvalid(path, 0, "not a regular file")
+                raise VerdictRecordInvalid(path, 0, "not a regular file", account_id)
             data = _read_all(fd)
         except OSError as err:
-            raise VerdictRecordInvalid(path, 0, "cannot read: {}".format(err.strerror)) from None
+            raise VerdictRecordInvalid(path, 0, "cannot read: {}".format(err.strerror), account_id) from None
         record = _parse(path, data, account_id)
     except BaseException:
         try:
@@ -545,7 +566,7 @@ def read_verdicts(path, account_id=None):
     try:
         os.close(fd)
     except OSError as err:
-        raise VerdictRecordInvalid(path, 0, "cannot close: {}".format(err.strerror)) from None
+        raise VerdictRecordInvalid(path, 0, "cannot close: {}".format(err.strerror), account_id) from None
     return record
 
 
@@ -639,7 +660,10 @@ class VerdictLog:
             line = (_canonical(obj) + "\n").encode("utf-8")
         except (TypeError, ValueError) as err:
             self._fail("cannot serialise: {}".format(err))
-        earlier = next((x for x in record.lines if (x["input_id"], x["client_order_id"]) == key), None)
+        earlier = next((dict(x) for x in record.lines if (x["input_id"], x["client_order_id"]) == key), None)
+        if earlier is not None:
+            earlier["configuration_hash"] = next((x["configuration_hash"] for x in record.lines if (
+                x["input_id"], x["client_order_id"]) == key and x["configuration_hash"] is not None), None)
         why = _check_line(obj, len(record.lines) + 1, {key: attempt - 1}, {key: earlier} if earlier else {},
                           self.account_id)
         if why:

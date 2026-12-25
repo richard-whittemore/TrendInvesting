@@ -257,6 +257,13 @@ class AppendTest(Base):
             entry(configuration_hash="sha256:" + "A" * 64),
             entry(configuration_hash=None),
             entry(input_id="\ud83d\ude00"),
+            entry(input_sequence=None),
+            entry(input_event_time=None),
+            entry(read_time="2026-01-05T14:30:00Z"),
+            entry(input_event_time="2026-01-05T14:00:00Z", read_time="2026-01-05T14:00:00.5Z"),
+            entry(quantity="1" * 5000),
+            entry(quantity="1" * 5000 + ".5"),
+            entry(quantity="92233720368547758070"),
         ):
             with self.subTest(bad=bad), self.assertRaises(VerdictUnrecorded):
                 self.log().append(bad)
@@ -283,7 +290,10 @@ class AppendTest(Base):
         log.append(entry(client_order_id="co-5", side="sell", risk_reducing=True, read_time_fresh=False))
         log.append(entry(client_order_id="co-6", read_time_fresh=False,
                          mirror={"outcome": "refused", "limit": "net-liquidation-unavailable", "detail": "stale"}))
-        self.assertEqual(read_verdicts(self.path).attempt_count(), 6)
+        log.append(entry(client_order_id="co-7", quantity="9223372036854775807"))
+        log.append(entry(client_order_id="co-8", read_time="2026-01-05T14:29:59Z"))
+        log.append(entry(client_order_id="co-9", side="sell", risk_reducing=True, input_sequence=None))
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 9)
 
     def test_refuses_an_account_number_in_any_field_and_writes_nothing(self):
         for account, number in ((ACCOUNT, ACCOUNT), (ACCOUNT, "U7654321"), (ODD_ACCOUNT, ODD_ACCOUNT)):
@@ -347,6 +357,18 @@ class AppendTest(Base):
                 self.log().append(entry(attempt_kind="resend", **over))
         self.assertEqual(self.raw(), before)
         self.log().append(entry(attempt_kind="resend", at="2026-01-05T14:31:00Z"))
+
+    def test_refuses_a_retry_under_another_configuration(self):
+        refused = {"outcome": "error", "limit": "ConfigurationUnusable", "detail": "d"}
+        self.log().append(entry(configuration_hash=None, mirror=refused))
+        self.log().append(entry(attempt_kind="resend"))
+        self.log().append(entry(attempt_kind="resend", configuration_hash=None, mirror=refused))
+        before = self.raw()
+        with self.assertRaises(VerdictUnrecorded):
+            self.log().append(entry(attempt_kind="resend", configuration_hash="sha256:" + "b" * 64))
+        self.assertEqual(self.raw(), before)
+        self.log().append(entry(attempt_kind="resend", run="run-b"))
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 4)
 
     def test_a_write_error_is_unrecorded_and_keeps_earlier_bytes(self):
         self.log().append(entry())
@@ -598,7 +620,8 @@ class StrictRereadTest(Base):
         self.log().append(entry())
         good = json.loads(self.raw())
         for over in ({"read_time": None, "read_time_fresh": False, "read_time_source": "none"},
-                     {"read_time_fresh": False}, {"risk_reducing": True}):
+                     {"read_time_fresh": False}, {"risk_reducing": True}, {"input_sequence": None},
+                     {"input_event_time": None}, {"read_time": "2026-01-05T14:30:00Z"}, {"quantity": "1" * 5000}):
             with self.subTest(over=over):
                 self.put((json.dumps(dict(good, **over), sort_keys=True, separators=(",", ":")) + "\n").encode())
                 with self.assertRaises(VerdictRecordInvalid):
@@ -608,7 +631,8 @@ class StrictRereadTest(Base):
         create_verdict_file(self.path)
         self.log().append(entry())
         first = json.loads(self.raw())
-        for over in ({"mode": "dry-run"}, {"input_sequence": 9}, {"input_event_time": None}):
+        for over in ({"mode": "dry-run"}, {"input_sequence": 9}, {"input_event_time": None},
+                     {"configuration_hash": "sha256:" + "b" * 64}):
             with self.subTest(over=over):
                 second = dict(first, line=2, attempt=2, attempt_kind="resend", **over)
                 self.put(b"".join((json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -618,6 +642,19 @@ class StrictRereadTest(Base):
 
 
 class ErrorPathTest(Base):
+    def test_reader_messages_mask_the_configured_account_in_the_path(self):
+        folder = os.path.join(self.dir.name, ODD_ACCOUNT)
+        os.mkdir(folder)
+        path = os.path.join(folder, "p.verdicts")
+        for data in (None, b"torn"):
+            with self.subTest(data=data):
+                if data is not None:
+                    with open(path, "wb") as f:
+                        f.write(data)
+                with self.assertRaises(VerdictRecordInvalid) as cm:
+                    read_verdicts(path, account_id=ODD_ACCOUNT)
+                self.assertNotIn(ODD_ACCOUNT, str(cm.exception))
+
     def test_a_reader_close_failure_is_invalid_not_oserror(self):
         create_verdict_file(self.path)
         with mock.patch.object(verdict_record.os, "close", side_effect=OSError(5, "io")):
