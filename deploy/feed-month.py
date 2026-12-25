@@ -15,8 +15,10 @@ the configuration, 3 after an approval; cmd/engine/engine.go, "Wire contract"),
 and the configuration's account in place of the month's placeholder, "trad-ira".
 It feeds only a dry-run (AGENTS.md rule 5): invented prices and cash
 recorded in a paper or live run would become that account's facts, so it
-refuses, before it connects, a configuration whose mode is not dry-run, and a
-log whose own configuration input is not dry-run or names another account.
+refuses, before it connects, a configuration whose mode is not dry-run, a
+log whose own configuration input is not dry-run or names another account,
+and a configuration, or a log line up to its configuration input, that
+repeats a key (ADR 0027).
 It never connects to IBKR, and it prints no account number: only each decision's
 type and outcome (ADR 0028; docs/live-trading/lessons-2026-10.md L12). It stops at the first input the
 engine refuses, naming it.
@@ -24,6 +26,7 @@ engine refuses, naming it.
 import argparse
 import hashlib
 import json
+import math
 import socket
 import sys
 
@@ -35,12 +38,82 @@ MARKET_DATA = {"market.session.calendar", "market.bar.completed", "market.sessio
                "market.universe.snapshot", "market.close.history", "market.session.retracted"}
 
 
+class RepeatedKey(ValueError):
+    """A JSON object states one key twice by the durable log's key rule (unique)."""
+
+
+class NonAsciiKey(ValueError):
+    """A JSON object states a key holding a code point at or above U+0080, which unique refuses."""
+
+
+class NotStandardJson(ValueError):
+    """A JSON text holds a number the standard has none for: a constant such as NaN, or one too large to hold."""
+
+
+def reject_constant(_):
+    """The parse_constant hook: json.loads would otherwise read NaN, Infinity and -Infinity as floats."""
+    raise NotStandardJson()
+
+
+def finite_float(text):
+    """The parse_float hook: a decimal literal as a float, refused when it overflows to infinity (1e400)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise NotStandardJson()
+    return value
+
+
+def unique(pairs):
+    """One JSON object's pairs as a dict; RepeatedKey when two keys repeat by the durable log's key rule, and
+    NonAsciiKey when a key holds a code point at or above U+0080.
+
+    json.loads keeps a repeated key's last copy, so a configuration stating mode paper then dry-run would read
+    as dry-run and pass the dry-run check (AGENTS.md rule 5). Two keys equal after ASCII case folding repeat,
+    and a key holding a code point at or above U+0080 is refused outright, since Unicode folding can make one
+    equal to an ASCII key (ADR 0027; docs/runbooks/durable-log.md).
+    """
+    seen = set()
+    for key, _ in pairs:
+        if any(ord(c) >= 0x80 for c in key):
+            raise NonAsciiKey()
+        if key.lower() in seen:
+            raise RepeatedKey()
+        seen.add(key.lower())
+    return dict(pairs)
+
+
+def strict(text, path):
+    """text decoded with every object at every depth checked by unique; SystemExit naming path otherwise.
+
+    The message names path and the fault, never the text, so a refused input is not echoed into a log."""
+    try:
+        return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant,
+                          parse_float=finite_float)
+    except json.JSONDecodeError:
+        raise SystemExit("feed-month: {} holds a line that is not complete JSON, so it is refused".format(path)) from None
+    except NotStandardJson:
+        raise SystemExit("feed-month: {} holds a line with a number JSON does not allow or cannot hold, so it is "
+                         "refused".format(path)) from None
+    except NonAsciiKey:
+        raise SystemExit("feed-month: {} holds a line that states a key outside ASCII, so what it states is "
+                         "ambiguous and it is refused".format(path)) from None
+    except RecursionError:
+        raise SystemExit("feed-month: {} holds a line nested too deep to read, so it is refused".format(path)) from None
+    except RepeatedKey:
+        raise SystemExit("feed-month: {} holds a line that repeats a key, so what it states is ambiguous and it is "
+                         "refused".format(path)) from None
+    except ValueError:
+        raise SystemExit("feed-month: {} holds a line that cannot be read as JSON, so it is refused".format(path)) from None
+
+
 def read_log(log_path):
-    """The durable log's header and the payload of its configuration input, None when it holds none."""
+    """The durable log's header and the payload of its configuration input, None when it holds none.
+
+    Every line read is decoded strictly, so a log that repeats a key stops the feed before it connects."""
     with open(log_path) as f:
-        header = json.loads(f.readline())
+        header = strict(f.readline(), log_path)
         for line in f:
-            record = json.loads(line).get("record")
+            record = strict(line, log_path).get("record")
             if record and record.get("kind") == "input" and record["envelope"].get("type") == CONFIGURATION:
                 return header, record["envelope"].get("payload")
     return header, None
@@ -75,7 +148,7 @@ def describe(decision):
 def feed(socket_path, log_path, config_path, month_path, first_sequence=2):
     """Send every line of the month to the engine at socket_path; return the decision log's lines."""
     with open(config_path) as f:
-        config = json.load(f)
+        config = strict(f.read(), config_path)
     account = config.get("account_id", "")
     if config.get("mode") != DRY_RUN:
         raise SystemExit("feed-month: {} is not a dry-run configuration: the synthetic month is fed only to a dry-run "
