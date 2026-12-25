@@ -5,7 +5,7 @@ ti-adapter@trad-ira) run the real adapter code, with the scripted fake
 gateway (adapter/ibkr/tests/fake_tws.py, invented accounts and figures, in
 the shapes ibapi delivers them: every account value a string) in place of
 ibapi and IB Gateway, which the container does not have. The same-day probe
-(python3 -m adapter.ibkr probe ...) runs as installed.
+(python3 -m adapter.ibkr probe --mode dry-run ...) runs as installed.
 """
 import sys
 from datetime import datetime, timezone

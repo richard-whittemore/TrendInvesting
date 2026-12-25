@@ -7,7 +7,7 @@ same day with this check on the real server, against the real Gateway's
 answers (docs/manual/ibkr-adapter.md, "The same-day probe").
 
     journalctl _SYSTEMD_INVOCATION_ID=<the adapter's> -o cat > adapter.txt
-    python3 -m adapter.ibkr probe --journal adapter.txt --engine-log <run>.log --client-id 12 --snapshot-version 6
+    python3 -m adapter.ibkr probe --mode paper --journal adapter.txt --engine-log <run>.log --client-id 12 --snapshot-version 6
 
 It reads two files and talks to nothing: the adapter's journal lines for one
 start (the messages as the adapter logs them, without journald's prefix) and
@@ -24,7 +24,7 @@ inputs this start delivered, named in the start's own journal lines
 another run's records never pass for it. The checks, in the order a start
 makes them true:
 
-1. the adapter started, in the mode its configuration names, with its own
+1. the adapter started in the mode the operator expects (--mode), with its own
    client ID, sending off unless the mode is paper; the server version the
    Gateway negotiated is reported (which of ibapi's decoders reads IBKR);
 2. it connected to IB Gateway with that client ID;

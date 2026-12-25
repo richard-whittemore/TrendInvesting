@@ -185,8 +185,8 @@ def _parser():
                        help="the instance's client ID (TI_ADAPTER_CLIENT_ID): 12 for trad-ira")
     probe.add_argument("--snapshot-version", type=int, choices=(3, 4, 6), default=4,
                        help="the account snapshot version: 6 for D7-F IRA, 4 for whole-share IRA (default), 3 for Boost")
-    probe.add_argument("--mode", choices=("dry-run", "paper", "live"), default="dry-run",
-                       help="the mode the adapter must have started in (default dry-run)")
+    probe.add_argument("--mode", required=True, choices=("dry-run", "paper", "live"),
+                       help="the mode you expect the adapter to have started in")
     probe.add_argument("--expect-batch", action="store_true",
                        help="fail unless this start queued a batch of the run's stream; left out, a start that "
                             "finds every file delivered passes as \"no new batch since start\"")
