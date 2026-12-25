@@ -407,6 +407,17 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		return recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion, payload)
 	}
 	numericID := unreadable(map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
+	// twice states a mark's input ID twice, first under key first with value
+	// firstID and then under second with secondID; encoding/json keeps one
+	// copy, so a reader could take either for the mark's input.
+	twice := func(id, first, firstID, second, secondID string) journal.Entry {
+		raw := fmt.Sprintf(`{%q:%q,%q:%q,"input_type":%q,"reason":"refused by the gate"}`, first, firstID, second, secondID, unrelated.Envelope.Type)
+		return recorded(t, journal.KindDecision, id, event.InputRefusedEventType, event.InputRefusedSchemaVersion, json.RawMessage(raw))
+	}
+	saleIDFirst := twice("refused:sale-first", "input_id", retired.Envelope.ID, "input_id", unrelated.Envelope.ID)
+	ownIDFirst := twice("refused:own-first", "input_id", unrelated.Envelope.ID, "input_id", retired.Envelope.ID)
+	caseVariant := twice("refused:case-variant", "Input_ID", retired.Envelope.ID, "input_id", unrelated.Envelope.ID)
+	upperVariant := twice("refused:upper-variant", "input_id", unrelated.Envelope.ID, "INPUT_ID", retired.Envelope.ID)
 	wrongType := retired
 	wrongType.Envelope.Type = fill.Envelope.Type
 	for _, c := range []struct {
@@ -433,6 +444,11 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		{"right ID but wrong type", afterRelease(retired), refusalMark(t, wrongType), nil, nil},
 		{"before any input", nil, refusalMark(t, retired), afterRelease(retired), nil},
 		{"settlement release", afterRelease(unrelated), refusalMark(t, released[0]), nil, []event.NeverSentSettlement{neverSent(sale)}},
+		{"input ID twice, sale's first", afterRelease(retired, unrelated), saleIDFirst, nil, nil},
+		{"input ID twice, own first", afterRelease(retired, unrelated), ownIDFirst, nil, nil},
+		{"input ID in another case before its own", afterRelease(retired, unrelated), caseVariant, nil, nil},
+		{"input ID in another case after its own", afterRelease(retired, unrelated), upperVariant, nil, nil},
+		{"input ID twice, before the retirement", afterRelease(unrelated), saleIDFirst, []journal.Entry{retired}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
@@ -458,6 +474,44 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 				check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
 				cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
 				check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+			}
+		})
+	}
+}
+
+// A mark stating its input ID or type more than once, in any case, has no
+// readable identity, so it is misplaced for every input any copy names and
+// matches no group's input (ADR 0015, fail closed; docs/manual/engine.md, "A
+// venue report the engine refuses").
+func TestRepeatedMarkIdentityIsMisplacedForEveryInput(t *testing.T) {
+	own := sessionInput(t, "session:2")
+	for _, c := range []struct {
+		name       string
+		payload    string
+		want       []string
+		unreadable bool // the second result names the mark
+	}{
+		{"ID twice", fmt.Sprintf(`{"input_id":"sale","input_id":%q,"input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{"sale", own.Envelope.ID}, false},
+		{"ID in three cases", fmt.Sprintf(`{"Input_ID":"sale","input_id":%q,"INPUT_ID":"fill","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{"sale", own.Envelope.ID, "fill"}, false},
+		{"type in two cases", fmt.Sprintf(`{"input_id":%q,"Input_Type":"order.retired","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{own.Envelope.ID}, false},
+		{"ID twice, one copy unreadable", fmt.Sprintf(`{"input_id":7,"input_id":"sale","input_type":%q,"reason":"r"}`, own.Envelope.Type), []string{"sale"}, true},
+		{"payload not JSON", `{"input_id":"sale","input_id":`, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Built by hand: json.Marshal refuses a payload that is not JSON.
+			m := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "refused:repeated", Type: event.InputRefusedEventType,
+				SchemaVersion: event.InputRefusedSchemaVersion, Payload: json.RawMessage(c.payload)}}
+			misplaced, unreadableID := restart.MisplacedRefusalMarks([]journal.Entry{own, m})
+			for _, id := range c.want {
+				if err := misplaced[id]; err == nil || !strings.Contains(err.Error(), m.Envelope.ID) {
+					t.Errorf("misplaced[%s] = %v, want an error naming %s", id, err, m.Envelope.ID)
+				}
+			}
+			if len(misplaced) != len(c.want) {
+				t.Errorf("misplaced = %v, want exactly %v", misplaced, c.want)
+			}
+			if named := unreadableID != nil && strings.Contains(unreadableID.Error(), m.Envelope.ID); named != c.unreadable {
+				t.Errorf("unreadable ID = %v, want one naming %s: %v", unreadableID, m.Envelope.ID, c.unreadable)
 			}
 		})
 	}

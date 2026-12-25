@@ -647,7 +647,12 @@ strategies do. The refusal still reaches the adapter, which still stops.
   never-sent settlements supplied to it, even if the log ended Normal. A
   damaged mark beside or naming a retirement, fill or order status that
   may name one of those orders, or the input a settlement names, stops the command
-  (`the sale attempt in ... cannot be read back`). A fill or status with
+  (`the sale attempt in ... cannot be read back`). A mark recorded beside
+  another input that names one of those reports is misplaced, and stops the
+  command the same way. A mark that states `input_id` or `input_type` twice,
+  in any case (`Input_ID` beside `input_id`, say), names no one input: the
+  command reads it as misplaced for every input any copy of `input_id`
+  names, its own group's too, whichever copy comes first. A fill or status with
   an unknown order ID may name any order already released. Any mark that cannot be fully validated stops
   `operator approve` before these checks, wherever it stands and whatever it
   names: stop for a person. The `CHECK IBKR FIRST` warning and its book
@@ -763,7 +768,8 @@ record do for any log.
 `TestRefusedRetirementLeavesSaleAttempted`,
 `TestDamagedSaleMarkRefusesApprovalAndStart`,
 `TestMisplacedMarkNamesSaleEvidence` (a mark names sale evidence in
-another input's group),
+another input's group, including by one of two copies of its input ID),
+`TestRepeatedMarkIdentityIsMisplacedForEveryInput`,
 `TestDamagedMarkOutsideTheSaleAttempt` and `TestDamagedMarkOnASettledOrder`
 check the Boost sale attempt. All are in `internal/restart`.
 `TestAFillAfterACancellationTheGateRefusedIsRead`,
