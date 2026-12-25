@@ -227,6 +227,13 @@ func TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T)
 		check("an order not released: "+name, record, orders, held)
 	}
 	check("no order named", refusedRecord{event.FillEventType, 99, map[string]any{}}, orders, held)
+	// A report on one order that is ambiguous elsewhere, at any depth, may
+	// be about any order released before it (ADR 0027, "How it is read").
+	for name, ext := range map[string]string{"a nested repeat": `"x":{"a":1,"a":2}`, "a key outside ASCII": `"x":{"ſide":1}`, "too deep": deepExtension(event.LivePayloadKeyDepth + 1)} {
+		for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
+			check("an ambiguous "+typ+" on one order: "+name, refusedRecord{typ, 99, ambiguousReport(orders[0].ClientOrderID, ext)}, orders, held)
+		}
+	}
 }
 
 // TestADryRunsRefusedVenueRecordNamesNoOrder: a dry-run's orders reach no

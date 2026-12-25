@@ -112,8 +112,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   broker snapshot if an open-order row repeats a field or lists a `tw-`
   ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
   check IBKR and cancel working `tw-` orders or let them finish first.
-  Other nested rows, such as positions, still lack this duplicate-field
-  check (`docs/manual/reconciliation.md`).
+  From Boost rules 1.50.0 and Momentum rules 1.51.0 (built, not yet
+  installed) the engine refuses, before reading it, any broker snapshot,
+  reconciliation, fill, order status, retirement or clearance that repeats
+  a key at any depth, states a key outside ASCII or nests deeper than 9997
+  levels, and stops ([engine](docs/manual/engine.md#an-input-that-repeats-a-key));
+  until that build is installed, nested rows such as positions still lack
+  this check on the server (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate, and
