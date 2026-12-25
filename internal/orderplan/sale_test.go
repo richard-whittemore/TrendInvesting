@@ -1,6 +1,7 @@
 package orderplan_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func saleInput(s *event.BrokerSnapshotPayload) orderplan.SaleInput {
 	return orderplan.SaleInput{
 		AccountID: "joint", Tag: "engine-state:joint:tw-1", InstrumentID: "SPY",
 		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Target: 0.98, PriceBand: 0.05,
-		SnapshotID: "broker-snapshot:1", Snapshot: s, Recognised: map[string]bool{"tw-ours": true},
+		SnapshotID: "broker-snapshot:1", Snapshot: s,
 		At: session, MaxSnapshotAge: 30 * time.Minute,
 	}
 }
@@ -79,7 +80,10 @@ func TestSaleIsSizedNetOfAWorkingSell(t *testing.T) {
 	}, {
 		BrokerOrderID: "ib-2", InstrumentID: "SPY", Side: event.OrderSideBuy, Status: event.BrokerOrderWorking, RemainingQuantity: 9,
 	}}
+	// An incident's sale is withheld beside a listed sell (ADR 0019, note of
+	// 2026-12-25), so the margin alarm's own sale shows the netting.
 	in := saleInput(s)
+	in.Kind, in.Trigger = event.SaleKindUrgent, event.SaleTriggerMarginUrgent
 	in.WorkingSells = 20
 	got := sale(t, in)
 	// The cancel-pending sell may still execute, so the caller counts it; the
@@ -327,5 +331,149 @@ func TestNoSaleFromAStaleSnapshot(t *testing.T) {
 	in.MaxSnapshotAge = 0
 	if _, err := orderplan.PlanSale(in); err == nil {
 		t.Error("no maximum age accepted")
+	}
+}
+
+// TestAnIncidentSaleIsWithheldBesideAnyListedSellOfItsInstrument: ADR 0019,
+// note of 2026-12-25, rules 1 and 2. A snapshot listing any working,
+// pending or cancel-pending sell of the instrument, whoever placed it,
+// decides no incident sale, and the withhold is the attempt; the detail
+// names the listed quantity and says to check IBKR and decide by hand.
+func TestAnIncidentSaleIsWithheldBesideAnyListedSellOfItsInstrument(t *testing.T) {
+	for _, client := range []string{"tw-ours", "", "tw-other"} {
+		for _, status := range []string{event.BrokerOrderWorking, event.BrokerOrderPending, event.BrokerOrderCancelPending} {
+			for _, held := range []int64{147, 60} { // a positive residual, and one the listed sell covers
+				s := workedExample()
+				s.Positions[0].Quantity = held
+				s.OpenOrders = []event.BrokerOrder{{
+					BrokerOrderID: "ib-7", ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell,
+					Status: status, RemainingQuantity: 20,
+				}}
+				in := saleInput(s)
+				in.WorkingSells = 20
+				got := sale(t, in)
+				w := got.Withheld
+				if w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell || !w.Attempted() {
+					t.Fatalf("client %q %s held %d: %+v, want an attempted unknown-working-sell withhold", client, status, held, got)
+				}
+				for _, want := range []string{"CONTAINMENT REQUIRED", "ib-7", "20 shares", "check IBKR and decide by hand"} {
+					if !strings.Contains(w.Detail, want) {
+						t.Errorf("client %q %s: detail %q lacks %q", client, status, w.Detail, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestAListedSellDetailTotalsOnlyItsInstrumentsSellsAndNeverWraps: ADR
+// 0019, note of 2026-12-25, rule 2: the page names the listed quantity. It
+// totals every listed sell of the instrument and nothing else, and a total
+// past the int64 range is stated as such, never as a wrapped number, while
+// the sale is still withheld.
+func TestAListedSellDetailTotalsOnlyItsInstrumentsSellsAndNeverWraps(t *testing.T) {
+	sell := func(id, instrument, side string, quantity int64) event.BrokerOrder {
+		return event.BrokerOrder{BrokerOrderID: id, ClientOrderID: "tw-ours", InstrumentID: instrument, Side: side, Status: event.BrokerOrderWorking, RemainingQuantity: quantity}
+	}
+	for name, c := range map[string]struct {
+		orders  []event.BrokerOrder
+		want    []string
+		wantNot []string
+	}{
+		"ordinary": {
+			orders: []event.BrokerOrder{sell("ib-1", "SPY", event.OrderSideSell, 20), sell("ib-2", "QQQ", event.OrderSideSell, 100), sell("ib-3", "SPY", event.OrderSideBuy, 7), sell("ib-4", "SPY", event.OrderSideSell, 30)},
+			want:   []string{"IBKR lists 50 shares of SPY being sold", "ib-1", "ib-4"},
+		},
+		"overflow": {
+			orders:  []event.BrokerOrder{sell("ib-1", "SPY", event.OrderSideSell, math.MaxInt64), sell("ib-2", "SPY", event.OrderSideSell, 1)},
+			want:    []string{"IBKR lists more than 9223372036854775807 shares of SPY being sold", "9223372036854775807 shares,", "1 shares,"},
+			wantNot: []string{"-9223372036854775808"},
+		},
+	} {
+		s := workedExample()
+		s.OpenOrders = c.orders
+		w := sale(t, saleInput(s)).Withheld
+		if w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell || !w.Attempted() {
+			t.Fatalf("%s: %+v, want an attempted unknown-working-sell withhold", name, w)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(w.Detail, want) {
+				t.Errorf("%s: detail %q lacks %q", name, w.Detail, want)
+			}
+		}
+		for _, not := range c.wantNot {
+			if strings.Contains(w.Detail, not) {
+				t.Errorf("%s: detail %q states a wrapped total %q", name, w.Detail, not)
+			}
+		}
+	}
+}
+
+// TestAListedSellWithholdsBeforeEverySizingCheck: ADR 0019, note of
+// 2026-12-25, rule 1. The listing is read before the flat, short, unmarked,
+// non-positive and nothing-to-sell checks, so none of them can leave the
+// attempt unspent beside a listed sell.
+func TestAListedSellWithholdsBeforeEverySizingCheck(t *testing.T) {
+	listed := event.BrokerOrder{BrokerOrderID: "ib-7", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
+	for name, edit := range map[string]func(*event.BrokerSnapshotPayload){
+		"flat":                    func(s *event.BrokerSnapshotPayload) { s.Positions = []event.BrokerPosition{} },
+		"short":                   func(s *event.BrokerSnapshotPayload) { s.Positions[0].Quantity = -5 },
+		"unmarked":                func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark, s.Positions[0].MarkSet = 0, false },
+		"non-positive mark":       func(s *event.BrokerSnapshotPayload) { s.Positions[0].Mark = 0 },
+		"non-positive net liq":    func(s *event.BrokerSnapshotPayload) { s.NetLiquidation = 0 },
+		"nothing to sell":         func(s *event.BrokerSnapshotPayload) { s.Positions[0].Quantity = 93 },
+		"listed sell covers more": func(s *event.BrokerSnapshotPayload) { s.OpenOrders[0].RemainingQuantity = 147 },
+	} {
+		s := workedExample()
+		s.OpenOrders = []event.BrokerOrder{listed}
+		edit(s)
+		in := saleInput(s)
+		w := sale(t, in).Withheld
+		if w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell || !w.Attempted() {
+			t.Errorf("%s: %+v, want an attempted unknown-working-sell withhold", name, w)
+		}
+	}
+}
+
+// TestAListedSellKeepsTheSnapshotsOwnFailClosedReasons: no snapshot, an
+// unreadable component, and a stale snapshot are decided before the listing
+// (ADR 0019, note of 2026-12-25, rule 1): a snapshot that cannot be read or
+// is too old to decide from is not read for its listing either, and keeps
+// its own reason and attempt rule. The margin alarm's own sale (urgent
+// kind) is still sized net of a listed sell (ADR 0026, point 4).
+func TestAListedSellKeepsTheSnapshotsOwnFailClosedReasons(t *testing.T) {
+	listed := event.BrokerOrder{BrokerOrderID: "ib-7", ClientOrderID: "tw-ours", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 20}
+	in := saleInput(nil)
+	in.SnapshotID = ""
+	if w := sale(t, in).Withheld; w.Reason != event.SaleWithheldUnreadable {
+		t.Errorf("no snapshot: %+v", w)
+	}
+	for _, c := range []string{event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders, event.BrokerComponentPositions} {
+		s := workedExample()
+		s.OpenOrders = []event.BrokerOrder{listed}
+		s.Unreadable = []string{c}
+		switch c {
+		case event.BrokerComponentNetLiquidation:
+			s.NetLiquidation = 0
+		case event.BrokerComponentOpenOrders:
+			s.OpenOrders = nil
+		case event.BrokerComponentPositions:
+			s.Positions = nil
+		}
+		if w := sale(t, saleInput(s)).Withheld; w == nil || w.Reason != event.SaleWithheldUnreadable || !w.Attempted() {
+			t.Errorf("unreadable %s: %+v", c, w)
+		}
+	}
+	s := workedExample()
+	s.OpenOrders = []event.BrokerOrder{listed}
+	stale := saleInput(s)
+	stale.At = session.Add(time.Hour)
+	if w := sale(t, stale).Withheld; w == nil || w.Reason != event.SaleWithheldStaleBrokerSnapshot || w.Attempted() {
+		t.Errorf("stale: %+v", w)
+	}
+	urgent := saleInput(s)
+	urgent.Kind, urgent.Trigger, urgent.WorkingSells = event.SaleKindUrgent, event.SaleTriggerMarginUrgent, 20
+	if got := sale(t, urgent); got.Order == nil || got.Order.Quantity != 34 {
+		t.Errorf("urgent sale beside a listed sell: %+v, want 34 sized net of it", got)
 	}
 }

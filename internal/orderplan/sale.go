@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -17,9 +18,9 @@ const salePhase = "sale-to-98"
 // its tag (the incident, kill-switch engagement or urgent alarm it serves),
 // kind and trigger, the unlevered weight it sells back to, the configured
 // price band, and the latest broker snapshot (nil when there is none) with
-// the client order IDs the journal has released and the shares already being
-// sold that the snapshot cannot show. Only the incident kind refuses to sell
-// beside an unknown working sell.
+// the shares already being sold that the snapshot cannot show. Only the
+// incident kind refuses to sell beside a listed sell (ADR 0019, note of
+// 2026-12-25).
 type SaleInput struct {
 	AccountID    string
 	Tag          string
@@ -30,7 +31,6 @@ type SaleInput struct {
 	PriceBand    float64
 	SnapshotID   string
 	Snapshot     *event.BrokerSnapshotPayload
-	Recognised   map[string]bool
 	// WorkingSells is every working and pending sell of the instrument that
 	// the snapshot cannot show, ours and unknown, cancel-pending included,
 	// by the risk gate's one pending rule (risklimit.Gate.PendingSells, here
@@ -93,8 +93,10 @@ func SaleAttemptClientOrderID(tag, instrumentID string, retired int) string {
 //   - no order when the snapshot is older at the trigger than MaxSnapshotAge,
 //     when the holding, net liquidation, open orders or mark cannot be read
 //     or net liquidation or the mark is not strictly positive, or, for the
-//     incident sale, when any working sell on the instrument is not one the
-//     journal released (CONTAINMENT REQUIRED).
+//     incident sale, when the snapshot lists any working, pending or
+//     cancel-pending sell of the instrument, whoever placed it (CONTAINMENT
+//     REQUIRED; ADR 0019, note of 2026-12-25), which is decided before
+//     every sizing check.
 //
 // The sale is a limit at the band's lower edge around the snapshot's mark
 // (ADR 0026, point 2, "Order type and price"). An error is a defect in the
@@ -123,6 +125,19 @@ func PlanSale(in SaleInput) (Sale, error) {
 	if detail := StaleDetail(in.SnapshotID, s.AsOf, in.At, in.MaxSnapshotAge); detail != "" {
 		return withheld(event.SaleWithheldStaleBrokerSnapshot, detail+"; the sale waits for a fresh snapshot")
 	}
+	// An incident's sale is never decided beside a listed sell of its
+	// instrument, whoever placed it, and the listing is read before every
+	// sizing check, so a listed sell always withholds and spends the one
+	// attempt (ADR 0019, note of 2026-12-25, rules 1 and 2). It is read
+	// after the readability and freshness checks above: an unreadable open
+	// orders component lists nothing, an unreadable holding or net
+	// liquidation already withholds as an attempt, and a stale snapshot is
+	// not decided from at all, so each keeps its own reason.
+	if in.Kind == event.SaleKindIncident {
+		if detail := listedSellDetail(s, in.InstrumentID); detail != "" {
+			return withheld(event.SaleWithheldUnknownWorkingSell, detail)
+		}
+	}
 	position, held := s.Position(in.InstrumentID)
 	switch {
 	case !(s.NetLiquidation > 0):
@@ -139,16 +154,6 @@ func PlanSale(in SaleInput) (Sale, error) {
 	case !position.MarkSet:
 		return withheld(event.SaleWithheldUnreadable, fmt.Sprintf("broker snapshot %s has no mark for %s; act by hand", in.SnapshotID, in.InstrumentID))
 	}
-	if in.Kind == event.SaleKindIncident {
-		for _, o := range s.OpenOrders {
-			if o.InstrumentID == in.InstrumentID && o.Side == event.OrderSideSell && !in.Recognised[o.ClientOrderID] {
-				return withheld(event.SaleWithheldUnknownWorkingSell, fmt.Sprintf(
-					"working sell %s (client ID %q, %d shares, %s) on %s is not one the journal released: CONTAINMENT REQUIRED; act by hand",
-					o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status, in.InstrumentID))
-			}
-		}
-	}
-
 	keep := event.KeepShares(in.Target, s.NetLiquidation, position.Mark)
 	if keep >= math.MaxInt64 {
 		return Sale{}, fmt.Errorf("orderplan: %v shares to keep cannot be represented", keep)
@@ -174,6 +179,38 @@ func PlanSale(in SaleInput) (Sale, error) {
 		TargetWeight: in.Target, NetLiquidation: s.NetLiquidation, HeldQuantity: position.Quantity,
 		ReferencePrice: position.Mark, PriceBand: in.PriceBand, Sale: figures,
 	}}, nil
+}
+
+// listedSellDetail states every sell of instrumentID that snapshot s lists,
+// whatever its client ID and status, or "" when it lists none (ADR 0019,
+// note of 2026-12-25, rule 2: the page names the instrument and the listed
+// quantity, and says to check IBKR and decide by hand). Each listed
+// quantity is positive (event.BrokerSnapshotPayload.Validate); a total past
+// the int64 range is stated as more than that range, never as a wrapped
+// number, and each row still states its own quantity.
+func listedSellDetail(s *event.BrokerSnapshotPayload, instrumentID string) string {
+	var listed []string
+	var total int64
+	overflow := false
+	for _, o := range s.OpenOrders {
+		if o.InstrumentID == instrumentID && o.Side == event.OrderSideSell {
+			listed = append(listed, fmt.Sprintf("%s (client ID %q, %d shares, %s)", o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status))
+			if overflow || total > math.MaxInt64-o.RemainingQuantity {
+				overflow = true
+			} else {
+				total += o.RemainingQuantity
+			}
+		}
+	}
+	if len(listed) == 0 {
+		return ""
+	}
+	quantity := fmt.Sprintf("%d", total)
+	if overflow {
+		quantity = fmt.Sprintf("more than %d", int64(math.MaxInt64))
+	}
+	return fmt.Sprintf("IBKR lists %s shares of %s being sold, sell %s: CONTAINMENT REQUIRED; no sale is placed beside a listed sell, even one this program released, and the program will not try again; check IBKR and decide by hand",
+		quantity, instrumentID, strings.Join(listed, ", "))
 }
 
 func (in SaleInput) validate() error {
