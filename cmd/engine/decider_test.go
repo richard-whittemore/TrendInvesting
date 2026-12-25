@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // stubEnvelope is a minimal, individually-valid event.Envelope for a test
@@ -519,6 +524,56 @@ func TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal(t *testing.T) {
 	}
 }
 
+// TestDuplicateKeyExchangeStopsServingBeforeTheGrace drives a repeated key
+// through the transport's own refusal sequence (BeforeRefusal, the reply,
+// then AfterReply) over a real socket, with a grace far longer than the
+// test's bound, so only the AfterReply stop can end serving in time
+// (ADR 0025, point 3).
+func TestDuplicateKeyExchangeStopsServingBeforeTheGrace(t *testing.T) {
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		t.Error("a repeated key reached the handler")
+		return nil, nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	socket := filepath.Join(shortSocketDir(t), "e.sock")
+	server, err := transport.Listen(socket, newDecider(guard, engine, recorder, "test", "sha256:stub", nil), guard.serverConfig(0))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.ServeContext(serving) }()
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte(`{"id":"a","id":"b"}` + "\n")); err != nil {
+		t.Fatalf("write the frame: %v", err)
+	}
+	reply, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(reply, "duplicate top-level JSON key") {
+		t.Fatalf("reply = %q (%v), want the duplicate-key refusal", reply, err)
+	}
+	select {
+	case <-serving.Done():
+		if cause := context.Cause(serving); cause == nil || cause.Error() != "duplicate top-level JSON key" {
+			t.Errorf("stop cause = %v, want the plain refusal", cause)
+		}
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("serving was not cancelled before the grace: the exchange left the stop to the timer")
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("serve = %v, want a clean shutdown", err)
+		}
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the server did not return once serving was cancelled")
+	}
+}
+
 // TestWireGuardCloseWaitsForAnInFlightCall is close's own contract,
 // isolated from poisoning: called while a decision is still running (not
 // necessarily an abandoned one), it must not return until that call is
@@ -602,8 +657,22 @@ func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T
 	guard.stop, guard.stopGrace = stop, time.Hour
 
 	guard.mu.Lock() // a decision admitted, before the reducer
+	var unlock sync.Once
+	release := func() { unlock.Do(guard.mu.Unlock) }
+	defer release()
 	refusal := errors.New("duplicate top-level JSON key")
-	guard.serverConfig(0).AfterReply(refusal)
+	// The refusal hook must not wait for mu; run it apart so a regression
+	// fails within the bound instead of hanging the package.
+	replied := make(chan struct{})
+	go func() {
+		guard.serverConfig(0).AfterReply(refusal)
+		close(replied)
+	}()
+	select {
+	case <-replied:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("AfterReply waited for the decision holding the lock")
+	}
 	if cause := context.Cause(serving); !errors.Is(cause, refusal) || !errors.Is(cause, errRefusedDuringDecision) {
 		t.Fatalf("stop cause = %v, want the refusal naming the decision still running", cause)
 	}
@@ -618,7 +687,7 @@ func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T
 		t.Fatal("close returned while a decision still held the lock")
 	case <-time.After(50 * time.Millisecond):
 	}
-	guard.mu.Unlock()
+	release()
 	select {
 	case <-idle:
 	case <-time.After(testWaitBound(t)):

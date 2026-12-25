@@ -592,8 +592,9 @@ func engineEvidence(t *testing.T, opts options) map[string]string {
 // A repeated key leaves no trusted sender fields to include in that line.
 // That the stop is immediate, not left to the grace timer, is asserted at
 // the guard's AfterReply boundary
-// (TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal); here only the run's
-// end is awaited.
+// (TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal) and through a real
+// refusal exchange (TestDuplicateKeyExchangeStopsServingBeforeTheGrace);
+// here only the run's end is awaited.
 func (s *rawEngine) rejectAndStop(t *testing.T, ended <-chan error, frame string) {
 	t.Helper()
 	before := engineEvidence(t, s.opts)
