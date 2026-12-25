@@ -157,16 +157,18 @@ def render_all(out_dir):
                 _refuse("refusing to overwrite {}: render into a new folder".format(path))
             planned.append((folder, path, body))
     written = []
-    for folder, path, body in planned:
-        os.makedirs(folder, exist_ok=True)
-        try:
+    try:
+        for folder, path, body in planned:
+            os.makedirs(folder, exist_ok=True)
             with open(path, "x") as f:
                 written.append(path)
                 f.write(body)
-        except FileExistsError:
-            for done in written:
-                os.remove(done)
+    except OSError as e:
+        for done in written:
+            os.remove(done)
+        if isinstance(e, FileExistsError) and e.filename == path:
             _refuse("refusing to overwrite {}: it appeared while rendering; render into a new folder".format(path))
+        _refuse("could not render ({}); nothing from this render was kept".format(e))
 
 
 def _no_duplicates(pairs):
@@ -581,8 +583,8 @@ def source_check(out, git=_git, environ=None):
         status, sha = git(["rev-parse", "HEAD"])
         changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
         if status == 0 and changed_status == 0 and not changed.strip():
-            ignored_status, ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard"])
-            tags_status, tags = git(["ls-files", "-v"])
+            ignored_status, ignored = git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])
+            tags_status, tags = git(["ls-files", "-z", "-v"])
         else:
             ignored_status, ignored, tags_status, tags = 0, "", 0, ""
     except (OSError, subprocess.SubprocessError) as e:
@@ -591,10 +593,10 @@ def source_check(out, git=_git, environ=None):
         raise InputError("git could not read the repository: {}".format((sha + changed + ignored + tags).strip()))
     if changed.strip():
         raise InputError("the repository has local changes:\n" + changed.rstrip())
-    go_ignored = [f for f in ignored.splitlines() if _GO_INPUTS.search(f)]
+    go_ignored = [f for f in ignored.split("\0") if _GO_INPUTS.search(f)]
     if go_ignored:
         raise InputError("ignored files go build would read:\n" + "\n".join(go_ignored))
-    hidden = [line for line in tags.splitlines() if line[:1].islower() or line[:1] == "S"]
+    hidden = [line for line in tags.split("\0") if line[:1].islower() or line[:1] == "S"]
     if hidden:
         raise InputError("index entries marked assume-unchanged or skip-worktree:\n" + "\n".join(hidden))
     sha = sha.strip()

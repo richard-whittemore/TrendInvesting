@@ -93,10 +93,10 @@ def _clean_git(sha, status="", ignored="", tags="H go.mod\n", calls=None):
             return 0, sha + "\n"
         if args[0] == "status":
             return 0, status
-        if args[:2] == ["ls-files", "--others"]:
-            return 0, ignored
-        if args[:2] == ["ls-files", "-v"]:
-            return 0, tags
+        if args[:2] == ["ls-files", "-z"] and "--others" in args:
+            return 0, ignored.replace("\n", "\0")
+        if args[:2] == ["ls-files", "-z"] and "-v" in args:
+            return 0, tags.replace("\n", "\0")
         raise AssertionError(args)
     return git
 
@@ -445,7 +445,7 @@ class CompareTest(unittest.TestCase):
         calls = []
         git = _clean_git("a" * 40, ignored="build/out.bin\nnotes.txt\n", calls=calls)
         c.source_check(io.StringIO(), git=git, environ={})
-        self.assertIn(["ls-files", "--others", "--ignored", "--exclude-standard"], calls)
+        self.assertIn(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"], calls)
 
     def test_hidden_index_entries_are_an_input_error(self):
         # Assume-unchanged (a lowercase tag) and skip-worktree (S) hide an
@@ -456,7 +456,7 @@ class CompareTest(unittest.TestCase):
                 c.source_check(io.StringIO(), git=git, environ={})
         calls = []
         c.source_check(io.StringIO(), git=_clean_git("a" * 40, calls=calls), environ={})
-        self.assertIn(["ls-files", "-v"], calls)
+        self.assertIn(["ls-files", "-z", "-v"], calls)
 
     def test_a_caller_go_environment_is_an_input_error(self):
         for name in ("GOFLAGS", "GOEXPERIMENT"):
@@ -1128,6 +1128,58 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(f.read(), "pasted earlier")
             self.assertEqual(os.listdir(os.path.join(out, "IRA_PARITY")), [])
             self.assertEqual(os.listdir(os.path.join(out, "IRA_D7F_PARITY")), ["parity_export.py"])
+
+    def test_an_ignored_go_file_with_a_non_ascii_name_is_found(self):
+        # Without -z git quotes such a path ("caf\\303\\251.go"), and the .go
+        # suffix check would miss the quoted form's closing quote.
+        git = _clean_git("a" * 40, ignored="internal/caf\u00e9.go\n")
+        with self.assertRaisesRegex(c.InputError, "ignored"):
+            c.source_check(io.StringIO(), git=git, environ={})
+
+    def test_a_write_error_while_rendering_removes_what_was_written(self):
+        # A full disk or a name taken by a plain file is a refusal (exit 2)
+        # that leaves none of this render's files, as a file that appeared.
+        real_open = open
+        seen = []
+
+        def failing(path, mode="r", *a, **k):
+            if mode == "x":
+                seen.append(path)
+                if len(seen) == 3:
+                    raise OSError(28, "No space left on device")
+            return real_open(path, mode, *a, **k)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def test_a_run_folder_taken_by_a_plain_file_is_a_refusal(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            os.makedirs(out)
+            with open(os.path.join(out, "IRA_D7F_PARITY"), "w") as f:
+                f.write("a plain file")
+            with self.assertRaises(SystemExit) as e:
+                c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            self.assertEqual(os.listdir(os.path.join(out, "IRA_PARITY")), [])
+
+    def test_main_checks_the_source_again_after_the_build(self):
+        seen = {}
+
+        def fake_compare(directory, pair, calendar, runner, out):
+            seen["runner"] = runner
+            return 0
+        with mock.patch.object(c, "source_check", return_value="a" * 40), \
+                mock.patch.object(c, "compare", fake_compare), \
+                mock.patch.object(c, "source_unchanged") as again:
+            self.assertEqual(c.main(["compare"]), 0)
+            seen["runner"].after_build()
+        again.assert_called_once_with("a" * 40)
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:
