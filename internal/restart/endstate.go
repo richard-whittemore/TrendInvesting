@@ -1,6 +1,7 @@
 package restart
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -365,7 +367,26 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				a.retireSale(id)
 			}
 		default:
-			if err := r.observe(entry, input, logName, decode); err != nil {
+			err := r.observe(entry, input, logName, decode)
+			if ambiguous := (*ambiguousListing)(nil); errors.As(err, &ambiguous) {
+				// Only a listing after a release of the incident's sale, or
+				// of an order being settled, refuses the reading. It may
+				// name either, so neither is retired as never sent from
+				// this log (ADR 0019, amended 2026-10-17, reading 4).
+				var could []string
+				for id := range r.released {
+					if sales[id] || settling[id] {
+						could = append(could, id)
+					}
+				}
+				if len(could) == 0 {
+					continue
+				}
+				slices.Sort(could)
+				return saleAttempt{}, fmt.Errorf("engine: the sale attempt in %s cannot be read back: broker snapshot %s may list order(s) %s, released before it, but %w, so no approval can state them never sent; keep the adapter and engine stopped and check IBKR's open orders and executions by orderRef (ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, \"A listing that could name the sale\")",
+					logName, env.ID, strings.Join(could, ", "), ambiguous)
+			}
+			if err != nil {
 				return saleAttempt{}, err
 			}
 		}
@@ -561,7 +582,9 @@ func (r *retirements) reportNamesSale(env event.Envelope, sales, settling map[st
 // engine reads it: a venue's lifecycle report or execution, whether the
 // engine read it or refused it, names its order, or every order released
 // before it when it names none of them (event.VenueReportNames); and a broker
-// snapshot of its account names each order it lists under its instrument. A
+// snapshot of its account names each order it lists under its instrument,
+// and every order released before it when its listing does not identify
+// each row (listingAmbiguity), which observe returns as an ambiguousListing. A
 // record that cannot be decoded refuses, through decode, and so does a
 // release that does not read at its schema version (readDecision).
 //
@@ -606,8 +629,23 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 				InstrumentID  string `json:"instrument_id"`
 			} `json:"open_orders"`
 		}
-		if err := decode(env, &p); err != nil {
+		err := decode(env, &p)
+		reason := ""
+		if err == nil {
+			reason = listingAmbiguity(env.Payload)
+		}
+		if err != nil || reason != "" {
+			// A listing not read in full may list any order released
+			// before it.
+			for id := range r.released {
+				r.named[id] = true
+			}
+		}
+		if err != nil {
 			return err
+		}
+		if reason != "" {
+			return &ambiguousListing{reason: reason}
 		}
 		for _, l := range p.OpenOrders {
 			if o, ok := r.released[l.ClientOrderID]; ok && p.AccountID == r.account && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
@@ -616,6 +654,106 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		}
 	}
 	return nil
+}
+
+// ambiguousListing is a broker snapshot whose open-order listing could name
+// an order released before it without identifying every row it lists.
+type ambiguousListing struct{ reason string }
+
+func (a *ambiguousListing) Error() string { return "the open-order listing " + a.reason }
+
+// listingAmbiguity says why the open-order listing of broker snapshot
+// payload raw, which decodes, could list an order without identifying it,
+// or returns "" when every row is identified. An order is identified by the
+// snapshot's account and the row's client order ID and instrument, each
+// stated once as a nonempty, unpadded string that decodes losslessly. The
+// listing must be stated as a list and not declared unreadable, under a
+// declaration of recognised components in strictly ascending order, and
+// each row must decode as a broker order. Anything less may hide the order
+// it lists (ADR 0019, amended 2026-10-17, reading 4; fail closed,
+// AGENTS.md).
+//
+// Invariant: an identity is never trimmed or repaired to match.
+func listingAmbiguity(raw json.RawMessage) string {
+	if err := event.RefuseDuplicateKeys(raw, "the snapshot"); err != nil {
+		return "is ambiguous: " + err.Error()
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil || top == nil {
+		return "is in no snapshot object"
+	}
+	if reason := identityAmbiguity("the snapshot's account_id", top["account_id"]); reason != "" {
+		return "has no identified account: " + reason
+	}
+	if declared := bytes.TrimSpace(top["unreadable"]); declared != nil && string(declared) != "null" {
+		var components []json.RawMessage
+		if json.Unmarshal(declared, &components) != nil {
+			return "is under an unreadable declaration that is not a list"
+		}
+		previous := ""
+		for i, c := range components {
+			var name string
+			if c = bytes.TrimSpace(c); len(c) == 0 || c[0] != '"' || json.Unmarshal(c, &name) != nil {
+				return fmt.Sprintf("is under an unreadable declaration whose component %d is not a name", i+1)
+			}
+			switch name {
+			case event.BrokerComponentExcessLiquidity, event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders, event.BrokerComponentPositions:
+			default:
+				return fmt.Sprintf("is under an unreadable declaration naming unrecognised component %q", name)
+			}
+			if i > 0 && name <= previous {
+				return "is under an unreadable declaration not in strictly ascending order"
+			}
+			if name == event.BrokerComponentOpenOrders {
+				return "is declared unreadable"
+			}
+			previous = name
+		}
+	}
+	list := bytes.TrimSpace(top["open_orders"])
+	var rows []json.RawMessage
+	if list == nil || string(list) == "null" || json.Unmarshal(list, &rows) != nil {
+		return "is not stated as a list"
+	}
+	for i, row := range rows {
+		if err := event.RefuseDuplicateKeys(row, fmt.Sprintf("row %d", i+1)); err != nil {
+			return "is ambiguous: " + err.Error()
+		}
+		var fields map[string]json.RawMessage
+		var order event.BrokerOrder
+		switch {
+		case json.Unmarshal(row, &fields) != nil || fields == nil:
+			return fmt.Sprintf("has a row %d that is no object", i+1)
+		case json.Unmarshal(row, &order) != nil:
+			return fmt.Sprintf("has a row %d that does not decode as a broker order", i+1)
+		}
+		for _, field := range []string{"client_order_id", "instrument_id"} {
+			if reason := identityAmbiguity(field, fields[field]); reason != "" {
+				return fmt.Sprintf("has a row %d with no identified order: %s", i+1, reason)
+			}
+		}
+	}
+	return ""
+}
+
+// identityAmbiguity says why raw, the value of identity field name, does not
+// identify, or returns "" when it is a nonempty, unpadded string that
+// decodes losslessly. encoding/json replaces invalid UTF-8 and an unpaired
+// surrogate escape with U+FFFD without an error, so a value holding U+FFFD
+// is refused, even one stated as such (fail closed, AGENTS.md).
+func identityAmbiguity(name string, raw json.RawMessage) string {
+	var v string
+	switch {
+	case raw == nil:
+		return name + " is missing"
+	case json.Unmarshal(raw, &v) != nil || v == "":
+		return name + " is not a nonempty string"
+	case strings.TrimSpace(v) != v:
+		return name + " is blank or padded"
+	case !utf8.Valid(raw) || strings.ContainsRune(v, utf8.RuneError):
+		return name + " does not decode losslessly"
+	}
+	return ""
 }
 
 // retire applies retirement p, journalled as input inputID, when the engine
@@ -649,8 +787,10 @@ func NewSaleRetirements(account string) SaleRetirements {
 }
 
 // Observe records what env says of an order a retirement may name
-// (retirements.observe). One that does not decode says nothing here; the
-// approval's own reading refuses the log over it.
+// (retirements.observe). A listing that does not decode, or could name an
+// order without identifying it, may name every order released before it,
+// so none of their retirements is applied (ADR 0019, amended 2026-10-17,
+// reading 4); the approval's own reading refuses the log over it.
 func (s SaleRetirements) Observe(env event.Envelope) {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {

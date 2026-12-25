@@ -229,6 +229,13 @@ func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelo
 // and the strategy version the header and every stamp name.
 func previousLogFrom(t *testing.T, path, strategyVersion string, configuration any, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
+	return previousLogThen(t, path, strategyVersion, configuration, nil, decisions...)
+}
+
+// previousLogThen is previousLogFrom with each of inputs recorded after the
+// decisions, each as its own input group with no decision.
+func previousLogThen(t *testing.T, path, strategyVersion string, configuration any, inputs []event.Envelope, decisions ...event.Envelope) journal.Recovery {
+	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +264,13 @@ func previousLogFrom(t *testing.T, path, strategyVersion string, configuration a
 			group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: stamp(d.ID, d.Type, uint64(d.SchemaVersion), uint64(i+1), d.Payload)})
 		}
 		if err := log.Append(group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, in := range inputs {
+		env := stamp(in.ID, in.Type, uint64(in.SchemaVersion), uint64(4+i), nil)
+		env.Payload, env.PayloadHash = in.Payload, event.HashPayload(in.Payload)
+		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1474,4 +1488,84 @@ func TestAnUnreadableIdentityIsNeverApproved(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestApproveAmbiguousListing: the previous run ended Halted with the
+// incident's sale released, and a later broker listing names the sale's
+// client order ID with no instrument. That listing could name the sale, so
+// no approval is written from the log, with or without the adapter's
+// settlement, the owner's hand sale, a stated book or a clearance, and the
+// refusal names the listing and the log. A clear listing instead lets the
+// settlement through (ADR 0019, amended 2026-10-17, reading 4;
+// docs/manual/restart.md; fail closed, AGENTS.md).
+func TestApproveAmbiguousListing(t *testing.T) {
+	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
+	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
+		Payload: encoded(t, event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, NetLiquidation: 4000, HeldQuantity: 5, ReferencePrice: 90, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 5, WithinHolding: 5, NeverBelow: 5}})}
+	released := event.Envelope{ID: "order-released:joint-sale-1", Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion,
+		Payload: encoded(t, event.OrderReleasedPayload{AccountID: "joint", PlanID: "order-planned:joint-sale-1", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true,
+			Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1}})}
+	listing := func(id, raw string) event.Envelope {
+		return event.Envelope{ID: id, Type: event.BrokerSnapshotEventType, SchemaVersion: event.BrokerSnapshotSchemaVersion, Payload: json.RawMessage(raw)}
+	}
+	partial := listing("broker:partial", `{"account_id":"joint","open_orders":[{"broker_order_id":"7","client_order_id":"joint-sale-1"}]}`)
+	cleared := listing("broker:clear", `{"account_id":"joint","open_orders":[]}`)
+	settlement := event.NeverSentSettlement{
+		Log: "run-1.log", Run: "configuration@2026-10-16T20:00:00Z", InputID: "session:1", Evidence: event.NeverSentUnmarked,
+		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 5, LimitPrice: 90, Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended before the adapter sent it",
+			RetiredBy: "owner", RetiredAt: time.Date(2026, time.October, 16, 21, 0, 0, 0, time.UTC)},
+	}
+	for name, inputs := range map[string][]event.Envelope{"a partial listing": {partial}, "a partial listing, then a clear one": {partial, cleared}} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "run-1.log")
+			previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, inputs, halted, sale, released)
+			settled := filepath.Join(dir, "pending.json.never-sent")
+			if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for how, extra := range map[string][]string{
+				"plain":            nil,
+				"with -never-sent": {"-never-sent", settled},
+				"with a hand sale": {"-sale-attempted", "-positions", "SPY=9", "-cash", "100", "-currency", "USD"},
+				"with a book":      {"-positions", "SPY=9", "-cash", "100", "-currency", "USD"},
+				"with a clearance": {"-clear-incident", "engine-state:joint:1"},
+			} {
+				out := filepath.Join(dir, strings.ReplaceAll(how, " ", "-")+".json")
+				args := append([]string{"approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, extra...)
+				_, err := invoke(t, args...)
+				if err == nil || !strings.Contains(err.Error(), "broker:partial") || !strings.Contains(err.Error(), "run-1.log") {
+					t.Errorf("%s: run = %v, want a refusal naming broker:partial in run-1.log", how, err)
+				}
+				if _, err := os.Stat(out); !os.IsNotExist(err) {
+					t.Errorf("%s: the refused approval was written", how)
+				}
+			}
+		})
+	}
+	t.Run("a clear listing", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "run-1.log")
+		previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, []event.Envelope{cleared}, halted, sale, released)
+		settled := filepath.Join(dir, "pending.json.never-sent")
+		if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "settled.json")
+		if _, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", out, "-never-sent", settled, "-at", at); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := event.DecodeOperatorRunApproved(raw); err != nil || *p.IncidentInForce.SaleAttempted || len(p.IncidentInForce.SaleSettlements) != 1 {
+			t.Errorf("approval %+v, %v, want the settled sale not attempted", p, err)
+		}
+	})
 }

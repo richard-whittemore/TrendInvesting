@@ -107,6 +107,51 @@ pending input and its `.run` file unchanged. Check IBKR and open an issue.
 Do not resequence, discard the input with ended-run settlement or start
 a replacement run.
 
+## A listing that could name the sale
+
+A Boost incident's sale back to 98% is tried once. A released sale stays
+attempted unless it is retired as never sent (ADR 0019, amended
+2026-10-17, reading 4). A broker snapshot recorded after that release
+lists IBKR's open orders. If the listing cannot show which orders it
+holds, the sale may be on it, so no approval can say the sale was never
+sent.
+
+So `operator approve -log` and the engine's own approval check refuse the
+log. This applies when a snapshot recorded after the release of the
+incident's sale, or of an order named in a `-never-sent` file, has an
+open-order listing that:
+
+- is left out, `null`, or declared unreadable (`"unreadable"` lists
+  `open-orders`), or comes under a declaration that is not a list of
+  recognised component names in strictly ascending order;
+- has a row that is not an object or does not decode as a broker order;
+- has no account, or a row without a client order ID or instrument, or one
+  that is empty, blank or has spaces around it;
+- states the account, the list or a row's field twice, even in another
+  case; or
+- holds an account, client order ID or instrument that does not decode
+  exactly (invalid UTF-8, a lone surrogate escape, or the replacement
+  character itself).
+
+The refusal reads `engine: the sale attempt in <log> cannot be read back:
+broker snapshot <input> may list order(s) <ids>, released before it, but
+the open-order listing <why>`. The tool writes no approval file and the
+engine does not start. The first such listing decides. A later clear
+listing, a retirement, a `-never-sent` settlement, `-sale-attempted`, a
+stated book or `-clear-incident` does not change the refusal. A listing
+recorded before the sale's release does not refuse the log, and nor does
+one in a log with no incident and no `-never-sent` file.
+
+**Keep the adapter and engine stopped.** Leave the log, the adapter's
+pending input and any `.never-sent` file in place. Check IBKR's open
+orders, order history and executions by orderRef for each order named.
+Then open an issue with the log and what IBKR shows. There is no recovery
+route for this case yet. Do not start from an older log or as a first run,
+or leave out the settlement file, to get past the refusal.
+
+A running engine is unchanged: it reads each listing as before, and a
+crash resume replays the log as recorded. Only a new approval is refused.
+
 ## What the approval says
 
 A small file `operator approve` writes for you from the previous log

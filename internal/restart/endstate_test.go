@@ -1089,12 +1089,12 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	}
 }
 
-// TestARecordTheReporterCannotDecodeNamesNoOrder: a release or a listing that
-// does not decode changes nothing SaleRetirements holds, where the
-// approval's own reading refuses the log over it. A release it cannot read
-// leaves the order's retirement not applied, and so does a venue's report or
-// execution it cannot read, which may be about any order released, as the
-// engine reads it (event.VenueReportNames; fail closed, AGENTS.md).
+// TestARecordTheReporterCannotDecodeNamesNoOrder: a release that does not
+// decode leaves the order's retirement not applied. A listing that does not
+// decode, like a venue's report or execution, may be about any order
+// released before it, so their retirements are not applied either (ADR 0019,
+// amended 2026-10-17, reading 4; event.VenueReportNames; fail closed,
+// AGENTS.md).
 func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 	const sale = "joint-sale-1"
 	var p event.OrderRetiredPayload
@@ -1113,8 +1113,8 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 	}
 	r.Observe(saleReleased(t, sale).Envelope)
 	r.Observe(broken(saleListed(t, sale)))
-	if !r.Retire("retired:2", p) {
-		t.Error("a retirement of a released order no readable record names was not applied")
+	if r.Retire("retired:2", p) {
+		t.Error("a retirement after a listing that does not decode was applied")
 	}
 	for name, record := range map[string]journal.Entry{"report": saleReported(t, sale), "execution": fillOf(t, sale, "joint")} {
 		r := restart.NewSaleRetirements("joint")
@@ -1123,5 +1123,45 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		if r.Retire("retired:3", p) {
 			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
 		}
+	}
+}
+
+// TestAmbiguousListingRetainsEarlierReleases: a listing that could name an
+// order without identifying it keeps every order released before it as
+// possibly named, so no later retirement of one is applied, even after a
+// clear listing; an order released after it, or after a listing that
+// identifies every row, can still be retired (ADR 0019, amended 2026-10-17,
+// reading 4; fail closed, AGENTS.md).
+func TestAmbiguousListingRetainsEarlierReleases(t *testing.T) {
+	retirement := func(client string) event.OrderRetiredPayload {
+		var p event.OrderRetiredPayload
+		if err := json.Unmarshal(retiredEntry(t, client).Envelope.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, raw := range ambiguousListings {
+		t.Run(name, func(t *testing.T) {
+			r := restart.NewSaleRetirements("joint")
+			r.Observe(saleReleased(t, "joint-sale-1").Envelope)
+			r.Observe(saleReleased(t, "joint-sale-2").Envelope)
+			r.Observe(listingInput(raw).Envelope)
+			r.Observe(clearListing().Envelope)
+			r.Observe(saleReleased(t, "joint-sale-3").Envelope)
+			for _, id := range []string{"joint-sale-1", "joint-sale-2"} {
+				if r.Retire("retired:"+id, retirement(id)) {
+					t.Errorf("the retirement of %s, released before the listing, was applied", id)
+				}
+			}
+			if !r.Retire("retired:joint-sale-3", retirement("joint-sale-3")) {
+				t.Error("the retirement of joint-sale-3, released after the listing, was not applied")
+			}
+		})
+	}
+	r := restart.NewSaleRetirements("joint")
+	r.Observe(saleReleased(t, "joint-sale-1").Envelope)
+	r.Observe(clearListing().Envelope)
+	if !r.Retire("retired:joint-sale-1", retirement("joint-sale-1")) {
+		t.Error("the retirement after a clear listing was not applied")
 	}
 }

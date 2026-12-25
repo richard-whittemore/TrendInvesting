@@ -839,7 +839,11 @@ report counts as naming an order is stated in the ADR's clarification of
 *Limits.* A report the engine turns away before its rules read it is not kept
 in the log and names no order: one whose contents do not match its checksum,
 for example, or one out of sequence. A list of open orders (a broker snapshot) that the engine refuses
-names no order. And your own clearance of a Boost order as never sent
+names no order. A new approval is stricter: after the incident's sale is
+released, a listing the engine accepted but that does not identify each row
+it lists makes `operator approve` and the fresh run's check refuse the log
+([restart](restart.md#a-listing-that-could-name-the-sale)). A running
+engine and a crash resume read it as before. And your own clearance of a Boost order as never sent
 (`operator rebalance-cleared`) is not stopped by a refused report; the cleared
 order stays counted, so it is not planned again in that run.
 
