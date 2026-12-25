@@ -485,21 +485,20 @@ func TestGatewayAdapterStartKeepsUnreachableRefusal(t *testing.T) {
 	}
 }
 
-// A failing start with an adapter's unrestored loss keeps the
-// IBKR-unreachable title and its refusal of a hand restart in the full
-// message and on the phone. Without a qualifying three-hour loss at the
-// firing the body says only what is known: the Gateway keeps failing to start
-// and the lost link has not been restored; with one it keeps the three-hour
-// sentence (docs/manual/server.md, "The Gateway is logged out").
+// A failing start with an adapter's unrestored loss refuses a hand restart in
+// the full message and on the phone. A young loss leaves the incident
+// restart-only, whose refusal wins over the link wording; a qualifying
+// three-hour loss opens it from the journal, with the IBKR-unreachable title
+// and its three-hour sentence (docs/manual/server.md, "The Gateway is logged
+// out").
 func TestGatewayRestartRuleOutageWithUnrestoredLossKeepsRefusal(t *testing.T) {
-	const known = "The Gateway keeps failing to start, and an adapter reports a lost IBKR link that has not been restored."
 	const threeHours = "IBKR's servers have been unreachable from a logged-in Gateway for over three hours"
 	for name, c := range map[string]struct {
-		lossAge     time.Duration
-		want, never string
+		lossAge            time.Duration
+		title, want, never string
 	}{
-		"young_loss":      {20 * time.Minute, known, "over three hours"},
-		"qualifying_loss": {4 * time.Hour, threeHours, "an adapter reports a lost IBKR link"},
+		"young_loss":      {20 * time.Minute, "synthetic: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", "Treat IBKR's servers as unreachable.", "over three hours"},
+		"qualifying_loss": {4 * time.Hour, "synthetic: IB Gateway is logged in but IBKR's servers are unreachable", threeHours, "an adapter reports a lost IBKR link"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := tuesday(12, 0)
@@ -525,14 +524,14 @@ func TestGatewayRestartRuleOutageWithUnrestoredLossKeepsRefusal(t *testing.T) {
 				t.Fatalf("want one page, got %+v", p.alerts)
 			}
 			a := p.alerts[0]
-			if a.Title != "synthetic: IB Gateway is logged in but IBKR's servers are unreachable" {
+			if a.Title != c.title {
 				t.Fatalf("a failing start with an unrestored loss lost the refusal title: %s", a.Title)
 			}
 			if !strings.Contains(a.Body, c.want) || strings.Contains(a.Body, c.never) {
 				t.Fatalf("body wants %q and never %q: %s", c.want, c.never, a.Body)
 			}
 			for m, message := range map[string]string{"full message": a.Body, "Pushover page": pushoverMessage(a)} {
-				if !strings.Contains(message, "Do not restart the Gateway or start the") {
+				if !strings.Contains(message, "Do not restart the Gateway or start") {
 					t.Errorf("%s does not refuse a hand restart: %s", m, message)
 				}
 				if strings.Contains(message, "sudo systemctl restart") {

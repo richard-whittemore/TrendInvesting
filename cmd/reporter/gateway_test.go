@@ -151,7 +151,7 @@ func gatewayPages(r *relay) int {
 	n := 0
 	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		for _, m := range r.to(host) {
-			if (strings.Contains(m, "IB Gateway is logged out") || strings.Contains(m, "IB Gateway is logged in but IBKR")) && !strings.Contains(m, `"event_action":"resolve"`) {
+			if (strings.Contains(m, "IB Gateway is logged out") || strings.Contains(m, "IB Gateway is logged in but IBKR") || strings.Contains(m, "IBKR's servers treated as unreachable")) && !strings.Contains(m, `"event_action":"resolve"`) {
 				n++
 			}
 		}
@@ -1160,7 +1160,10 @@ func TestARestartLoopInsideTheRestartWindowPagesAfterTheWindowEndsPlusGrace(t *t
 	}
 }
 
-func TestTheRestartLoopClearsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) {
+// Two quiet firings end the loop but never close the incident: a completed
+// login newer than its start then closes it (docs/manual/server.md, "The
+// Gateway is logged out").
+func TestTheRestartLoopEndsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	g := newStandInGateway(t)
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted))
@@ -1174,6 +1177,11 @@ func TestTheRestartLoopClearsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) 
 	g.unit(30, "active", "running")
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20)) // the last restart's count, no new ones
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
+	if resolvesOf(r) != 0 {
+		t.Fatal("the incident closed on quiet alone")
+	}
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 26), ibcCompleted))
+	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 30))
 	resolved := 0
 	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
@@ -1181,7 +1189,7 @@ func TestTheRestartLoopClearsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) 
 		}
 	}
 	if resolved != 1 {
-		t.Fatalf("%d resolves after the unit stayed active with no new restarts, want 1", resolved)
+		t.Fatalf("%d resolves after the loop ended and a login followed, want 1", resolved)
 	}
 }
 
@@ -1195,8 +1203,9 @@ func TestASystemctlThatFailsFailsTheFiring(t *testing.T) {
 }
 
 // The loop ends partway through an interval: the firing that sees one more
-// restart does not strand the outage, and two quiet firings close it.
-func TestALoopThatEndsPartwayStillClosesAfterTwoQuietFirings(t *testing.T) {
+// restart does not strand the outage, and two quiet firings end the loop, so
+// a login newer than its start then closes it.
+func TestALoopThatEndsPartwayStillEndsAfterTwoQuietFirings(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	g := newStandInGateway(t)
 	g.ibc(stamp(tuesday(1, 0), ibcCompleted))
@@ -1219,13 +1228,14 @@ func TestALoopThatEndsPartwayStillClosesAfterTwoQuietFirings(t *testing.T) {
 	g.unit(31, "active", "running") // one more restart before it settled
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20))
 	g.unit(31, "active", "running")
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 22), ibcCompleted))
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
 	if resolves() != 0 {
 		t.Fatal("the outage closed after one quiet firing")
 	}
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 30))
 	if resolves() != 1 {
-		t.Fatalf("%d resolves after two quiet firings, want 1", resolves())
+		t.Fatalf("%d resolves after two quiet firings and a newer login, want 1", resolves())
 	}
 }
 
@@ -1381,13 +1391,14 @@ func TestACounterResetDoesNotCloseARestartOutageEarly(t *testing.T) {
 	if resolvesOf(r) != 0 {
 		t.Fatal("a counter reset counted as the second quiet firing")
 	}
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(14, 26), ibcCompleted))
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 30)) // quiet 1 after the reset
 	if resolvesOf(r) != 0 {
 		t.Fatal("closed after one quiet firing following a reset")
 	}
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 35)) // quiet 2
 	if resolvesOf(r) != 1 {
-		t.Fatalf("%d resolves after two quiet firings following the reset, want 1", resolvesOf(r))
+		t.Fatalf("%d resolves after two quiet firings following the reset and a newer login, want 1", resolvesOf(r))
 	}
 }
 
