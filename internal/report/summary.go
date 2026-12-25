@@ -424,15 +424,14 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			// A fresh run resumes in the state its approval carries in force,
 			// and records no engine-state record for it (ADR 0019, amended
 			// 2026-09-24). The engine applies only the approval that is the
-			// log's second record, straight after its configuration (ADR
-			// 0027, amended 2026-10-17); any other approval it refused, so
-			// that one leaves the shown state as it is. An approval that
+			// log's second record (appliedApproval); any other approval it
+			// refused, so that one leaves the shown state as it is. An approval that
 			// does not read may carry Halted, so the journal is refused.
 			p, err := readApproval(e)
 			if err != nil {
 				return Summary{}, err
 			}
-			if i != 1 {
+			if !appliedApproval(i) {
 				continue
 			}
 			s.EngineState = StateNormal

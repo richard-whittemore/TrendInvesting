@@ -286,13 +286,10 @@ func TestAReconciliationAlertStatesTheAccountsActualState(t *testing.T) {
 	}
 
 	// An approval that carries no incident in force starts the run clear:
-	// the earlier run's Halted state does not outlive it.
+	// the earlier run's Halted state does not outlive it. The run's log
+	// opens with that approval (ADR 0027, amended 2026-10-17); the earlier
+	// run's Halted state is in that run's own log.
 	cleared := newStream(t)
-	cleared.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:a", day(0), event.OperatorRunApprovedPayload{
-		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
-		ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: new(false)},
-		IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:joint:0", State: event.EngineStateHalted, SaleAttempted: new(true)},
-	})
 	cleared.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:b", day(1), event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(1), Boost: event.BoostStateInForce{Latched: new(false)},

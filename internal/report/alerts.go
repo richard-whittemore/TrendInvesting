@@ -428,6 +428,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if err != nil {
 				return nil, err
 			}
+			// Only the approval the engine applies (appliedApproval) sets
+			// the state a page's advice names; any other leaves it as it is.
+			if !appliedApproval(i) {
+				continue
+			}
 			// An approval with no incident in force starts the run clear.
 			inForce, ordersUnknown = nil, false
 			incident.approved(p.IncidentInForce)

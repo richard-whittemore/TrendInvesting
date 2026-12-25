@@ -19,3 +19,14 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 	}
 	return p, nil
 }
+
+// appliedApproval reports whether the approval at index i of a log is the
+// one the engine applies: the engine records a fresh run's approval only as
+// the log's second record, straight after its configuration, and refuses any
+// other (ADR 0027, amended 2026-10-17). Every reader takes an approval's
+// state, its incident in force and its fresh start, only from that one, so
+// a misplaced approval carrying no incident never shows a Halted account
+// Normal, and a misplaced one carrying an incident is not taken either.
+func appliedApproval(i int) bool {
+	return i == 1
+}

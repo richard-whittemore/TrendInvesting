@@ -73,19 +73,12 @@ func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 		// no incident leaves a Halted account Halted, after the carried
 		// state and after a Halted record alike.
 		for _, halted := range []bool{false, true} {
-			s = approvedStream(t, strategy, event.EngineStateHalted)
-			if halted {
+			if !halted {
+				s = approvedStream(t, strategy, event.EngineStateHalted)
+			} else {
 				// The only approval, carrying Halted, sits after another record: the
 				// engine refuses it, so the summary does not take its state.
-				carriedHalted := approvedStream(t, strategy, event.EngineStateHalted).out[1]
-				misplaced, err := event.DecodeRecordedOperatorRunApproved(carriedHalted.Payload, carriedHalted.SchemaVersion)
-				if err != nil {
-					t.Fatal(err)
-				}
-				s = approvedStream(t, strategy, "")
-				s.out = s.out[:1]
-				s.bar(0, "SPY", 100)
-				s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:z", day(0), misplaced)
+				s = misplacedApprovalStream(t, strategy, event.EngineStateHalted)
 				if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
 					t.Errorf("%s, only a misplaced approval carrying Halted: engine state %q, %v, want Normal", strategy, got.EngineState, err)
 				}
@@ -93,13 +86,7 @@ func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 				s.add(event.EngineStateEventType, 3, "state:1", day(1),
 					event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
 			}
-			first := s.out[1]
-			cleared, err := event.DecodeRecordedOperatorRunApproved(first.Payload, first.SchemaVersion)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cleared.IncidentInForce, cleared.ApprovedAt = nil, day(1)
-			s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(1), cleared)
+			addMisplacedClearing(t, s, strategy)
 			if got, err := report.Summarize(s.out, "2024-01-03", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
 				t.Errorf("%s, Halted (record %v) then a misplaced approval carrying none: engine state %q, %v, want Halted", strategy, halted, got.EngineState, err)
 			}
@@ -108,6 +95,97 @@ func TestTheSummaryShowsTheStateAnApprovalCarries(t *testing.T) {
 		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateNormal {
 			t.Errorf("%s with no incident in force: engine state %q, %v, want Normal", strategy, got.EngineState, err)
 		}
+	}
+}
+
+// approvalCarrying is the approval approvedStream records for strategy,
+// carrying state in force, or none when state is "".
+func approvalCarrying(t *testing.T, strategy, state string) event.OperatorRunApprovedPayload {
+	t.Helper()
+	a := approvedStream(t, strategy, state).out[1]
+	p, err := event.DecodeRecordedOperatorRunApproved(a.Payload, a.SchemaVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// misplacedApprovalStream is strategy's log whose only approval, carrying
+// state in force, is recorded after a bar rather than straight after the
+// configuration, where the engine never records one (ADR 0027, amended
+// 2026-10-17).
+func misplacedApprovalStream(t *testing.T, strategy, state string) *stream {
+	t.Helper()
+	misplaced := approvalCarrying(t, strategy, state)
+	s := approvedStream(t, strategy, "")
+	s.out = s.out[:1]
+	s.bar(0, "SPY", 100)
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:z", day(0), misplaced)
+	return s
+}
+
+// addMisplacedClearing records, at day(1), a second approval carrying no
+// incident in force: the engine records an approval only as the log's
+// second record, so it never applies this one (ADR 0027, amended
+// 2026-10-17).
+func addMisplacedClearing(t *testing.T, s *stream, strategy string) {
+	t.Helper()
+	cleared := approvalCarrying(t, strategy, "")
+	cleared.ApprovedAt = day(1)
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(1), cleared)
+}
+
+// TestTheStandingAndThePagesTakeAnApprovalOnlyAsTheLogsSecondRecord: the
+// engine applies only the approval recorded straight after the
+// configuration (ADR 0027, amended 2026-10-17), as the summary does, so a
+// later approval carrying no incident clears neither the state a newly
+// started channel is told nor Boost's buy stop, nor the state a page's
+// advice names; and a misplaced approval's incident is not taken either.
+func TestTheStandingAndThePagesTakeAnApprovalOnlyAsTheLogsSecondRecord(t *testing.T) {
+	for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+		carried := approvedStream(t, strategy, event.EngineStateHalted)
+		addMisplacedClearing(t, carried, strategy)
+		recorded := approvedStream(t, strategy, "")
+		recorded.engineState(1, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+		addMisplacedClearing(t, recorded, strategy)
+		for name, s := range map[string]*stream{"carried by the approval": carried, "recorded": recorded} {
+			a, ok, err := report.StateAtStartAlert(s.out, nil)
+			if err != nil || !ok || !strings.Contains(a.Title, "state at reporter start: Halted") {
+				t.Errorf("%s, Halted (%s) then a misplaced approval carrying none: standing %q, %v, %v; want Halted", strategy, name, a.Title, ok, err)
+			}
+		}
+		if a, ok, err := report.StateAtStartAlert(misplacedApprovalStream(t, strategy, event.EngineStateHalted).out, nil); err != nil || ok {
+			t.Errorf("%s, only a misplaced approval carrying Halted: standing %q, %v, %v; want nothing in force", strategy, a.Title, ok, err)
+		}
+	}
+
+	stopped := approvedStream(t, event.TargetWeightStrategyBoost, "")
+	stopped.add(event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:1", day(1), event.TargetsDecidedPayload{
+		AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: day(1), SessionPeriodEnd: day(1),
+		Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}},
+		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, VenueRejections: 2,
+			RejectedInARow: []event.BoostRejectedOrder{{ClientOrderID: "tw-6", VenueOrderID: "ib-6"}, {ClientOrderID: "tw-7"}}}})
+	addMisplacedClearing(t, stopped, event.TargetWeightStrategyBoost)
+	if a, ok, err := report.StateAtStartAlert(stopped.out, nil); err != nil || !ok || !strings.Contains(a.Body, "buys are stopped") {
+		t.Errorf("Boost's buys stopped then a misplaced approval: standing %+v, %v, %v; want the stop named", a, ok, err)
+	}
+
+	page := func(s *stream) string {
+		t.Helper()
+		s.mismatchAlone(2, "reconciliation:1")
+		got, err := report.Alerts(s.out, "boost")
+		if err != nil || len(got) == 0 {
+			t.Fatalf("alerts = %+v, %v", got, err)
+		}
+		return got[len(got)-1].Body
+	}
+	halted := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+	addMisplacedClearing(t, halted, event.TargetWeightStrategyBoost)
+	if body := page(halted); !strings.Contains(body, "The account is Halted") {
+		t.Errorf("Halted then a misplaced approval carrying none: the page must still say Halted:\n%s", body)
+	}
+	if body := page(misplacedApprovalStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)); strings.Contains(body, "The account is Halted") {
+		t.Errorf("only a misplaced approval carrying Halted: the page must not take its state:\n%s", body)
 	}
 }
 

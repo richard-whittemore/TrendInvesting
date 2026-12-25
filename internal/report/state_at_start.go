@@ -28,7 +28,8 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // owner (ADR 0019, "Alerting": an alert is a safety requirement). It names
 // the engine state in force when it is Degraded or Halted, with its scope
 // (from the latest engine-state record, or the incident a fresh run's
-// approval carried in force), Boost's buys when two venue rejections in a
+// approval carried in force, taken only from the approval the engine applies,
+// appliedApproval), Boost's buys when two venue rejections in a
 // row stop them, with the latch it holds (from the latest Boost decision),
 // the kill switch when engaged, a pending cash
 // read the latest reconciliation left undecided, the margin-cushion alarm
@@ -51,12 +52,18 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
 	var lastFigures event.BoostFigures
-	for _, e := range envelopes {
+	for i, e := range envelopes {
 		switch e.Type {
 		case event.OperatorRunApprovedEventType:
+			// An approval that does not read may carry Halted, so the journal
+			// is refused; one the engine refused (appliedApproval) leaves the
+			// standing as it is.
 			p, err := readApproval(e)
 			if err != nil {
 				return Alert{}, false, err
+			}
+			if !appliedApproval(i) {
+				continue
 			}
 			// A fresh run ends Boost's stop (ADR 0026, point 2, "Boost",
 			// amended 2026-10-18).

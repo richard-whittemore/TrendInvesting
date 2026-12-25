@@ -444,10 +444,10 @@ func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing
 // (risklimit.Gate.RestoreIncidentState), and every state record it writes
 // restates its own scope (risklimit.Gate.consequence, degrade), so a record
 // of the same run carries the incident forward without its orders, never
-// with them proven none. Until the next approval, the page keeps failing
+// with them proven none. For the rest of the run, the page keeps failing
 // closed, whether the state comes from the record a reconciliation caused
-// or from an earlier record in force; an approval that carries no incident
-// starts the run clear, and the cash-only wording returns.
+// or from an earlier record in force; the next run's approval carrying no
+// incident starts it clear, and the cash-only wording returns.
 func TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown(t *testing.T) {
 	s := newStream(t)
 	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
@@ -471,18 +471,21 @@ func TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown(t *testing.T) 
 		}
 	}
 
-	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(3), event.OperatorRunApprovedPayload{
+	// The next run's log opens with its own approval (ADR 0027, amended
+	// 2026-10-17); one carrying no incident starts it clear.
+	fresh := newStream(t)
+	fresh.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(3), event.OperatorRunApprovedPayload{
 		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("1", 64),
 		ApprovedBy: "owner", ApprovedAt: day(3), Boost: event.BoostStateInForce{Latched: new(false)},
 	})
-	s.cashOnlyResult(4, "r3")
-	got = reconciliationAlerts(t, s)
-	if len(got) != 3 {
+	fresh.cashOnlyResult(4, "r3")
+	got = reconciliationAlerts(t, fresh)
+	if len(got) != 1 {
 		t.Fatalf("reconciliation alerts = %d", len(got))
 	}
 	const cashOnlyText = "The account is Degraded on cash [total-cash]: it opens no new risk and refuses every buy; every sell continues"
-	if !contains(got[2].Body, cashOnlyText) || contains(got[2].Body, "any orders the incident in force named") {
-		t.Errorf("after an approval with no incident =\n%s\nwant it to contain\n%s", got[2].Body, cashOnlyText)
+	if !contains(got[0].Body, cashOnlyText) || contains(got[0].Body, "any orders the incident in force named") {
+		t.Errorf("after an approval with no incident =\n%s\nwant it to contain\n%s", got[0].Body, cashOnlyText)
 	}
 }
 
