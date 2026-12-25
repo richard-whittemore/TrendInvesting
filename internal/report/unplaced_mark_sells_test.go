@@ -73,8 +73,8 @@ func checkWithheld(t *testing.T, alerts []report.Alert, instruments ...string) {
 		t.Fatalf("got %d sell cards, want withheld cards for %v: %+v", len(alerts), instruments, alerts)
 	}
 	for i, a := range alerts {
-		want := fmt.Sprintf("sell of %s incomplete after the session ending ", instruments[i])
-		if a.Kind != report.KindSellIncomplete || !strings.Contains(a.Title, want) || !strings.HasSuffix(a.Title, "(an unverified number of shares outstanding)") {
+		want := fmt.Sprintf("%s: sell of %s released for sending, state unverified (latest session read ending ", iraInstance, instruments[i])
+		if a.Kind != report.KindSellIncomplete || !strings.HasPrefix(a.Title, want) || !strings.HasSuffix(a.Title, ")") || strings.Contains(a.Title, "incomplete") || strings.Contains(a.Title, "outstanding") {
 			t.Errorf("card %d: %s %q, want a withheld %q card", i, a.Kind, a.Title, want)
 		}
 		for _, banned := range []string{"100 shares", "40 shares", " 100 ", " 40 ", "of its 100", "of its 40", "cross-check", "rebalance-cleared", "sell-ended page follows", "these pages stop", "more than one mark", "counted a report"} {
@@ -117,11 +117,12 @@ func checkReporterRefuses(t *testing.T, entries []journal.Entry) {
 	}
 }
 
-// checkDatedBy asserts that each card's key and title name day.
+// checkDatedBy asserts that each card's key and title name day as the latest
+// session read, never as a session the sell was incomplete after.
 func checkDatedBy(t *testing.T, cards []report.Alert, day string) {
 	t.Helper()
 	for i, a := range cards {
-		if !strings.Contains(a.Title, "after the session ending "+day+" ") || !strings.HasPrefix(a.Key, "sell-incomplete:") || !strings.Contains(a.Key, ":"+day+"@") {
+		if !strings.HasSuffix(a.Title, "(latest session read ending "+day+")") || !strings.HasPrefix(a.Key, "sell-incomplete:") || !strings.Contains(a.Key, ":"+day+"@") {
 			t.Errorf("card %d: key %q title %q, want both dated %s", i, a.Key, a.Title, day)
 		}
 	}
@@ -282,8 +283,9 @@ func TestDashboardUnplacedMarkShowsNoSellVerdictBesideTheWarning(t *testing.T) {
 		})
 	}
 	// Before a later session closes each sell sent still gets its withheld
-	// card, dated by the release's own session, so none is left without a
-	// card naming it (fail closed, AGENTS.md).
+	// card, its title naming the latest session read, which closed before the
+	// release, never claiming the sell was incomplete after it, so none is
+	// left without a card naming it (fail closed, AGENTS.md).
 	t.Run("no later close", func(t *testing.T) {
 		log, sells := twoSellLog(t)
 		log.cancelOf("X", sells[1], unplacedFilled)
@@ -349,7 +351,7 @@ func TestAnUnplacedMarkWithNoReadableCloseCardsEachSellUndated(t *testing.T) {
 	}
 	latest := log.out[len(log.out)-1].Envelope.EventTime
 	for i, a := range cards {
-		want := fmt.Sprintf("sell of %s incomplete after the session ending (none read) (an unverified number of shares outstanding)", bothSells[i])
+		want := fmt.Sprintf("sell of %s released for sending, state unverified (latest session read ending (none read))", bothSells[i])
 		if !strings.HasSuffix(a.Title, want) || strings.Contains(a.Title+a.Key, "0001-01-01") || !strings.Contains(a.Key, ":none-read@") {
 			t.Errorf("card %d: key %q title %q, want %q", i, a.Key, a.Title, want)
 		}
@@ -380,10 +382,37 @@ func TestAnUnplacedMarkPagesNoDryRunSell(t *testing.T) {
 	run.markRefused("session:x", event.SessionClosedEventType, at)
 	run.asInput()
 	run.session(2)
+	if report.PlacementProblem(run.out) == nil {
+		t.Fatal("setup: the placement check places every mark")
+	}
 	if got := append(report.SellEndedAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum),
 		report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum)...); len(got) != 0 {
 		t.Errorf("a dry-run sell paged: %+v", got)
 	}
+}
+
+// Beside an unplaced mark only a release recorded as a dry-run's is spared
+// its withheld card: one recorded in paper or live mode is carded even when
+// its send flag reads false, as the validator accepts that record and the
+// engine sends by its mode, so the flag alone is no proof it was never sent
+// (fail closed, AGENTS.md; ADR 0026, point 3).
+func TestAnUnplacedMarkCardsAPaperSellWhoseSendFlagReadsFalse(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-flag")
+	sell.Send = false
+	if err := sell.ValidateSchema(sell.SchemaVersion()); err != nil {
+		t.Fatalf("setup: the release is not one the reader accepts: %v", err)
+	}
+	run.session(0)
+	run.release(0, sell)
+	run.session(1)
+	run.markRefused("session:x", event.SessionClosedEventType, day(1).Add(time.Hour))
+	run.asInput()
+	run.session(2)
+	if report.PlacementProblem(run.out) == nil {
+		t.Fatal("setup: the placement check places every mark")
+	}
+	checkWithheld(t, report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum), sell.InstrumentID)
 }
 
 func TestAnUnplacedMarkWithholdsVerdictsOnFinishedSells(t *testing.T) {
