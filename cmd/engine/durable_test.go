@@ -394,6 +394,46 @@ func TestSamePathResolvesEachDirectoryAsTheFileSystemDoes(t *testing.T) {
 	}
 }
 
+// TestSameExactPathMatchesNamesOnlyByteForByte: the check whose match
+// accepts a -resume as the latest run matches names exactly, letter case
+// included, and keeps samePath's directory identity (ADR 0027, the restart
+// model); samePath itself still folds case for the checks whose match
+// refuses. Only the directories are examined, so the names need not exist.
+func TestSameExactPathMatchesNamesOnlyByteForByte(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "other", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatalf("make the link's target: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	sep := string(filepath.Separator)
+	throughLinkUp := link + sep + ".." + sep + "run.log"
+	for _, tc := range []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"one spelling", filepath.Join(root, "run.log"), filepath.Join(root, "run.log"), true},
+		{"names differing only in case", filepath.Join(root, "A.log"), filepath.Join(root, "a.log"), false},
+		{"a Kelvin sign that folds to k", root + sep + "\u212Aun.log", filepath.Join(root, "kun.log"), false},
+		{"NFC against NFD", root + sep + "\u00e9.log", root + sep + "e\u0301.log", false},
+		{"a dot segment", root + sep + "." + sep + "run.log", filepath.Join(root, "run.log"), true},
+		{"link then up is not the link's parent", throughLinkUp, filepath.Join(root, "run.log"), false},
+		{"link then up is the target's parent", throughLinkUp, filepath.Join(root, "other", "run.log"), true},
+		{"another directory", filepath.Join(nested, "run.log"), filepath.Join(root, "run.log"), false},
+	} {
+		if got := sameExactPath(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: sameExactPath(%q, %q) = %v, want %v", tc.name, tc.a, tc.b, got, tc.want)
+		}
+	}
+	if a, b := filepath.Join(root, "A.log"), filepath.Join(root, "a.log"); !samePath(a, b) {
+		t.Errorf("samePath(%s, %s) = false, want true: the checks whose match refuses still fold case", a, b)
+	}
+}
+
 // TestCreateLogFileFlushesTheDirectoryThatHoldsTheLog: a ".." after a
 // symbolic link climbs from the link's target, so link/../run.log is created
 // in the target's parent. The directory flushed must be that one, resolved

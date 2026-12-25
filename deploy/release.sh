@@ -1462,11 +1462,27 @@ require_native_programs() {
 # 1 KiB/s for a minute is a stall and ends then; no retry starts once
 # MAX_SECONDS have passed, so every attempt together ends within twice
 # MAX_SECONDS (curl lets a retry begun inside the limit run its own).
+# Success is curl's zero exit and a regular file at OUT: some curl builds
+# exit 0 after a failed read (a missing file:// source) and write nothing, so
+# the exit status alone would fail open. Any file already at OUT is removed
+# first, so one left by an earlier fetch cannot pass for this one; a symlink
+# or anything else that is not a regular file at OUT is refused, not removed,
+# so nothing outside OUT is deleted or written through.
+# The rules are in docs/manual/server.md, "What is pinned".
 # deploy/provision.sh carries the same function, word for word (ti-release is
 # installed as one file and cannot source anything beside it);
 # deploy/rehearsal/test-fetch-bounds.sh keeps the two identical.
 bounded_fetch() {
-  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+  if test -L "$2" || { test -e "$2" && ! test -f "$2"; }; then
+    echo "bounded_fetch: $2 is not a regular file; refusing to download over it" >&2
+    return 1
+  fi
+  rm -f -- "$2" || return 1
+  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1" || return
+  if test -L "$2" || ! test -f "$2"; then
+    echo "bounded_fetch: curl left no regular file at $2 for $1" >&2
+    return 1
+  fi
 }
 
 # fetch URL OUT: a download of five minutes per attempt, ten minutes in all
