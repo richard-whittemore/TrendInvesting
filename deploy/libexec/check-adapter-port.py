@@ -27,6 +27,20 @@ def main():
             expected = int(ports[0])
             if not 1 <= expected <= 65535:
                 raise ValueError()
+            # Fail closed: only ports the host guard covers, 4001-4004
+            # (deploy/etc/nftables/ti-gateway-guard.nft; docs/manual/server.md,
+            # "The server's own guard on the Gateway's ports"); keep both
+            # ranges the same. The file is an instance's, which must not take
+            # the joint Gateway's 4001 (live) or 4002 (paper) (docs/manual/
+            # server.md, "The Traditional IRA's Gateway").
+            if not 4001 <= expected <= 4004:
+                print(f"adapter port check: {gateway}: TI_GATEWAY_API_PORT {expected} is outside the guarded ports 4001-4004; "
+                      "see docs/manual/server.md, \"The server's own guard on the Gateway's ports\"", file=sys.stderr)
+                return 64
+            if expected <= 4002:
+                print(f"adapter port check: {gateway}: TI_GATEWAY_API_PORT {expected} is the joint Gateway's (4001 live, 4002 paper); "
+                      "a Gateway instance needs its own; see docs/manual/server.md, \"The Traditional IRA's Gateway\"", file=sys.stderr)
+                return 64
     except (OSError, ValueError):
         print(f"adapter port check: {gateway}: requires a valid TI_GATEWAY_API_PORT", file=sys.stderr)
         return 64

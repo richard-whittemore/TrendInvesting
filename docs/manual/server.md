@@ -1557,7 +1557,15 @@ The joint command stays `xvfb-run -a`. Instances require `TI_GATEWAY_DISPLAY`,
 an integer from 1 to 999: Traditional IRA uses **100** (`xvfb-run -n 100`);
 reserve **101** for Roth if provisioned. `PrivateTmp` hides display lock files
 between services, so instances must use distinct fixed numbers.
-Instances also require a valid `TI_GATEWAY_API_PORT`.
+Instances also require a valid `TI_GATEWAY_API_PORT`. It must be one of the
+guarded ports **4001–4004** ("The server's own guard on the Gateway's ports",
+below), and an instance must not use the joint Gateway's own ports, 4001 (live)
+or 4002 (paper): the Traditional IRA uses 4003 and the Roth reserves 4004. Any
+other value stops the Gateway before it starts: `journalctl -u
+ti-gateway@trad-ira` shows `render-ibc-config: API port … is outside the
+guarded ports 4001-4004` or `… is the joint Gateway's (4001 live, 4002 paper)`.
+Set the port back to 4003 by rerunning `sudo deploy/provision.sh services`,
+which rewrites the file.
 
 Provisioning refuses symlinked instance directories, including `Jts`, and
 creates the instance's `Jts` settings directory owned by `ti-gateway`.
@@ -1592,7 +1600,9 @@ Existing adapter JSON files are preserved by provisioning: if already present,
 set `port` to `4003` in `/etc/trend-investing/adapters/trad-ira.json` before
 starting that adapter. Its `ExecStartPre` refuses a JSON port that differs
 from `TI_GATEWAY_API_PORT` in `/etc/trend-investing/gateway-trad-ira.env`,
-naming the configuration file and expected port. New examples already use this port. The Roth example
+naming the configuration file and expected port. It also refuses, naming
+the Gateway file, a `TI_GATEWAY_API_PORT` outside the guarded 4001–4004 or
+equal to the joint Gateway's 4001 or 4002, even when the JSON port matches it. New examples already use this port. The Roth example
 reserves **4004**; its Gateway is not provisioned or enabled in this slice.
 On the Mac mini both Linux Gateway units are masked. The adapter template
 unit override removes the instance Gateway dependency and requires port **4002**
@@ -2423,6 +2433,15 @@ the server's own adapters should connect. The server drops TCP traffic to
 ports 4001–4004 unless it arrives on loopback (`lo`). This covers IPv4 and
 IPv6, independently of Tailscale's access policy and IBC's
 `AcceptIncomingConnectionAction=reject`, which stays in place.
+
+The guard covers only 4001–4004, so a Gateway or adapter set to any other
+port would be open to the network. Both refuse to start instead: the
+Gateway's settings step stops with `render-ibc-config: API port … is outside
+the guarded ports 4001-4004`, and an IRA adapter's port check with `adapter
+port check: … is outside the guarded ports 4001-4004`. The remedy is to put
+the port back ("The Traditional IRA's Gateway", above), not to widen the
+guard; a change to the guarded range must change the guard, the Gateway's
+settings step and the adapter's port check together.
 
 Tailscale's input rules can accept tailnet traffic before ufw sees it, so
 ufw's denies alone do not close these ports. The separate nftables table

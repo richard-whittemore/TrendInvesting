@@ -70,10 +70,23 @@ fi
 
 # IBC config.ini's OverrideTwsApiPort isolates paper Gateways (server.md,
 # "The Traditional IRA's Gateway"). An unset override preserves the template.
+# Fail closed: the override must be a port the host guard covers, 4001-4004
+# (deploy/etc/nftables/ti-gateway-guard.nft; server.md, "The server's own
+# guard on the Gateway's ports"); keep both ranges the same. An instance must
+# not take the joint Gateway's ports, 4001 live and 4002 paper (server.md,
+# "The Traditional IRA's Gateway").
 if test -n "${TI_GATEWAY_API_PORT:-}"; then
   if ! [[ $TI_GATEWAY_API_PORT =~ ^[0-9]{1,5}$ ]] ||
      (( 10#$TI_GATEWAY_API_PORT < 1 || 10#$TI_GATEWAY_API_PORT > 65535 )); then
     echo "render-ibc-config: invalid API port" >&2
+    exit 64
+  fi
+  if (( 10#$TI_GATEWAY_API_PORT < 4001 || 10#$TI_GATEWAY_API_PORT > 4004 )); then
+    echo "render-ibc-config: API port $((10#$TI_GATEWAY_API_PORT)) is outside the guarded ports 4001-4004; see docs/manual/server.md, \"The server's own guard on the Gateway's ports\"" >&2
+    exit 64
+  fi
+  if test -n "${TI_GATEWAY_INSTANCE:-}" && (( 10#$TI_GATEWAY_API_PORT <= 4002 )); then
+    echo "render-ibc-config: API port $((10#$TI_GATEWAY_API_PORT)) is the joint Gateway's (4001 live, 4002 paper); a Gateway instance needs its own; see docs/manual/server.md, \"The Traditional IRA's Gateway\"" >&2
     exit 64
   fi
   export IBC_V_OverrideTwsApiPort=$TI_GATEWAY_API_PORT
