@@ -37,6 +37,16 @@ Run from `adapter/`. Every command takes `--out DIR`, the recordings folder.
 | `python3 -m marketdata retract --out DIR --session YYYY-MM-DD --reason TEXT` | that the exchange cancelled a session (below) | no |
 | `python3 -m marketdata verify --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD` (give `--asof` the last recorded session, since its default, today, reports today's unrecorded session as missing) | Checks whole-market recordings and gaps, reports the first failure of each independent check per file and exits 1 on failure. A span with no NYSE session is refused. See [Checking recordings before an upgrade](#checking-recordings-before-an-upgrade). | no, and it never uses the network |
 
+`backfill` reads the retractions in `--out DIR`. It skips each cancelled day
+without requesting bars or counting it toward `--sessions`, reaching further
+back for the requested number of sessions. A retracted day whose grouped or
+universe bars are already recorded contradicts its retraction: `backfill`
+stops before any request, exits 1 and leaves both files for you to settle.
+
+`--sessions` must be positive. For `bars` and `actions`, `--lookback-days`
+must be zero or more. Zero selects just the end date. The command rejects
+invalid counts with exit 2 before looking up the key or making a request.
+
 If your recordings hold an older 253-session backfill, extend it to 260
 before a fresh run's first decision: `backfill --sessions 260` resumes and
 records only the missing days. A stock you hold with a missing day is scored

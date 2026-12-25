@@ -39,9 +39,13 @@ if grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9._-]+\.log$' "$logs/SHA256SUMS"; then
 fi
 twice=$(cut -c67- "$logs/SHA256SUMS" | sort | uniq -d)
 test -z "$twice" || sums_fail "lists $twice more than once"
+# Match the engine's filepath.Glob, including hidden logs (docs/manual/shadow-replay.md,
+# "In the release and nightly on main"). A newline would give grep multiple patterns.
+shopt -s dotglob nullglob
 for path in "$logs"/*.log; do
-  test -e "$path" || continue
-  grep -qxF "$(basename "$path")" <(cut -c67- "$logs/SHA256SUMS") || sums_fail "does not list $(basename "$path")"
+  name=${path##*/}
+  [[ $name != *$'\n'* ]] || sums_fail "a log name contains a newline"
+  grep -qxF -- "$name" <(cut -c67- "$logs/SHA256SUMS") || sums_fail "does not list $name"
 done
 if command -v sha256sum >/dev/null 2>&1; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
 (cd "$logs" && "${check[@]}" SHA256SUMS) >&2 || sums_fail "a committed log does not have its recorded SHA-256"
