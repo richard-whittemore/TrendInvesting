@@ -15,7 +15,8 @@
 #                                          --id it refuses (status 1) unless
 #                                          it can confirm the marker: a
 #                                          regular file, or none at all.
-#                                          Plain end removes whatever is there
+#                                          Plain end removes the marker file
+#                                          or link without checking it
 #   ti-maintenance status                  say whether one is open, and until when
 #   ti-maintenance left                    print the seconds a window has left, 0 if none
 #   ti-maintenance is-open                 exit 0 when one is open, 1 when not

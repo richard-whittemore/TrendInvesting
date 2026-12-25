@@ -164,6 +164,7 @@ if run $t0 end --id >/dev/null 2>&1; then fail "end --id with no id was accepted
 #   none, folder there                not found     0     left as it is
 #   none, folder missing too          not found     0     left as it is
 #   symlink, folder, FIFO, other      ok            1     could not look up ... to close window
+#   regular file, unreadable          ok            1     could not read ... to close window
 #   anything                          other error   1     could not look up ... to close window
 # Each refused case leaves the entry exactly where it was.
 refused() { # refused NAME FILE: end --id must exit 1 with the refusal and touch nothing
