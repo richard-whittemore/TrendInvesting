@@ -64,6 +64,11 @@ The reporter reads the adapter's `/etc/trend-investing/ibkr-maintenance.json`.
 A missing file means no windows. Outside session-near, an operational incident
 inside a window is marked **scheduled IBKR interruption**, reaches only the
 alerts repository and ntfy, and never reaches Pushover while the window lasts.
+[Flex token expiry](reconciliation.md#flex-token-expiry) follows the same
+timing without the marking, since maintenance does not cause an expiry.
+A missing or invalid date leaves a deferred urgent page on its original
+schedule. A clock correction cannot lower the stage for the same expiry
+date or trigger a second urgent page.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
 incident until the window closes, when its reminders resume.
@@ -261,6 +266,8 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: account changed` | Class: operational. routine; never paged |
 | `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
+| `<account>: Flex token expiry date <problem>` | Class: operational. Routine, never paged |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety |
@@ -415,6 +422,7 @@ account.
 | "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included; the engine applies only the approval recorded straight after the run's configuration, which opens the log, so an approval anywhere else in the log, which it refuses, changes nothing here, nor the state any other page's advice names, nor the dashboard's, nor Boost's count of rejections and the orders a clearance may name; an IRA's approval counts only once its run has recorded that it accepted that approval (`strategy.run.approval-accepted`, naming the approval, its place in the log and the account), since the log keeps an approval the run refused with no mark of the refusal; so when the IRA approval straight after the configuration has no such record that fits it exactly, whether its state (perhaps Halted) is in force is unknown, and the reporter refuses the journal as unreadable rather than show the account Normal. It does the same when such a record cannot be read (for example one written by a newer engine than the installed reporter), names that approval at another place in the log or for another account, or names an approval for another account or one with no IRA state, and when a Boost account's approval straight after its configuration is for another account or carries IRA state: the engine refuses each of these too), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged (for the joint account, every order refused but the one sale back to 98%; for an IRA, every order refused, with no exception, since that sale is the margin account's alone), a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
+| [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. A missing or invalid date gets one notice per problem |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
 The table leaves out the alerts about the server and about the reporter's own
@@ -616,7 +624,8 @@ each `-repeat-interval` (default 30 minutes, your setting under ADR 0019),
 for as long as you have not acknowledged it, overnight and at weekends too
 (below, "When the reporter runs"). A Gateway outage, and a failed engine,
 adapter, reporter or Gateway, is instead reminded at most hourly until it is
-over ("Paging invariant", above). Every other alert is sent once. ADR 0019
+over ("Paging invariant", above). A Flex expiry warning repeats weekly until
+the urgent stage or a new date replaces it. Every other alert is sent once. ADR 0019
 asks for "a fixed interval" and leaves its length to you; 30 minutes is the
 program's default and the server's setting, not a recorded decision of yours.
 Change it with `-repeat-interval` in the unit if you want another.
@@ -1248,7 +1257,11 @@ ellipsis). A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
 information says "Nothing now, if you moved money that day; otherwise check
 IBKR's activity for the transfer" in place of its title's sentence, which
-points to the recovery runbook. The test of the manual
+points to the recovery runbook. When the Flex reader's final line matches
+its [error 1012](reconciliation.md#flex-token-expiry) message exactly, the
+page gives the fixed token renewal instruction. A diagnostic quoting that
+message gets the general failed-unit advice.
+The test of the manual
 (`internal/manualaudit`) holds every alert's sentence to its row, so editing
 the first sentence of a row's "What you do" cell changes the page with it.
 One alert is always one
@@ -2977,6 +2990,8 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: the run's settings file is missing` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
+| `<account>: Flex token expiry date <problem>` | Class: operational. routine once per problem, never paged | [Flex token expiry](reconciliation.md#flex-token-expiry) |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry | [Flex token expiry](reconciliation.md#flex-token-expiry) |
 | `<account>: the history of earlier runs is unavailable` | Class: operational. routine | this chapter, below |
 | `<account>: a restored log looks newer than the current run` | Class: operational. routine | this chapter, below |
 | `<account>: engine <state> (<reason>)` (Degraded or Halted). A reconciliation's own state is announced by its reconciliation alert instead, so this one is mostly the risk gate's, `risk-limit-breached`. A Degraded alert's text names its scope (instruments, orders, cash; for a reconciliation's reason, "What differed"; for `risk-limit-breached`, that the gate refused an order that broke a hard limit, named in the order-refused alert), the account, what is withheld and what still goes, and the runbook section to follow: `docs/runbooks/halted-account.md`, "First, in every case", for `risk-limit-breached`, and `docs/runbooks/reconciliation.md`, "First, in every case", for a reconciliation's reason. A Halted alert points the same way. On cash alone: every buy is withheld and every sell still goes. On an instrument: every buy and every order on the named instrument are withheld; sells of other instruments still go. On an order: its instrument, shown in brackets after it, is frozen and sells of others still go; when the record gives an order no instrument, or says the orders are unknown ("orders no record states"), every instrument is frozen and no other sell goes. Only the joint account's text adds the exception, the one sale back toward 98% of the instrument Boost holds when Boost's exit fires or the margin alarm is urgent; an IRA's names no sale back to 98%, Degraded or Halted, since that sale does not apply to the IRAs | Class: capital-safety. urgent, repeated until acknowledged | [states and kill switch](states-and-kill-switch.md); a reconciliation's own reasons in [reconciliation](reconciliation.md) |

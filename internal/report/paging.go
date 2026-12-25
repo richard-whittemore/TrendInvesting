@@ -32,7 +32,7 @@ func (a Alert) Class(near bool) Class {
 			return CapitalSafety
 		}
 		return Operational
-	case KindGatewayLoggedOut, KindGatewayResetWait, KindHistoryUnavailable, KindRestoredLogNewer, KindAccountChanged, KindIncompleteReadUnreadable:
+	case KindGatewayLoggedOut, KindGatewayResetWait, KindHistoryUnavailable, KindRestoredLogNewer, KindAccountChanged, KindIncompleteReadUnreadable, KindFlexExpiry:
 		return Operational
 	default:
 		return CapitalSafety

@@ -512,7 +512,7 @@ Boost instance's account id is `joint`.
 | `/etc/trend-investing/gateway-login` | which login the joint Gateway uses, `joint` or `live` ("Where the secrets live", below) | created once; you change it with `sudo ti-gateway-login` |
 | `/etc/trend-investing/adapters/boost.json`, `trad-ira.json` and `roth-ira.json` | one adapter's settings: the Gateway's address and port (4002, 4003, 4004), client ID (11, 12, 13), mode and the paper sending switch (`paper_sending_enabled`), timeouts; no account number | created once from `deploy/etc/adapters/` by `provision.sh services`, never overwritten; you edit it for paper |
 | `/etc/trend-investing/ibkr-maintenance.json` | IBKR's scheduled interruption windows, read by the adapters, the reporter and the Gateway healer ("The Gateway is logged out", below) | created once by `provision.sh services`, then yours |
-| `/etc/trend-investing/reporter.env` | when an operational alert may ring your phone ("The Gateway is logged out", below) | you, by hand; without it the built-in default `session` applies |
+| `/etc/trend-investing/reporter.env` | when an operational alert may ring your phone ("The Gateway is logged out", below) and each paper login’s [Flex expiry date](reconciliation.md#flex-token-expiry) | you, by hand; without it the built-in default `session` applies |
 | `/etc/trend-investing/memory.env` | the first day of the memory measurement week ("Measuring the server", below) | you, by hand |
 
 **Caution:** `provision.sh services` installs an account's settings file
@@ -2272,7 +2272,7 @@ next firing, five minutes later, checks again.
 Install the non-secret policy for **both** the timer and the unit-failure hook:
 
 ```sh
-sudo install -m 0644 deploy/etc/reporter.env.example /etc/trend-investing/reporter.env
+sudo test -e /etc/trend-investing/reporter.env || sudo install -m 0644 deploy/etc/reporter.env.example /etc/trend-investing/reporter.env
 # Install the shared adapter/reporter schedule only if it is not already configured:
 sudo test -e /etc/trend-investing/ibkr-maintenance.json || sudo install -m 0644 deploy/etc/ibkr-maintenance.json.example /etc/trend-investing/ibkr-maintenance.json
 ```
