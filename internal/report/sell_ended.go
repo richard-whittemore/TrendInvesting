@@ -42,8 +42,13 @@ const KindSellEnded Kind = "sell-ended"
 // the same; a reporter whose state is new holds it back by its channel
 // baseline (ADR 0019, "Alerting"). A withheld decision, the owner's
 // clearance, the sell's own decision recorded again and a record that
-// cannot be read supersede nothing: the shares may still be held. entries
-// are the log's committed records in recording order. The caller supplies
+// cannot be read supersede nothing: the shares may still be held. With a
+// refusal mark the placement check refuses (placementProblem) it returns
+// none: the log keeps no verdict, and IncompleteSellAlerts cards each sell
+// released for sending instead (docs/manual/alerts-and-dashboard.md, "What
+// triggers an alert", the paragraph on a mark the reader cannot place; ADR
+// 0027, note of 2026-12-17). entries are the log's committed records in
+// recording order. The caller supplies
 // the deployment instance, never the journal's broker account ID; empty or
 // invalid means unknown and omits unit commands (ADR 0019, "Alerting";
 // docs/live-trading/lessons-2026-10.md L8).
@@ -55,6 +60,12 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 		instance = ""
 	}
 	log := readSells(entries)
+	if log.unplaced != nil {
+		// A mark the reader cannot place keeps no verdict
+		// (docs/manual/alerts-and-dashboard.md, the paragraph on a mark the
+		// reader cannot place; ADR 0027, note of 2026-12-17).
+		return nil
+	}
 	var out []Alert
 	for _, id := range log.order {
 		end, ok := log.ended[id]

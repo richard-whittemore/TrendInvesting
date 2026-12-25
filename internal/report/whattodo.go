@@ -108,6 +108,8 @@ var whatToDo = []whatToDoEntry{
 		"Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
 		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
+	{"%s: sell of %s released for sending, state unverified (latest session read ending %s)",
+		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
 	{"%s: operator clearance %s refused",
 		"Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance.", nil, nil},
 	{"%s: operator clearance %s not read",

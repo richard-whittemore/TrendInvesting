@@ -2262,7 +2262,10 @@ Choose between them only with help.
   only by the engine's case-insensitive match; no broken escape; no
   character too new for its Python). It reads every field each input
   states, so an exact repeat is refused too, and it reads the input's type
-  as the engine does, whatever its case (`TYPE` is the type). It checks the
+  as the engine does, whatever its case (`TYPE` is the type; a pending
+  input that states its type only in another case is stopped first by the
+  margin check, as one that cannot be classified: [the IBKR
+  adapter](ibkr-adapter.md), "The margin ratio"). It checks the
   pending input, every outbox entry and every line of the staged file this
   run could resume. The data job never writes such an input, so a refusal
   means an earlier build or a hand edit saved it. The stop names each

@@ -727,7 +727,7 @@ class LoopTests(unittest.TestCase):
 
     def test_an_input_awaiting_its_reply_is_an_order_due_so_three_tries_then_stop(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
         self.assertIn("order is due", str(caught.exception))
@@ -1552,7 +1552,7 @@ class LoopTests(unittest.TestCase):
 
     def test_a_read_of_the_account_with_cash_unread_and_an_order_due_stops_before_any_order(self):
         self.fake.summary = SUMMARY[:1]
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         loop = self.loop()
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
@@ -1800,7 +1800,7 @@ class LoopTests(unittest.TestCase):
     def test_a_stop_that_already_ended_the_episode_does_not_try_a_failed_removal_again(self):
         # ADR 0025, clarification of 2026-12-15, "How it is built": a removal that fails at a stop is not tried again.
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")) as remove, \
                 self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(ReconcileIncomplete):
             loop.run(lambda: False)
@@ -1914,7 +1914,7 @@ class LoopTests(unittest.TestCase):
             with self.subTest(account=account):
                 self.setUp()
                 self.fake.positions = [self.unnamed_position(account)]
-                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
                 with self.assertRaises(ReconcileIncomplete) as caught:
                     self.loop().start()
                 self.assertIn("order is due", str(caught.exception))

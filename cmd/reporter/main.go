@@ -337,7 +337,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	withIssueRecords(senders, repeats)
 	if !waiting && refused == nil {
 		var restored, current string
-		restored, current, examined = restoredLogNewer(*journalPath)
+		var repeated string
+		restored, current, examined, repeated = restoredLogNewer(*journalPath)
+		if repeated != "" {
+			alerts = append(alerts, logRepeatsKeyAlert(account, repeated, now()))
+		}
 		if restored != "" {
 			alerts = append(alerts, report.RestoredLogNewerAlert(account, restored, current, now()))
 		}
@@ -889,15 +893,22 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 // first records are read. A directory that cannot be listed or read here
 // warns of nothing and is not examined: the journal itself was read, and its
 // alerts stand. examined is true only when every log's start was read, so
-// that no restored log was found is known and not merely unseen.
-func restoredLogNewer(path string) (restored, current string, examined bool) {
+// that no restored log was found is known and not merely unseen. A log of
+// the folder that repeats a key in the part read here is the exception: its
+// refusal's text is returned as repeated, since it stops the engine's next
+// start for a person (docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Only that part is covered: each log's first two groups, and the
+// whole of a log read to break a tie of starts. A repeat further into a log
+// is not seen here; the engine's next start, which reads every log whole,
+// refuses it (docs/manual/alerts-and-dashboard.md, the row for this alert).
+func restoredLogNewer(path string) (restored, current string, examined bool, repeated string) {
 	if filepath.Ext(path) != ".log" {
-		return "", "", false
+		return "", "", false, ""
 	}
 	dir := filepath.Dir(path)
 	files, err := restart.ListLogs(dir, ".log")
 	if err != nil {
-		return "", "", false
+		return "", "", false, ""
 	}
 	open := func(name string, groups int) (journal.Recovery, error) {
 		f, err := os.Open(filepath.Join(dir, name))
@@ -913,10 +924,33 @@ func restoredLogNewer(path string) (restored, current string, examined bool) {
 	head, newer, err := restart.ChainHead(files,
 		func(name string) (journal.Recovery, error) { return open(name, 2) },
 		func(name string) (journal.Recovery, error) { return open(name, -1) })
-	if err != nil {
-		return "", "", false
+	if refusal := (*journal.RepeatedKeyError)(nil); errors.As(err, &refusal) {
+		return "", "", false, err.Error()
 	}
-	return newer, head, true
+	if err != nil {
+		return "", "", false, ""
+	}
+	return newer, head, true, ""
+}
+
+// kindLogRepeatsKey is a log of the engine's folder that repeats a key.
+// Unknown to report.Alert.Class, it keeps the capital-safety route
+// (docs/manual/alerts-and-dashboard.md, "Paging invariant").
+const kindLogRepeatsKey report.Kind = "log-repeats-key"
+
+// logRepeatsKeyAlert reports refusal, a log of the engine's folder refused for
+// repeating a key while the folder was searched for the current run. The
+// journal itself was read and its alerts stand, but the engine's next start
+// reads every log of the folder and stops on this one for a person: the log
+// is kept unchanged, never quarantined, resumed or restored over (ADR 0027,
+// "How it is read"; docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Its key is the account and the refusal, so one log is one incident.
+func logRepeatsKeyAlert(account, refusal string, at time.Time) report.Alert {
+	return report.Alert{
+		Key: "log-repeats-key:" + account + ":" + refusal, Kind: kindLogRepeatsKey, Severity: report.Urgent, AccountID: account, At: at,
+		Title: account + ": a log in the engine's folder repeats a key",
+		Body:  "The reporter read the journal, but another log in its folder is refused: " + refusal + ". The engine's next start reads every log in the folder and will refuse to start on it. Stops and orders at the broker are unaffected.",
+	}
 }
 
 // forget removes from the delivery state every channel's record of the

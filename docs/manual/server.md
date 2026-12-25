@@ -2489,10 +2489,12 @@ recovery cannot close it, and its own first page skips the ten-minute grace
 and the paging policy's escalation delay, and so does its retry when a send
 fails or the reporter stops before it goes (restart windows, maintenance holds
 and the policy's quiet routing still hold it). The waiver covers only the
-grace and delay counted from the hand-over itself. A restart window open at
-the hand-over, or one that opens before the page goes, and a reset night's
-end bring the ten minutes back, counted from the window's or night's end: a
-refused login at 23:50, inside the nightly restart window, pages at 00:40. A
+grace and delay counted from the hand-over itself. Any restart window the
+outage runs into (open at the hand-over, opening before the page goes, or
+opening after it) and a reset night's end bring the ten minutes back, counted
+from the window's or night's end: a refused login at 23:50, inside the nightly
+restart window, pages at 00:40, and a reminder of an evening hand-over that
+falls due inside that window also waits until 00:40. A
 scheduled IBKR window open at the hand-over, or one that opens later, brings
 the escalation delay back, counted from the window's end. An
 outage the journal evidenced from its first observation (a refused login, a

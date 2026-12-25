@@ -579,12 +579,50 @@ class OutboxInvalid(ValueError):
     """The outbox file is not as the adapter writes it; the adapter stops before sending anything."""
 
 
+class FileNotEncodable(ValueError):
+    """The adapter refused to write NaN or an infinity, which JSON cannot carry, to one of its own files.
+
+    It names the file and, where there is one, the input; the file is as it
+    was. It is a stop (fail closed, AGENTS.md) and never says nothing was
+    sent: an order may have gone out earlier in the session
+    (docs/manual/ibkr-adapter.md, "Every stop, and the command that settles
+    it").
+    """
+
+    def __init__(self, path, input_id=None):
+        what = "" if input_id is None else "input {} holds it, and ".format(_shown_id(input_id))
+        super().__init__(
+            "cannot encode {}: it holds or would hold NaN or an infinity, which JSON cannot carry; {}the file is "
+            "as it was; orders sent earlier in the session are not undone".format(path, what))
+
+
 class _StatedTwice(ValueError):
     """An object in saved evidence states one name twice; name is the name, masked, escaped and cut."""
 
     def __init__(self, name):
         super().__init__(name)
         self.name = name
+
+
+def _encoded(value, path, input_id=None, ids=None, **options):
+    """value as JSON text, or FileNotEncodable naming path and the input, before anything is opened or written.
+
+    ids, when value is a list, is each item's input ID: the first item that
+    cannot be encoded alone is the input named.
+    """
+    try:
+        return json.dumps(value, allow_nan=False, **options)
+    except ValueError as err:
+        if "not JSON compliant" not in str(err):
+            raise
+    if ids is not None:
+        for item, ident in zip(value, ids):
+            try:
+                json.dumps(item, allow_nan=False)
+            except ValueError:
+                input_id = ident
+                break
+    raise FileNotEncodable(path, input_id) from None
 
 
 # Scan each maximal token once, even in a very long damaged name. Unlike
@@ -836,7 +874,8 @@ class Outbox:
             os.close(fd)
 
     def _write(self, entries):
-        self._write_text(json.dumps(entries, separators=(",", ":"), allow_nan=False), self.path)
+        self._write_text(_encoded(entries, self.path, ids=[e.get("id") if isinstance(e, dict) else None
+                                                           for e in entries], separators=(",", ":")), self.path)
 
     def _write_text(self, text, path):
         tmp = path + ".tmp"
@@ -1134,8 +1173,10 @@ class PendingInput:
 
     def record_run_ended(self, entry):
         """Append one settled input durably; never removed, so it is never sent or journalled again."""
+        text = _encoded(entry, self.run_ended_path, entry["input"].get("id"), sort_keys=True,
+                        separators=(",", ":"))
         with open(self.run_ended_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
+            f.write(text + "\n")
             f.flush()
             os.fsync(f.fileno())
         self._sync_dir()
@@ -1198,7 +1239,8 @@ class PendingInput:
         A stop mid-write leaves the file as it was, never a torn line
         (fail closed, AGENTS.md).
         """
-        text = "".join(json.dumps(e, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n" for e in entries)
+        text = "".join(_encoded(e, self.never_sent_path, e.get("input_id"), sort_keys=True,
+                                separators=(",", ":")) + "\n" for e in entries)
         tmp = self.never_sent_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1358,9 +1400,11 @@ class PendingInput:
             self._sync_dir()
 
     def _write(self, path, value):
+        ident = value.get("input_id", value.get("id")) if isinstance(value, dict) else None
+        text = _encoded(value, path, ident if isinstance(ident, str) else None, separators=(",", ":"))
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(value, f, separators=(",", ":"), allow_nan=False)
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -1506,7 +1550,8 @@ class Relay:
         if waiting is not None:
             if waiting.get("id") != envelope.get("id"):
                 self._settle(waiting)
-            elif _canonical(waiting) != _canonical(envelope):
+            elif (_canonical(waiting, self._pending.path)
+                  != _canonical(envelope, self._pending.path)):
                 self._settle(waiting)
                 raise InputChanged("input {} was retried with other content; the saved original was settled and "
                                    "this copy is refused".format(envelope.get("id")))
@@ -1768,9 +1813,16 @@ def _tags(broker):
     return {r.client_order_id for r in list(broker.open_orders) + list(broker.executions)}
 
 
-def _canonical(envelope):
-    """An input's content, independent of key order, for telling a retry from a changed input."""
-    return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+def _canonical(envelope, path=None):
+    """An input's content, independent of key order, for telling a retry from a changed input.
+
+    With path, the file the input was read from, an input holding NaN or an
+    infinity (a pending file edited by hand) is FileNotEncodable, naming path
+    and the input; without it, the ValueError the encoder raises.
+    """
+    if path is None:
+        return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _encoded(envelope, path, envelope.get("id"), sort_keys=True, separators=(",", ":"))
 
 
 def released_orders(reply):
@@ -2645,13 +2697,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             unread = report_versions.problem(*report)
             if unread:
                 raise ResolveRefused("nothing is settled: {}".format(unread))
-        # Set aside first, then recorded, then struck: a stop after any step
-        # leaves each entry in the outbox or the set-aside file, never in
-        # neither, and the rerun copies none twice (fail closed, AGENTS.md).
-        if malformed:
-            outbox.set_aside(malformed_texts)
         named = [t for e in settled if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
+        settlement = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
@@ -2660,6 +2708,19 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "session_date": (today or _session_today()).isoformat()}
             if unnamed:
                 settlement["set_aside"] = unnamed
+            # Encoded before anything is set aside, recorded or struck, so a
+            # pending file holding NaN or an infinity refuses the settlement
+            # with nothing changed (fail closed, AGENTS.md).
+            for report in behind:
+                _encoded(report, outbox.path, report["id"])
+            _encoded(waiting, pending.path, input_id)
+            _encoded(settlement, pending.run_ended_path)
+        # Set aside first, then recorded, then struck: a stop after any step
+        # leaves each entry in the outbox or the set-aside file, never in
+        # neither, and the rerun copies none twice (fail closed, AGENTS.md).
+        if malformed:
+            outbox.set_aside(malformed_texts)
+        if settlement is not None:
             pending.record_run_ended(settlement)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
@@ -4125,7 +4186,7 @@ def main(argv=None, today=None):
         if args.set_aside_malformed:
             raise ResolveRefused("--set-aside-malformed is only for --run-ended")
         resolve(pending, args.client_order_id, args.decision, args.reason, today=today, engine_log_path=args.journal)
-    except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid) as err:
+    except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid, FileNotEncodable) as err:
         print("refused: {}".format(err), file=sys.stderr)
         return 1
     print("order {} resolved: {}".format(args.client_order_id, args.decision))
