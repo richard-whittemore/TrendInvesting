@@ -150,11 +150,13 @@ broker snapshot <input> may list order(s) <ids>, released before it, but
 the open-order listing <why>`. The tool writes no approval file and the
 engine does not start. The first such listing decides. A later clear
 listing, a retirement, a `-never-sent` settlement, `-sale-attempted`, a
-stated book or `-clear-incident` does not change the refusal. A readable listing
+stated book or `-clear-incident` does not change the refusal. A listing
 recorded before the sale's release does not refuse the log, and nor does
-one in a log with no incident and no `-never-sent` file. A listing that
-cannot be decoded refuses the log wherever it is, with the decode error
-as the reason.
+one in a log with no incident and no `-never-sent` file. One exception:
+in a log that is checked, a snapshot that does not decode as a broker
+snapshot at all (a number where an account, client order ID or instrument
+belongs, or a list that is not a list) refuses the log even before the
+release, with the decode error as the reason.
 
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
 pending input and any `.never-sent` file in place. Check IBKR's open
