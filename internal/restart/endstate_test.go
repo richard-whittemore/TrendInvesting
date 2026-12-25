@@ -1210,17 +1210,24 @@ func TestObserveNamesPossiblyNamedOrdersInOrder(t *testing.T) {
 func TestObserveNamesNothingForAClearListing(t *testing.T) {
 	broken := saleReported(t, "joint-sale-1").Envelope
 	broken.Payload = json.RawMessage(`[]`)
-	r := restart.NewSaleRetirements("joint")
-	for name, env := range map[string]event.Envelope{
-		"a release":                     saleReleased(t, "joint-sale-1").Envelope,
-		"a clear listing":               clearListing().Envelope,
-		"an exact listing":              saleListed(t, "joint-sale-1").Envelope,
-		"a venue's report":              saleReported(t, "joint-sale-1").Envelope,
-		"an execution":                  fillOf(t, "joint-sale-1", "joint").Envelope,
-		"a report that does not decode": broken,
+	for _, c := range []struct {
+		name string
+		env  event.Envelope
+	}{
+		{"a clear listing", clearListing().Envelope},
+		{"an exact listing", saleListed(t, "joint-sale-1").Envelope},
+		{"a venue's report", saleReported(t, "joint-sale-1").Envelope},
+		{"an execution", fillOf(t, "joint-sale-1", "joint").Envelope},
+		{"a report that does not decode", broken},
 	} {
-		if got := r.Observe(env); got != nil {
-			t.Errorf("%s: Observe = %v, want nil", name, got)
+		// A fresh reader per case, each after the sale's release, so every
+		// record is read with an order it could name.
+		r := restart.NewSaleRetirements("joint")
+		if got := r.Observe(saleReleased(t, "joint-sale-1").Envelope); got != nil {
+			t.Errorf("%s: the release returns %v, want nil", c.name, got)
+		}
+		if got := r.Observe(c.env); got != nil {
+			t.Errorf("%s: Observe = %v, want nil", c.name, got)
 		}
 	}
 }

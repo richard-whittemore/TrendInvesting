@@ -1302,6 +1302,18 @@ var (
 	refusalBuilders = []string{"sale.unknownOutcome", "sale.failureAlert", "sales.refused", "byHandAlert"}
 	pendingBuilders = []string{"marginAlarmAlert", "byHandAlert", "staleSaleAlert", "rejectionAlert", "stoppedRejectionAlert", "sale.failureAlert"}
 	passThrough     = []string{"alerts", "incidentSale.adviceOn", "handSaleSteps"}
+	// builderFixtures are the salePages fixtures that raise each builder's
+	// page on a blocked history, so the sweep reaches every builder listed.
+	builderFixtures = map[string][]string{
+		"sale.unknownOutcome":   {"unread report"},
+		"sale.failureAlert":     {"failed", "failed, end marked"},
+		"sales.refused":         {"refused"},
+		"byHandAlert":           {"withheld, values unreadable", "withheld, unknown working sell", "withheld, not positive"},
+		"marginAlarmAlert":      {"urgent alarm", "urgent alarm, waiting"},
+		"staleSaleAlert":        {"stale"},
+		"rejectionAlert":        {"rejection"},
+		"stoppedRejectionAlert": {"rejection while stopped"},
+	}
 )
 
 // TestEverySaleAdviceBuilderIsSwept: every function in the package's source
@@ -1381,6 +1393,63 @@ func TestEverySaleAdviceBuilderIsSwept(t *testing.T) {
 	for name := range known {
 		if !found[name] {
 			t.Errorf("%s is listed but gives no sale advice in the package's source", name)
+		}
+	}
+	for want, names := range map[bool][]string{true: refusalBuilders, false: pendingBuilders} {
+		for _, name := range names {
+			tailed := false
+			for _, fixture := range builderFixtures[name] {
+				c, ok := salePages[fixture]
+				if !ok {
+					t.Errorf("%s: fixture %q is not in salePages", name, fixture)
+				}
+				tailed = tailed || (ok && c.refuses == want)
+			}
+			if !tailed {
+				t.Errorf("%s has no blocked fixture in salePages ending with its tail (refusal = %v)", name, want)
+			}
+		}
+	}
+}
+
+// TestTheReportBlocksExactlyWhereTheToolRefuses: on each blocked history
+// the operator tool refuses the log over the listing and the page says
+// approval from this history is blocked; on each control the tool reads the
+// log and no page says so. Any other tool error fails the test rather than
+// counting as a refusal (ADR 0019, amended 2026-10-17, reading 4;
+// restart.ReadEndState).
+func TestTheReportBlocksExactlyWhereTheToolRefuses(t *testing.T) {
+	const blockedWords = "approval from this history is blocked"
+	pages := []string{"refused", "withheld, values unreadable", "stale", "rejection"}
+	check := func(t *testing.T, s *stream, page string, blocked bool) {
+		t.Helper()
+		_, err := restart.ReadEndState(toolEntries(s), "joint", "run.log")
+		switch {
+		case blocked && (err == nil || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), "may list order(s)")):
+			t.Errorf("the tool does not refuse the log over the listing: %v", err)
+		case !blocked && err != nil:
+			t.Fatalf("the tool refuses a control log: %v", err)
+		}
+		c := salePages[page]
+		for path, alerts := range readers(t, s, "boost", c.paths...) {
+			if got := strings.Contains(pageOn(t, alerts, c.key), blockedWords); got != blocked {
+				t.Errorf("%s: the page says approval is blocked = %v, the tool refuses = %v", path, got, blocked)
+			}
+		}
+	}
+	for _, page := range pages {
+		t.Run("blocked/"+page, func(t *testing.T) {
+			s := blockedHistory(t)
+			salePages[page].add(s)
+			check(t, s, page, true)
+		})
+		for history, build := range controlHistories {
+			t.Run(history+"/"+page, func(t *testing.T) {
+				s := newStream(t)
+				build(s, history != "no listing")
+				salePages[page].add(s)
+				check(t, s, page, false)
+			})
 		}
 	}
 }
