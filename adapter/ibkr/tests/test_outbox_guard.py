@@ -1,6 +1,7 @@
 """Restart with synthetic margin readings on disk (ADR 0019, ADR 0027, docs/manual/ibkr-adapter.md)."""
 import json
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -20,6 +21,7 @@ from fake_tws import ACCOUNT
 from margin_reading import MARGIN_READING_TYPE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record
 from test_loop import released_order
+from test_relay import saved_evidence
 from urgent_snapshot import ID_SUFFIX
 
 AT = "2027-01-14T22:05:00Z"
@@ -76,11 +78,7 @@ def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
 
 
 def evidence(loop):
-    paths = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
-             loop.pending.run_ended_path, loop.pending.run_path]
-    if loop.delivery:
-        paths.extend((loop.delivery.record.path, loop.delivery.staged.path))
-    return {p: Path(p).read_bytes() for p in paths if Path(p).exists()}
+    return saved_evidence(loop.pending, loop.outbox, loop.delivery)
 
 
 class StartTests(unittest.TestCase):
@@ -437,6 +435,157 @@ class StartTests(unittest.TestCase):
         self.waiting(reading(excess=excess), committed=True)
         loop.pending.record_decision(dict(client_order_id="found", input_id="tick", decision=relay.DECIDE_AT_BROKER))
         return loop
+
+    def test_repeated_handover_fields_stop_before_cleanup_or_resend(self):
+        for record, raw, field in (
+                ("handover_path", '{"tw-paper-1":"sent","tw-paper-1":"resend:2026-10-17"}', '"tw-paper-1"'),
+                ("decisions_path", '\n{"client_order_id":"tw-paper-1","decision":"sent","decision":"resend"}\n',
+                 'line 2 states the field "decision"')):
+            with self.subTest(record=record):
+                loop = self.fresh()
+                self.engine.decisions["tick"] = [released_order()]
+                self.waiting(reading(), committed=True)
+                tail = snapshot("tail")
+                stage(loop, [tail], queued=0)
+                loop.outbox.append(tail)
+                path = getattr(loop.pending, record)
+                Path(path).write_text(raw, encoding="utf-8")
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    self.refused(path, field, "twice in one object", exception=relay.HandoverRecordInvalid)
+                resume.assert_not_called()
+                self.assertEqual(self.site.fake.placed, [])
+                loop.close()
+
+    def test_a_field_stated_twice_in_a_saved_open_order_stops_the_start(self):
+        # json.loads keeps the last of two values under one name, so a
+        # repeated client_order_id could hide a tw- ID from the engine's
+        # duplicate-field refusal: the read stops instead (fail closed,
+        # AGENTS.md; docs/manual/ibkr-adapter.md, "What can go wrong").
+        # released(40) and a passing snapshot keep the margin guard quiet, so
+        # only the repeat can stop the start.
+        row = '"client_order_id": "tw-B"'
+        cases = {
+            "client_order_id twice": (row, '"client_order_id": "tw-A", ' + row, '"client_order_id"'),
+            "another field twice": ('"status": "Submitted"', '"status": "Filled", "status": "Submitted"',
+                                    '"status"'),
+            "an escaped equivalent": (row, '"client_order_id": "tw-A", "client\\u005forder_id": "tw-B"',
+                                      '"client_order_id"'),
+            "the entry's id": ('"id": "daily"', '"id": "other", "id": "daily"', '"id"'),
+            "another section": ('"excess_liquidity": 40', '"excess_liquidity": 1, "excess_liquidity": 40',
+                                '"excess_liquidity"'),
+            "identical values": (row, row + ", " + row, '"client_order_id"'),
+        }
+        for name, (old, repeat, field) in cases.items():
+            with self.subTest(name):
+                loop = self.released(40)
+                entry = snapshot()
+                entry["payload"]["open_orders"] = [dict(client_order_id="tw-B", status="Submitted")]
+                text = json.dumps([entry])
+                self.assertIn(old, text)
+                Path(loop.outbox.path).write_text(text.replace(old, repeat, 1), encoding="utf-8")
+                message = self.refused(field, "states the field", "twice in one object",
+                                       "check IBKR for these orders first")
+                self.assertIn(loop.outbox.path, message)
+                loop.close()
+
+    def test_a_repeat_in_either_stream_payload_or_the_envelope_stops_the_start(self):
+        for where in ("payload", "envelope.payload", "both", "envelope"):
+            with self.subTest(where=where):
+                loop = self.released(40)
+                item = snapshot("stream")
+                item.pop("run")
+                item["envelope"] = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT,
+                                                       item["payload"], self.engine.next_sequence)
+                loop.outbox.append(item)
+                self.assertEqual(loop.outbox.load(), [item])
+                text = json.dumps([item])
+                if where == "envelope":
+                    field = "sequence"
+                    text = text.replace('"sequence":', '"sequence": 0, "sequence":', 1)
+                else:
+                    field = "excess_liquidity"
+                    key = '"excess_liquidity":'
+                    head, middle, tail = text.split(key)
+                    repeat = key + " 1, " + key
+                    text = (head + (key if where == "envelope.payload" else repeat) + middle
+                            + (key if where == "payload" else repeat) + tail)
+                self.assertEqual(json.loads(text), [item])
+                Path(loop.outbox.path).write_text(text, encoding="utf-8")
+                self.refused(f'states the field "{field}" twice', "check IBKR for these orders first")
+                loop.close()
+
+    def test_a_repeated_name_in_the_stop_is_masked_escaped_and_cut(self):
+        # Masked before it is escaped, so no account number survives a
+        # control character before it, and cut after (ADR 0028).
+        long = "n" * 500
+        cases = {
+            "DU1234567": ('"<account>"', "1234567"),
+            "\nx": ('"\\nx"', None),
+            "\nDU1234567": ('"\\n<account>"', "1234567"),
+            "\tU1234567x": ("<account>", "1234567"),
+            "\tDUA0B1C2D3x": ('"\\t<account>x"', "DUA0B1C2D3"),
+            "xDFA12B345": ('"x<account>"', "DFA12B345"),
+            "prefixABDUX1Y2Z3CDsuffix": ('"prefix<account>suffix"', "DUX1Y2Z3"),
+            "xU123456y": ('"x<account>y"', "123456"),
+            "DUPLICATE": ('"DUPLICATE"', None),
+            long: ("\u2026", long),
+            "a" * 58 + "DU1234567": ("<acc\u2026", "1234567"),
+        }
+        for name, (shown, hidden) in cases.items():
+            with self.subTest(name=name[:20]):
+                loop = self.released(40)
+                entry = snapshot()
+                entry["payload"]["open_orders"] = [{"client_order_id": "tw-B", "x": 1}]
+                quoted = json.dumps(name)
+                text = json.dumps([entry]).replace('"x": 1', quoted + ": 1, " + quoted + ": 2", 1)
+                Path(loop.outbox.path).write_text(text, encoding="utf-8")
+                message = self.refused("states the field")
+                self.assertIn(shown, message)
+                if hidden:
+                    self.assertNotIn(hidden, message)
+                stated = message.split("states the field ", 1)[1].split(" twice", 1)[0]
+                self.assertLessEqual(len(stated), 64)
+                loop.close()
+
+    def test_a_long_uppercase_field_is_promptly_cut(self):
+        # The name is scanned once, whatever its length: 'DU' * 100_000 (no
+        # digit) is the DU/DF branch's costly case.
+        for unit, count in (("A", 200_000), ("DU", 100_000)):
+            with self.subTest(unit):
+                result = subprocess.run(
+                    [sys.executable, "-c", "import relay; print(relay._shown_name({!r} * {}))".format(unit, count)],
+                    cwd=adapter_dir, capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout.strip(), '"' + (unit * count)[:62] + "\u2026")
+
+    def test_a_hand_over_record_that_is_not_utf8_stops_the_start(self):
+        # The pending file, .run-ended and .handover.decisions, when not
+        # UTF-8, stop the start with the do-not-edit list, never a bare
+        # decode error (docs/manual/ibkr-adapter.md).
+        for record, exception in (("path", relay.OutboxInvalid),
+                                  ("run_ended_path", relay.HandoverRecordInvalid),
+                                  ("decisions_path", relay.HandoverRecordInvalid)):
+            with self.subTest(record):
+                loop = self.fresh()
+                path = getattr(loop.pending, record)
+                Path(path).write_bytes(b'{"a":"\xff"}\n')
+                self.refused(path, "is not JSON", exception=exception)
+                loop.close()
+
+    def test_a_repeat_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
+        # start_refusals reads the settlements before delivery.resume can
+        # strike a half-made move's entries (docs/manual/redelivery.md).
+        loop = self.fresh()
+        tail = snapshot("tail")
+        stage(loop, [tail], queued=0)
+        loop.outbox.append(tail)
+        settled = dict(input=dict(id="session:9"), refused=relay.RUN_ENDED, reason="a fresh run", run="run-0",
+                       unsent=[], outbox=[reading("struck")], at=AT, session_date="2027-01-14")
+        line = json.dumps(settled).replace('"id": "struck"', '"id": "tail", "id": "struck"', 1)
+        Path(loop.pending.run_ended_path).write_text(line + "\n", encoding="utf-8")
+        with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+            message = self.refused('"id"', "states the field", "line 1", exception=relay.HandoverRecordInvalid)
+        resume.assert_not_called()
+        self.assertIn(loop.pending.run_ended_path, message.split(STOP + ": ", 1)[1].split(", "))
 
     def test_real_marks_on_current_earlier_and_unrelated_stops(self):
         for source in ("current", "earlier", "unrelated"):
