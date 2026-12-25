@@ -274,8 +274,10 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// A log created at the journal's own path would hold that path for the
 	// whole run, and the journal could then not be installed at shutdown.
 	// Defence in depth: a -log must end in .log and a -out must not, in any
-	// case, so the suffix rule above refuses every such pair first (ADR
-	// 0027); this guard holds if that rule is ever changed.
+	// case, so the suffix rule above refuses such a pair first, and a pair
+	// spelled with a trailing separator, which passes the suffix rule, can
+	// only share a path that is a folder, which checkJournalPathFree refuses
+	// first (ADR 0027); this guard holds if either rule is ever changed.
 	if samePath(opts.logPath, opts.outPath) {
 		return fmt.Errorf("engine: -log and -out both name %s: the durable log is streamed during the run and the journal is installed when it stops, so they must be two files", opts.outPath)
 	}
