@@ -2562,19 +2562,34 @@ class AdapterLoop:
         given. Each fill in the outbox is checked before any is used, a copy
         of a committed input as well, so the start and every reading take
         the outbox's fills by this one path; and each fill the inputs commit,
-        every one a commission posting may be matched to (_transfers), names
-        the account the adapter is configured for.
+        every one a commission posting may be matched to (_transfers), is
+        checked the same way, in the same order, before any is used: a
+        commission posting is matched against every journalled fill (ADR
+        0019, amendment of 2026-12-04, "Commissions"), and a fill counts
+        towards this account's book only when it names this account
+        (docs/manual/ibkr-adapter.md, "The book basis").
         """
         if inputs is None:
             inputs = read_engine_log(self._engine_log_path).inputs
         for item in inputs:
             if item.event_type != FILL_TYPE:
                 continue
+            # The version first, with its own guidance, then the fill itself,
+            # then its account, as a queued fill is checked below (ADR 0015;
+            # AGENTS.md: fail closed).
+            unread = report_versions.problem(item.id, FILL_TYPE, item.schema_version, item.payload)
+            if unread:
+                raise ReportRecordInvalid("{} cannot be read: {}".format(self._engine_log_path, unread))
+            if not is_fill(item.payload):
+                raise ResolveRefused(
+                    "the fill {} in {} is not a fill as the adapter records one, so its shares, cash and commission "
+                    "are never counted towards a book; check it against IBKR before starting "
+                    "(docs/manual/redelivery.md)".format(item.id, self._engine_log_path))
             # Another account's fill never explains this account's holdings,
             # cash or commission postings, wherever the walk stops
             # (book_basis._fill_of). The account is not named: the message
             # reaches logs and pages.
-            if not isinstance(item.payload, dict) or item.payload.get("account_id") != self.config.account_id:
+            if item.payload["account_id"] != self.config.account_id:
                 raise ResolveRefused(
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares, cash and commission are never counted towards this account's book; check it against "

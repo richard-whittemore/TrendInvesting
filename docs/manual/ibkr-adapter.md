@@ -148,11 +148,15 @@ with no streams folder. Every new or retried reading checks the outbox's
 fills the same way, and stops on the same faults.
 
 **A fill of another account.** A fill counts towards this account's book
-only when it names this account. A fill of another account, committed in
-a log the walk reads, committed anywhere in this run's log (its commission
-would otherwise be matched to it), or queued in the outbox (a copy under an
-input ID the engine has already committed included), never explains this
-account's shares, cash or commission: the start or the reading stops with a
+only when it names this account. A fill of another account never explains
+this account's shares, cash or commission. Every fill committed in this
+run's log is checked (its commission would otherwise be matched to it), in
+the order a queued fill is: its version, then its shape, then its account,
+so an unread version or a malformed fill stops with its own message, not
+this one. In an earlier run's log, every fill the walk reaches is checked,
+including the history it reads to complete an order; every fill queued in
+the outbox is checked too (a copy under an input ID the engine has already
+committed included). For a fill of another account the start or the reading stops with a
 message ending `... names another account than the one this adapter is
 configured for, ...`. It begins `the engine's durable log LOG cannot be
 read at line N: the fill INPUT_ID` for a fill the walk reaches, or `the

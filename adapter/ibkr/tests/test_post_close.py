@@ -688,6 +688,61 @@ class PostCloseTests(unittest.TestCase):
                 self.assertNotIn(OTHER_ACCOUNT, message)
         loop.close()
 
+    def committed_before_both_bases(self, version, payload, posting=False):
+        """A loop whose engine log commits payload at version as fill-early before both bases the walk stops at,
+        with a commission posting under its execution ID when posting is set."""
+        self.engine.decisions = {"book:" + RECONCILIATION: [{"type": "risk.reconciliation.result", "payload": {
+            "classification": "matched", "cash_compared": True}}]}
+        if posting:
+            self.journal_cost(payload["fill_id"], "commission", -1.0, payload["filled_at"])
+        commit(self.engine, "fill-early", kind=FILL_TYPE, version=version, payload=payload)
+        self.paired_close("book", 3, 100000, [])
+        return self.loop()
+
+    def test_a_committed_fill_with_a_conflicting_case_account_key_stops_the_reading_and_the_start(self):
+        # The configured account_id beside a foreign ACCOUNT_ID is ambiguous:
+        # the engine's decoder reads the latter, so the fill is checked for its
+        # shape, as a queued one is, before its execution ID can take a
+        # commission posting (_transfers), and stops the reading and the start
+        # by name (ADR 0019, amended 2026-12-04; AGENTS.md: fail closed).
+        fill = {"account_id": ACCOUNT, "ACCOUNT_ID": OTHER_ACCOUNT, "client_order_id": "tw-other",
+                "fill_id": "0001f4e8.t.09.01", "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1,
+                "commission": 1, "filled_at": "2027-01-13T15:00:00Z"}
+        loop = self.committed_before_both_bases(FILL_VERSION, fill, posting=True)
+        for row, run in (("the reading", lambda: self.comparison(loop, 147, "100000")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(self.engine_log, message)
+                self.assertIn("fill-early", message)
+                self.assertIn("is not a fill as the adapter records one", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
+
+    def test_a_committed_fill_unread_or_malformed_is_reported_as_such_not_as_another_accounts(self):
+        # A committed fill is checked in the queued fills' order: its version
+        # first, with its own recovery guidance, then its shape, then its
+        # account, so neither fault is reported as another account's fill
+        # (docs/manual/order-lifecycle.md, "After a refused report"; ADR 0015).
+        fill = {"client_order_id": "tw-early", "fill_id": "0001f4e8.t.09.01", "instrument_id": "SPY",
+                "side": "buy", "quantity": 1, "price": 1, "commission": 1, "filled_at": "2027-01-13T15:00:00Z"}
+        rows = (("an unlisted version", FILL_VERSION + 90, loop_module.ReportRecordInvalid, "cannot be read"),
+                ("no account named", FILL_VERSION, ResolveRefused, "is not a fill as the adapter records one"))
+        for row, version, stop, expected in rows:
+            with self.subTest(row):
+                self.setUp()
+                loop = self.committed_before_both_bases(version, fill)
+                for run in (lambda: self.comparison(loop, 147, "100000"), loop._check_book_basis):
+                    with self.assertRaises(stop) as caught:
+                        run()
+                    message = str(caught.exception)
+                    self.assertIn(self.engine_log, message)
+                    self.assertIn(expected, message)
+                    self.assertNotIn("another account", message)
+                loop.close()
+
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
         # The owner's starting cash is 10 less than IBKR's: while the book
         # stated no cash the engine never compared it, so a fresh run's first
