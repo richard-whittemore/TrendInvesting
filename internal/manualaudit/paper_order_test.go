@@ -61,33 +61,61 @@ func TestFirstPaperOrderRecovery(t *testing.T) {
 // Every manual chapter that explains the Boost retirement notice sends the
 // operator to IBKR by orderRef before any action and never reads the notice
 // as proof that nothing reached IBKR (docs/manual/order-lifecycle.md; ADR
-// 0026, "Boost"). The four order chapters also say never to approve a fresh
+// 0026, "Amendment (2026-10-22, owner): an order the adapter can never send
+// is retired"). The four order chapters also say never to approve a fresh
 // run on the notice alone; the alerts chapter carries the IBKR check.
+//
+// Each wanted phrase is checked inside one cell of the retirement row only:
+// the row is found by its own leading cell and ends at the line's end, and the
+// cell is the operator's action (the alerts chapter: the notice's wording). A
+// chapter can carry the same phrase in another row, and the order-lifecycle
+// row carries it in its description cell too, so a wider search would miss a
+// reworded action.
 func TestRetirementNoticeChaptersKeepTheIBKRCheck(t *testing.T) {
 	const ibkrCheck = "open orders and executions by orderref"
 	const noFreshRun = "never approve a fresh run"
+	files := map[string]string{}
 	for _, tc := range []struct {
-		file string
-		want []string
+		file, start string
+		cell        int
+		want        []string
 	}{
-		{"docs/manual/paper-trading.md", []string{ibkrCheck, noFreshRun}},
-		{"docs/manual/ibkr-adapter.md", []string{ibkrCheck, noFreshRun}},
-		{"docs/manual/boost.md", []string{ibkrCheck, noFreshRun}},
-		{"docs/manual/order-lifecycle.md", []string{ibkrCheck, noFreshRun}},
-		{"docs/manual/alerts-and-dashboard.md", []string{ibkrCheck}},
+		{"docs/manual/paper-trading.md", "| The link stayed down past the end of the order's day |", 2, []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/ibkr-adapter.md", `| "was released for the session of ... not today's" with "its session is over" |`, 2, []string{ibkrCheck}},
+		{"docs/manual/ibkr-adapter.md", "| Gateway is down when an order is due |", 2, []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/boost.md", "| The routine message `<account>: order <id> retired (...)` arrived.", 2, []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/order-lifecycle.md", "| Routine message `<account>: order <client order ID> retired (<reason>)`", 2, []string{ibkrCheck, noFreshRun}},
+		{"docs/manual/alerts-and-dashboard.md", "| An order the adapter never sent was retired:", 1, []string{ibkrCheck}},
 	} {
-		text := strings.ToLower(strings.Join(strings.Fields(readRepoFile(t, tc.file)), " "))
+		raw := readRepoFile(t, tc.file)
+		files[tc.file] = raw
+		if n := strings.Count(raw, "\n"+tc.start); n != 1 {
+			t.Errorf("%s has %d rows starting %q, want 1", tc.file, n, tc.start)
+			continue
+		}
+		_, rest, _ := strings.Cut(raw, "\n"+tc.start)
+		line, _, _ := strings.Cut(rest, "\n")
+		row := strings.TrimSpace(tc.start + line)
+		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(row, "| "), " |"), " | ")
+		if len(cells) != 3 {
+			t.Errorf("%s row %q has %d cells, want 3", tc.file, tc.start, len(cells))
+			continue
+		}
+		cell := strings.ToLower(strings.Join(strings.Fields(cells[tc.cell]), " "))
 		for _, want := range tc.want {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s lacks %q", tc.file, want)
+			if !strings.Contains(cell, want) {
+				t.Errorf("%s row %q lacks %q in cell %d", tc.file, tc.start, want, tc.cell)
 			}
 		}
+	}
+	for file, raw := range files {
+		text := strings.ToLower(strings.Join(strings.Fields(raw), " "))
 		for _, stale := range []string{
 			"nothing for the order", "unless the notice says",
 			"| nothing ([order lifecycle]", "nothing for `session over`",
 		} {
 			if strings.Contains(text, stale) {
-				t.Errorf("%s still says %q", tc.file, stale)
+				t.Errorf("%s still says %q", file, stale)
 			}
 		}
 	}
