@@ -25,13 +25,15 @@ class Log:
         with open(path, "w", encoding="utf-8") as f:
             f.write(json.dumps(header, separators=(",", ":")) + "\n")
 
-    def group(self, input_id, decisions=0, committed=True):
-        """Append one input with its decisions, closed by its commit unless committed is false."""
+    def group(self, input_id, decisions=0, committed=True, payload=None):
+        """Append one input with its decisions, closed by its commit unless committed is false.
+
+        payload, if given, is the input's payload text exactly as written."""
         lines, last = [], None
         for k in range(decisions + 1):
             self.sequence += 1
             kind = engine_log.LOG_DECISION if k else engine_log.LOG_INPUT
-            raw = json.dumps({"n": self.sequence}, separators=(",", ":"))
+            raw = json.dumps({"n": self.sequence}, separators=(",", ":")) if k or payload is None else payload
             envelope = {"id": input_id if not k else "{}:decision:{}".format(input_id, k), "type": "test.input",
                         "envelope_version": 1, "schema_version": 1, "event_time": AT, "recorded_at": AT,
                         "sequence": self.sequence, "source": "test", "strategy_version": self.header["strategy_version"],
@@ -136,3 +138,45 @@ class FollowerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InexactNumberTests(unittest.TestCase):
+    """A number in the log whose float differs from its JSON text, such as a cash amount that underflows to zero
+    or whose cents change, is refused naming the line and input (docs/manual/ibkr-adapter.md, "A number the
+    engine would not write"); every float the engine writes reads as before."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "engine.log")
+        self.log = Log(self.path)
+
+    def test_a_cash_amount_that_underflows_to_zero_is_refused_naming_the_input(self):
+        self.log.group("in-1", payload='{"total_cash":1e-400}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 2)
+        self.assertIn("1e-400", caught.exception.why)
+        self.assertIn("in-1", caught.exception.why)
+
+    def test_a_cash_amount_whose_cents_change_in_the_float_is_refused_naming_the_input(self):
+        self.log.group("in-1", payload='{"total_cash":0.0049999999999999999999}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 2)
+        self.assertIn("0.0049999999999999999999", caught.exception.why)
+        self.assertIn("in-1", caught.exception.why)
+
+    def test_the_head_refuses_the_same_number(self):
+        self.log.group("in-1", payload='{"total_cash":1e-400}')
+        with self.assertRaisesRegex(engine_log.LogUnreadable, "1e-400"):
+            engine_log.head(self.path)
+
+    def test_every_float_as_the_engine_writes_one_reads_unchanged(self):
+        # Go's encoding/json writes a float64 as its shortest round-trip text.
+        stated = ["1234.56", "0", "0.0", "-0", "0.01", "-250.75", "1e-07", "1e+21", "123456789012.34",
+                  "-0.005", "5e-324", "1.7976931348623157e+308"]
+        for k, text in enumerate(stated):
+            self.log.group("in-{}".format(k), payload='{{"total_cash":{}}}'.format(text))
+        groups = engine_log.read(self.path).groups
+        self.assertEqual([g[0][2]["payload"]["total_cash"] for g in groups], [float(t) for t in stated])

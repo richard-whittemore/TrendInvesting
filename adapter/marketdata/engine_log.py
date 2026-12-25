@@ -37,6 +37,7 @@ import os
 import re
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 LOG_VERSION = 1
 LOG_CHAIN_ALGORITHM = ("seed=sha256(canonical_log_header_bytes); "
@@ -444,11 +445,46 @@ def is_time(value, shape):
     return value[-1] == "Z" or (int(value[-5:-3]) <= 23 and int(value[-2:]) <= 59)
 
 
+class _Inexact(ValueError):
+    """A JSON number whose float is not the number its text states."""
+
+
+def _exact_float(text):
+    """The float of a JSON number's text, or _Inexact when its value differs from the text's.
+
+    The engine writes every float64 as its shortest round-trip text (Go's
+    encoding/json), so a number it wrote reads back exactly. One that does
+    not, such as a cash amount below the float's range that reads as zero
+    or one whose whole cents change in the float, states a value the reader
+    cannot hold, and a check of the float alone can no longer see it: fail
+    closed (AGENTS.md; ADR 0019, no binary-float money; docs/manual/
+    ibkr-adapter.md, "A number the engine would not write").
+    """
+    value = float(text)
+    if Decimal(text) != Decimal(repr(value)):
+        raise _Inexact(text, value)
+    return value
+
+
 def _json(path, n, raw):
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"), parse_float=_exact_float)
+    except _Inexact as err:
+        text, value = err.args
+        raise LogUnreadable(path, n, "{}it states the number {} that the engine never writes: as a float it reads "
+                                     "as {!r}, so the amount it states cannot be verified".format(
+                                         _input_named(raw), text, value)) from None
     except ValueError as err:
         raise LogUnreadable(path, n, "it is not JSON ({})".format(err)) from None
+
+
+def _input_named(raw):
+    """"the record of <id>: " for a record line naming its envelope's ID, else "", so a refusal names the input."""
+    try:
+        ident = json.loads(raw.decode("utf-8"))["record"]["envelope"]["id"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return "the record of {!r}: ".format(ident)
 
 
 def _payload(path, n, raw, record):
