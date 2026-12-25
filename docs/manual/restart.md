@@ -340,7 +340,8 @@ If a mark on an order report or clearance is damaged or names the wrong
 input, [stop for a person](#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
 `operator approve` writes no approval from that log, for either strategy and
 wherever the mark stands, and the engine would refuse to start on it anyway.
-A mark recorded as an input has its own rule: see
+A mark recorded as an input is one such mark; the restart readers' own
+check behind it is in
 [A refusal mark recorded as an input](#a-refusal-mark-recorded-as-an-input).
 For a valid mark it can read, the command still checks the rest: for the
 Traditional IRA it reports `cannot be read back` when it cannot tell whether
@@ -695,24 +696,37 @@ A refusal mark (`strategy.input.refused`, either version) belongs among the
 decisions of the input it refuses. One recorded as an input marks nothing,
 so the report it was meant to refuse would read as applied: a retirement
 could free the incident's one sale back to 98%, or a cancellation could make
-an IRA sell that is still working read as ended. The engine and adapter
-already refuse to start on such a log (see "Any refusal mark that cannot be
-fully validated" above). The restart readers refuse it too:
+an IRA sell that is still working read as ended.
+
+**What you see.** Both engine starts, `-resume` and a fresh run, refuse any
+log holding such a mark, Boost or IRA, wherever it stands: the message says
+the run stopped for a person and to `inspect invalid mark <id>` (see "Any
+refusal mark that cannot be fully validated" above). `operator approve -log`
+writes no approval from any such log either, Boost or IRA, whether or not
+you state a starting book, and whatever else the log records: its message
+says `no approval is written from <log>: it holds strategy.input.refused
+record <id>, which cannot be verified` and that the mark is recorded as an
+input, not a decision. (A log naming another account may be refused
+first, with its own message: see
+[A previous run of another account](#a-previous-run-of-another-account).)
+
+**The restart readers' own check.** Behind those, the readers of a log's
+sale attempt, latch, incident, pending cash and rebalance refuse such a
+mark too, so no reading of the log can free a sale or end a sell. You
+should not reach this check through either command:
 
 - **Boost:** whatever input ID the mark states, and wherever it stands in the
   log, once the log records a retirement, fill or order status, every reading
   of the log's sale attempt, latch, incident and pending cash refuses. The
   same holds for a log whose strategy is missing or unknown. A Boost log
   with such a mark and none of those records reads as it would without the
-  mark, because none of its records can free the sale; the engine still
-  refuses to start on it.
+  mark, because none of its records can free the sale.
 - **Traditional IRA (Momentum):** any such mark refuses every reading of the
-  log, wherever it stands.
+  log, wherever it stands. The rebalance reading refuses any such mark in a
+  log of any strategy.
 
-The message says the log `cannot be read back` and names the mark's type
-and ID. `operator approve -log` on such a log writes no approval: for Boost
-as above, for the IRA over any such mark, whether or not you state a
-starting book.
+Their message says `<log> cannot be read back` and names the mark's type
+and ID.
 
 **What to do:** keep the adapter and engine stopped and leave the log
 unchanged. Check at IBKR every order the log released, then open an issue.

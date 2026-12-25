@@ -37,6 +37,17 @@ func wantNamed(t *testing.T, reader string, err error, id string) {
 	}
 }
 
+// wantReadBack fails unless err refuses, naming the mark id and saying
+// run-1.log cannot be read back.
+func wantReadBack(t *testing.T, reader string, err error, id string) {
+	t.Helper()
+	wantNamed(t, reader, err, id)
+	const want = "engine: run-1.log cannot be read back"
+	if err != nil && !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("%s = %v, want it to begin %q", reader, err, want)
+	}
+}
+
 // asInputMark is a refusal mark of input, recorded as an input under id,
 // an ID that does not contain input's, so a refusal naming id names the mark.
 func asInputMark(t *testing.T, id string, input journal.Entry) journal.Entry {
@@ -76,6 +87,10 @@ func boostMarkCases(t *testing.T) []boostMarkCase {
 		{"names_the_retirement", "mark:1", []journal.Entry{retired, asInputMark(t, "mark:1", retired)}},
 		{"names_the_fill", "mark:1", []journal.Entry{fill, asInputMark(t, "mark:1", fill), retired}},
 		{"names_the_order_status", "mark:1", []journal.Entry{status, asInputMark(t, "mark:1", status), retired}},
+		// A fill or venue order status refuses on its own, with no
+		// retirement in the log.
+		{"fill_alone", "mark:1", []journal.Entry{fill, asInputMark(t, "mark:1", fill)}},
+		{"order_status_alone", "mark:1", []journal.Entry{status, asInputMark(t, "mark:1", status)}},
 		{"names_unknown_input", "mark:unknown", []journal.Entry{retired, rawMark(journal.KindInput, "mark:unknown", rid, tailed(`"input_id":"`+strings.ToUpper(rid)+`",`))}},
 		{"names_another_mark", "mark:other", []journal.Entry{retired, rawMark(journal.KindInput, "mark:other", rid, tailed(`"input_id":"mark:other",`))}},
 		{"empty_id", "mark:empty", []journal.Entry{retired, rawMark(journal.KindInput, "mark:empty", rid, tailed(`"input_id":"",`))}},
@@ -111,23 +126,25 @@ func TestBoostMarkAsInputRefusesWhateverItNames(t *testing.T) {
 // TestBoostMarkAsInputRefusesEveryApprovalReader: every reader of a Boost
 // log's sale attempt, latch, incident and pending cash refuses each such
 // log, naming the mark, before any starting book can supersede it
-// (ADR 0019, amended 2026-10-15 and 2026-10-21; ADR 0026, point 5).
+// (ADR 0019, amended 2026-10-15 and 2026-10-21; ADR 0026, point 5). The
+// refusal says the log cannot be read back, not which reading failed, as
+// every reader shares it.
 func TestBoostMarkAsInputRefusesEveryApprovalReader(t *testing.T) {
 	for _, c := range boostMarkCases(t) {
 		t.Run(c.name, func(t *testing.T) {
 			entries := started(append(endedWithAnUnsentSale(t), c.tail...)...)
-			wantNamed(t, "CheckSaleAttempt unspent", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), c.mark)
-			wantNamed(t, "CheckSaleAttempt spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"), c.mark)
+			wantReadBack(t, "CheckSaleAttempt unspent", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), c.mark)
+			wantReadBack(t, "CheckSaleAttempt spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"), c.mark)
 			cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
-			wantNamed(t, "CheckSaleAttempt cleared", restart.CheckSaleAttempt(entries, cleared, "run-1.log"), c.mark)
+			wantReadBack(t, "CheckSaleAttempt cleared", restart.CheckSaleAttempt(entries, cleared, "run-1.log"), c.mark)
 			latched := saleApproval(true, 0)
 			latched.Boost.Latched = new(false)
-			wantNamed(t, "CheckApprovedLatch", restart.CheckApprovedLatch(entries, latched, "run-1.log"), c.mark)
-			wantNamed(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, saleApproval(true, 0), "run-1.log"), c.mark)
-			wantNamed(t, "CheckPendingCash", restart.CheckPendingCash(entries, saleApproval(true, 0), "run-1.log"), c.mark)
+			wantReadBack(t, "CheckApprovedLatch", restart.CheckApprovedLatch(entries, latched, "run-1.log"), c.mark)
+			wantReadBack(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, saleApproval(true, 0), "run-1.log"), c.mark)
+			wantReadBack(t, "CheckPendingCash", restart.CheckPendingCash(entries, saleApproval(true, 0), "run-1.log"), c.mark)
 			booked := saleApproval(true, 0)
 			booked.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
-			wantNamed(t, "CheckPendingCash book stated", restart.CheckPendingCash(entries, booked, "run-1.log"), c.mark)
+			wantReadBack(t, "CheckPendingCash book stated", restart.CheckPendingCash(entries, booked, "run-1.log"), c.mark)
 		})
 	}
 }
@@ -140,9 +157,10 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 }
 
 // TestMarkAsInputRefusesWhenTheStrategyIsUnknown: a log whose strategy is
-// missing or unknown is read by the stricter rule, never a looser one (ADR
-// 0026, point 5; fail closed, AGENTS.md), so a refusal mark recorded as an
-// input beside a retirement refuses every approval reader, naming the mark.
+// missing or unknown gets Boost's check, so a refusal mark recorded as an
+// input beside a retirement, fill or order status refuses every approval
+// reader, naming the mark (ADR 0019, amended 2026-10-15; fail closed,
+// AGENTS.md). RebalanceAtEnd refuses any such mark in such a log.
 func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 	retired := retiredEntry(t, "joint-sale-1")
 	base := started(append(endedWithAnUnsentSale(t), retired, asInputMark(t, "mark:1", retired))...)
@@ -174,12 +192,12 @@ func boostBoundaryCases(t *testing.T) map[string][2][]journal.Entry {
 	}
 }
 
-// TestBoostMarkAsInputReadsAsOnMainWithoutRetirementFillOrStatus: a Boost
+// TestBoostMarkAsInputReadsAsWithoutTheMarkWhenNoRetirementFillOrStatus: a Boost
 // log holding a refusal mark recorded as an input but no retirement, fill
 // or order status record reads as it does without the mark: no record of
 // the log can free the sale. The engine's start check still refuses such
 // a log (docs/manual/restart.md, "A refusal mark recorded as an input").
-func TestBoostMarkAsInputReadsAsOnMainWithoutRetirementFillOrStatus(t *testing.T) {
+func TestBoostMarkAsInputReadsAsWithoutTheMarkWhenNoRetirementFillOrStatus(t *testing.T) {
 	for name, c := range boostBoundaryCases(t) {
 		t.Run(name, func(t *testing.T) {
 			base := started(append(endedWithAnUnsentSale(t), c[0]...)...)

@@ -50,7 +50,7 @@ func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
 	for _, entry := range entries {
 		switch entry.Envelope.Type {
 		case event.OrderRetiredEventType, event.FillEventType, event.OrderLifecycleEventType:
-			return fmt.Errorf("engine: the sale attempt in %s cannot be read back, as the log records a retirement, fill or order status: %w", logName, describeMarkAsInput(mark))
+			return fmt.Errorf("engine: %s cannot be read back, as the log records a retirement, fill or order status: %w", logName, describeMarkAsInput(mark))
 		}
 	}
 	return nil
