@@ -238,10 +238,11 @@ def parent(args, work):
     return 0 if ok else 1
 
 
-# The first signal that asked this run to end, or None. The handler only records it: an exception raised from
-# inside the handler could surface in the middle of a Popen call (just after poll took the handle's waitpid lock,
-# say), leaving the handle unusable and the later wait on that child unable to return. The run ends at its own
-# check instead, between one Popen call and the next (docs/development.md, "Ending processes").
+# The first signal that asked this run to end: a list, empty until one arrives. The handler only records it:
+# an exception raised from inside the handler could surface in the middle of a Popen call (just after poll took
+# the handle's waitpid lock, say), leaving the handle unusable and the later wait on that child unable to return.
+# The run ends at its own check instead, between one Popen call and the next (docs/development.md, "Ending
+# processes").
 INTERRUPTED = []
 
 
