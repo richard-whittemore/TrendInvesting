@@ -430,6 +430,14 @@ own synthetic report on an order it never sent (versions 3 and 5, see `engine.md
 shows as `synthetic-lifecycle-canceled`; it is never an execution, so it
 adds nothing to `fills`, `totals` or `positions`.
 
+A `planned` row's `note` is the order's tag. For a sale back to 98% the table
+does not show how the quantity was calculated, and `journal-query` prints none
+of it. The evidence is the order's `strategy.order.planned` record in the
+log: its holding, reference price, net liquidation and target weight, and in
+its `sale` field the ID of the broker snapshot it was sized from, the working sells and the
+share limits. Only a log `journal-query` verifies is evidence, and only its
+committed groups count.
+
 ## What can go wrong, and what the tool does
 
 The tool prints its error on one line and exits with status 1. It prints no
