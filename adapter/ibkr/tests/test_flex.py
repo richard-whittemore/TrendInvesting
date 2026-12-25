@@ -2124,8 +2124,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not this instance's account", said)
 
-    def assert_expiry_for_failure_hook(self, service):
-        code, said = self.run_command(service)
+    def assert_expiry_for_failure_hook(self, result):
+        code, said = result
         self.assertEqual(code, 1)
         self.assertEqual(said.splitlines()[-1],
                          "flex: error 1012: token expired: generate a new one with that account's paper login")
@@ -2133,7 +2133,33 @@ class CommandTests(unittest.TestCase):
             self.assertNotIn(secret, said)
 
     def test_cash_expiry_is_last_even_without_a_trades_query(self):
-        self.assert_expiry_for_failure_hook(FakeFlex(send="send_expired.xml"))
+        self.assert_expiry_for_failure_hook(self.run_command(FakeFlex(send="send_expired.xml")))
+
+    def run_with_failed_cash_status(self, service):
+        status_path = str(self.ledger) + flex.STATUS_SUFFIX
+        write = flex._write_whole
+
+        def disk_full(path, text):
+            if path == status_path and json.loads(text)["state"] != "running":
+                raise OSError("disk full " + TOKEN)
+            write(path, text)
+
+        with unittest.mock.patch.object(flex, "_write_whole", disk_full):
+            code, said = self.run_command(service)
+        self.assertEqual(code, 1)
+        self.assertIn("cash status cannot be written: disk full", said)
+        self.assertNotIn(TOKEN, said)
+        self.assertEqual(json.loads(Path(status_path).read_text())["state"], "running")
+        self.assertEqual(json.loads(Path(flex.executions_path(str(self.ledger))).read_text())["state"],
+                         flex.PROOF_SET_ASIDE)
+        return code, said
+
+    def test_cash_expiry_is_last_when_final_cash_status_write_fails(self):
+        self.assert_expiry_for_failure_hook(self.run_with_failed_cash_status(FakeFlex(send="send_expired.xml")))
+
+    def test_failed_final_cash_status_alone_fails_without_expiry(self):
+        _, said = self.run_with_failed_cash_status(FakeFlex())
+        self.assertNotIn("token expired", said)
 
     def test_trades_expiry_is_last_after_successful_cash_read(self):
         class ExpiredTrades(FakeFlex):
@@ -2143,7 +2169,7 @@ class CommandTests(unittest.TestCase):
                 return super().__call__(url, params)
 
         self.secrets.write_text(self.secrets.read_text() + "TI_IBKR_FLEX_TRADES_QUERY_ID=654321\n")
-        self.assert_expiry_for_failure_hook(ExpiredTrades())
+        self.assert_expiry_for_failure_hook(self.run_command(ExpiredTrades()))
         self.assertEqual(json.loads(Path(str(self.ledger) + flex.STATUS_SUFFIX).read_text())["state"], "read")
 
     def test_resolve_records_the_owners_decision_and_reads_nothing(self):

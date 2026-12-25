@@ -1543,6 +1543,12 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
         if err is not None:
             print(mask(text, token, account_id), file=err)
 
+    def say_expiry(*results):
+        # The failed-unit hook reads only the last line. Either query can report expiry
+        # (docs/manual/reconciliation.md, "Flex token expiry"). Keep IBKR's text out of it.
+        if any(result.get("code") == "1012" for result in results):
+            say("flex: error 1012: " + TOKEN_EXPIRED)
+
     checked_at = _stamp(now())
     status_path = ledger_path + STATUS_SUFFIX
     costs_file = costs_path(ledger_path)
@@ -1644,7 +1650,12 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                     say("flex: the dividends status cannot be written: " + str(unwritten))
                     ok = False
                 ok = ok and dividends_status["state"] == "read"
-            _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
+            try:
+                _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
+            except OSError as unwritten:
+                say("flex: the cash status cannot be written: " + str(unwritten))
+                say_expiry(status)
+                return False
             if held:
                 proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now, say, pacer,
                                               credentials)
@@ -1656,10 +1667,7 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
             token_lock.release()
         if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", say) or proof_unwritten:
             ok = False
-        # The failed-unit hook reads only the last line. Either query can report expiry
-        # (docs/manual/reconciliation.md, "Flex token expiry"). Keep IBKR's text out of it.
-        if status.get("code") == "1012" or proof.get("code") == "1012":
-            say("flex: error 1012: " + TOKEN_EXPIRED)
+        say_expiry(status, proof)
     return ok and costs_status["state"] == "read" and proof["state"] != PROOF_SET_ASIDE
 
 

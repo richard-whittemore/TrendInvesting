@@ -66,6 +66,9 @@ inside a window is marked **scheduled IBKR interruption**, reaches only the
 alerts repository and ntfy, and never reaches Pushover while the window lasts.
 [Flex token expiry](reconciliation.md#flex-token-expiry) follows the same
 timing without the marking, since maintenance does not cause an expiry.
+A missing or invalid date leaves a deferred urgent page on its original
+schedule. A clock correction cannot lower the stage for the same expiry
+date or trigger a second urgent page.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
 incident until the window closes, when its reminders resume.
@@ -1254,9 +1257,10 @@ ellipsis). A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
 information says "Nothing now, if you moved money that day; otherwise check
 IBKR's activity for the transfer" in place of its title's sentence, which
-points to the recovery runbook. When the Flex reader's final line reports
-[error 1012](reconciliation.md#flex-token-expiry), the page gives the fixed
-token renewal instruction in place of the general failed-unit advice.
+points to the recovery runbook. When the Flex reader's final line matches
+its [error 1012](reconciliation.md#flex-token-expiry) message exactly, the
+page gives the fixed token renewal instruction. A diagnostic quoting that
+message gets the general failed-unit advice.
 The test of the manual
 (`internal/manualaudit`) holds every alert's sentence to its row, so editing
 the first sentence of a row's "What you do" cell changes the page with it.

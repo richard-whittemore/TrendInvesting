@@ -1330,8 +1330,10 @@ Each account's reporter checks its own date on every firing. The server
 supplies `-account` and `-cash-ledger`. The reporter never needs the Flex
 token. A missing or empty date gives one routine notice. An invalid date
 gives one routine notice explaining the format without quoting the input.
-Neither notice clears an existing expiry warning or cancels a page. Restoring
-the same date in the same stage keeps the earlier delivery on record.
+Neither notice clears an existing expiry warning or cancels a page. If an
+urgent alert is waiting for Pushover, the reporter keeps trying at eligible
+firings using the saved expiry date. Restoring the same date keeps the
+earlier delivery on record.
 
 Starting **30 calendar days** before expiry the reporter warns on ntfy and
 the alerts issue, then repeats seven days after each successful delivery.
@@ -1340,7 +1342,9 @@ At **7 days** it switches to one urgent alert for that date. This also
 works if the first check is on or after expiry. Pushover follows the
 [operational paging policy](alerts-and-dashboard.md#paging-invariant),
 so by default it rings at the first eligible session time if still due.
-The earlier warnings cannot suppress the page.
+The earlier warnings cannot suppress the page. If the clock moves back,
+the reporter keeps the highest stage reached for that date. Crossing the
+seven-day boundary again does not send a second page.
 
 **To renew**, sign in with the affected account's paper login. Follow
 “What you set up once”, steps 2 and 3 above, replacing `TI_IBKR_FLEX_TOKEN`
@@ -1354,7 +1358,9 @@ firing picks up the new date and clears the old alert.
 If either query returns IBKR error **1012**, the reader records the cause
 in the cash status or executions proof for that query. Its last log line
 and the failed unit's Pushover instruction say “token expired: generate a
-new one with that account's paper login”.
+new one with that account's paper login”. If the reader cannot write the
+final cash status, it logs the write error and fails the reading. When the
+cash query already returned 1012, the renewal instruction still comes last.
 
 **When it cannot read.** The reader *sets itself aside* for that reading:
 it writes nothing to the ledger, records why in the status file beside the

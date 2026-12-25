@@ -26,7 +26,7 @@ func TestFlexTokenExpiryUsesNewYorkCalendarDays(t *testing.T) {
 		{"2026-02-28", report.Urgent, false},
 	} {
 		t.Run(tc.date, func(t *testing.T) {
-			a, ok, valid := report.FlexTokenExpiryAlert("boost", tc.date, at)
+			a, ok, valid := report.FlexTokenExpiryAlert("boost", tc.date, at, nil)
 			if !valid || ok != (tc.want != "") || a.Severity != tc.want || a.Repeat != tc.repeat {
 				t.Fatalf("got %+v, %t", a, ok)
 			}
@@ -45,7 +45,7 @@ func TestFlexTokenExpiryUsesNewYorkCalendarDays(t *testing.T) {
 func TestFlexTokenExpirySettingWarnings(t *testing.T) {
 	at := time.Date(2026, 3, 2, 15, 0, 0, 0, time.UTC)
 	for _, raw := range []string{"", "2026-02-29", "2026-3-02", "2026-03-02x", "bad-input"} {
-		a, ok, valid := report.FlexTokenExpiryAlert("trad-ira", raw, at)
+		a, ok, valid := report.FlexTokenExpiryAlert("trad-ira", raw, at, nil)
 		if valid || !ok || a.Severity != report.Routine || a.Repeat || a.AccountID != "trad-ira" ||
 			!strings.Contains(a.Body, "YYYY-MM-DD") || raw != "" && strings.Contains(fmt.Sprint(a), raw) {
 			t.Errorf("input %q should warn once without echoing it: %+v", raw, a)
@@ -62,6 +62,9 @@ func TestFlexTokenFailureInstructionOnlyForReaderExpiry(t *testing.T) {
 		{"ti-flex@trad-ira.service", expired, true},
 		{"ti-flex@trad-ira.service", "flex: error 1015: invalid token", false},
 		{"ti-flex@trad-ira.service", "unrelated diagnostic quoting " + expired, false},
+		{"ti-flex@trad-ira.service", "diagnostic quoting last journal line: " + expired, false},
+		{"ti-flex@trad-ira.service", "diagnostic quoting The failed run's last journal line: " + expired, false},
+		{"ti-flex@trad-ira.service", expired + " (quoted)", false},
 		{"ti-engine@boost.service", expired, false},
 	} {
 		a := report.UnitFailedAlert("host", tc.unit, "run", report.UnitFailedReason(tc.line, nil), time.Time{})

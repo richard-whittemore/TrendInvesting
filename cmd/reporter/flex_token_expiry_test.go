@@ -61,6 +61,29 @@ func TestFlexTokenWeeklyWarningThenUrgentPage(t *testing.T) {
 	}
 }
 
+func TestFlexTokenClockRollbackKeepsStage(t *testing.T) {
+	const config = "TI_FLEX_EXPIRY_BOOST=2026-10-30"
+	expiry := time.Date(2026, 10, 30, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		stage       string
+		days, pages int
+	}{{"routine", 30, 0}, {"urgent", 7, 1}} {
+		t.Run(tc.stage, func(t *testing.T) {
+			fire := flexFiring(t, "boost")
+			start := expiry.AddDate(0, 0, -tc.days)
+			if r := fire(start, config); len(r.to("ntfy.sh")) != 1 || len(r.to(poHost)) != tc.pages {
+				t.Fatalf("wrong initial delivery: %v", r.sent)
+			}
+			for _, at := range []time.Time{start.AddDate(0, 0, -1), start.Add(time.Minute)} {
+				r := fire(at, config)
+				if len(r.to("ntfy.sh")) != 0 || len(r.to(poHost)) != 0 {
+					t.Errorf("%s: unexpected delivery or cancellation: %v", at, r.sent)
+				}
+			}
+		})
+	}
+}
+
 func TestFlexTokenPageOnFirstDetectionAndCancelOnRenewal(t *testing.T) {
 	for _, date := range []string{"2026-10-29", "2026-10-22"} {
 		t.Run(date, func(t *testing.T) {
@@ -127,6 +150,34 @@ func TestFlexTokenConfiguredWithoutSummaryWaitsForSession(t *testing.T) {
 		if len(r.to("ntfy.sh")) != 1 || len(r.to("api.pushover.net")) != pages {
 			t.Errorf("%s: wanted one alert and %d page(s), got %v", at, pages, r.sent)
 		}
+	}
+}
+
+func TestFlexTokenConfigurationFaultStillPagesAtSession(t *testing.T) {
+	const original = "TI_FLEX_EXPIRY_BOOST=2026-10-30"
+	midnight := time.Date(2026, 10, 23, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ problem, bad string }{{"missing", ""}, {"invalid", "TI_FLEX_EXPIRY_BOOST=bad-input"}} {
+		t.Run(tc.problem, func(t *testing.T) {
+			fire := flexFiring(t, "boost")
+			for _, step := range []struct {
+				hours  int
+				config string
+			}{{0, original}, {2, tc.bad}} {
+				r := fire(midnight.Add(time.Duration(step.hours)*time.Hour), step.config)
+				if len(r.to("ntfy.sh")) != 1 || len(r.to(poHost)) != 0 {
+					t.Fatalf("hour %d: expected only a notice, got %v", step.hours, r.sent)
+				}
+			}
+			near := midnight.Add(330 * time.Minute)
+			r := fire(near, tc.bad)
+			form := singlePushoverForm(t, r)
+			if len(r.to("ntfy.sh")) != 0 || form.Get("priority") != "2" || !strings.Contains(form.Get("message"), "2026-10-30") {
+				t.Errorf("expected only the deferred expiry page, got %v", r.sent)
+			}
+			if got := fire(near.Add(time.Minute), original).to(poHost); len(got) != 0 {
+				t.Errorf("unexpected page or cancellation on restoration: %q", got)
+			}
+		})
 	}
 }
 
@@ -216,6 +267,21 @@ func flexStep(t *testing.T, path, date string, at time.Time, ch sender) {
 	}
 	if err := save(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFlexTokenMissingDatePreservesUnsentPageDelay(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	phone := &policyRecorder{channel: "pushover"}
+	start := time.Date(2026, 10, 24, 14, 0, 0, 0, time.UTC)
+	flexStep(t, path, "2026-10-29", start, phone)
+	flexStep(t, path, "", start.Add(29*time.Minute), phone)
+	if len(phone.alerts) != 0 {
+		t.Fatal("paged before the delay elapsed")
+	}
+	flexStep(t, path, "", start.Add(30*time.Minute), phone)
+	if len(phone.alerts) != 1 || phone.alerts[0].Key != "flex-token-expiry:boost:urgent:2026-10-29" {
+		t.Fatalf("expected the original page after 30 minutes, got %v", phone.alerts)
 	}
 }
 

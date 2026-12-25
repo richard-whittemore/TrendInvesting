@@ -20,18 +20,15 @@ func flexExpiryDates(getenv func(string) string) map[string]string {
 
 // flexTokenStep delivers the Flex reminder independently of the journal's
 // standing (reconciliation.md, "Flex token expiry"). Only the urgent stage
-// can page. A validated change of stage or date resolves the previous delivery, including
-// any outstanding Pushover emergency (alerts-and-dashboard.md, "Paging invariant").
+// can page. Only escalation or a new valid date retires a dated alert
+// and its outstanding emergency (alerts-and-dashboard.md, "Paging invariant").
 func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
 	date, enabled := p.flexExpiry[instance]
-	// The server supplies -cash-ledger. A standalone journal report
-	// without Flex settings has no date to monitor.
-	if !enabled || (ledger == "" && date == "") {
+	if !enabled {
 		return nil
 	}
 	var failures []error
-	a, due, valid := report.FlexTokenExpiryAlert(instance, date, at)
-	if due {
+	send := func(a report.Alert) {
 		channels := senders
 		if a.Severity == report.Routine {
 			channels = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == "pushover" })
@@ -41,15 +38,12 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		}
 	}
 
-	if !valid {
-		return failures
-	}
 	prefix := string(report.KindFlexExpiry) + ":" + instance + ":"
-	old := map[string]bool{}
+	keys := map[string]bool{}
 	collect := func(k string) {
 		_, key, _ := strings.Cut(k, "|")
-		if strings.HasPrefix(key, prefix) && key != a.Key {
-			old[key] = true
+		if strings.HasPrefix(key, prefix) {
+			keys[key] = true
 		}
 	}
 	for k := range seen {
@@ -60,7 +54,29 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 	for k := range sent {
 		collect(k)
 	}
-	for key := range old {
+	a, due, valid := report.FlexTokenExpiryAlert(instance, date, at, keys)
+	if !valid {
+		// A configuration fault cannot withhold a deferred page or prove
+		// recovery (reconciliation.md, "Flex token expiry").
+		for key := range keys {
+			saved, urgent := strings.CutPrefix(key, prefix+string(report.Urgent)+":")
+			if urgent && !seen[channelKey("pushover", key)] {
+				if pending, _, _ := report.FlexTokenExpiryAlert(instance, saved, at, keys); pending.Key == key {
+					send(pending)
+				}
+			}
+		}
+		// A standalone journal report without a ledger or date needs no setup notice.
+		if ledger != "" || date != "" {
+			send(a)
+		}
+		return failures
+	}
+	if due {
+		send(a)
+	}
+	delete(keys, a.Key)
+	for key := range keys {
 		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}

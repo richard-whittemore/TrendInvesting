@@ -62,9 +62,12 @@ func WhatToDoAbout(a Alert) string {
 		return "Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, \"A deposit or withdrawal you make\")."
 	}
 	const expired = "error 1012: token expired: generate a new one with that account's paper login"
-	if a.Kind == KindUnitFailed && strings.HasPrefix(a.Key, "unit-failed:ti-flex@") &&
-		strings.Contains(a.Body, "last journal line: flex: "+expired+"\n") {
-		return "Flex " + expired + "."
+	if a.Kind == KindUnitFailed && strings.HasPrefix(a.Key, "unit-failed:ti-flex@") {
+		_, field, _ := strings.Cut(a.Body, unitFailedReasonLabel)
+		reason, _, complete := strings.Cut(field, "\n")
+		if complete && reason == "flex: "+expired {
+			return "Flex " + expired + "."
+		}
 	}
 	return WhatToDo(a.Title)
 }

@@ -19,9 +19,9 @@ func FlexExpirySetting(instance string) string {
 // FlexTokenExpiryAlert checks the expiry date shown in Client Portal
 // (docs/manual/reconciliation.md, "Flex token expiry"). The date and
 // severity identify separate deliveries so a warning cannot mask a page.
-// A notice can be due even when the date is invalid. Only a valid date
-// lets the caller resolve earlier deliveries.
-func FlexTokenExpiryAlert(instance, date string, now time.Time) (alert Alert, due, valid bool) {
+// Open alert keys keep a clock correction from lowering the stage for
+// the same date. An invalid date warrants a notice but resolves nothing.
+func FlexTokenExpiryAlert(instance, date string, now time.Time, open map[string]bool) (alert Alert, due, valid bool) {
 	prefix := string(KindFlexExpiry) + ":" + instance + ":"
 	expiry, err := time.ParseInLocation(time.DateOnly, date, nysecalendar.NewYork)
 	if err != nil || expiry.Year() == 0 {
@@ -37,19 +37,19 @@ func FlexTokenExpiryAlert(instance, date string, now time.Time) (alert Alert, du
 	}
 
 	local := now.In(nysecalendar.NewYork)
-	if expiry.After(local.AddDate(0, 0, 30)) {
-		return Alert{}, false, true
-	}
+	key := func(stage Severity) string { return prefix + string(stage) + ":" + date }
 	severity := Routine
-	if !expiry.After(local.AddDate(0, 0, 7)) {
+	if open[key(Urgent)] || !expiry.After(local.AddDate(0, 0, 7)) {
 		severity = Urgent
+	} else if !open[key(Routine)] && expiry.After(local.AddDate(0, 0, 30)) {
+		return Alert{}, false, true
 	}
 	verb := "expires"
 	if !local.Before(expiry.AddDate(0, 0, 1)) {
 		verb = "expired"
 	}
 	return Alert{
-		Key: prefix + string(severity) + ":" + date, Kind: KindFlexExpiry, Severity: severity,
+		Key: key(severity), Kind: KindFlexExpiry, Severity: severity,
 		AccountID: instance, At: now, Repeat: severity == Routine,
 		Title: fmt.Sprintf("%s: Flex token %s on %s", instance, verb, date),
 		Body:  "Generate a new token with this account's paper login and update the expiry date in reporter.env. See docs/manual/reconciliation.md, \"Flex token expiry\".",
