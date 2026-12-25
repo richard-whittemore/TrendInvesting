@@ -113,6 +113,7 @@ from connection import StopRequested  # noqa: E402
 from engine_client import connector  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
+from masking import mask_accounts  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import engine_log, nyse_calendar, tidata  # noqa: E402
 from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, SENT, Outbox, PendingInput  # noqa: E402
@@ -932,14 +933,18 @@ def main(argv=None):
         try:
             rehearse(Path(work), account)
         except RehearsalFailed as failed:
-            print("FAIL: {}".format(failed))
+            # The failure's text and the captured logs can name account
+            # numbers (the engine's approval mismatch names both): each is
+            # masked before it is printed (ADR 0028; docs/manual/paper-trading.md,
+            # "your account number is never printed").
+            print("FAIL: {}".format(mask_accounts(str(failed), account)))
             adapter_log = Path(work) / "adapter.log"
             if adapter_log.exists():
-                print("adapter log:\n" + adapter_log.read_text())
+                print("adapter log:\n" + mask_accounts(adapter_log.read_text(), account))
             else:
                 print("adapter.log does not exist yet")
             for out in sorted(Path(work).glob("*.out")):
-                print("{}:\n{}".format(out.name, out.read_text()))
+                print("{}:\n{}".format(out.name, mask_accounts(out.read_text(), account)))
             return 1
     print("rehearsal passed: nothing was sent to IBKR")
     return 0
