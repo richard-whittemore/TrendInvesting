@@ -150,6 +150,20 @@ class ResumedHandOverChecks(unittest.TestCase):
         changed = dict(self.committed, quantity=6)
         self.assertIn("differs", rehearse_paper.resumed_release_problem(self.committed, [self.reply(changed)]))
 
+    def test_a_changed_release_names_its_fields_but_never_their_values(self):
+        # The account number is never printed (docs/manual/paper-trading.md).
+        committed = dict(self.committed, account_id="DU0000001")
+        why = rehearse_paper.resumed_release_problem(committed, [self.reply(dict(committed, quantity=6))])
+        self.assertIn("quantity", why)
+        self.assertNotIn("DU0000001", why)
+        self.assertNotIn("6", why)
+
+    def test_a_release_changed_only_in_type_fails(self):
+        for field, value in (("quantity", 5.0), ("send", 1)):
+            with self.subTest(field=field):
+                changed = dict(self.committed, **{field: value})
+                self.assertIn(field, rehearse_paper.resumed_release_problem(self.committed, [self.reply(changed)]))
+
     def test_a_resumed_release_served_twice_fails(self):
         twice = [self.reply(dict(self.committed)), self.reply(dict(self.committed))]
         self.assertIn("2 releases", rehearse_paper.resumed_release_problem(self.committed, twice))
