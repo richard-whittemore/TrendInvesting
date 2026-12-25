@@ -602,7 +602,7 @@ evidence against retiring this order.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `this run has no release for <id>` or a duplicate key in an open-order row | The engine refuses the whole snapshot before counting any row, records the refusal and stops. Approval checks even older logs in order and can refuse an unmarked snapshot for the same reason. | Keep the engine and adapter stopped. Check the order at IBKR. Preserve the logs and pending files and [investigate](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation). Open an issue. |
+| `this run has no release for <id>` or a duplicate key in an open-order row | The engine refuses the whole snapshot before counting any row, records the refusal and stops. Approval checks even older logs in order and can refuse an unmarked snapshot for the same reason. | Keep the engine and adapter stopped. Check the order at IBKR. Keep the log and the adapter's pending input unchanged and [stop for a person](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation): there is no built route on from that log yet. Open an issue. |
 | A retirement refused with `... which a venue record names, so it was sent or may have been` | The order is not retired; it is still working and holds the next rebalance as `rebalance-in-progress` | Check the order at IBKR. Once IBKR has filled or cancelled it, its report ends it; if it is gone at IBKR with no report, clear the rebalance (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance") |
 | A broker snapshot refused with `lists order <id>, which was retired as never sent` | The snapshot is refused and counts for nothing, the refusal is marked, and the run stops for a person: `-resume` and `-approval` both refuse the log ([restart](restart.md), "When the engine refuses a broker snapshot or reconciliation") | Keep the run stopped. Check order `<id>` at IBKR and cancel it there. There is no built way to restart from this log yet: open an issue and leave the log unchanged |
 | A fresh run's approval refused with `... cannot be read back: broker snapshot ... lists order <id>, which was retired as never sent ... No run starts from this log` | `operator approve` and the engine read the log back by the same check and refuse it, so no fresh run starts from it ([restart](restart.md), "Starting a fresh run") | As the row above: keep the run stopped, settle order `<id>` at IBKR, leave the log unchanged and open an issue |
@@ -628,7 +628,7 @@ snapshot (its ID extends the snapshot's), so a declared mark is not by
 itself a listing refusal. Replay compares
 the stopping group and nothing later. A stopped replay under the newest
 recorded rules still fails even if every record matches or is declared.
-Boost remains on 1.47.0.
+Boost is on 1.49.0.
 
 The committed 1.48.0 shadow-replay logs
 (`cmd/engine/testdata/shadow-replay/momentum-1.48.0.log` and
@@ -677,7 +677,10 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    and nothing is planned or sent. It prints no account number, and it
    refuses, before connecting, a configuration or a log that is not
    dry-run, or a log of another account: invented prices must never become
-   a paper or live account's facts.
+   a paper or live account's facts. It also refuses, before connecting, a
+   configuration, or a log line up to the run's configuration input (the
+   header included), that states a key twice (`mode` and `mode`, or `mode`
+   and `Mode`), since which copy counts would be ambiguous.
 6. `sudo systemctl stop ti-engine@trad-ira`, then `sudo journalctl -u
    ti-engine@trad-ira -n 3` shows `wrote .../demo-<today>.journal`: the run
    stopped cleanly. `sudo grep -c '"withheld_reason":"histories-missing"'

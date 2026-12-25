@@ -123,20 +123,66 @@ must state `unreadable` as a sorted list of distinct component names
 (`positions`, `total-cash`), empty when both were read. A starting book
 needs no such list. A missing or malformed list on a reconciliation, or
 ambiguous capitalization of either field, stops selection. If the selected amount
-is missing, null or listed as unreadable, or a snapshot has no matching
+is missing, null, listed as unreadable or not a stated JSON number (text,
+even numeric text, is refused, as is IBKR's unset marker), or a snapshot has no matching
 reconciliation, selection stops. The adapter cannot use an older approval,
 the other basis or a live balance to fill the gap. A restart checks again
-at the next selection. Retrying a pending input or sending an already
-queued batch does not itself select a book.
+at the next selection.
+
+**At every start** the adapter makes the same walk under its lock, after
+the engine connection, the limits and the saved-reading checks, and before
+it retries a pending input, resumes a queued batch or sends anything. It
+reads the linked logs the walk needs, back to both bases and to each named
+order's release; an older log is not read. It stops for a person on any
+fault above, and also on a log it needs that is missing, unreadable or
+changed, a broken record chain, a refusal or failure mark on a
+reconciliation or broker snapshot, an invalid mark, or a report marked
+more than once in any log it reads, an outbox fill, or a fill committed
+in any log the walk reads, at a version this build never wrote or that is
+not a fill as the adapter records one, or a basis that cannot be compared
+with (such as a starting book in another currency). A single valid
+refusal or failure mark on a fill or another report does not stop it. The
+adapter exits 1 and the unit's failure page fires. It runs this check even
+with no streams folder. Every new or retried reading checks the outbox's
+fills the same way, and stops on the same faults.
+
+**A first snapshot committed without its reconciliation.** If the engine
+committed the reading's account snapshot but its paired reconciliation is
+still queued (a crash between the two), the start stops with
+`... has no readable total_cash (unpaired)`. Leave the adapter stopped and
+keep the logs and queue as they are. Check IBKR's orders and executions.
+Follow the manual recovery in [re-delivery](redelivery.md), settling
+unsent orders where it applies, then approve a fresh run with the checked
+holdings and USD TotalCashValue. If an input awaits a reply, settle it
+against the fresh run with `relay.py resolve --run-ended PENDING_FILE
+INPUT_ID ...`, using the `id` in the pending file (the stop's message
+names the snapshot, which may not be the waiting input); skip that command
+when nothing awaits a reply. Then restart the adapter
+([restart](restart.md)).
+
+#### A number the engine would not write
+
+The engine writes every number in its durable log so that it reads back
+exactly. A number that does not, such as a cash amount written
+`1e-400` (too small to hold, so it would read as zero) or
+`0.0049999999999999999999` (it would read as `0.005`, a cent more), or
+one whose exponent is too large for any decimal, is never read as the
+nearest value. The adapter stops with "the engine's durable log ... cannot
+be read at line ...", naming the record and the number as written, and
+sends nothing. The engine writes its numbers so that they read back
+exactly, so such a number means the log was changed or damaged: follow the row for that message
+in [Every stop](#every-stop-and-the-command-that-settles-it).
 
 The adapter keeps the earlier runs' bases beside the pending file in
-`.basis` (version 6). It always reads the current log first. A missing
-file, older version or different approval causes a fresh walk. A malformed
-file, including a book object with missing or null `cash`, also logs
-`the kept bases file ... does not read`. A whole null cumulative slot
-means the walk found no such basis. Only a successful walk for both
-historical bases replaces the file. A matching cache can supply earlier
-books without reopening their logs.
+`.basis` (version 6), but never as evidence: the start and every new or
+retried reading walk every required log again. A successful walk for both
+historical bases then refreshes the file. The adapter never reads the
+file, so a malformed one logs no warning: the next walk for both
+historical bases overwrites it, and it is left as it is when either basis
+is the running log's own. A refresh that cannot be written, synced or
+renamed stops the adapter with `the kept bases file ... could not be
+written`; the file before it stays in place, unused, and the `.basis.tmp`
+beside it is removed when it can be.
 
 ### How the balances are read
 
@@ -920,9 +966,11 @@ decide the sale during the session. The engine still makes the decision.
 - **If the engine refuses it**, either the reconciliation or the snapshot, the
   adapter stops, and you are paged. That input stays in the pending file, and
   every start asks for it again and stops again until a person has settled it:
-  follow the rows "the engine refused the input" and, once the engine is a fresh
-  run, "awaits its reply from an earlier engine run" in
-  [Every stop](#every-stop-and-the-command-that-settles-it) below.
+  follow the row "the engine refused the input" in
+  [Every stop](#every-stop-and-the-command-that-settles-it) below. A refusal
+  or processing-failure mark on either input stops for a person, with no
+  fresh run from that log yet; the row "awaits its reply from an earlier
+  engine run" applies only to a fresh run started from a log with no such mark.
 - **Never late.** One that could not go to the engine at once is dropped at the
   adapter's next turn or start. Only an input already handed to the engine and
   not yet answered is asked for again, byte for byte (ADR 0027, section 4). If
@@ -1146,7 +1194,7 @@ snapshot or reconciliation, on any refusal mark it cannot fully
 validate against its own group, even on a fill, or on any committed line
 that repeats a key. Leave the log in place.
 Do not quarantine it.
-[Keep both stopped for investigation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+[Stop for a person](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation): keep both stopped and the log and the adapter's pending input unchanged; there is no built route on from that log yet.
 
 In the commands, `PENDING_FILE` is the adapter's pending file (named in the
 stop message), `ENGINE_LOG` is the engine's durable log (its `-log` file)
@@ -1168,7 +1216,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 
 | The adapter stops with | What it means | What settles it |
 | --- | --- | --- |
-| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) | The reason is `missing`, `null`, `listed unreadable`, `invalid unreadable list`, `ambiguous total_cash`, `not a number` (a bool, other text, `NaN` or `Infinity`) or `unpaired`. The adapter exits 1. The failed unit pages urgently and does not restart automatically. Read the private reason with `journalctl -u ti-adapter-boost` or `journalctl -u ti-adapter@trad-ira`. | While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply. Keep the evidence intact. Check IBKR and approve a fresh run with `-positions`, `-cash` and `-currency USD` ([starting a fresh run](restart.md#starting-a-fresh-run)). Follow the settlement steps there for any unanswered input or unsent order. |
+| `adapter stopped: ResolveRefused: daily book in <log>, input <id> has no readable total_cash` (or `cumulative book`) | The reason is `missing`, `null`, `listed unreadable`, `invalid unreadable list`, `ambiguous total_cash`, `not a number` (a bool, any text, numeric text included, `NaN`, `Infinity`, IBKR's unset marker or a figure that cannot be sent exactly) or `unpaired`. The adapter exits 1. The failed unit pages urgently and does not restart automatically. Read the private reason with `journalctl -u ti-adapter-boost` or `journalctl -u ti-adapter@trad-ira`. | While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply. Keep the evidence intact. Check IBKR and approve a fresh run with `-positions`, `-cash` and `-currency USD` ([starting a fresh run](restart.md#starting-a-fresh-run)). Follow the settlement steps there for any unanswered input or unsent order. |
 | "was being handed to the broker when the adapter stopped" | It stopped mid-send, and IBKR shows the order neither open nor executed. It may have arrived and been cancelled, or never arrived | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Look at IBKR's order history for the reference. Seen at all: `resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "..."`; if IBKR shows it cancelled or expired, the engine is not told, so go on to the engine side (below). No trace, and released today: `--resend` instead, then start the adapter the same day, more than 5 minutes before the session's close (from then on the adapter retires the order instead: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). No trace, but released on an earlier day: `--resend` is refused, so check IBKR's history for every day since. Still no trace: if `PENDING_FILE.not-handed-over` names this order, use `--not-handed-over` (the next row); if not, `--sent`. Either way it is never sent again and the engine still waits for it, so go on to the engine side (below) |
 | "so nothing was handed to IB Gateway" | The connection closed just before the order went out, or the check of the server's clock against IBKR's no longer held at the hand-over: it was more than 2 minutes old, the server's clock had been changed, or the two clocks were more than 5 minutes apart (the message says which). This attempt gave IBKR nothing. "About to send" stays written, and the order is in `PENDING_FILE.not-handed-over`. If the message also says "could not be saved as used in", follow that row below | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the message names a clock that is wrong, mend the server's clock first: no order goes out until a check passes. Then look at IBKR's order history for the reference. No trace, released today and still wanted: `resolve ... --resend`, then start the adapter the same day, as in the row above. No trace, but a later day, or not wanted: `resolve ... --not-handed-over`, then the engine side (below). Seen at all: `--sent` ([paper trading](paper-trading.md), "IB Gateway closed the connection as an order went out") |
 | "was closed during placeOrder, so whether IBKR has the order is not known" | The connection closed as the order went out. It may have arrived | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** As the first row |
@@ -1218,8 +1266,8 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "awaits its reply from an earlier engine run" | The adapter stopped while it waited for the engine's answer to an input, and the engine now running is a fresh run, not that run resumed | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Resume the crashed run, or cancel at IBKR what the message names and any order the earlier run sent that is still open, confirm each cancelled, then with the adapter stopped settle with `resolve --run-ended ... --journal ENGINE_LOG --reason "..."` ([paper trading](paper-trading.md), "What can go wrong") |
 | "carries other content than the input the engine committed", or "has no ... that can be read" naming a report | An input or report in the adapter's files is not as the adapter records it; it is neither sent nor dropped | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Never edit the files; investigate against IBKR before starting again |
 | "gave up after N attempts", "no handshake within connect_timeout", "Gateway closed the connection during the handshake" | The adapter could not connect to IB Gateway after its growing pauses (`max_connect_attempts`) | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** `docs/runbooks/gateway-login.md`, then start the adapter |
-| "cannot connect to the engine's socket", "cannot read the engine's durable log", "EngineUnavailable" or "the engine refused the input" | The engine is not running, has not finished starting (a fresh run records your Run approval before it listens), has stopped, or refused an input. Nothing is sent and the input stays where it is | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the log holds an invalid refusal mark or a [refused broker snapshot or reconciliation](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation), keep both stopped and leave the files in place. Otherwise, start or resume the engine ([the durable log runbook](../runbooks/durable-log.md), "Restarting an engine"), then start the adapter. If the message names an earlier run's log, that log is missing or unreadable: restore it. A refusal is a fault: investigate |
-| "the engine's durable log ... cannot be read at line ...", or "final record hash" | A log the adapter reads (this run's or an earlier one's) is damaged, was changed, holds a report at a version this build does not read, or is not the log the Run approval named. Nothing is sent | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Never edit a log. Follow [the durable log runbook](../runbooks/durable-log.md); for an unknown version, [order lifecycle](order-lifecycle.md). Restarting the engine does not clear it |
+| "cannot connect to the engine's socket", "cannot read the engine's durable log", "EngineUnavailable" or "the engine refused the input" | The engine is not running, has not finished starting (a fresh run records your Run approval before it listens), has stopped, or refused an input. Nothing is sent and the input stays where it is | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the log holds an invalid refusal mark, or any mark on a broker snapshot or reconciliation (a [refusal](restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation), or a valid version 2 processing failure, where the engine counted it and then failed), stop for a person: keep both stopped and the log and the adapter's pending input unchanged; there is no built route on from that log yet. Otherwise, start or resume the engine ([the durable log runbook](../runbooks/durable-log.md), "Restarting an engine"), then start the adapter. If the message names an earlier run's log, that log is missing or unreadable: restore it. A refusal is a fault: investigate |
+| "the engine's durable log ... cannot be read at line ...", or "final record hash" | A log the adapter reads (this run's or an earlier one's) is damaged, was changed, holds a report at a version this build does not read, or is not the log the Run approval named. It also stops on a number the engine would not write, such as a cash amount too small to hold or one whose cents would change when read; the message names the record's input and the number ([A number the engine would not write](#a-number-the-engine-would-not-write)). Nothing is sent | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Never edit a log. Follow [the durable log runbook](../runbooks/durable-log.md); for an unknown version, [order lifecycle](order-lifecycle.md). Restarting the engine does not clear it |
 | "InputTooLarge", "above the 1048576-byte frame limit" | The adapter built an input larger than the link to the engine carries. It was not sent, the engine has decided nothing on it, and it stays where it is, so every start stops at it again | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** A fault in the adapter: starting again cannot clear it, and restarting the engine does not help. Leave the adapter stopped, delete or edit nothing, and tell the developer, with the stop message. If the engine now running is a fresh run, the adapter stops with "awaits its reply from an earlier engine run" instead: follow that row, and still tell the developer, since the fault that built the input remains |
 | "InputNotEncodable", "cannot be written as JSON" | The adapter built an input a message to the engine cannot carry, for example one holding a number that is not a real one (NaN or an infinity). It was not sent, the engine has decided nothing on it, and it stays in the pending file, so every start stops at it again | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** A fault in the adapter: starting again cannot clear it, and restarting the engine does not help. Leave the adapter stopped, delete or edit nothing, and tell the developer, with the stop message. If the engine now running is a fresh run, the adapter stops with "awaits its reply from an earlier engine run" instead: follow that row, and still tell the developer, since the fault that built the input remains |
 | "Out of range float values are not JSON compliant" | The adapter refused to write a number that is not a real one (NaN or an infinity) to one of its files. Usually it was writing an input for the engine, and that input was not sent. The message does not say which file or input it was. Orders sent before the stop are not undone: they may be open or filled at IBKR, and what was refused may be the report of one | A fault in the adapter, or a file edited by hand. Leave the adapter stopped and delete or edit nothing. Check IBKR's open orders and today's trades against the engine's log ([reconciliation](../runbooks/reconciliation.md), "Find the cause"), and tell the developer, with the stop message and anything that does not match |

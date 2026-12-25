@@ -25,18 +25,25 @@ class Log:
         with open(path, "w", encoding="utf-8") as f:
             f.write(json.dumps(header, separators=(",", ":")) + "\n")
 
-    def group(self, input_id, decisions=0, committed=True):
-        """Append one input with its decisions, closed by its commit unless committed is false."""
+    def group(self, input_id, decisions=0, committed=True, payload=None, decision_payload=None):
+        """Append one input with its decisions, closed by its commit unless committed is false.
+
+        payload, if given, is the input's payload text exactly as written; decision_payload, if given, is each
+        decision's, and each decision then names its input as causation_id, as the engine writes one."""
         lines, last = [], None
         for k in range(decisions + 1):
             self.sequence += 1
             kind = engine_log.LOG_DECISION if k else engine_log.LOG_INPUT
-            raw = json.dumps({"n": self.sequence}, separators=(",", ":"))
+            raw = json.dumps({"n": self.sequence}, separators=(",", ":")) if k or payload is None else payload
+            if k and decision_payload is not None:
+                raw = decision_payload
             envelope = {"id": input_id if not k else "{}:decision:{}".format(input_id, k), "type": "test.input",
                         "envelope_version": 1, "schema_version": 1, "event_time": AT, "recorded_at": AT,
                         "sequence": self.sequence, "source": "test", "strategy_version": self.header["strategy_version"],
                         "configuration_hash": self.header["configuration_hash"],
                         "payload_hash": hashlib.sha256(raw.encode()).hexdigest()}
+            if k and decision_payload is not None:
+                envelope["causation_id"] = input_id
             self.chain = engine_log.chain_next(self.chain, kind, envelope, raw.encode())
             last = "sha256:" + self.chain.hex()
             head = json.dumps(envelope, separators=(",", ":"))
@@ -132,6 +139,71 @@ class FollowerTests(unittest.TestCase):
         found = follower.read()
         self.assertEqual(found.restarted, "unread")
         self.assertEqual(ids(found.groups), ["input:1", "input:2"])
+
+
+
+class InexactNumberTests(unittest.TestCase):
+    """A number in the log whose float differs from its JSON text, such as a cash amount that underflows to zero
+    or whose cents change, is refused naming the line and input (docs/manual/ibkr-adapter.md, "A number the
+    engine would not write"); every float the engine writes reads as before."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "engine.log")
+        self.log = Log(self.path)
+
+    def test_a_cash_amount_that_underflows_to_zero_is_refused_naming_the_input(self):
+        self.log.group("in-1", payload='{"total_cash":1e-400}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 2)
+        self.assertIn("1e-400", caught.exception.why)
+        self.assertIn("in-1", caught.exception.why)
+
+    def test_a_cash_amount_whose_cents_change_in_the_float_is_refused_naming_the_input(self):
+        self.log.group("in-1", payload='{"total_cash":0.0049999999999999999999}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 2)
+        self.assertIn("0.0049999999999999999999", caught.exception.why)
+        self.assertIn("in-1", caught.exception.why)
+
+    def test_the_head_refuses_the_same_number(self):
+        self.log.group("in-1", payload='{"total_cash":1e-400}')
+        with self.assertRaisesRegex(engine_log.LogUnreadable, "1e-400"):
+            engine_log.head(self.path)
+
+    def test_every_float_as_the_engine_writes_one_reads_unchanged(self):
+        # Go's encoding/json writes a float64 as its shortest round-trip text.
+        stated = ["1234.56", "0", "0.0", "-0", "0.01", "-250.75", "1e-07", "1e+21", "123456789012.34",
+                  "-0.005", "5e-324", "1.7976931348623157e+308"]
+        for k, text in enumerate(stated):
+            self.log.group("in-{}".format(k), payload='{{"total_cash":{}}}'.format(text))
+        groups = engine_log.read(self.path).groups
+        self.assertEqual([g[0][2]["payload"]["total_cash"] for g in groups], [float(t) for t in stated])
+
+    def test_a_number_whose_exponent_is_beyond_any_decimal_is_refused_by_every_reader(self):
+        for text in ("1e-99999999999999999999999", "1e99999999999999999999999"):
+            with self.subTest(text=text):
+                log = Log(self.path)
+                log.group("in-1", payload='{{"total_cash":{}}}'.format(text))
+                with self.assertRaises(engine_log.LogUnreadable) as caught:
+                    engine_log.read(self.path)
+                self.assertEqual(caught.exception.line, 2)
+                self.assertIn("in-1", caught.exception.why)
+                with self.assertRaises(engine_log.LogUnreadable):
+                    engine_log.head(self.path)
+                with self.assertRaises(engine_log.LogUnreadable):
+                    engine_log.Follower(self.path).read()
+
+    def test_a_refused_decision_names_the_input_that_caused_it(self):
+        self.log.group("in-7", decisions=1, decision_payload='{"total_cash":1e-400}')
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            engine_log.read(self.path)
+        self.assertEqual(caught.exception.line, 3)
+        self.assertIn("in-7:decision:1", caught.exception.why)
+        self.assertIn("caused by input 'in-7'", caught.exception.why)
 
 
 if __name__ == "__main__":

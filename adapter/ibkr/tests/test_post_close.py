@@ -246,7 +246,7 @@ class PostCloseTests(unittest.TestCase):
             payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
                        "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
                        "filled_at": "2027-01-14T15:00:00Z"}
-            loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+            loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
             self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
             self.cash("96387.75")
         self.two_closes(filled)
@@ -359,7 +359,7 @@ class PostCloseTests(unittest.TestCase):
             payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
                        "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
                        "filled_at": "2027-01-14T15:00:00Z"}
-            loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+            loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
             self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
             self.cash("96387.75")
         self.two_closes(filled)
@@ -595,6 +595,28 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(restarted.outbox.load()), 1)
         self.assertEqual(self.comparison(restarted, 148, "99998"), (0, 0, False, []))
 
+    def test_a_reading_checks_a_queued_fill_as_the_start_does(self):
+        # A fill another producer queues after the start, at a version this
+        # build does not read or not a fill as the adapter records one, stops
+        # the reading by name, as it would the start: it is never counted nor
+        # indexed blind (ADR 0015: a version is read only as stated;
+        # AGENTS.md: fail closed).
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 0, "filled_at": at}
+        rows = (("an unlisted version", FILL_VERSION + 90, fill, loop_module.ReportRecordInvalid),
+                ("no order named", FILL_VERSION, {k: v for k, v in fill.items() if k != "client_order_id"},
+                 ResolveRefused))
+        for row, version, payload, stop in rows:
+            with self.subTest(row):
+                self.setUp()
+                loop = self.loop()
+                loop.submit(FILL_TYPE, version, payload, at, input_id="queued")
+                with self.assertRaises(stop) as caught:
+                    self.comparison(loop, 148, "99999")
+                self.assertIn(loop.outbox.path, str(caught.exception))
+                loop.close()
+
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
         # The owner's starting cash is 10 less than IBKR's: while the book
         # stated no cash the engine never compared it, so a fresh run's first
@@ -688,7 +710,7 @@ class PostCloseTests(unittest.TestCase):
         payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
                    "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
                    "filled_at": "2026-10-17T13:00:00Z"}
-        loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+        loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
         with mock.patch.object(loop, "_drain"):
             loop.step()
         for _ in range(40):
@@ -700,7 +722,15 @@ class PostCloseTests(unittest.TestCase):
         approval = run_approval(ACCOUNT, starting_book=({"SPY": 147}, 100000.0))
         approval["starting_book"]["currency"] = "CAD"
         self.restart_engine(approval)
-        self.withheld(self.deliver, "'CAD'", "USD")
+        # The start stops for a person, before any reading or send
+        # (docs/manual/ibkr-adapter.md, "The book basis").
+        from relay import ResolveRefused
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        with self.assertRaisesRegex(ResolveRefused, "'CAD'.*USD"):
+            loop.start()
+        loop.close()
+        self.assertEqual(self.engine.inputs(), [])
 
     # -- the start and reconnect reconciliation stops for a person ----------
     def cash_lost_after_the_reconnect(self):

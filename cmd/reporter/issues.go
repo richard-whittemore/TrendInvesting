@@ -1264,9 +1264,11 @@ func redactedTable(t journalquery.Table, r report.Redactor) journalquery.Table {
 
 // hostLiterals are this host's names, which never reach an issue: a Tailscale
 // host is named by the machine's own name. A short name is kept too; the
-// redactor removes it where it stands as a word.
+// redactor removes it where it stands as a word. It reads the same lookup the
+// pages name the host by (osHostname), so the name a page shows is the name
+// the issue removes (alerts-and-dashboard.md, "What is kept out").
 func hostLiterals() []string {
-	h, err := os.Hostname()
+	h, err := osHostname()
 	if err != nil || h == "" {
 		return nil
 	}

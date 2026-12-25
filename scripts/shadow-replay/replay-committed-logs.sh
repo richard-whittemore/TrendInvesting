@@ -39,8 +39,9 @@ if grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9._-]+\.log$' "$logs/SHA256SUMS"; then
 fi
 twice=$(cut -c67- "$logs/SHA256SUMS" | sort | uniq -d)
 test -z "$twice" || sums_fail "lists $twice more than once"
-# Match the engine's filepath.Glob, including hidden logs (docs/manual/shadow-replay.md,
-# "In the release and nightly on main"). A newline would give grep multiple patterns.
+# Match the engine's folder listing, every entry named *.log with hidden ones
+# included (docs/manual/shadow-replay.md, "In the release and nightly on
+# main"), and refuse a newline in a name, which would give grep several patterns.
 shopt -s dotglob nullglob
 for path in "$logs"/*.log; do
   name=${path##*/}

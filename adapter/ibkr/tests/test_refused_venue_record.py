@@ -360,8 +360,14 @@ class RefusedVenueRecordTests(RefusedRecords):
         self.assertIn(" {}, refused: ".format(refused_id), s.approval_said)
         self.assertNotIn(sale["client_order_id"], json.dumps(approval), "the approval states nothing of the sale")
         readable = not versions
+        # A queued fill at an unknown version stops the start at the outbox,
+        # before the earlier runs' logs are read (docs/manual/ibkr-adapter.md,
+        # "The book basis"); a status report still stops at the ended run's log.
+        queued_fill = "FILL_VERSION" in versions
+        at_start = ("pending.json.outbox cannot be read" if queued_fill
+                    else "run-scenario.log cannot be read at line")
         self.assertEqual(s.adapter(self.retirement_sent), 1, s.log_tail())
-        self.assertIn("EarlierRunInput" if readable else "run-scenario.log cannot be read at line", s.log_tail(1))
+        self.assertIn("EarlierRunInput" if readable else at_start, s.log_tail(1))
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             status = relay.main(["resolve", str(s.pending), refused_id, "--run-ended", "--journal", str(s.engine_log),
@@ -371,8 +377,8 @@ class RefusedVenueRecordTests(RefusedRecords):
             self.assertIsNone(relay.PendingInput(str(s.pending)).load())
         else:
             self.assertNotEqual(status, 0)
-            for said in (err.getvalue(), s.log_tail(1)):
-                for part in ("run-scenario.log cannot be read at line", refused_id, sale["client_order_id"],
+            for said, where in ((err.getvalue(), "run-scenario.log cannot be read at line"), (s.log_tail(1), at_start)):
+                for part in (where, refused_id, sale["client_order_id"],
                              "version {}".format(UNKNOWN_VERSION), "Treat the order as sent"):
                     self.assertIn(part, said)
             self.assertEqual(relay.PendingInput(str(s.pending)).load()["id"], refused_id)

@@ -20,7 +20,11 @@ Re-delivery closes that gap:
 - **This works after a restart too.** When the engine resumes from its log
   after a crash (see [restart](restart.md)), it rebuilds the record of every
   reply. The adapter asks again for the input it never got an answer to, and
-  receives the order that was decided before the crash.
+  receives the order that was decided before the crash. One exception: when
+  the engine committed a batch's account snapshot but its paired
+  reconciliation is still queued, the adapter's start stops with `... has no
+  readable total_cash (unpaired)` and asks for and replays nothing; see [the
+  IBKR adapter](ibkr-adapter.md), "The book basis", for what to do.
 - **The same input never makes a second order.** Asking again returns the
   same reply; the input is not applied twice, so nothing new is recorded.
   An input sent under an ID the engine has already used, but with different

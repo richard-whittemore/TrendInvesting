@@ -29,9 +29,7 @@ const clockFailure = "clock: skew of -7s against https://www.cloudflare.com (thi
 func withTestHost(t *testing.T) string {
 	t.Helper()
 	const host = "trend-server"
-	saved := osHostname
-	osHostname = func() (string, error) { return host, nil }
-	t.Cleanup(func() { osHostname = saved })
+	withHost(t, host)
 	return host
 }
 

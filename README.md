@@ -116,15 +116,31 @@ each piece does, which decision backs it, and what can go wrong. Its table
   check (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
-  will start on that log or one with a refusal mark it cannot validate.
-  [Keep both stopped for investigation](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation).
+  will start on that log or one with a refusal mark it cannot validate, and
+  `operator approve -log` writes no approval from it.
+  [Stop for a person](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
+  keep the log and the adapter's pending input unchanged. There is no built
+  route on from that log yet.
+- **No incident sale beside a listed sell (Boost rules 1.49.0, built, not
+  yet installed).** An incident's or kill-switch engagement's sale back to
+  98% is withheld, CONTAINMENT REQUIRED, whenever IBKR lists any sell of
+  the instrument, even one this program placed; that spends the one attempt
+  and pages you to check IBKR and decide by hand
+  ([the one sale back to 98%](docs/manual/states-and-kill-switch.md#the-one-sale-back-to-98)).
+  The engine is installed by hand, and installing it follows the
+  [rules-change procedure](docs/manual/restart.md).
 - **The adapter needs readable cash for both post-close comparisons.**
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null
   or unreadable cash, or the snapshot lacks its paired reconciliation.
   A stated zero counts. A reconciliation must explicitly list which
   components were unreadable (`[]` if all were read).
-  An older approval cannot replace a defective book.
+  An older approval cannot replace a defective book. Every start makes
+  the same check first, walking afresh every linked log it needs (back
+  to both bases and each named order's release), and stops for a
+  person before any retry or resume; that includes a first snapshot
+  committed while its reconciliation is still queued
+  ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged
