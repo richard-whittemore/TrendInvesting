@@ -1,4 +1,5 @@
 """Restart with synthetic margin readings on disk (ADR 0019, ADR 0027, docs/manual/ibkr-adapter.md)."""
+import contextlib
 import json
 import re
 import subprocess
@@ -12,6 +13,8 @@ if adapter_dir not in sys.path:
     sys.path.insert(0, adapter_dir)
 
 import test_delivery as fixtures
+import test_loop as loop_fixtures
+import test_margin_reading as margin_fixtures
 import delivery
 import relay
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
@@ -79,6 +82,12 @@ def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
 
 def evidence(loop):
     return saved_evidence(loop.pending, loop.outbox, loop.delivery)
+
+
+def turn_effects(loop):
+    """Every call a turn strikes, records, saves or sends through, patched on the class so every instance is seen."""
+    return [(relay.Outbox, "strike_all"), (relay.Outbox, "strike"), (relay.Outbox, "append"),
+            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (type(loop.relay), "exchange")]
 
 
 class StartTests(unittest.TestCase):
@@ -1130,12 +1139,12 @@ class StartTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
-    """The check at the top of every turn, before step()'s cleanup (ADR 0019, ADR 0027 sections 4 and 6).
+    """The check at the top of every turn, before step()'s cleanup (ADR 0019).
 
     Faults are written to disk between start() and step(). A refusal is a
-    stop with every file as it was, and the next start refuses the same
-    files; zeros are not refused while running (ADR 0019, 2026-10-18
-    amendment; docs/manual/ibkr-adapter.md, "The margin ratio").
+    stop with the saved evidence as it was, and the next start refuses the
+    same files; zeros are not refused while running
+    (docs/manual/ibkr-adapter.md, "The margin ratio").
     """
 
     fresh = StartTests.fresh
@@ -1152,14 +1161,14 @@ class RunningTests(unittest.TestCase):
         before, sent = evidence(loop), list(self.engine.received)
         tracking = json.dumps(loop.delivery._tracking, default=repr, sort_keys=True) if loop.delivery else None
         never = AssertionError("a refused turn must not strike, save, record or send")
-        with mock.patch.object(relay.Outbox, "strike_all", side_effect=never) as strike, \
-                mock.patch.object(relay.PendingInput, "save", side_effect=never) as save, \
-                mock.patch.object(relay.PendingInput, "record_run", side_effect=never) as record_run, \
-                mock.patch.object(type(loop.relay), "exchange", side_effect=never) as exchange, \
-                self.assertRaises(exception) as caught:
+        with contextlib.ExitStack() as patches:
+            spies = [patches.enter_context(mock.patch.object(owner, name, side_effect=never))
+                     for owner, name in turn_effects(loop)]
+            caught = patches.enter_context(self.assertRaises(exception))
             loop.step()
-        for spy in (strike, save, record_run, exchange):
+        for spy in spies:
             spy.assert_not_called()
+        self.caught = caught.exception
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(loop), before)
         if loop.delivery:
@@ -1274,26 +1283,42 @@ class RunningTests(unittest.TestCase):
                 self.refused("not an input object")
 
     def test_running_unreadable_files_stop_with_the_loaders_error(self):
-        # Pending not UTF-8 is a refusal, as at start (a changed behaviour:
-        # today the drops raise UnicodeDecodeError only when they load it).
+        # Pending not UTF-8 is a refusal, as at start (docs/manual/ibkr-adapter.md).
         loop = self.started()
         loop.outbox.append(reading())
         Path(loop.pending.path).write_bytes(b"\xff")
-        self.stopped("is not JSON", restart=False)
-        # A torn pending file keeps the decoder's type and position.
+        self.stopped(f"pending {loop.pending.path} is not JSON", "utf-8", restart=False)
+        # A torn pending file keeps the decoder's type and position, and names the file.
         loop = self.started()
         loop.outbox.append(reading())
         Path(loop.pending.path).write_text('{"id": ')
-        with self.assertRaises(json.JSONDecodeError) as caught:
-            loop.step()
-        self.assertEqual(caught.exception.pos, 7)
-        # Malformed outbox shapes stay the loader's own refusal.
+        self.stopped(f"pending {loop.pending.path} is not JSON", "Expecting value",
+                     exception=json.JSONDecodeError, restart=False)
+        self.assertEqual(self.caught.pos, 7)
+        # Malformed outbox shapes stay the loader's own refusal, naming the file.
         for content in ([dict(snapshot(), payload=[])], [dict(snapshot(), envelope=[])], {}):
             with self.subTest(content=content):
                 loop = self.started()
                 Path(loop.outbox.path).write_text(json.dumps(content))
-                with self.assertRaises(relay.OutboxInvalid):
-                    loop.step()
+                self.stopped(f"{loop.outbox.path} is not a list of inputs", restart=False)
+
+    def test_running_refusal_between_parts_of_a_tracked_batch_keeps_its_tracking(self):
+        self.fresh()
+        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes(
+            [fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13), fixtures.FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            loop = self.loop
+            loop.start()
+            loop.step()
+            tracking = loop.delivery._tracking
+            self.assertIsNotNone(tracking, "setup: a batch is being tracked")
+            self.assertTrue(tracking["more"], "setup: a part is still to be queued")
+            self.assertEqual((tracking["inputs"], tracking["answered"]), (10, 4))
+            before = json.dumps(tracking, default=sorted, sort_keys=True)
+            loop.outbox.append(reading(excess=1e300, nl=1e-300))
+            self.stopped(f"outbox {loop.outbox.path} element 1: tick: ratio rule", restart=False)
+            self.assertIs(loop.delivery._tracking, tracking)
+            self.assertEqual(json.dumps(tracking, default=sorted, sort_keys=True), before)
 
     def test_running_check_judges_each_copy_not_the_id(self):
         for refused_copy in ("pending", "outbox"):
@@ -1302,7 +1327,9 @@ class RunningTests(unittest.TestCase):
                 good, bad = reading(), reading(excess=1e300, nl=1e-300)
                 self.waiting(bad if refused_copy == "pending" else good)
                 loop.outbox.append(good if refused_copy == "pending" else bad)
-                self.stopped("tick", refused_copy, "ratio rule")
+                where = f"pending {loop.pending.path}" if refused_copy == "pending" else \
+                    f"outbox {loop.outbox.path} element 1"
+                self.stopped(f"{where}: tick: ratio rule")
 
     def test_running_refusal_ignores_commitment_and_settlement(self):
         for how in ("committed", "run-ended"):
@@ -1319,8 +1346,9 @@ class RunningTests(unittest.TestCase):
                 self.stopped("daily", "ratio rule")
 
     def test_running_check_never_applies_the_zero_rule(self):
-        # A genuine zero still reaches the engine (ADR 0019, 2026-10-18
-        # amendment; ADR 0026 point 6): only the start refuses a saved zero.
+        # A genuine zero still reaches the engine while running; only the
+        # start refuses a saved zero (docs/manual/ibkr-adapter.md, "The
+        # margin ratio").
         listed = [dict(unreadable=["excess-liquidity"], excess_liquidity=0, net_liquidation=0),
                   dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=0.0)]
         for figures in [dict(excess_liquidity=z) for z in (0.0, -0.0, 0)] + listed:
@@ -1331,6 +1359,7 @@ class RunningTests(unittest.TestCase):
                 loop.outbox.append(entry)
                 loop.step()
                 self.assertNotIn(entry, loop.outbox.load())
+                self.assertEqual([e["id"] for e in self.engine.received].count(entry["id"]), 1)
 
     def test_running_check_passes_a_saved_zero_pending_reading(self):
         # A current-run pending zero passes, is excluded from cleanup and is
@@ -1343,7 +1372,10 @@ class RunningTests(unittest.TestCase):
         with mock.patch.object(relay.PendingInput, "record_run") as record_run:
             loop.step()
         record_run.assert_not_called()
-        self.assertIn(envelope["id"], [e["id"] for e in self.engine.received])
+        # Asked for once, exactly as saved, the signed zero included.
+        same = [e for e in self.engine.received if e["id"] == envelope["id"]]
+        self.assertEqual([json.dumps(e, sort_keys=True) for e in same], [json.dumps(envelope, sort_keys=True)])
+        self.assertIn('"excess_liquidity": -0.0', json.dumps(same[0]))
         self.assertNotIn("old", [e["id"] for e in self.engine.received])
 
     def test_start_still_applies_the_zero_rule(self):
@@ -1357,8 +1389,10 @@ class RunningTests(unittest.TestCase):
         for nl in (0.0, -0.0, -100):
             with self.subTest(nl=nl):
                 loop = self.started()
-                loop.outbox.append(snapshot(excess=40, nl=nl))
+                entry = snapshot(excess=40, nl=nl)
+                loop.outbox.append(entry)
                 loop.step()
+                self.assertEqual([e["id"] for e in self.engine.received].count(entry["id"]), 1)
 
     def test_running_check_ignores_entries_without_a_pair(self):
         loop = self.started()
@@ -1385,6 +1419,59 @@ class RunningTests(unittest.TestCase):
         self.refused("tick", "ratio rule")
 
 
+class StopForAPersonTests(unittest.TestCase):
+    """A running refusal ends an open incomplete-read episode and keeps the rest (docs/manual/ibkr-adapter.md)."""
+
+    setUp = loop_fixtures.LoopTests.setUp
+    gateway = loop_fixtures.LoopTests.gateway
+    loop = loop_fixtures.LoopTests.loop
+    incomplete_loop = loop_fixtures.LoopTests.incomplete_loop
+    episode = loop_fixtures.LoopTests.episode
+
+    def test_a_running_refusal_in_run_ends_the_episode_and_keeps_pending_and_outbox(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        seen = []
+
+        def should_stop():
+            if not seen:
+                seen.append(self.episode())
+                loop.outbox.append(reading(excess=1e300, nl=1e-300))
+                seen.append(evidence(loop))
+            return False
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            loop.run(should_stop)
+        self.assertIsNotNone(seen[0], "setup: an episode was open")
+        self.assertIn("ratio rule", str(caught.exception))
+        self.assertIsNone(self.episode(), "the stop for a person ended it")
+        self.assertEqual(evidence(loop), seen[1])
+
+
+class PassingTurnTests(unittest.TestCase):
+    """What a refused turn must not call, a passing turn calls (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+
+    setUp = margin_fixtures.ReadingTests.setUp
+    start_engine = margin_fixtures.ReadingTests.start_engine
+    loop = margin_fixtures.ReadingTests.loop
+    snapshot = margin_fixtures.ReadingTests.snapshot
+    started = margin_fixtures.ReadingTests.started
+    move = margin_fixtures.ReadingTests.move
+
+    def test_a_passing_turn_with_an_unsent_margin_reading_reaches_every_spied_call(self):
+        loop = self.started()
+        loop.outbox.append(reading("unsent"))
+        self.move(margin_fixtures.ny(margin_fixtures.WEDNESDAY, 9, 35, 2))
+        with contextlib.ExitStack() as patches:
+            spies = {name: patches.enter_context(mock.patch.object(owner, name, autospec=True,
+                                                                   side_effect=getattr(owner, name)))
+                     for owner, name in turn_effects(loop)}
+            loop.step()
+        for name, spy in spies.items():
+            with self.subTest(name=name):
+                spy.assert_called()
+        self.assertNotIn("unsent", [e["id"] for e in loop.outbox.load()])
+        self.assertEqual(len(self.engine.inputs(MARGIN_READING_TYPE)), 1)
+
+
 class CheckWhileRunningTests(unittest.TestCase):
     """The running check alone, without the loop."""
 
@@ -1394,6 +1481,31 @@ class CheckWhileRunningTests(unittest.TestCase):
         site.setUp()
         self.pending = relay.PendingInput(site.pending)
         self.outbox = relay.Outbox(site.pending + relay.OUTBOX_SUFFIX)
+
+    def test_passing_files_return_and_a_refused_entry_raises(self):
+        from outbox_guard import check_while_running
+        self.outbox.append(reading(excess=0))
+        self.assertIsNone(check_while_running(self.pending, self.outbox))
+        self.outbox.append(reading("bad", excess=1e300, nl=1e-300))
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        for word in (f"outbox {self.outbox.path} element 2: bad: ratio rule", STOP):
+            self.assertIn(word, str(caught.exception))
+
+    def test_a_loader_error_keeps_its_type_and_names_the_file_and_the_stop(self):
+        from outbox_guard import check_while_running
+        Path(self.pending.path).write_text('{"id": ')
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            check_while_running(self.pending, self.outbox)
+        self.assertEqual(caught.exception.pos, 7)
+        for word in (f"pending {self.pending.path} is not JSON", "Expecting value", STOP):
+            self.assertIn(word, str(caught.exception))
+        Path(self.pending.path).unlink()
+        Path(self.outbox.path).write_text("{}")
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        for word in (f"{self.outbox.path} is not a list of inputs", STOP):
+            self.assertIn(word, str(caught.exception))
 
     def test_zero_rule_keyword_defaults_on(self):
         from outbox_guard import _problem

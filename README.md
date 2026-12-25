@@ -148,8 +148,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
   snapshot's net liquidation, settled cash or total cash included) or a
   reading it cannot judge stops the adapter with the files intact. Every
-  turn while running checks the pending input and the outbox the same way,
-  except that a zero is not refused, before any cleanup or send.
+  turn while running checks the pending input and the outbox as saved
+  before that turn the same way, except that a zero is not refused, before
+  any cleanup or send; what the turn itself records is checked at the top
+  of the next turn.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm

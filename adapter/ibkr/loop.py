@@ -1515,10 +1515,13 @@ class AdapterLoop:
 
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
-        # Before any cleanup: judge pending and every outbox entry with the
-        # start scan's rules but the zero rule, and stop for a person with
-        # every file untouched on a refusal (ADR 0019, ADR 0027 sections 4
-        # and 6; docs/manual/ibkr-adapter.md, "The margin ratio").
+        # Before any cleanup: judge the pending input and every outbox entry
+        # saved before this turn by the start scan's rules, except the zero
+        # rule, and stop for a person on a refusal with the pending input,
+        # outbox and the other saved evidence untouched; run() then ends an
+        # open incomplete-read episode, as at every stop for a person
+        # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
+        # records later is judged at the top of the next turn.
         check_while_running(self.pending, self.outbox)
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).

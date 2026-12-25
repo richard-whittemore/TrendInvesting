@@ -200,14 +200,20 @@ def start_refusals(pending, outbox, delivery):
 
 
 def check_while_running(pending, outbox):
-    """Judge pending and every outbox entry at the top of a turn, before any cleanup (ADR 0019, ADR 0027).
+    """Judge the pending input and outbox entries saved before the turn, before any cleanup (ADR 0019).
 
-    The start scan's ratio rule and "cannot be judged" checks, without the
-    zero rule: a genuine fresh zero must still reach the engine (ADR 0019,
-    2026-10-18 amendment; ADR 0026 point 6). It never refuses what the next
-    start would pass. A refusal raises relay.OutboxInvalid with every file
-    untouched, a stop for a person (docs/manual/ibkr-adapter.md, "The margin
-    ratio"). A loader's own error propagates with its type.
+    It loads each file once, at the top of the turn, and judges what they
+    hold then. An entry recorded after that load, by this turn from a fresh
+    read under the fresh-read rules or by another program through the
+    outbox's lock, is first judged at the top of the next turn; this turn
+    may already have sent it. The start scan's rules apply, except the zero
+    rule (docs/manual/ibkr-adapter.md, "The margin ratio"): a genuine fresh
+    zero must still reach the engine, where Excess Liquidity below 20% of
+    net liquidation, or net liquidation of zero or less, is urgent
+    (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm"). It
+    never refuses what the next start would pass, and writes nothing. A
+    refusal raises relay.OutboxInvalid, a stop for a person. A loader's own
+    error keeps its type, with the stop line added.
     """
     refusals = []
     stop = f"developer intervention required; do not edit the files: {pending.path}, {outbox.path}"
@@ -223,13 +229,24 @@ def check_while_running(pending, outbox):
     except UnicodeDecodeError as err:
         # As at start (start_refusals): not UTF-8 is a refusal.
         raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{stop}") from None
+    except json.JSONDecodeError as err:
+        # As check_at_start does: the same type and decoder position, with
+        # the file named and the do-not-edit line added.
+        err.args = (f"pending {pending.path} is not JSON: {err}\n{stop}",)
+        raise
     if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
                         f"holds {json.dumps(waiting)[:40]}, not an input object")
     elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
-    for index, entry in enumerate(outbox.load(), 1):
+    try:
+        entries = outbox.load()
+    except relay.OutboxInvalid as err:
+        # The loader's message names the outbox; the do-not-edit line is added.
+        err.args = (f"{err}\n{stop}",)
+        raise
+    for index, entry in enumerate(entries, 1):
         judge(entry, "outbox", f"outbox {outbox.path} element {index}")
     if refusals:
         raise relay.OutboxInvalid("\n".join(
