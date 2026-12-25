@@ -487,6 +487,9 @@ func approve(args []string, out io.Writer) error {
 	if _, err := restart.PreviousRun(recovery, *account, name); err != nil {
 		return fmt.Errorf("operator: %w", err)
 	}
+	if err := refusedObservation(name, recovery.Entries); err != nil {
+		return err
+	}
 	var settlements []event.NeverSentSettlement
 	if *neverSent != "" {
 		raw, err := os.ReadFile(*neverSent)

@@ -58,6 +58,16 @@ retry. A committed refusal still stops the run and cannot be applied twice.
 
 **Neither the engine nor the adapter will start on that log.** This blocks
 `-resume` and a fresh run even if the approval states a starting book.
+`operator approve -log` writes no fresh run's approval from that log
+either, for Boost or an IRA, with or without a stated book. The message
+names the log and the refused observation.
+
+**The only way on is a first run.** The owner checks the account in IBKR
+(holdings, cash, open orders and executions), then approves a first run
+from the book read there (`operator approve -first-run`, with
+`-strategy momentum` for an IRA). That starts a new chain of runs: the
+engine accepts a first run's approval only where no earlier run is
+listed. First runs are the owner's to approve each time.
 
 **Any refusal mark that cannot be fully validated also stops both starts
 for a person**, even on a fill. The engine and adapter check each committed

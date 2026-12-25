@@ -273,3 +273,41 @@ func readLateStatus(entries []journal.Entry, notRead map[string]bool, o report.O
 	late.plain = late.plain && len(venues) == 1
 	return late
 }
+
+// refusedObservation refuses a fresh run's approval from a log that holds a
+// refused broker snapshot or reconciliation (event.RefusalStopsRun): that
+// refusal stopped the run for a person, and the log cannot say what the
+// refused reading showed, so no approval from the log can state the account
+// as it stands. The only way on is a first run's approval from the book read
+// in IBKR (docs/manual/restart.md, "When the engine refuses a broker
+// snapshot or reconciliation"). Any strategy.input.refused record counts,
+// whatever its version or validity, in the group of such an observation or
+// naming one as its input type (fail closed, AGENTS.md).
+func refusedObservation(name string, entries []journal.Entry) error {
+	var input event.Envelope
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			input = entry.Envelope
+			continue
+		}
+		mark := entry.Envelope
+		if mark.Type != event.InputRefusedEventType {
+			continue
+		}
+		var named struct {
+			InputID   string `json:"input_id"`
+			InputType string `json:"input_type"`
+		}
+		_ = json.Unmarshal(mark.Payload, &named) // an unreadable mark falls back to its group's input
+		observed := input
+		if !event.RefusalStopsRun(observed.Type) {
+			if !event.RefusalStopsRun(named.InputType) {
+				continue
+			}
+			observed = event.Envelope{ID: named.InputID, Type: named.InputType}
+		}
+		return fmt.Errorf("operator: no approval is written from %s: its engine refused %s %s (record %s), which stopped that run for a person, and the log cannot say what that reading showed, so a fresh run approved from it could start blind to the account. Check the account in IBKR (holdings, cash, open orders and executions), then approve a first run from the book read there, `operator approve -first-run` (with -strategy momentum for an IRA), which starts a new chain of runs; first runs are the owner's to approve each time (docs/manual/restart.md, \"When the engine refuses a broker snapshot or reconciliation\")",
+			name, observed.Type, observed.ID, mark.ID)
+	}
+	return nil
+}
