@@ -35,13 +35,30 @@ ACCOUNT_FIGURES = {
 }
 
 
+def _shown_value(value):
+    """A saved value as a refusal shows it: account numbers masked, then JSON, then cut to 64.
+
+    The mask is relay._shown_name's (ADR 0028), applied before the cut, so a
+    damaged value can never carry an account number past the stop's masking.
+    """
+    if isinstance(value, str):
+        return relay._shown_name(value)
+    shown = relay._NAME_TOKEN.sub(relay._mask_name_token, json.dumps(value))
+    return shown if len(shown) <= 64 else shown[:63] + "\u2026"
+
+
+def _shown_error(err):
+    """An error as a hand-over line shows it: account numbers masked (ADR 0028), controls escaped, one line."""
+    masked = relay._NAME_TOKEN.sub(relay._mask_name_token, str(err))
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in masked)
+
+
 def _pending_classified(item):
     """Require a type and payload even for unrelated pending inputs (docs/manual/ibkr-adapter.md, "The margin ratio")."""
     if "type" not in item:
         raise CannotJudge("the pending input states no event type")
     if not relay._is_text(item["type"]):
-        shown = json.dumps(item["type"])[:40]
-        raise CannotJudge(f"the pending input's event type must be non-empty text, not {shown}")
+        raise CannotJudge(f"the pending input's event type must be non-empty text, not {_shown_value(item['type'])}")
     if not isinstance(item.get("payload"), dict):
         raise CannotJudge("payload must be a JSON object")
 
@@ -105,7 +122,7 @@ def _declared_unreadable(payload):
         if value is None or (type(value) in (int, float) and value == 0):
             continue
         balance = component.replace("-", " ")
-        raise CannotJudge(f"an unreadable {balance} carries no value ({field} is {json.dumps(value)[:40]})")
+        raise CannotJudge(f"an unreadable {balance} carries no value ({field} is {_shown_value(value)})")
     return names
 
 
@@ -170,6 +187,10 @@ def _problem(item, where, zero_rule=True):
     try:
         if where == "pending":
             _pending_classified(item)
+        if where != "pending" and isinstance(item.get("envelope"), dict):
+            # Judge the outer copy on its own as well: equality would let a
+            # false beside an envelope's 0 pass (fail closed, AGENTS.md; ADR 0019).
+            margin_pair({k: v for k, v in item.items() if k != "envelope"}, where, zero_rule)
         pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
@@ -359,7 +380,14 @@ def _log_view(refusal, committed):
     saved = committed.get(refusal.ident)
     if saved is None:
         return "absent from the engine log on the first read"
-    if (saved.event_type, saved.schema_version, saved.payload) == refusal.content:
+    # Compare as JSON: Python equality would call a saved false the committed 0
+    # (ADR 0027 section 4). Content that cannot be written as JSON is not judged.
+    try:
+        same = (relay._canonical([saved.event_type, saved.schema_version, saved.payload])
+                == relay._canonical(list(refusal.content)))
+    except (ValueError, TypeError, RecursionError):
+        return "could not be judged against the engine log"
+    if same:
         return "committed, same content"
     return "committed, other content"
 
@@ -448,7 +476,7 @@ def _handover(pending, path, current, unread=None):
     try:
         waiting = pending.load()
     except (ValueError, OSError) as err:
-        return f"pending input could not be read to check released orders: {err}"
+        return f"pending input could not be read to check released orders: {err}; {_CHECK_ANY}"
 
     warning = ""
     try:
@@ -456,10 +484,13 @@ def _handover(pending, path, current, unread=None):
         pending.decisions()
     except (relay.HandoverRecordInvalid, OSError, UnicodeError) as err:
         warning = f"handover marks could not be read: {err}. "
-    if waiting is None:
+    if waiting is None and not _pending_there(pending):
         return warning.rstrip()
     if not isinstance(waiting, dict):
-        return warning + f"pending {pending.path} is not an input object: released orders could not be checked"
+        # A file holding null counts as there (start_refusals); either way no
+        # input names its orders (docs/manual/ibkr-adapter.md, "The margin ratio").
+        return warning + (f"pending {pending.path} is not an input object: released orders could not be checked; "
+                          f"{_CHECK_ANY}")
     ident = waiting.get("id")
     if not relay._is_text(ident):
         return warning + f"pending {pending.path} has no usable ID to check for released orders; {_CHECK_ANY}"
@@ -474,7 +505,7 @@ def _handover(pending, path, current, unread=None):
         try:
             earlier = relay.earlier_run(pending, path)
         except _MALFORMED_LOG + (OSError,) as err:
-            return warning + f"{prefix}: the earlier run could not be identified: {err}; {_CHECK_ANY}"
+            return warning + f"{prefix}: the earlier run could not be identified: {_shown_error(err)}; {_CHECK_ANY}"
         source = "" if earlier is None else f" from earlier run {earlier.log or earlier.run or 'unknown'}"
         if earlier is None or not earlier.committed:
             # This run can commit during or after earlier_run's lookup (ADR 0027 section 4).
