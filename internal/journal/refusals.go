@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -107,24 +106,23 @@ func statedOnce(input, mark event.Envelope) error {
 	}
 }
 
-// namesOnly reports whether payload is a JSON object stating input_id and
-// input_type at least once each, in any case, and every copy of them as
-// strings equal to input's ID and type, and nothing after the object. Anything
-// else, a cut-off payload included, is false (ADR 0015; fail closed, AGENTS.md).
+// namesOnly reports whether payload is one whole JSON object stating input_id
+// and input_type at least once each, in any case, and every copy of them as
+// strings equal to input's ID and type. Anything else, a cut-off payload or
+// data after the object included, is false (ADR 0015; fail closed, AGENTS.md).
 func namesOnly(payload json.RawMessage, input event.Envelope) bool {
 	dec := json.NewDecoder(bytes.NewReader(payload))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	if tok, err := dec.Token(); !json.Valid(payload) || err != nil || tok != json.Delim('{') {
 		return false
 	}
 	var ids, types int
 	for dec.More() {
+		// payload is one valid object, so each member reads as a string key and
+		// a value; this guard only fails closed should that ever not hold.
 		tok, err := dec.Token()
 		key, isKey := tok.(string)
-		if err != nil || !isKey {
-			return false
-		}
 		var raw json.RawMessage
-		if dec.Decode(&raw) != nil {
+		if err != nil || !isKey || dec.Decode(&raw) != nil {
 			return false
 		}
 		var want *int
@@ -142,12 +140,6 @@ func namesOnly(payload json.RawMessage, input event.Envelope) bool {
 			return false
 		}
 		*want++
-	}
-	// More stops only at the object's closing brace (a read error reports more,
-	// and fails above), so this consumes it; anything after it is refused.
-	_, _ = dec.Token()
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return false
 	}
 	return ids > 0 && types > 0
 }

@@ -120,3 +120,26 @@ func TestRefusalsRefusesAMarkStatingAFieldTwice(t *testing.T) {
 		})
 	}
 }
+
+// TestRefusalsNeverCountsAMarkThatIsNotJSON: a processing failure's mark whose
+// payload is not one whole JSON value is plain damage, never counted, on either
+// encoding/json decoder, even when every copy it states before the cut names
+// its own input (ADR 0015; fail closed, AGENTS.md).
+func TestRefusalsNeverCountsAMarkThatIsNotJSON(t *testing.T) {
+	fill := journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "fill:1", Type: event.FillEventType}}
+	for name, payload := range map[string]string{
+		"input id twice, cut off after both identities":   `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill"`,
+		"input type twice, cut off after both identities": `{"input_id":"fill:1","input_type":"execution.fill","input_type":"execution.fill"`,
+		"cut off after both identities and a space":       `{"input_id":"fill:1","input_id":"fill:1","input_type":"execution.fill" `,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if json.Valid([]byte(payload)) {
+				t.Fatalf("payload %s is valid JSON; the case needs one that is not", payload)
+			}
+			got := journal.Refusals([]journal.Entry{fill, markOf(event.InputProcessingFailedVersion, payload)})
+			if r := got[0]; r.Damaged == nil || errors.Is(r.Damaged, journal.ErrProcessingFailed) {
+				t.Errorf("damaged: %v, want plain damage, not under ErrProcessingFailed", r.Damaged)
+			}
+		})
+	}
+}
