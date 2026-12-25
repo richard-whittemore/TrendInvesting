@@ -176,8 +176,10 @@ with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
 thresholds, which the script never sets or changes. It first prints the
 commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
-with exit 2 if `cmd/parity` or `internal/parity` has local changes, since the
-report would then name code that was not compared. It prints each run's
+with exit 2 if the checkout has any local change anywhere, untracked files
+included (`git status --porcelain --untracked-files=all` is not empty), since
+the report would then name code that was not compared: the build compiles
+more than `cmd/parity` and `internal/parity`. It prints each run's
 `cmd/parity` report, then the run's PASS or FAIL, then `Overall: PASS` or
 `Overall: FAIL`.
 
@@ -190,11 +192,14 @@ row; which checks `cmd/parity -ira` runs and what each must show is
 remaining parity scope"; the [parity chapter](../manual/parity.md), "The one
 rule: no mismatch is ever excused").
 
+PASS = cmd/parity PASS plus format checks. It is not complete evidence for
+the limited-live checklist until #1686 items 2-4 have landed.
+
 | Exit | Meaning |
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0`, and each pair's two `Fundamentals` readings are the same |
 | 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export, or a pair's `Fundamentals` readings differ |
-| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), `cmd/parity` or `internal/parity` has local changes in the checkout, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 2 | an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change, untracked files included, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 

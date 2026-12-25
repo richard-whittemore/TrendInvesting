@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import build_variants
 import parity_892_compare as c
@@ -372,6 +373,20 @@ class CompareTest(unittest.TestCase):
         with self.assertRaisesRegex(c.InputError, "git"):
             c.source_check(io.StringIO(), git=lambda args: (128, "fatal"))
 
+    def test_any_change_anywhere_in_the_tree_is_an_input_error(self):
+        # The build compiles more than cmd/parity: the whole tree, every
+        # untracked file, no pathspec.
+        calls = []
+
+        def git(args):
+            calls.append(list(args))
+            if args[0] == "rev-parse":
+                return 0, "a" * 40 + "\n"
+            return 0, "?? internal/sizing/extra.go\n"
+        with self.assertRaisesRegex(c.InputError, "local changes"):
+            c.source_check(io.StringIO(), git=git)
+        self.assertIn(["status", "--porcelain", "--untracked-files=all"], calls)
+
     def test_nested_events_get_the_checks_of_listed_events(self):
         for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
                             ([dict(_event(1, 1), orderId=None)], "orderId"),
@@ -562,6 +577,27 @@ class RenderTest(unittest.TestCase):
                 c.render_all(out)
             self.assertEqual(e.exception.code, 2)
             with open(os.path.join(out, "IRA_PARITY", "main.py")) as f:
+                self.assertEqual(f.read(), "pasted earlier")
+
+    def test_render_opens_its_files_for_exclusive_creation(self):
+        # A file that appears after the existence check is still never
+        # replaced: the write itself refuses an existing file.
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            c.render_all(out)
+            for name in ("main.py", "parity_export.py"):
+                with open(os.path.join(out, "IRA_PARITY", name), "w") as f:
+                    f.write("pasted earlier")
+            with mock.patch.object(c.os.path, "lexists", return_value=False):
+                with self.assertRaises(FileExistsError):
+                    c.render_all(out)
+            with open(os.path.join(out, "IRA_PARITY", "main.py")) as f:
+                self.assertEqual(f.read(), "pasted earlier")
+            os.remove(os.path.join(out, "IRA_PARITY", "main.py"))
+            with mock.patch.object(c.os.path, "lexists", return_value=False):
+                with self.assertRaises(FileExistsError):
+                    c.render_all(out)
+            with open(os.path.join(out, "IRA_PARITY", "parity_export.py")) as f:
                 self.assertEqual(f.read(), "pasted earlier")
 
     def test_the_repository_check_resolves_a_symlinked_root(self):

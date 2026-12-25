@@ -28,8 +28,8 @@ same-day pairs). It exits 1 when any of these does not hold; 2 when an
 input is missing, unreadable or of the wrong shape (an order without
 events, an event not of its order or twice, a duplicate key in any case, a
 Fundamentals or IraParity reading not in the exact form the template
-writes, a NaN or Infinity constant), cmd/parity or internal/parity has
-local changes (the report records the commit compared), or the comparator
+writes, a NaN or Infinity constant), the checkout has any local change,
+untracked files included (the report records the commit compared), or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
 AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
 through a symlink, inside the repository or over a file already rendered. An unfinished D7-F month that
@@ -42,7 +42,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -119,9 +118,10 @@ def render_all(out_dir):
             # replace it unseen (runbook, "Ground rules": never overwrite).
             if os.path.lexists(os.path.join(folder, name)):
                 _refuse("refusing to overwrite {}: render into a new folder".format(os.path.join(folder, name)))
-        with open(os.path.join(folder, "main.py"), "w") as f:
+        with open(os.path.join(folder, "main.py"), "x") as f:
             f.write(src)
-        shutil.copyfile(HELPER, os.path.join(folder, "parity_export.py"))
+        with open(HELPER) as g, open(os.path.join(folder, "parity_export.py"), "x") as f:
+            f.write(g.read())
 
 
 def _no_duplicates(pairs):
@@ -335,17 +335,19 @@ def _git(args):
 
 def source_check(out, git=_git):
     """Records the commit cmd/parity is built from; an InputError when git
-    cannot say or cmd/parity or internal/parity has local changes, as the
-    report would then name a commit that is not the code compared."""
+    cannot say or the tree has any local change, untracked files included,
+    as the report would then name a commit that is not the code compared.
+    The whole tree is checked: the build compiles packages beyond cmd/parity
+    and internal/parity, and go.mod."""
     try:
         status, sha = git(["rev-parse", "HEAD"])
-        changed_status, changed = git(["status", "--porcelain", "--", "cmd/parity", "internal/parity"])
+        changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
     except (OSError, subprocess.SubprocessError) as e:
         raise InputError("git could not be run: {}".format(e))
     if status != 0 or changed_status != 0:
         raise InputError("git could not read the repository: {}".format((sha + changed).strip()))
     if changed.strip():
-        raise InputError("cmd/parity or internal/parity has local changes:\n" + changed.rstrip())
+        raise InputError("the repository has local changes:\n" + changed.rstrip())
     print("cmd/parity source: commit {}".format(sha.strip()), file=out)
 
 
