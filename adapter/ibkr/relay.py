@@ -1550,7 +1550,8 @@ class Relay:
         if waiting is not None:
             if waiting.get("id") != envelope.get("id"):
                 self._settle(waiting)
-            elif _canonical(waiting) != _canonical(envelope):
+            elif (_canonical(waiting, self._pending.path)
+                  != _canonical(envelope, self._pending.path)):
                 self._settle(waiting)
                 raise InputChanged("input {} was retried with other content; the saved original was settled and "
                                    "this copy is refused".format(envelope.get("id")))
@@ -1812,9 +1813,16 @@ def _tags(broker):
     return {r.client_order_id for r in list(broker.open_orders) + list(broker.executions)}
 
 
-def _canonical(envelope):
-    """An input's content, independent of key order, for telling a retry from a changed input."""
-    return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+def _canonical(envelope, path=None):
+    """An input's content, independent of key order, for telling a retry from a changed input.
+
+    With path, the file the input was read from, an input holding NaN or an
+    infinity (a pending file edited by hand) is FileNotEncodable, naming path
+    and the input; without it, the ValueError the encoder raises.
+    """
+    if path is None:
+        return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _encoded(envelope, path, envelope.get("id"), sort_keys=True, separators=(",", ":"))
 
 
 def released_orders(reply):
