@@ -866,8 +866,8 @@ account (for the Traditional IRA, see the end of this section):
    cannot be read still says to leave the flag out. Any mark that cannot be
    fully validated, beside another order's record too, stops `operator
    approve` for a person before the flag is read. A valid
-   refusal or processing-failure mark of a venue report beside another
-   order, other than a broker snapshot or reconciliation, does not stop the
+   refusal or processing-failure mark of a fill, order status or retirement
+   beside another order does not stop the
    tool, so there the
    dashboard, like the tool, still lets the sale's own retirement take the
    attempt back, beside its warning. A retirement with no mark that the engine's own rule
