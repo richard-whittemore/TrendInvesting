@@ -1,0 +1,173 @@
+package main
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// foldsCase reports whether dir's file system folds letter case: it creates
+// a probe name in dir, stats the probe in another case, and removes the
+// probe again before the caller makes its logs. Any answer but "exists" or
+// "does not exist" fails the test, so folding is never assumed.
+func foldsCase(t *testing.T, dir string) bool {
+	t.Helper()
+	probe := filepath.Join(dir, "case-probe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "CASE-PROBE"))
+	if rmErr := os.Remove(probe); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	default:
+		t.Fatalf("probe %s for case folding: %v", dir, err)
+		return false
+	}
+}
+
+// crashedThenResumed records a Boost run as dir/older, takes its clean
+// stop's mark off, and resumes it as dir/newer. With more, the resume
+// commits further inputs and is then left crashed too; without, it is
+// stopped cleanly before any new input. The newer log is then modified
+// strictly later than the older one, so it is the latest run (ADR 0027,
+// the restart model).
+func crashedThenResumed(t *testing.T, dir, older, newer string, more bool) {
+	t.Helper()
+	first, cfg := boostOptions(t, dir), boostConfiguration(t, boostConfigPath)
+	first.logPath, first.outPath = filepath.Join(dir, older), filepath.Join(dir, older+".journal")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, cfg, "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	asCrashed(t, first.logPath)
+
+	resumed := boostOptions(t, dir)
+	resumed.logPath, resumed.outPath = filepath.Join(dir, newer), filepath.Join(dir, newer+".journal")
+	resumed.resumePath = first.logPath
+	stop = startEngine(t, resumed)
+	if more {
+		after := newBoostFeed(t, resumed.socketPath, cfg, "test-build", feed.sequence)
+		after.sessions(3, 4)
+		_ = after.client.Close()
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("the resumed run: %v", err)
+	}
+	if more {
+		asCrashed(t, resumed.logPath)
+	}
+	base := time.Now()
+	for name, at := range map[string]time.Time{older: base.Add(-2 * time.Hour), newer: base.Add(-time.Hour)} {
+		if err := os.Chtimes(filepath.Join(dir, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// refusedLeavingNothing requires opts to be refused with every one of want,
+// leaving neither its durable log nor its journal behind.
+func refusedLeavingNothing(t *testing.T, opts options, want ...string) {
+	t.Helper()
+	got := refusal(t, opts)
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("refusal %q does not say %q", got, w)
+		}
+	}
+	for _, path := range []string{opts.logPath, opts.outPath} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the refused start left %s behind (%v)", path, err)
+		}
+	}
+}
+
+// TestAResumeOfAnOlderLogWhoseNameFoldsToTheLatestIsRefused: the latest run
+// is the log the case-sensitive listing names, so a -resume of an older log
+// whose name matches it only with case folded is refused, naming the latest
+// run, and the exact name still resumes (ADR 0027, the restart model). Two
+// such logs can exist only where the file system keeps case apart.
+func TestAResumeOfAnOlderLogWhoseNameFoldsToTheLatestIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, older, newer, resume string
+		more                       bool
+		want                       []string
+	}{
+		{"extended crash", "A.log", "a.log", "A.log", true, []string{`is "a.log"`, "resume that log"}},
+		{"clean stop", "Run.log", "run.log", "Run.log", false, []string{`is "run.log"`, "stopped cleanly"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if foldsCase(t, dir) {
+				t.Skip("the temp file system folds case, so two logs whose names differ only in case cannot both exist")
+			}
+			crashedThenResumed(t, dir, tc.older, tc.newer, tc.more)
+			again := nextRun(t, dir, "3")
+			again.resumePath = filepath.Join(dir, tc.resume)
+			refusedLeavingNothing(t, again, tc.want...)
+		})
+	}
+	t.Run("exact latest", func(t *testing.T) {
+		dir := t.TempDir()
+		if foldsCase(t, dir) {
+			t.Skip("the temp file system folds case, so two logs whose names differ only in case cannot both exist")
+		}
+		crashedThenResumed(t, dir, "A.log", "a.log", true)
+		again := nextRun(t, dir, "3")
+		again.resumePath = filepath.Join(dir, "a.log")
+		if err := startEngine(t, again)(); err != nil {
+			t.Fatalf("a resume naming the latest run exactly: %v", err)
+		}
+	})
+}
+
+// TestAResumeSpelledInAnotherCaseIsRefusedNamingTheListedName: a -resume
+// that names the only crashed log in another letter case is refused on
+// either kind of file system, with the name as the listing spells it, so
+// every resume carries the spelling the folder lists (ADR 0027, the restart
+// model; docs/manual/restart.md).
+func TestAResumeSpelledInAnotherCaseIsRefusedNamingTheListedName(t *testing.T) {
+	dir := t.TempDir()
+	first, cfg := boostOptions(t, dir), boostConfiguration(t, boostConfigPath)
+	first.logPath, first.outPath = filepath.Join(dir, "Run.log"), filepath.Join(dir, "Run.journal")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, cfg, "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	asCrashed(t, first.logPath)
+	again := nextRun(t, dir, "2")
+	again.resumePath = filepath.Join(dir, "run.log")
+	refusedLeavingNothing(t, again, `is "Run.log"`, "resume that log")
+}
+
+// TestACutShortResumeSpelledExactlyStillResumesWithItsApproval: a fresh run
+// cut short before its approval was recorded is resumed, named exactly as
+// listed, with the approval naming the run before it (ADR 0027, the restart
+// model; ADR 0026, point 5).
+func TestACutShortResumeSpelledExactlyStillResumesWithItsApproval(t *testing.T) {
+	dir := t.TempDir()
+	_, log := firstBoostRun(t, dir)
+	latch, _ := lastLatch(t, log.Entries)
+	cut := configurationOnlyLog(t, dir, "Run-2.log", laterAsOf, time.Now().Add(time.Hour))
+	resumed := nextRun(t, dir, "3")
+	resumed.resumePath, resumed.asOf = cut, laterAsOf
+	resumed.approvalPath = writeApproval(t, dir, "run-1.log", log.FinalRecordHash, latch)
+	if err := startEngine(t, resumed)(); err != nil {
+		t.Fatalf("the exact resume of the cut-short run: %v", err)
+	}
+}

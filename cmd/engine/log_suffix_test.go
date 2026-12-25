@@ -28,6 +28,7 @@ func TestLogSuffixALogNotNamedAsADurableLogIsRefusedBeforeAnythingIsCreated(t *t
 		{"-log with another suffix", "B.data", "", "-log"},
 		{"-log with the suffix in another case", "B.LOG", "", "-log"},
 		{"-resume with another suffix", "C.log", "B.data", "-resume"},
+		{"-resume with the suffix in another case", "C.log", "B.LOG", "-resume"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
