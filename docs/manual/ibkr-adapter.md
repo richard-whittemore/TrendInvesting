@@ -139,12 +139,25 @@ changed, a broken record chain, a refusal or failure mark on a
 reconciliation or broker snapshot, an invalid mark, or a report marked
 more than once in any log it reads, an outbox fill, or a fill committed
 in any log the walk reads, at a version this build never wrote or that is
-not a fill as the adapter records one, or a basis that cannot be compared
-with (such as a starting book in another currency). A single valid
+not a fill as the adapter records one, or that names another account
+than the one the adapter is configured for, or a basis that cannot be
+compared with (such as a starting book in another currency). A single valid
 refusal or failure mark on a fill or another report does not stop it. The
 adapter exits 1 and the unit's failure page fires. It runs this check even
 with no streams folder. Every new or retried reading checks the outbox's
 fills the same way, and stops on the same faults.
+
+**A fill of another account.** A fill counts towards this account's book
+only when it names this account. A fill of another account, committed in
+a log the walk reads or queued in the outbox, never explains this
+account's shares or cash: the start or the reading stops with `... the fill
+INPUT_ID names another account than the one this adapter is configured
+for`, naming the log and line or the outbox file, and the input ID. The
+message never names either account. Leave the adapter stopped and keep the
+logs and queue as they are. Check which account the fill belongs to and
+which adapter wrote it (each account has its own unit, log and queue),
+then check this account's holdings and cash in IBKR and follow the manual
+recovery in [re-delivery](redelivery.md).
 
 **A first snapshot committed without its reconciliation.** If the engine
 committed the reading's account snapshot but its paired reconciliation is

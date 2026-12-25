@@ -49,7 +49,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from engine_double import LoggedEngine, final_hash, run_approval
-from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
+from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, commit, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
@@ -616,6 +616,28 @@ class PostCloseTests(unittest.TestCase):
                     self.comparison(loop, 148, "99999")
                 self.assertIn(loop.outbox.path, str(caught.exception))
                 loop.close()
+
+    def test_a_queued_fill_of_another_account_stops_the_reading_and_the_start(self):
+        # Another account's buy queued in the outbox never explains this
+        # account's extra share and cash debit: it stops the reading, and
+        # the start, by name, before any book is compared (ADR 0019;
+        # AGENTS.md: fail closed).
+        at = "2027-01-14T15:00:00Z"
+        fill = {"account_id": OTHER_ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 0, "filled_at": at}
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, fill, at, input_id="queued-other")
+        for row, run in (("the reading", lambda: self.comparison(loop, 148, "99999")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(loop.outbox.path, message)
+                self.assertIn("queued-other", message)
+                self.assertIn("another account", message)
+                self.assertNotIn(OTHER_ACCOUNT, message)
+        loop.close()
 
     def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
         # The owner's starting cash is 10 less than IBKR's: while the book

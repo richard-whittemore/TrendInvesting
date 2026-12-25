@@ -335,7 +335,7 @@ class BookBasisVersionTests(Logs):
         fresh = self.chain(UNKNOWN)
         for path in (str(self.root / "a.log"), fresh):
             with self.subTest(path), self.assertRaises(relay.ResolveRefused) as raised:
-                book_basis.previous_close(path)
+                book_basis.previous_close(path, account_id=ACCOUNT)
             self.assertIn("a.log", str(raised.exception))
             self.assert_names_the_way_out(str(raised.exception), "ibkr:report:9")
 
@@ -343,16 +343,16 @@ class BookBasisVersionTests(Logs):
         with moved(FILL, WHOLE, UNKNOWN):
             for version in (5, UNKNOWN):
                 with self.subTest(version=version):
-                    self.assertEqual(book_basis.previous_close(self.chain(version))[0].fills, [BOOK_FILL])
+                    self.assertEqual(book_basis.previous_close(self.chain(version), account_id=ACCOUNT)[0].fills, [BOOK_FILL])
 
     def test_bases_kept_by_a_build_that_counted_any_version_are_walked_again(self):
         with moved(FILL, WHOLE, UNKNOWN):
             fresh, kept = self.chain(UNKNOWN), self.root / "basis"
-            book_basis.previous_close(fresh, str(kept))
+            book_basis.previous_close(fresh, str(kept), account_id=ACCOUNT)
         # As a build that took any version wrote the file.
         kept.write_text(json.dumps(dict(json.loads(kept.read_text(encoding="utf-8")), version=4)), encoding="utf-8")
         with self.assertRaises(relay.ResolveRefused):
-            book_basis.previous_close(fresh, str(kept))
+            book_basis.previous_close(fresh, str(kept), account_id=ACCOUNT)
 
 
 class DataJobTests(unittest.TestCase):

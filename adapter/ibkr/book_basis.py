@@ -72,7 +72,9 @@ it passed (or by one the caller names, one still in the outbox), back to the
 decision that released the order, before which no fill of it is journalled,
 or to the chain's first run. The runs before this one keep theirs in the
 kept file too. Fail closed: a log that cannot be read raises
-relay.ResolveRefused (run_chain), an earlier run's naming that log.
+relay.ResolveRefused (run_chain), an earlier run's naming that log, and so
+does a fill the walk reaches that names another account than the one the
+adapter is configured for (_fill_of); a kept file holding one does not read.
 """
 import itertools
 import json
@@ -295,13 +297,14 @@ def _released(group):
             and isinstance(envelope["payload"].get("client_order_id"), str)}
 
 
-def _fill_of(name, group):
+def _fill_of(name, group, account_id):
     """The fill payload group, of the log called name, commits as its input, or None.
 
     A fill at a version the adapter never wrote, or one that is not a fill
-    as the adapter records one (relay.is_fill), raises ResolveRefused: its
-    shares and cash are never counted towards a book (ADR 0015; fail
-    closed, AGENTS.md).
+    as the adapter records one (relay.is_fill), or one of another account
+    than account_id, the account the adapter is configured for, raises
+    ResolveRefused: its shares and cash are never counted towards a book
+    (ADR 0015; fail closed, AGENTS.md).
     """
     at, kind, envelope = group[0]
     if kind != LOG_INPUT or envelope["type"] != FILL_TYPE:
@@ -316,10 +319,19 @@ def _fill_of(name, group):
                              "the adapter records one, so its shares and cash are never counted towards a book; "
                              "check it against IBKR before starting (docs/manual/redelivery.md)"
                              .format(name, at, envelope["id"]))
+    if envelope["payload"]["account_id"] != account_id:
+        # A fill of another account never explains this account's holdings
+        # and cash, as the report journal is never seeded with one
+        # (reports.OrderReportJournal). The account is not named: the message reaches
+        # logs and pages.
+        raise ResolveRefused("the engine's durable log {} cannot be read at line {}: the fill {} names another "
+                             "account than the one this adapter is configured for, so its shares and cash are "
+                             "never counted towards this account's book; check it against IBKR before starting "
+                             "(docs/manual/redelivery.md)".format(name, at, envelope["id"]))
     return envelope["payload"]
 
 
-def _walk(stream, daily=None, unexplained=None):
+def _walk(stream, account_id, daily=None, unexplained=None):
     """(daily, unexplained, later, complete) of the module's walk over stream (_groups), newest first.
 
     Each basis found carries the fills committed after it within stream;
@@ -343,7 +355,7 @@ def _walk(stream, daily=None, unexplained=None):
         if kind_of == ACCOUNT_SNAPSHOT_TYPE and unexplained is None and envelope["schema_version"] in CASHLESS_SNAPSHOTS:
             cashless = True
         if kind_of == FILL_TYPE:
-            later.append(_fill_of(name, group))
+            later.append(_fill_of(name, group, account_id))
         elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
             paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
                       if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
@@ -377,7 +389,7 @@ def _walk(stream, daily=None, unexplained=None):
     return None if daily is None else daily._replace(cashless=cashless), unexplained, later, complete
 
 
-def _complete(stream, later, complete, wanted):
+def _complete(stream, later, complete, wanted, account_id):
     """Walk stream on until every order of wanted is complete, adding its fills to later and it to complete.
 
     The engine journals no fill of an order before the decision that
@@ -389,7 +401,7 @@ def _complete(stream, later, complete, wanted):
     seen = {fill["fill_id"] for fill in later}
     if missing:
         for name, _, group, _, _ in stream:
-            fill = _fill_of(name, group)
+            fill = _fill_of(name, group, account_id)
             if fill is not None and fill["client_order_id"] in missing and fill["fill_id"] not in seen:
                 later.append(fill)
                 seen.add(fill["fill_id"])
@@ -461,7 +473,7 @@ def _from_json(raw):
     return Basis(positions, cash, raw["fills"], raw["source"], False, raw["refused"], as_of, cashless=raw["cashless"])
 
 
-def _kept(cache_path, key):
+def _kept(cache_path, key, account_id):
     """The (daily, unexplained, later, complete) kept at cache_path under key, or None when there are none that read.
 
     A file that is missing, or kept for another approval, is simply walked
@@ -486,7 +498,15 @@ def _kept(cache_path, key):
             raise ValueError("later")
         if not isinstance(complete, list) or not all(isinstance(c, str) for c in complete):
             raise ValueError("complete")
-        return _from_json(raw["daily"]), _from_json(raw["unexplained"]), later, set(complete)
+        daily, unexplained = _from_json(raw["daily"]), _from_json(raw["unexplained"])
+        # Each fill of the account the adapter is configured for, as the
+        # walk's are (_fill_of): a kept fill of another is never counted.
+        for basis in (daily, unexplained):
+            if basis is not None and any(fill["account_id"] != account_id for fill in basis.fills):
+                raise ValueError("a fill of another account")
+        if any(fill["account_id"] != account_id for fill in later):
+            raise ValueError("a booked fill of another account")
+        return daily, unexplained, later, set(complete)
     except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as err:
         log.warning("the kept bases file %s does not read (%s): walking the runs before this one again and "
                     "replacing it", cache_path, err)
@@ -523,7 +543,7 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
+def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, account_id):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
     cache_path, when given, is where the bases of the runs before this one
@@ -541,21 +561,22 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)
     current = _groups([(path, groups, approval)], own=True)
-    daily, unexplained, later, complete = _walk(current)
+    daily, unexplained, later, complete = _walk(current, account_id)
     if daily is None or unexplained is None:
         # A kept pair belongs only to the earlier runs (ADR 0027).
         key = _key(path, approval) if cache_path else None
-        before = _kept(cache_path, key) if key and not fresh else None
+        before = _kept(cache_path, key, account_id) if key and not fresh else None
         rest = _groups(runs, own=False)
         if before is None:
-            found = _walk(rest, daily, unexplained)
+            found = _walk(rest, account_id, daily, unexplained)
             # One walk on for every order wanted, this run's too: rest is
             # consumed, so a second walk would start where this one stops
             # and miss an order's fills it passed. An order this run
             # released is complete already, its every fill in this run's
             # log, so it asks no older log and is not kept as the earlier
             # runs' (ADR 0027).
-            _complete(rest, found[2], found[3], (_orders(found[2]) | _orders(later) | set(orders)) - complete)
+            _complete(rest, found[2], found[3], (_orders(found[2]) | _orders(later) | set(orders)) - complete,
+                      account_id)
             before = found
             # Only a walk for both historical bases can populate the cache.
             # A skipped slot is neither absent nor this run's to keep (ADR 0027).
@@ -575,7 +596,7 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False):
         later, complete = later + list(before[2]), complete | before[3]
     else:
         rest = itertools.chain(current, _groups(runs, own=False))
-    _complete(rest, later, complete, _orders(later) | set(orders))
+    _complete(rest, later, complete, _orders(later) | set(orders), account_id)
     if daily is not None and unexplained is None:
         unexplained = daily._replace(positions={})
     booked = later[::-1]

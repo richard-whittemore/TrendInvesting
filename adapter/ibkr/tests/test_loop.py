@@ -655,7 +655,7 @@ class LoopTests(unittest.TestCase):
         from book_basis import previous_close
         engine = self.restart_after_bad_close(({}, 0))
         loop = self.start_fresh(engine)
-        for basis in previous_close(str(engine.path)):
+        for basis in previous_close(str(engine.path), account_id=ACCOUNT):
             self.assertEqual((basis.cash, basis.as_of), (Decimal(0), datetime(2027, 1, 14, 14, tzinfo=timezone.utc)))
         for _ in range(20):
             loop.step()

@@ -2577,11 +2577,20 @@ class AdapterLoop:
                     "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
                     "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
                     .format(entry["id"], self.outbox.path))
+            if entry["payload"]["account_id"] != self.config.account_id:
+                # Another account's fill never explains this account's
+                # holdings and cash, as the journal's (book_basis._fill_of).
+                # The account is not named: the message reaches logs and pages.
+                raise ResolveRefused(
+                    "the fill {} in {} names another account than the one this adapter is configured for, so its "
+                    "shares and cash are never counted towards this account's book; check it against IBKR before "
+                    "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
         pending = [e["payload"] for e in queued]
         # The kept file is only refreshed, never evidence: every required log
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
-                                           {fill["client_order_id"] for fill in pending}, fresh=True)
+                                           {fill["client_order_id"] for fill in pending}, fresh=True,
+                                           account_id=self.config.account_id)
         return daily, cumulative, pending
 
     def _check_book_basis(self):
@@ -2612,7 +2621,8 @@ class AdapterLoop:
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
         A fill queued in the outbox at a version this build does not read,
-        or not a fill as the adapter records one, stops the reading as it
+        not a fill as the adapter records one, or one of another account
+        than the one configured, stops the reading as it
         stops the start (_book_bases: ReportRecordInvalid, ResolveRefused).
 
         A run whose snapshots state cash, when none has been verified since a

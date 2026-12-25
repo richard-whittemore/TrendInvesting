@@ -1724,7 +1724,7 @@ class FractionalReconciliationTests(unittest.TestCase):
             commit(engine, "reading:account.reconciliation", kind="account.reconciliation", version=2,
                    payload=dict(payload, unreadable=[]))
             commit(engine, "reading:account.snapshot", kind="account.snapshot", version=7, payload={k: v for k, v in payload.items() if k != "settled_cash"})
-            daily, _ = previous_close(str(log))
+            daily, _ = previous_close(str(log), account_id=ACCOUNT)
         positions, cash = daily.positions, daily.cash
         self.assertEqual(positions, {"AAA": Decimal("12.3456")})
         self.assertEqual(daily.refused, "")
