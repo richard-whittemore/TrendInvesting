@@ -373,23 +373,27 @@ fresh-run approval.
   rules version declares it, as below, in
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
   nightly run and `make check` all pass with `-expected` when it exists.
-  A declaration there must name its `session` and one exact `record_id`
-  (no trailing `*`). It covers exactly one difference. If the same record
-  changes in two logs, add one entry per log, so a single entry never
-  covers a second difference unseen; a resumed log's copy of the log it
-  resumed counts as a log of its own. The committed logs are never rewritten,
-  so a broader declaration would exempt every later change of that kind
-  in that log for as long as its rules version is current. `make check`
-  refuses a broader one (`TestTheCommittedDeclarationsAreNarrow`).
+  A declaration there must name its `session`, one exact `record_id`
+  (no trailing `*`) and, in `log`, the committed log it covers (its file
+  name in this folder). It covers exactly one difference, in that log only.
+  If the same record changes in two logs, add one entry per log, each
+  naming its own log, so a single entry never covers a second difference
+  unseen; a resumed log's copy of the log it resumed counts as a log of its
+  own. The committed logs are never rewritten, so a broader declaration
+  would exempt every later change of that kind in that log for as long as
+  its rules version is current. `make check` refuses a broader one, or one
+  whose `log` is missing or is not a committed log
+  (`TestTheCommittedDeclarationsAreNarrow`).
 - **When an entry is removed.** An entry stays while the log it covers is
   under the current rules: that log still differs, and always will, so
   removing the entry fails the replay. Remove an entry in the pull request
   that adds the logs of a new rules version for its strategy. The old log
   is then reported, not gated, and its differences are not declared, so
   the entry covers nothing and the report lists it as "declared but not
-  seen". Left in place it would not be harmless: successive rules
-  versions' logs hold the same sessions and record IDs, so it would cover
-  the same record in the new, gated log the day a defect changed it. So
+  seen". Left in place it would cover nothing, since it names the old log,
+  and no gated log's difference can match it; but it would tell a reader of
+  the file that a gated log differs where none does, and the check stays as
+  a second guard behind the binding to a log. So
   `make check` fails while the committed logs' report lists any entry as
   "declared but not seen" (`TestTheCommittedShadowLogsPassOnThisBuild`),
   and that pull request cannot pass until the entry is gone. Remove the
@@ -612,13 +616,34 @@ decides it:
 
 `reference`, `reason`, `strategy` (`boost` or `momentum`), `record_type`
 and `kind` are required; `session` (a New York date) and `record_id` (an
-exact ID, or a prefix ending in `*`) narrow it.
+exact ID, or a prefix ending in `*`) narrow it. `log`, the base name of one
+log file (`boost-1.49.0.log`, never a folder), binds it to that log: it
+covers no difference in any other log, whatever folder the log was passed
+in. A `log` with a folder, a `.` or `..`, a backslash or surrounding space
+is refused. Without `log` a declaration covers matching differences in
+every log; the committed logs' declarations must name theirs ("In the
+release and nightly on main", above).
 
 A declaration naming one `session` and one exact `record_id` covers
 **exactly one difference** across the replay. A second match in the same
 log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
-twice, once per log.
+twice, once per log, best with each entry naming its log in `log`.
+A difference is offered first to the exact entries (one `session` and one
+exact `record_id`), then to the broader ones, and within each, to the
+entries naming its log before those naming none, each in file order. So a
+broader entry never takes the one difference an exact entry names, whether
+either names a log, and an entry naming no log never takes a difference
+another entry of its kind is bound to, whatever order the entries are
+listed in. When an exact entry naming no log takes the difference a broader
+entry naming the log would have covered, the broader entry is listed as
+"declared but not seen": the exact entry is spent where it matched first,
+so an identical difference in another log stays undeclared and fails the
+replay rather than passing unseen. A `log` is matched by base name, so when an entry names a log
+and two of the logs given have that file name (copies from two folders, or
+the same log named twice, as a file and in its folder), the replay is
+refused before any result: name each log once, and replay copies
+separately or rename one and name it, so each entry is held to one log.
 A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
 so a record committed before a crash appears again in each later log of
 the chain that copied it. A record committed after a resume is not in the
@@ -641,7 +666,9 @@ candidate does not hold, a reference with a `.` or `..` segment, or a field
 it does not know. Records made in another order are named `reordered` even
 when the same records also changed, so a declared change never hides a
 change of order. A declaration
-that matched nothing is listed as "declared but not seen", which does not
+that matched nothing is listed as "declared but not seen", with `in` and
+its log when it names one (so two entries that differ only by log can be
+told apart), which does not
 fail the replay but tells you the change did not do what it said it would;
 for the committed logs' declarations `make check` fails on it (above).
 A `strategy identity` difference can never be declared.
@@ -880,10 +907,13 @@ result, one that does not match its checksum and one attested for another
 commit are each refused with nothing changed, while the same release installs
 without `--engine`. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
-refuses a committed declaration that does not name its session and record,
-and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
-committed declaration no log under the current rules uses fails the
-committed logs' replay. In `cmd/engine/input_refused_test.go`,
+refuses a committed declaration that does not name its session, record and
+committed log, and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay`
+checks that a committed declaration bound to a committed log under older
+rules, which no log under the current rules uses, fails the committed logs'
+replay as "declared but not seen". In `cmd/engine/shadow_test.go`,
+`TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs` checks that an
+entry naming one log never covers the same record in another. In `cmd/engine/input_refused_test.go`,
 `TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore` checks that a log
 of the rules before holding a refused fill fails undeclared and passes with
 `1.43.0.json`.

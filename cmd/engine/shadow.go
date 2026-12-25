@@ -88,14 +88,19 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 		replayed = append(replayed, shadowLog(ctx, log, build))
 	})
 	reports = append(reports, replayed...)
+	if err := refuseSharedBoundLogNames(declarations, reports); err != nil {
+		return err
+	}
 	// Only logs recorded under the current rules decide the result, so only
 	// their differences are declared (docs/manual/shadow-replay.md, "Logs
-	// recorded under older rules").
+	// recorded under older rules"). A declaration naming a log is matched by
+	// the log's base name (docs/manual/shadow-replay.md, "Declaring an
+	// expected difference").
 	shadow.ClassifyRules(reports)
 	used := map[int]bool{}
 	for i, r := range reports {
 		if r.Failure == "" && !r.OlderRules && !r.Abandoned && !r.Undeclarable {
-			shadow.Declare(r.Strategy, &reports[i].Run, declarations, used)
+			shadow.Declare(r.Strategy, filepath.Base(r.Name), &reports[i].Run, declarations, used)
 		}
 	}
 	var unused []shadow.Declaration
@@ -110,6 +115,26 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	}
 	if !pass {
 		return errors.New("engine shadow-replay: FAIL: this build does not decide every recorded session as production did; see the report above (docs/manual/shadow-replay.md)")
+	}
+	return nil
+}
+
+// refuseSharedBoundLogNames refuses a replay in which a declaration names a
+// log and more than one report has that base name: copies in different
+// folders, or the same log named twice. A declaration is bound to its log
+// by base name alone, so it could not be held to one of them. A report of a
+// folder that cannot be listed is counted by its base name too, which can
+// only refuse more (fail closed, AGENTS.md; docs/manual/shadow-replay.md,
+// "Declaring an expected difference").
+func refuseSharedBoundLogNames(declarations []shadow.Declaration, reports []shadow.LogReport) error {
+	named := map[string]int{}
+	for _, r := range reports {
+		named[filepath.Base(r.Name)]++
+	}
+	for _, d := range declarations {
+		if d.Log != "" && named[d.Log] > 1 {
+			return fmt.Errorf("engine shadow-replay: a declaration names the log %q, but %d of the logs given have the base name %q (the same log named twice, as a file and in its folder or in two arguments, or copies in different folders), so it cannot be bound to one of them; name each log once, and replay copies separately or rename one (docs/manual/shadow-replay.md, \"Declaring an expected difference\")", d.Log, named[d.Log], d.Log)
+		}
 	}
 	return nil
 }

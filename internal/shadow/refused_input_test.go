@@ -115,7 +115,7 @@ func TestARefusalThatDecidedNothingFailsWhatEverIsDeclared(t *testing.T) {
 			if !strings.Contains(report, "Declare only") || !strings.Contains(report, "Repair the defect") {
 				t.Errorf("want both instructions:\n%s", report)
 			}
-			Declare("boost", &log.Run, []Declaration{{Strategy: "boost", RecordType: d.Type, Kind: KindMissing}}, map[int]bool{})
+			Declare("boost", "run-1.log", &log.Run, []Declaration{{Strategy: "boost", RecordType: d.Type, Kind: KindMissing}}, map[int]bool{})
 			report = refusalReport(t, false, log)
 			if !strings.Contains(report, "declared difference:") || strings.Contains(report, "Declare only") || !strings.Contains(report, "Repair the defect") {
 				t.Errorf("want repair alone after declaration:\n%s", report)
@@ -224,7 +224,7 @@ func TestAVenueReportRefusalEvidencedInItsRecordsIsJudgedByThem(t *testing.T) {
 			if (len(run.UnmatchedRefusedInputs) == 1) != tc.unmatched {
 				t.Errorf("unmatched inputs = %+v, want unmatched=%v", run.UnmatchedRefusedInputs, tc.unmatched)
 			}
-			Declare("boost", run, declarations, map[int]bool{})
+			Declare("boost", "run-1.log", run, declarations, map[int]bool{})
 			var kinds []string
 			var remaining []Declaration
 			for _, d := range run.Differences {
@@ -244,7 +244,7 @@ func TestAVenueReportRefusalEvidencedInItsRecordsIsJudgedByThem(t *testing.T) {
 				strings.Contains(report, "production's log does not record") {
 				t.Errorf("want unmatched=%v and only corresponding listings:\n%s", tc.unmatched, report)
 			}
-			Declare("boost", run, remaining, map[int]bool{})
+			Declare("boost", "run-1.log", run, remaining, map[int]bool{})
 			report = refusalReport(t, !tc.unmatched, log)
 			if strings.Contains(report, "undeclared difference") {
 				t.Fatalf("all decision differences were declared:\n%s", report)
@@ -284,7 +284,7 @@ func TestARefusalWithDifferingDecisionsKeepsEveryDifferenceAndFails(t *testing.T
 			if !slices.Equal(kinds, tc.kinds) {
 				t.Fatalf("differences = %+v, want %v", log.Run.Differences, tc.kinds)
 			}
-			Declare("boost", &log.Run, declarations, map[int]bool{})
+			Declare("boost", "run-1.log", &log.Run, declarations, map[int]bool{})
 			report := refusalReport(t, false, log)
 			if !strings.Contains(report, `record 2 ("market.mark.recorded" "mark:a"): "stale"`) ||
 				strings.Count(report, "difference: account") != len(tc.kinds) ||
