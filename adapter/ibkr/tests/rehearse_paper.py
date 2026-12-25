@@ -94,6 +94,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -113,6 +114,7 @@ from connection import StopRequested  # noqa: E402
 from engine_client import connector  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
 import flex  # noqa: E402
+from masking import mask_accounts  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import engine_log, nyse_calendar, tidata  # noqa: E402
 from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, SENT, Outbox, PendingInput  # noqa: E402
@@ -921,6 +923,26 @@ def rehearse(work, account):
         log.close()
 
 
+def _print_failure(work, account, text):
+    """Print a failed rehearsal's text, the adapter's log and every captured engine .out file, each masked.
+
+    The failure's text and the captured logs can name account numbers (the
+    engine's approval mismatch names both), and so can an unexpected error's
+    text: each is masked before it is printed (ADR 0028;
+    docs/manual/paper-trading.md, "your account number is never printed").
+    A log byte that is not UTF-8 is replaced, not raised on, so a damaged
+    log cannot turn the report into a crash.
+    """
+    print("FAIL: {}".format(mask_accounts(text, account)))
+    adapter_log = work / "adapter.log"
+    if adapter_log.exists():
+        print("adapter log:\n" + mask_accounts(adapter_log.read_text(errors="replace"), account))
+    else:
+        print("adapter.log does not exist yet")
+    for out in sorted(work.glob("*.out")):
+        print("{}:\n{}".format(out.name, mask_accounts(out.read_text(errors="replace"), account)))
+
+
 def main(argv=None):
     account = os.environ.get("TI_REHEARSAL_ACCOUNT") or SYNTHETIC_ACCOUNT
     if not is_paper_account(account):
@@ -929,18 +951,29 @@ def main(argv=None):
     # A short directory: a Unix-domain socket path is limited to about 100 bytes.
     base = os.environ.get("TI_TEST_SOCKET_DIR") or ("/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) else None)
     with tempfile.TemporaryDirectory(prefix="ti-rehearse-", dir=base) as work:
+        # The failure's text is taken inside the except clauses and printed
+        # outside them, so an error while printing cannot chain the original
+        # failure, whose unmasked text the default handler would then print
+        # (ADR 0028).
+        # An interrupt (Ctrl-C, or a stop the rehearsal raises) is caught too:
+        # Python's own handler would print its chained context, which can be
+        # a failure naming the account, unmasked. It still fails, with 130
+        # for Ctrl-C.
+        failure, status = None, 1
         try:
             rehearse(Path(work), account)
         except RehearsalFailed as failed:
-            print("FAIL: {}".format(failed))
-            adapter_log = Path(work) / "adapter.log"
-            if adapter_log.exists():
-                print("adapter log:\n" + adapter_log.read_text())
-            else:
-                print("adapter.log does not exist yet")
-            for out in sorted(Path(work).glob("*.out")):
-                print("{}:\n{}".format(out.name, out.read_text()))
-            return 1
+            failure = str(failed)
+        except Exception as error:  # noqa: BLE001 - any other error is a failure, shown masked
+            failure = "unexpected {}: {}\n{}".format(
+                type(error).__name__, error, "".join(traceback.format_exception(error)).rstrip("\n"))
+        except BaseException as error:  # noqa: BLE001 - an interrupt is a failure, shown masked
+            failure = "interrupted ({})\n{}".format(
+                type(error).__name__, "".join(traceback.format_exception(error)).rstrip("\n"))
+            status = 130 if isinstance(error, KeyboardInterrupt) else 1
+        if failure is not None:
+            _print_failure(Path(work), account, failure)
+            return status
     print("rehearsal passed: nothing was sent to IBKR")
     return 0
 
