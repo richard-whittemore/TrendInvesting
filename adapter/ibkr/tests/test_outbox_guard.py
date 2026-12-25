@@ -128,6 +128,31 @@ def no_effects(loop):
             spy.assert_not_called()
 
 
+def differing_stream_copies():
+    """Outbox stream entries whose outer copy and envelope differ only as JSON types, or by an envelope field left
+    out where the outer copy states null: each is a disagreement, never one input (relay._is_outbox_entry;
+    docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    def entry(change):
+        item = snapshot("stream")
+        item.pop("run")
+        payload = json.loads(json.dumps(item["payload"]))
+        envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, payload, 1)
+        whole = dict(item, envelope=envelope)
+        change(whole)
+        return whole
+
+    def null_time(e):
+        e["event_time"] = None
+        del e["envelope"]["event_time"]
+
+    return {
+        "as_of_close false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(as_of_close=0)),
+        "schema_version 2, envelope 2.0": entry(lambda e: e["envelope"].update(schema_version=2.0)),
+        "market_open false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(market_open=0)),
+        "envelope omits event_time": entry(null_time),
+    }
+
+
 class StartTests(unittest.TestCase):
     def fresh(self, streams=True):
         self.site = fixtures.DeliveryTests()
@@ -1399,6 +1424,14 @@ class RunningTests(unittest.TestCase):
                 Path(loop.outbox.path).write_text(json.dumps(content))
                 self.stopped(f"{loop.outbox.path} is not a list of inputs", restart=False)
 
+    def test_outbox_copies_differing_bool_and_number_stop_the_turn(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.started()
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.stopped(f"{loop.outbox.path} is not a list of inputs as the adapter records them")
+                self.loop.close()
+
     def test_running_refusal_between_parts_of_a_tracked_batch_keeps_its_tracking(self):
         self.fresh()
         fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes(
@@ -1729,7 +1762,9 @@ class CopiesAtStartTests(unittest.TestCase):
     refused = StartTests.refused
 
     def test_staged_and_outbox_copies_disagreeing_stop_before_resume(self):
-        for queued, change in ((0, dict(excess=41)), (0, dict(close=True)), (None, dict(excess=41))):
+        # queued 1: a part put in the outbox but not yet counted, so its copy is in both files.
+        for queued, change in ((0, dict(excess=41)), (0, dict(close=True)), (None, dict(excess=41)),
+                               (1, dict(excess=41))):
             with self.subTest(queued=queued, change=change):
                 loop = self.fresh()
                 tail = snapshot("tail")
@@ -1741,6 +1776,14 @@ class CopiesAtStartTests(unittest.TestCase):
                 resume.assert_not_called()
                 self.assertNotIn("committed, same content", message)
                 self.assertIn("could not be judged against the engine log", message)
+
+    def test_outbox_copies_differing_bool_and_number_stop_before_resume(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.fresh()
+                # Written directly: the outbox's own writer refuses it.
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
 
     def test_identical_staged_and_outbox_copies_keep_resume_accounting(self):
         loop = self.fresh()

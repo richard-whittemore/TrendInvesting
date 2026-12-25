@@ -1933,11 +1933,22 @@ class DeliveryTests(unittest.TestCase):
         return caught.exception
 
     def test_a_saved_bar_whose_field_names_fold_together_stops_the_restart_before_anything_is_resumed(self):
+        folded = '{} [^\n]*states "CLOSE" more than once under the engine\'s case-insensitive match'
         for where in ("pending", "outbox", "staged"):
             with self.subTest(where=where):
                 self.setUp()
-                self.assert_restart_refused(where, '{} [^\n]*states "CLOSE" more than once under the engine\'s '
-                                                   'case-insensitive match'.format(where))
+                if where != "outbox":
+                    self.assert_restart_refused(where, folded.format(where))
+                    continue
+                # The damaged outbox bar is a part already queued, so its
+                # staged copy still holds it undamaged: copies that disagree
+                # stop the margin check first, which runs before the
+                # field-name check, and a person decides which copy is right
+                # (docs/manual/redelivery.md, "What can go wrong"). The
+                # field-name check still reads the outbox copy on its own.
+                self.assert_restart_refused(where, 'staged [^\n]*cannot be judged: its copies disagree[^\n]*'
+                                                   'also in outbox ')
+                self.assertRegex(self.saved_keys_refusal(), folded.format(where))
 
     @staticmethod
     def repeat_close(name):
