@@ -31,13 +31,33 @@ def _event(order_id, n, status="filled"):
             "fillQuantity": 1.0 if status == "filled" else 0.0}
 
 
-def _orders():
-    return {"2": {"id": 2, "tag": "IRAPARITY1 {}", "events": [_event(2, 1, "submitted"), _event(2, 2)]},
+def _record(run="IRA_PARITY", **change):
+    """An IRAPARITY1 record's execution settings, as the template writes
+    them for run (momentum/parity_export.py, _record and _d7f_fields), with
+    change applied (None removes a field). Synthetic: no plan values."""
+    record = {"month": "2020-01", "delay": 1, "band": 0.25, "price_band": 0.05, "max_fees": 2.0}
+    if "D7F" in run:
+        record.update({"share_quantity": "fractional", "fractional_increment": "1",
+                       "cash_buffer_fraction": 0.01, "rounding_slack": 0.10})
+    for k, v in change.items():
+        if v is None:
+            record.pop(k, None)
+        else:
+            record[k] = v
+    return record
+
+
+def _orders(run="IRA_PARITY", record=None):
+    tag = "IRAPARITY1 " + json.dumps(_record(run) if record is None else record)
+    return {"2": {"id": 2, "tag": tag, "events": [_event(2, 1, "submitted"), _event(2, 2)]},
             "1": {"id": 1, "tag": "IRAORD1 2020-01 buy", "events": [_event(1, 1, "submitted"), _event(1, 2)]}}
 
 
-_STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=2 bytes=9 dummies=0 lost=0"}
-_LOST_1 = "delay=1 logged=2 bytes=9 dummies=0 lost=1"
+_STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=1 bytes=9 dummies=0 lost=0"}
+_LOST_1 = "delay=1 logged=1 bytes=9 dummies=0 lost=1"
+#: The day's record of the runs (runbook, Step 4): synthetic backtest IDs.
+_RUNS = "".join("2020-01-06 {} {:032x} Completed\n".format(run, n + 1)
+                for n, run in enumerate(["IRA_PARITY", "IRA_D7F_PARITY", "OOS_IRA_PARITY", "OOS_IRA_D7F_PARITY"]))
 
 
 class _Runner:
@@ -92,6 +112,11 @@ class CompareTest(unittest.TestCase):
         self.calendar = os.path.join(self.dir, "calendar.json")
         with open(self.calendar, "w") as f:
             json.dump(["2020-01-02"], f)
+        self._runs(_RUNS)
+
+    def _runs(self, text, directory=None):
+        with open(os.path.join(directory or self.dir, "runs.txt"), "w") as f:
+            f.write(text)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -101,7 +126,7 @@ class CompareTest(unittest.TestCase):
 
     def _results(self, run, orders=None, stats=None, extra=None):
         body = {"runtimeStatistics": dict(_STATS) if stats is None else stats,
-                "orders": _orders() if orders is None else orders}
+                "orders": _orders(run) if orders is None else orders}
         body.update(extra or {})
         with open(self._path(run), "w") as f:
             json.dump(body, f)
@@ -524,6 +549,112 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(code, 2, out)
                 self.assertEqual(runner.calls, [])
 
+    # Each exported month's execution settings are the variant's.
+
+    def test_a_record_with_other_execution_settings_fails(self):
+        for run, change in (("IRA_D7F_PARITY", {"delay": 3}), ("IRA_D7F_PARITY", {"band": 0.2}),
+                            ("IRA_D7F_PARITY", {"price_band": 0.1}), ("IRA_D7F_PARITY", {"max_fees": 1.0}),
+                            ("IRA_D7F_PARITY", {"rounding_slack": 0.2}),
+                            ("IRA_D7F_PARITY", {"cash_buffer_fraction": 0.0}),
+                            ("IRA_D7F_PARITY", {"share_quantity": None}),
+                            ("IRA_D7F_PARITY", {"fractional_increment": None}),
+                            ("IRA_D7F_PARITY", {"delay": None}), ("IRA_D7F_PARITY", {"delay": True}),
+                            ("IRA_PARITY", {"share_quantity": "fractional"}),
+                            ("IRA_PARITY", {"rounding_slack": 0.10})):
+            with self.subTest(run=run, change=change):
+                self._pair()
+                self._results(run, orders=_orders(run, _record(run, **change)))
+                code, out = self._compare("is", _passing("is"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("{} execution settings: FAIL".format(run), out)
+
+    def test_an_iraparity_delay_other_than_the_variants_fails(self):
+        self._pair()
+        self._results("IRA_D7F_PARITY", stats=dict(_STATS, IraParity="delay=3 logged=1 bytes=9 dummies=0 lost=0"))
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("IRA_D7F_PARITY execution settings: FAIL", out)
+
+    def test_an_ira_record_that_is_not_one_json_object_is_an_input_error(self):
+        for tag in ("IRAPARITY1 not json", "IRAPARITY1 [1]", "IRAPARITY1 NaN",
+                    'IRAPARITY1 {"delay": 1, "delay": 3}', 'IRAPARITY1 {"delay": 1, "Delay": 3}'):
+            with self.subTest(tag=tag):
+                self._pair()
+                orders = _orders("IRA_PARITY")
+                orders["2"]["tag"] = tag
+                self._results("IRA_PARITY", orders=orders)
+                self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+
+    # logged= is reconciled with the IRA export carriers in the download.
+
+    def test_a_logged_count_other_than_the_carriers_fails(self):
+        for logged in (0, 2):
+            with self.subTest(logged=logged):
+                self._pair()
+                self._results("IRA_PARITY", stats=dict(
+                    _STATS, IraParity="delay=1 logged={} bytes=9 dummies=0 lost=0".format(logged)))
+                code, out = self._compare("is", _passing("is"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("IRA_PARITY lost IRA exports: FAIL", out)
+
+    # Both results are bound to the day's record of the runs.
+
+    def test_the_report_names_each_runs_backtest(self):
+        self._pair()
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("IRA_PARITY backtest {:032x} Completed 2020-01-06".format(1), out)
+
+    def test_missing_or_unusable_provenance_is_an_input_error(self):
+        lines = _RUNS.splitlines(True)
+        d7f = "2020-01-06 IRA_D7F_PARITY {:032x} Completed\n".format(2)
+        for text in (None, "", lines[0], lines[0] + lines[1].replace("Completed", "RuntimeError"),
+                     lines[0] + d7f + d7f, lines[0] + lines[1].replace("{:032x}".format(2), "{:032x}".format(1)),
+                     lines[0] + lines[1].replace("2020-01-06", "2020-02-30"),
+                     lines[0] + lines[1].replace(" Completed", "  Completed"),
+                     lines[0] + lines[1] + "2020-01-06 IRA_OTHER {:032x} Completed\n".format(9),
+                     lines[0] + lines[1].replace("{:032x}".format(2), "")):
+            with self.subTest(text=text):
+                self._pair()
+                if text is None:
+                    os.remove(os.path.join(self.dir, "runs.txt"))
+                else:
+                    self._runs(text)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+
+    def test_a_pair_run_on_different_days_fails(self):
+        self._pair()
+        lines = _RUNS.splitlines(True)
+        self._runs(lines[0] + lines[1].replace("2020-01-06", "2020-01-07"))
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pair is: FAIL: the two runs were not run on the same day", out)
+
+    def test_a_results_file_naming_another_backtest_is_an_input_error(self):
+        self._pair()
+        self._results("IRA_PARITY", extra={"backtestId": "{:032x}".format(7)})
+        self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+        self._results("IRA_PARITY", extra={"backtestId": "{:032x}".format(1)})
+        self.assertEqual(self._compare("is", _passing("is"))[0], 0)
+
+    # The report's pass is marked provisional.
+
+    def test_the_overall_pass_line_names_its_caveat(self):
+        self._pair()
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Overall: PASS (provisional: cmd/parity PASS plus format checks; see the runbook, Step 5)",
+                      out.splitlines()[-1])
+
+    # Events listed apart are found under their name in any letter case.
+
+    def test_events_listed_apart_in_another_case_are_read(self):
+        self._results("IRA_PARITY", extra={"ORDEREVENTS": [_event(1, 1)]})
+        with self.assertRaisesRegex(c.InputError, "both nested"):
+            self._orders_of("IRA_PARITY")
+
     # Other inputs.
 
     def test_paths_are_resolved_through_symlinks_before_parent_steps(self):
@@ -536,6 +667,7 @@ class CompareTest(unittest.TestCase):
         for run in c.PAIRS["is"]:
             self._results(run)
             os.rename(self._path(run), os.path.join(real, "runs", run + "_results.json"))
+        self._runs(_RUNS, os.path.join(real, "runs"))
         code, out = self._compare_at(os.path.join(self.dir, "link", "..", "runs"), "is", _passing("is"))
         self.assertEqual(code, 0, out)
 
