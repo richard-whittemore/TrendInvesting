@@ -162,9 +162,10 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 // missing or unknown is read by the same check as every other log, so a
 // refusal mark recorded as an input beside a retirement, fill or order
 // status refuses every approval reader (sale attempt, latch, incident,
-// pending cash), naming the mark and saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
-// closed, AGENTS.md; docs/manual/restart.md, "A refusal mark recorded as an
-// input"). RebalanceAtEnd refuses any such mark in such a log.
+// pending cash), naming the mark and saying the log cannot be read back (ADR
+// 0019, amended 2026-10-15; fail closed, AGENTS.md; docs/manual/restart.md,
+// "A refusal mark recorded as an input"). RebalanceAtEnd refuses any such
+// mark in such a log.
 func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 	retired := retiredEntry(t, "joint-sale-1")
 	base := started(append(endedWithAnUnsentSale(t), retired, asInputMark(t, "mark:1", retired))...)

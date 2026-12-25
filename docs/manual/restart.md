@@ -790,8 +790,8 @@ should not reach this check through either command:
   else the log records. A log whose strategy is missing, unreadable or
   unknown is refused the same way, so a strategy that cannot be read never
   loosens the check. A mark placed among the decisions of the input it
-  refuses does not refuse the log: the log reads as it would without the
-  mark.
+  refuses does not refuse the log: the readers take it as the refusal of
+  that input alone.
 
 Their message says `<log> cannot be read back` and names the mark's type
 and ID.
