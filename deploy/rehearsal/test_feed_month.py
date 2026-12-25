@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import runpy
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -335,6 +336,11 @@ class RepeatedKeyTest(unittest.TestCase):
                 self.assertNotIn("\uff4d", message)
                 self.assertNotIn("\u00f6", message)
 
+    def assert_number_refusal(self, message, path, literal):
+        self.assertEqual(message, f"feed-month: {path} holds a line with a non-JSON constant or a number that "
+                                  "overflows a float, so it is refused")
+        self.assertNotIn(literal, message)
+
     def test_a_log_line_with_a_nonstandard_number_constant_is_refused(self):
         for constant in ("NaN", "Infinity", "-Infinity"):
             payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
@@ -344,8 +350,7 @@ class RepeatedKeyTest(unittest.TestCase):
             for name, lines in cases.items():
                 with self.subTest(constant=constant, where=name):
                     message = self.refuse(lines)
-                    self.assertIn(self.log, message)
-                    self.assertNotIn(constant, message)
+                    self.assert_number_refusal(message, self.log, constant)
 
     def test_a_configuration_with_a_nonstandard_number_constant_is_refused(self):
         lines = [self.HEADER, self.CONFIGURATION % self.PAYLOAD]
@@ -353,8 +358,7 @@ class RepeatedKeyTest(unittest.TestCase):
             with self.subTest(constant=constant):
                 config = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % constant
                 message = self.refuse(lines, config)
-                self.assertIn(self.config, message)
-                self.assertNotIn(constant, message)
+                self.assert_number_refusal(message, self.config, constant)
 
     def test_a_number_too_large_to_hold_is_refused_in_the_configuration_and_the_log(self):
         for literal in ("1e400", "-1e400", "1E+999", "-1.5e400"):
@@ -362,19 +366,18 @@ class RepeatedKeyTest(unittest.TestCase):
             header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % literal
             with self.subTest(literal=literal, where="configuration"):
                 message = self.refuse([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload)
-                self.assertIn(self.config, message)
-                self.assertNotIn(literal, message)
+                self.assert_number_refusal(message, self.config, literal)
             with self.subTest(literal=literal, where="header"):
                 message = self.refuse([header, self.CONFIGURATION % self.PAYLOAD])
-                self.assertIn(self.log, message)
-                self.assertNotIn(literal, message)
+                self.assert_number_refusal(message, self.log, literal)
             with self.subTest(literal=literal, where="record"):
                 message = self.refuse([self.HEADER, self.CONFIGURATION % payload])
-                self.assertIn(self.log, message)
-                self.assertNotIn(literal, message)
+                self.assert_number_refusal(message, self.log, literal)
 
     def test_an_integer_beyond_the_conversion_limit_is_refused_in_the_configuration_and_the_log(self):
-        digits = "9" * 5000
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(640)
+        digits = "9" * 641
         payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % digits
         header = '{"log_version":1,"configuration_hash":"sha256:cfg","strategy_version":"momentum/1","x":%s}' % digits
         cases = {"configuration": ([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload, self.config),
@@ -384,8 +387,20 @@ class RepeatedKeyTest(unittest.TestCase):
         for name, (lines, config, path) in cases.items():
             with self.subTest(name):
                 message = self.refuse(lines, config)
-                self.assertIn(path, message)
+                self.assertEqual(message, f"feed-month: {path} holds a line that cannot be read as JSON, so it is refused")
                 self.assertNotIn("99999", message)
+
+    def test_integer_digit_limit_applies_even_when_python_disables_its_limit(self):
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(0)
+        for sign in ("", "-"):
+            with self.subTest(sign=sign):
+                literal = sign + "9" * 4300
+                self.assertEqual(feed_month.strict(literal, self.config), int(literal))
+                with self.assertRaises(SystemExit) as stop:
+                    feed_month.strict(literal + "9", self.config)
+                self.assertEqual(str(stop.exception),
+                                 f"feed-month: {self.config} holds a line that cannot be read as JSON, so it is refused")
 
     def test_truncated_json_is_refused_naming_the_path_only(self):
         full = self.CONFIGURATION % self.PAYLOAD
@@ -396,7 +411,7 @@ class RepeatedKeyTest(unittest.TestCase):
         for name, (lines, config, path) in cases.items():
             with self.subTest(name):
                 message = self.refuse(lines, config)
-                self.assertIn(path, message)
+                self.assertEqual(message, f"feed-month: {path} holds a line that is not complete JSON, so it is refused")
                 self.assertNotIn("momentum", message)
                 self.assertNotIn("sha256", message)
 

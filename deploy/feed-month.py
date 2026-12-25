@@ -15,10 +15,12 @@ the configuration, 3 after an approval; cmd/engine/engine.go, "Wire contract"),
 and the configuration's account in place of the month's placeholder, "trad-ira".
 It feeds only a dry-run (AGENTS.md rule 5): invented prices and cash
 recorded in a paper or live run would become that account's facts, so it
-refuses, before it connects, a configuration whose mode is not dry-run, a
-log whose own configuration input is not dry-run or names another account,
-and a configuration, or a log line up to its configuration input, that
-repeats a key (ADR 0027).
+checks before connecting that the configuration and the log's configuration
+input both say dry-run and name the same account. In the configuration and
+every log line from the header through that input, it refuses a repeated key,
+a non-ASCII key, non-finite numbers and incomplete or unreadable JSON (ADR 0027,
+Momentum manual, dry-run step 5). Integers may have at most 4,300 digits,
+fewer if Python sets a lower limit.
 It never connects to IBKR, and it prints no account number: only each decision's
 type and outcome (ADR 0028; docs/live-trading/lessons-2026-10.md L12). It stops at the first input the
 engine refuses, naming it.
@@ -47,7 +49,7 @@ class NonAsciiKey(ValueError):
 
 
 class NotStandardJson(ValueError):
-    """A JSON text holds a number the standard has none for: a constant such as NaN, or one too large to hold."""
+    """The feed refuses non-JSON constants such as NaN and valid JSON numbers such as 1e400 that overflow a float."""
 
 
 def reject_constant(_):
@@ -61,6 +63,13 @@ def finite_float(text):
     if not math.isfinite(value):
         raise NotStandardJson()
     return value
+
+
+def bounded_int(text):
+    """Keep Python's default 4,300-digit ceiling and any stricter runtime limit (Momentum manual, dry-run step 5)."""
+    if len(text.removeprefix("-")) > 4300:
+        raise ValueError()
+    return int(text)
 
 
 def unique(pairs):
@@ -88,12 +97,12 @@ def strict(text, path):
     The message names path and the fault, never the text, so a refused input is not echoed into a log."""
     try:
         return json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant,
-                          parse_float=finite_float)
+                          parse_float=finite_float, parse_int=bounded_int)
     except json.JSONDecodeError:
         raise SystemExit("feed-month: {} holds a line that is not complete JSON, so it is refused".format(path)) from None
     except NotStandardJson:
-        raise SystemExit("feed-month: {} holds a line with a number JSON does not allow or cannot hold, so it is "
-                         "refused".format(path)) from None
+        raise SystemExit("feed-month: {} holds a line with a non-JSON constant or a number that overflows a float, "
+                         "so it is refused".format(path)) from None
     except NonAsciiKey:
         raise SystemExit("feed-month: {} holds a line that states a key outside ASCII, so what it states is "
                          "ambiguous and it is refused".format(path)) from None

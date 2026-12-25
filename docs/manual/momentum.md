@@ -674,13 +674,19 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    `2025-01-31T21:00:00Z strategy.targets.decided withheld histories-missing`:
    the month's decision is recorded withheld, since the real rule wants 200
    SPY closes and the 500 ranked stocks' histories a month does not hold,
-   and nothing is planned or sent. It prints no account number, and it
-   refuses, before connecting, a configuration or a log that is not
-   dry-run, or a log of another account: invented prices must never become
-   a paper or live account's facts. It also refuses, before connecting, a
-   configuration, or a log line up to the run's configuration input (the
-   header included), that states a key twice (`mode` and `mode`, or `mode`
-   and `Mode`), since which copy counts would be ambiguous.
+   and nothing is planned or sent. It prints no account number. Invented
+   prices must never become a paper or live account's facts, so the feed
+   checks before connecting that the configuration and the log's own
+   configuration input both say dry-run and name the same account.
+
+   In the configuration and every log line from the header through that
+   input, the feed refuses a repeated key, a non-ASCII key, non-finite
+   numbers and incomplete or unreadable JSON. In one object, both `mode`
+   followed by `mode` and `mode` followed by `Mode` are ambiguous. The feed
+   rejects non-JSON constants such as `NaN` and `Infinity` as well as valid
+   JSON numbers such as `1e400` that overflow a float. Integers may have
+   up to 4,300 digits unless Python sets a lower limit. Each refusal names
+   the file and the fault without printing the file's contents.
 6. `sudo systemctl stop ti-engine@trad-ira`, then `sudo journalctl -u
    ti-engine@trad-ira -n 3` shows `wrote .../demo-<today>.journal`: the run
    stopped cleanly. `sudo grep -c '"withheld_reason":"histories-missing"'
