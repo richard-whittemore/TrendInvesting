@@ -241,7 +241,7 @@ class FXJobTest(unittest.TestCase):
                                         dt.date(2026, 11, 23), IDENTITY, 'engine.log', job.ranker)
             message = str(caught.exception)
             self.assertRegex(message, r'check for the missing ECB recordings and, .*restore them unchanged from backup first')
-            self.assertRegex(message, r'timer stopped')
+            self.assertRegex(message, r'every data timer stopped and no start by hand')
             self.assertRegex(message, r'later firing has already written a new ECB recording.*stop for a person')
             self.assertRegex(message, r'only if .*written before dividend currency conversion.*fresh run')
             self.assertNotRegex(message, r'needs ECB conversion input \([^)]*\); replace the run')
