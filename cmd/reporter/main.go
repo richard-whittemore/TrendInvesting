@@ -894,9 +894,13 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 // warns of nothing and is not examined: the journal itself was read, and its
 // alerts stand. examined is true only when every log's start was read, so
 // that no restored log was found is known and not merely unseen. A log of
-// the folder that repeats a key is the exception: its refusal's text is returned as
-// repeated, never swallowed, since it stops the engine's next start for a
-// person (docs/runbooks/durable-log.md, "A log that repeats a key").
+// the folder that repeats a key in the part read here is the exception: its
+// refusal's text is returned as repeated, since it stops the engine's next
+// start for a person (docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Only that part is covered: each log's first two groups, and the
+// whole of a log read to break a tie of starts. A repeat further into a log
+// is not seen here; the engine's next start, which reads every log whole,
+// refuses it (docs/manual/alerts-and-dashboard.md, the row for this alert).
 func restoredLogNewer(path string) (restored, current string, examined bool, repeated string) {
 	if filepath.Ext(path) != ".log" {
 		return "", "", false, ""
