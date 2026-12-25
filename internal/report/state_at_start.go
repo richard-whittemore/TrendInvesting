@@ -138,7 +138,16 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			}
 			killed = nil
 			if p.Engaged {
-				line := fmt.Sprintf("The kill switch is engaged since %s, by %s: every order is refused but the one sale back to 98%%.", p.AsOf.UTC().Format(time.RFC3339), p.Operator)
+				// The switch passes only ADR 0019's one sale back to 98% in
+				// the margin account, which only Boost holds; every other
+				// account, the IRAs and any strategy not known to be Boost,
+				// has every order refused (ADR 0026, point 3 and the limits
+				// table).
+				refusal := "every order is refused"
+				if isBoost(strategy) {
+					refusal = "every order is refused but the one sale back to 98%"
+				}
+				line := fmt.Sprintf("The kill switch is engaged since %s, by %s: %s.", p.AsOf.UTC().Format(time.RFC3339), p.Operator, refusal)
 				killed = []string{line + " " + p.Detail + ".", line}
 			}
 		case event.ReconciliationResultEventType:
