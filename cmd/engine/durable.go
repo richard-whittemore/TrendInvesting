@@ -324,9 +324,16 @@ func lockInstance(logPath string) (*os.File, error) {
 
 // existingLogError is the refusal for a -log that already exists: a durable
 // log is evidence, never appended to or overwritten (ADR 0018). It names the
-// stopped-run remedy or the resume remedy.
+// stopped-run remedy or the resume remedy, except for a log that repeats a
+// key, which is never offered to -resume: its refusal stops for a person and
+// keeps the log in place (ADR 0027, "How it is read";
+// docs/runbooks/durable-log.md, "A log that repeats a key").
 func existingLogError(path string) error {
-	if existing, readErr := recoverLogFile(path); readErr == nil && existing.Stopped {
+	existing, readErr := recoverLogFile(path)
+	if repeated := (*journal.RepeatedKeyError)(nil); errors.As(readErr, &repeated) {
+		return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); %w", path, readErr)
+	}
+	if readErr == nil && existing.Stopped {
 		return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
 	}
 	return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
