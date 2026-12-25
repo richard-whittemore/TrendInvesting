@@ -745,7 +745,8 @@ reporter, about every five minutes) until the record can be read again
 earlier failures under the lock, and waits at most those 10 seconds for it.
 If the lock is held, the firing skips the resolve, says so in its log, and
 leaves it to a later firing; the firing still succeeds and pings. It sends
-no page, so none is held back. A
+no page, so none is held back. A lock file that cannot be opened at all (for
+example, a directory in its place) still fails the firing. A
 held failure systemd named no run for never marks a later unnamed failure
 handled when it recovers, so that failure still pages. A late hook for a run the window held may then page once more after
 the unit recovers: a repeated page, never one silently dropped.

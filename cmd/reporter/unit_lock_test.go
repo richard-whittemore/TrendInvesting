@@ -400,3 +400,18 @@ func captureStderr(t *testing.T) func() string {
 		return string(b)
 	}
 }
+
+// TestTheSelfResolveFailsWhenTheLockCannotBeOpened: only a lock another party
+// holds past unitLockWait lets the self-resolve skip; a lock that cannot be
+// opened at all still fails the firing (fail closed; alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
+	shortUnitLockWait(t)
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
+		t.Fatal("a lock that cannot be opened was skipped as held; want the firing failed")
+	}
+}
