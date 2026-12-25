@@ -71,9 +71,12 @@ func quotable(key string) bool {
 
 // foldASCII is key with A-Z lowered, and whether key is all ASCII. Keys are
 // compared after JSON unescaping; an ASCII key matches its case-folded
-// spelling, and a key holding any rune at or past U+0080 (U+FFFD from
-// invalid UTF-8 or a lone surrogate included) is refused outright, a
-// superset of the keys encoding/json would match to one another.
+// spelling. A key holding any rune at or past U+0080 (U+FFFD from invalid
+// UTF-8 or a lone surrogate included) is refused unconditionally, even when
+// no other key in its object matches it: a deliberate superset of the keys
+// encoding/json would match to one another, so no non-ASCII spelling is
+// ever trusted to be distinct (ADR 0027, "How it is read";
+// docs/runbooks/durable-log.md, "A log that repeats a key").
 func foldASCII(key string) (string, bool) {
 	lower := true
 	for i := 0; i < len(key); i++ {

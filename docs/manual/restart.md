@@ -80,9 +80,12 @@ otherwise, so the reader refuses the log instead of reading the last copy.
 The message names the log, the line and where the key is, never a value,
 and says to stop for a person, keep the log unchanged where it is, and not
 quarantine, edit, delete or restore over it (`docs/runbooks/durable-log.md`,
-"A log that repeats a key"). Not covered yet: a live input whose payload
-repeats a nested key is still decided on its last copy, and only the next
-start refuses its log. Bytes the reader never decodes (an incomplete header,
+"A log that repeats a key"). Not covered yet: there is no general recursive
+check on live inputs, so a live input whose payload repeats a nested key is
+still decided on its last copy, and only the next start refuses its log. The
+one existing exception is the Momentum open-order check above: from Momentum
+1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
+a field, and stops. Bytes the reader never decodes (an incomplete header,
 an oversized line, a torn final fragment) keep their outcome below.
 A line with anything after its object is refused as damage.
 

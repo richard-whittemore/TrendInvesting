@@ -280,13 +280,6 @@
       "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
     },
     {
-      "file": "internal/journalquery/fill_outcome.go",
-      "function": "UndeclaredMark",
-      "statement": "return \"states a field twice\"",
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
       "file": "internal/journalquery/load.go",
       "function": "repeatedKey",
       "statement": "return err.Error()",

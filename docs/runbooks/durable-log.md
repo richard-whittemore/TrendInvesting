@@ -481,7 +481,7 @@ There is no way in the system today to set such a log aside: the engine stays st
 
 Known exceptions, not covered yet:
 
-- **The live path.** The engine refuses a repeated key on a live input only at the top level. An input whose payload repeats a nested key is still decided on its last copy and committed. The next start then refuses the log as above.
+- **The live path.** There is no general recursive check on live inputs yet: the engine refuses a repeated key on a live input only at the top level. The one existing exception is the Traditional IRA's broker snapshot: from Momentum 1.48.0 the engine refuses a snapshot whose open-order row repeats a field, checking each row's own fields, and stops ([restart](../manual/restart.md), "When the engine refuses a broker snapshot or reconciliation"). Any other input whose payload repeats a nested key is still decided on its last copy and committed. The next start then refuses the log as above.
 - **Bytes the reader does not decode.** An incomplete header, a header or line longer than the line bound, and a torn final fragment are not checked for a repeat. They keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
