@@ -267,15 +267,20 @@ func TestAPagesKeyThatFitsIsKeptWhole(t *testing.T) {
 // needs for operator acknowledge (docs/manual/alerts-and-dashboard.md,
 // "Pushover details"). The keys are the longest the code forms: a withheld
 // sale's event ID is "sale-withheld:" with the client order ID ("tw-" and 24
-// hex digits) and the triggering input's ID, which the IBKR adapter forms as
-// its source, the event type and 32 hex digits; the not-positive key and the
-// refused key are given a generous tag and instrument.
+// hex digits) and the triggering input's ID, whose longest form is the IBKR
+// adapter's in-session broker snapshot: its source, the event type, 32 hex
+// digits and the ":urgent-snapshot" suffix (adapter/ibkr/urgent_snapshot.py).
+// The account is the longest the engines run ("trad-ira", deploy/etc/engines)
+// and the instrument a five-letter ticker; the not-positive key and the
+// refused key are given a generous tag. Each page keeps keyMargin characters
+// spare, so a word added to a phone line fails here before it cuts a key.
 func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
 	const account = "trad-ira"
+	const keyMargin = 10
 	clientID := "tw-" + strings.Repeat("a", 24)
-	input := "ibkr:" + event.BrokerSnapshotEventType + ":" + strings.Repeat("b", 32)
+	input := "ibkr:" + event.BrokerSnapshotEventType + ":" + strings.Repeat("b", 32) + ":urgent-snapshot"
 	withheld := "sale-by-hand:sale-withheld:" + clientID + ":" + input + "@" + account
-	instrument := strings.Repeat("I", 12)
+	instrument := strings.Repeat("I", 5)
 	keys := map[string]string{
 		"broker-values-unreadable":   withheld,
 		"unknown-working-sell":       withheld,
@@ -299,6 +304,9 @@ func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
 		msg := pushoverMessage(a)
 		if want := "\n\nAlert: " + a.Key + " (" + account + ")"; !strings.HasSuffix(msg, want) {
 			t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", a.Title, utf8.RuneCountInString(msg), utf8.RuneCountInString(report.WhatToDoAbout(a)), msg)
+		}
+		if spare := pushoverMessageLimit - utf8.RuneCountInString(msg); spare < keyMargin {
+			t.Errorf("%s: %d characters spare on the page, want at least %d (line %d)", a.Title, spare, keyMargin, utf8.RuneCountInString(report.WhatToDoAbout(a)))
 		}
 	}
 }

@@ -263,6 +263,13 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
 	}
+	// The unreadable sale's attempt is spent (ADR 0019, amended 2026-10-17:
+	// a withheld sale that was attempted is the owner's to make), so its page
+	// says so, which tells it apart from the not-positive page whose title is
+	// the same and whose sale the program may still make.
+	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (broker-values-unreadable)"); !strings.Contains(got, "broker-values-unreadable: no retry; ") {
+		t.Errorf("broker-values-unreadable does not say the program will not retry: %q", got)
+	}
 }
 
 // TestAHandSalePageNeedsItsMarkItsGuardOrAReasonedExemption: the check of the
@@ -583,7 +590,7 @@ func TestARetiredOrdersPhoneInstructionChecksIBKRFirst(t *testing.T) {
 // The phone texts of a blocked history, restated so a change to them is seen
 // here (docs/manual/states-and-kill-switch.md, "Selling by hand safely").
 const (
-	wantOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can read it, check IBKR by orderRef as it says, then raise it"
+	wantOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
 	wantFallback        = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says; until then read the full alert on the reporter's other channels, place no order, start no fresh run and never resume a stopped run."
 	wantBlockedWithheld = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
 	wantNoResume        = "never resume the stopped run; the full alert says how to start again"
@@ -643,7 +650,7 @@ func TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked(t *testing.T)
 // "Selling by hand safely", step 5).
 func TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel(t *testing.T) {
 	got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)")
-	if !strings.Contains(got, "cancel or settle the working sell first, confirm none is open, then check IBKR's executions by orderRef and the holding again") {
+	if !strings.Contains(got, "cancel or settle the working sell, confirm none is open, check IBKR's executions by orderRef and the holding again") {
 		t.Errorf("%q", got)
 	}
 }

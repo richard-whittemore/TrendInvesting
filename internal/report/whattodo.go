@@ -49,7 +49,7 @@ const acknowledgeAlert = `Run operator acknowledge with the full key, looking it
 // order, resume or fresh run before the owner reads the full alert, and the
 // orderRef check only once it can be read (ADR 0019, amended 2026-10-17,
 // reading 4; docs/manual/alerts-and-dashboard.md, "Pushover details").
-const readFullAlertFirst = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can read it, check IBKR by orderRef as it says, then raise it"
+const readFullAlertFirst = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
 
 // handSaleStop is the guard a hand sale waits for (states-and-kill-switch.md,
 // "Selling by hand safely", step 1).
@@ -187,8 +187,8 @@ var whatToDo = []whatToDoEntry{
 		"Approval from this history is blocked: " + handSaleStop + ", keep both stopped, " + blockedAdvice, nil, nil},
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
-			"broker-values-unreadable":   "broker-values-unreadable: cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: cancel or settle the working sell first, confirm none is open, then " + recheckAfterCancel + "; " + noResumeTail + ".",
+			"broker-values-unreadable":   "broker-values-unreadable: no retry; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
+			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: cancel or settle the working sell, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",

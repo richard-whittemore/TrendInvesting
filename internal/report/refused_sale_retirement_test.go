@@ -1519,7 +1519,7 @@ func TestAnUnblockedSalePageKeepsItsSellByHandTitle(t *testing.T) {
 // The phone texts of a blocked history, restated (docs/manual/states-and-kill-switch.md,
 // "Selling by hand safely").
 const (
-	phoneOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can read it, check IBKR by orderRef as it says, then raise it"
+	phoneOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
 	phoneBlockedRefused  = "Approval from this history is blocked: stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), keep both stopped, place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
 	phoneBlockedWithheld = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
 )
