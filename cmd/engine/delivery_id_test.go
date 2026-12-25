@@ -92,7 +92,6 @@ func (d *deliveryRun) exchange(t *testing.T, adapter string, want ...string) {
 	calls := len(d.applied)
 	next := uint64(len(before)) + 1
 	reply, err := d.decide(t.Context(), adapterInput(t, adapter, next, flexHash))
-	d.guard.awaitIdle()
 	expected := slices.Concat(before, want)
 	if got := inputIDs(d.recorder); !slices.Equal(got, expected) || !slices.Equal(d.applied[calls:], want) {
 		t.Errorf("recorded %v, applied this exchange %v, want %v after %v", got, d.applied[calls:], want, before)

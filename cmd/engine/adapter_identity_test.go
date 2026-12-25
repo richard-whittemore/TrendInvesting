@@ -590,20 +590,20 @@ func engineEvidence(t *testing.T, opts options) map[string]string {
 
 // main prints the run error once to the service journal (ADR 0025, point 3).
 // A repeated key leaves no trusted sender fields to include in that line.
+// That the stop is immediate, not left to the grace timer, is asserted at
+// the guard's AfterReply boundary
+// (TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal); here only the run's
+// end is awaited.
 func (s *rawEngine) rejectAndStop(t *testing.T, ended <-chan error, frame string) {
 	t.Helper()
 	before := engineEvidence(t, s.opts)
 	records := len(recoverFile(t, s.opts.logPath).Entries)
-	start := time.Now()
 	r := s.send(t, frame)
 	if r.Envelope != nil || r.Error == nil || r.Error.Code != transport.CodeInvalidFrame || r.Error.Message != "duplicate top-level JSON key" {
 		t.Fatalf("want duplicate refusal before decision, got decision=%t, error=%v", r.Envelope != nil, r.Error)
 	}
 	if err := awaitRunEnd(t, ended); err == nil || err.Error() != "duplicate top-level JSON key" {
 		t.Fatalf("want only the duplicate key reason in the service journal, got %v", err)
-	}
-	if elapsed := time.Since(start); elapsed >= defaultStopGrace/2 {
-		t.Fatalf("run took %v to stop, want immediate cancellation well before %v", elapsed, defaultStopGrace)
 	}
 	if !maps.Equal(before, engineEvidence(t, s.opts)) {
 		t.Fatal("ambiguous request changed log or operator notes")
