@@ -1962,6 +1962,10 @@ class DeliveryTests(unittest.TestCase):
         # The engine matches the envelope's type field case-insensitively, so
         # TYPE names the input's type there; and a type field folded beside
         # another is refused before either is read (ADR 0015, fail closed).
+        # The margin check runs first and needs an exact text type of every
+        # pending input, so a renamed one stops there; the field-name check
+        # still reads TYPE as the type when given the same file
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
         def renamed(item):
             return json.dumps(self.fold_close(item), separators=(",", ":")).replace('"type":', '"TYPE":', 1)
 
@@ -1969,11 +1973,13 @@ class DeliveryTests(unittest.TestCase):
             return json.dumps(self.fold_close(item), separators=(",", ":")).replace(
                 '"type":"{}"'.format(BAR), '"type":"{}","Type":"{}"'.format(RECONCILIATION_TYPE, BAR), 1)
 
-        for damage, pattern in ((renamed, 'pending [^\n]*states "CLOSE" more than once'),
+        for damage, pattern in ((renamed, 'pending [^\n]*cannot be judged: the pending input states no event type'),
                                 (doubled, 'pending [^\n]*states "Type" more than once')):
             with self.subTest(damage=damage.__name__):
                 self.setUp()
                 self.assert_restart_refused("pending", pattern, damage)
+                if damage is renamed:
+                    self.assertRegex(self.saved_keys_refusal(), 'pending [^\n]*states "CLOSE" more than once')
 
     def saved_keys_refusal(self, pending=None, outbox=()):
         """check_saved_keys' refusal for a pending text (none when None) and outbox entry texts, with no delivery."""
