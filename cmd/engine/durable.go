@@ -84,6 +84,16 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 		}
 		return journal.Recovery{}, fmt.Errorf("engine: %s %s: %w", path, what, err)
 	}
+	var damage *journal.LogDamageError
+	if errors.As(err, &damage) && recovery.Torn != nil && refusalStop(recovery.Entries) != nil {
+		// A final fragment past the line bound is damage, returned beside
+		// what was committed before it. A committed refusal there already
+		// stops both starts for a person, with the log kept where it is,
+		// so the log is read as before the fragment was refused and the
+		// damage never turns that stop into advice to set it aside
+		// (ADR 0027, note of 2026-12-25, second; docs/manual/restart.md).
+		return recovery, nil
+	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}
 }
 

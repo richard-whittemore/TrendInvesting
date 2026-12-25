@@ -95,9 +95,15 @@ still decided, on whichever copy the decoder keeps (the later one, an earlier
 one, or the two merged), and only the next start refuses its log. The
 one existing exception is the Momentum open-order check above: from Momentum
 1.48.0 the IRA's engine refuses a broker snapshot whose open-order row repeats
-a field, and stops. Bytes the reader never decodes (an incomplete header,
-an oversized line, a torn final fragment) keep their outcome below.
-A line with anything after its object is refused as damage.
+a field, and stops. The same check covers the bytes the reader keeps but
+does not decode in full: an incomplete or oversized header or line, the
+partial line at the end of a log, and anything after a clean stop's mark.
+A repeat found there stops for a person in the same way, ahead of a torn
+tail, a clean stop and damage, so a partial line shaped like the mark that
+repeats a key is never resumed as a crash. The check stops at the first
+bytes that are not JSON; bytes past that point, or past the first 8 MiB of
+an oversized line, keep their outcome below. A line with anything else after
+its object is refused as damage.
 
 **Keep the engine and adapter stopped for a person to investigate. Do not
 use the quarantine procedure until a recovery route for this case is built.**
@@ -720,7 +726,12 @@ run.
 
 If anything is added after the mark, the engine treats the log as damaged and
 refuses every start until you set it aside (durable log runbook, "An
-unrecoverable log"), rather than take it for a crash.
+unrecoverable log"), rather than take it for a crash. The one exception: when
+what follows the mark repeats a key or states one outside ASCII, the message
+says the log "repeats a key" (or "states a key outside ASCII"), and that
+instruction wins: stop for a person, keep the log unchanged where it is, and
+do not set it aside (durable log runbook, "A log that repeats a key"). Set a
+log aside only when the message itself says to move it.
 
 The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:

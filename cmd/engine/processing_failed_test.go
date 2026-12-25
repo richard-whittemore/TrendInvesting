@@ -795,3 +795,61 @@ func committedFromRawLines(t *testing.T, path string) (journal.Recovery, rawComm
 	}
 	return recovery, commit
 }
+
+// A final fragment longer than any line the writer writes is damage, but it
+// never turns a committed refusal's stop for a person into advice to set
+// the log aside: both starts still stop on the refusal (ADR 0027, note of
+// 2026-12-25, second; docs/manual/restart.md).
+func TestAnOverlongFragmentKeepsTheRefusalStop(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	hash := recoverFile(t, path).FinalRecordHash
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecoverLog(bytes.NewReader(readFile(t, path))); err == nil {
+		t.Fatal("the log with an overlong fragment recovered without damage")
+	}
+	dir := filepath.Dir(path)
+	next := boostOptions(t, dir)
+	next.resumePath = path
+	refuse(t, "resume", next, "Do not quarantine")
+
+	next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+	next.approvalPath = writeApproval(t, dir, filepath.Base(path), hash, false)
+	refuse(t, "fresh run", next, "Do not quarantine")
+}
+
+// Without a committed refusal, a log ending in an overlong fragment is
+// unrecoverable, the damage the set-aside steps name (ADR 0027, note of
+// 2026-12-25, second).
+func TestAnOverlongFragmentWithNoRefusalIsUnrecoverable(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	path := rewriteLog(t, "first.log", log, log.Header, func(i int) bool { return i == 0 }, nil)
+	if err := refusalStop(recoverFile(t, path).Entries); err != nil {
+		t.Fatalf("the control log holds a refusal: %v", err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var unrecoverable *unrecoverableLogError
+	if _, err := recoverLogFile(path); !errors.As(err, &unrecoverable) {
+		t.Fatalf("recoverLogFile() error = %v, want an unrecoverable log", err)
+	}
+}

@@ -385,7 +385,15 @@ func (r Recovery) JournalHeader() (Header, error) {
 //
 // One final fragment is no torn tail: exactly the mark of a clean stop for
 // the last commit, with no record after that commit, is reported as Stopped,
-// and bytes after that mark are damage (ADR 0027, amended 2026-12-15).
+// and bytes after that mark are damage (ADR 0027, amended 2026-12-15). A
+// final fragment longer than maxLineBytes is damage too, returned beside the
+// recovery read before it (finalFragment).
+//
+// Every line is checked for a repeated key before anything else is decided
+// about it: a complete line in full, and the bytes kept of an incomplete or
+// oversized header or line, or of a final fragment, up to the walk's first
+// failure. A repeat returns a *RepeatedKeyError ahead of a torn tail, a clean
+// stop and damage (ADR 0027, "How it is read", note of 2026-12-25, second).
 func RecoverLog(r io.Reader) (Recovery, error) {
 	return recoverLog(r, -1)
 }
@@ -435,6 +443,13 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	if headerLine.n == 0 {
 		return Recovery{}, errors.New("journal: the durable log is empty; it begins with a header line, so nothing was ever recorded in it")
 	}
+	// A repeat in a header that is incomplete or too long refuses the log
+	// ahead of either (ADR 0027, note of 2026-12-25, second).
+	if !headerLine.complete || headerLine.tooLong {
+		if err := refuseRepeatInPart(headerLine.bytes, 1, 0); err != nil {
+			return Recovery{}, err
+		}
+	}
 	if !headerLine.complete {
 		return Recovery{}, errors.New("journal: the durable log's header line is incomplete; a log is created with its header flushed before any input, so nothing was ever recorded in it")
 	}
@@ -462,7 +477,6 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	}
 
 	scan := logScan{chain: newLogChain(header), offset: headerLine.n, committedOffset: headerLine.n}
-	stopped := false
 	for line := 2; ; line++ {
 		next, err := readLogLine(reader, guard)
 		if err != nil {
@@ -472,20 +486,17 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 			break
 		}
 		if !next.complete {
-			var reason string
-			if stopped, reason = scan.stoppedBy(next); reason != "" {
-				return Recovery{}, &LogDamageError{Line: line, Offset: scan.offset, Reason: reason}
-			}
-			scan.offset += next.n
-			break
+			return scan.finalFragment(header, next, line)
 		}
 		// A complete line within the bound is checked for a repeated key
-		// before it is decoded; an oversized one is refused by accept
-		// (ADR 0027, "How it is read").
-		if !next.tooLong {
-			if err := refuseRepeatedKeys(next.bytes, line, scan.offset); err != nil {
-				return Recovery{}, err
-			}
+		// before it is decoded; an oversized one is checked in the part
+		// kept of it, then refused by accept (ADR 0027, "How it is read").
+		check := refuseRepeatedKeys
+		if next.tooLong {
+			check = refuseRepeatInPart
+		}
+		if err := check(next.bytes, line, scan.offset); err != nil {
+			return Recovery{}, err
 		}
 		if reason := scan.accept(next, scan.offset+next.n); reason != "" {
 			return Recovery{}, &LogDamageError{Line: line, Offset: scan.offset, Reason: reason}
@@ -496,11 +507,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		}
 	}
 
-	recovery := Recovery{Header: header, Entries: scan.committed, FinalRecordHash: scan.committedHash, Stopped: stopped}
-	if !stopped && scan.offset > scan.committedOffset {
-		recovery.Torn = &TornTail{Offset: scan.committedOffset, Length: scan.offset - scan.committedOffset, Records: len(scan.pending)}
-	}
-	return recovery, nil
+	return scan.recovery(header, false), nil
 }
 
 // logScan is RecoverLog's position in a log: what is committed, and the
@@ -515,6 +522,47 @@ type logScan struct {
 	groups          int
 	pending         []Entry
 	pendingHash     string
+}
+
+// recovery is what scan has read of a log with header, stopped cleanly or
+// not: its committed groups, and a torn tail of anything read after them.
+func (s *logScan) recovery(header LogHeader, stopped bool) Recovery {
+	recovery := Recovery{Header: header, Entries: s.committed, FinalRecordHash: s.committedHash, Stopped: stopped}
+	if !stopped && s.offset > s.committedOffset {
+		recovery.Torn = &TornTail{Offset: s.committedOffset, Length: s.offset - s.committedOffset, Records: len(s.pending)}
+	}
+	return recovery
+}
+
+// finalFragment ends the read at fragment, the log's final bytes with no
+// newline, at line. The exact mark of a clean stop is Stopped. Otherwise a
+// repeat the walk reaches in it refuses the log first; then bytes after the
+// mark, and a fragment longer than any line the writer writes, are damage;
+// anything else is a torn tail (ADR 0027, amended 2026-12-15, note of
+// 2026-12-25, second). The writer refuses any line past maxLineBytes
+// (checkLogLine), so such a fragment cannot be part of a line it wrote and
+// is refused rather than read as a crash. That damage is returned beside the
+// recovery read before the fragment, its torn tail included, so a caller
+// that stops for a person on a committed refusal still sees it, and the
+// fragment never turns that stop into advice to set the log aside
+// (docs/manual/restart.md).
+func (s *logScan) finalFragment(header LogHeader, fragment logLineRead, line int) (Recovery, error) {
+	stopped, reason := s.stoppedBy(fragment)
+	if stopped {
+		return s.recovery(header, true), nil
+	}
+	if err := refuseRepeatInPart(fragment.bytes, line, s.offset); err != nil {
+		return Recovery{}, err
+	}
+	if reason != "" {
+		return Recovery{}, &LogDamageError{Line: line, Offset: s.offset, Reason: reason}
+	}
+	offset := s.offset
+	s.offset += fragment.n
+	if fragment.n > maxLineBytes {
+		return s.recovery(header, false), &LogDamageError{Line: line, Offset: offset, Reason: fmt.Sprintf("a final fragment of %d bytes is longer than the %d bytes the writer writes on a line", fragment.n, maxLineBytes)}
+	}
+	return s.recovery(header, false), nil
 }
 
 // stoppedBy reports whether fragment, the log's final bytes with no newline,

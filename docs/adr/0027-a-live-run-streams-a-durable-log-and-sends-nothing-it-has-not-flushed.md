@@ -609,6 +609,8 @@ asked for.
 
 Note (2026-12-25): a complete line that repeats a key, at any depth and in any spelling encoding/json merges, is refused whole as its own refusal: stop for a person, keep the log unchanged, never quarantine. The writer is unchanged; bytes the reader does not decode (an incomplete or oversized header or line, a torn final fragment) keep their outcome above.
 
+Note (2026-12-25, second): the reader also walks, for a repeated key, the bytes it keeps of a line it does not decode in full: an incomplete or oversized header or line, a final fragment, and bytes after the marker. The walk runs across successive JSON values, up to its first failure. A complete key token that repeats one before it, or a key outside ASCII, refuses the log as a repeat: stop for a person, keep it unchanged, never quarantine. This holds ahead of a torn tail, a clean stop and damage. A marker-shaped fragment that repeats a key is therefore never a torn tail. Bytes after the walk's first failure, past the kept prefix of an oversized line, or after a damaged line are not inspected. Those bytes, and bytes with no repeat, keep their outcome above. A final fragment longer than the line bound is damage, not a torn tail: the writer never writes such a line, so no crash leaves one. That damage never loosens a committed refusal's stop for a person: the engine reads such a log as it did before, and both starts stop on the refusal, the log kept where it is.
+
 ### Why it is not a record
 
 It is not an input (no adapter or owner sent it, and it would spend a

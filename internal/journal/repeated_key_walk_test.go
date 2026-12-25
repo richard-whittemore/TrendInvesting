@@ -100,3 +100,43 @@ func TestAHeaderTheWalkRefusesIsRefusedWhenItDecodes(t *testing.T) {
 		t.Errorf("error = %v, want line 1 damage", err)
 	}
 }
+
+// The walk goes on across successive values and stops at its first failure:
+// a key token is a match as soon as it is read, before its colon; a key cut
+// mid-token or an escape cut short is a walk error with no match; a walk
+// error in a value after the first is no match and no error, so the strict
+// decoder refuses those bytes with its own reason (ADR 0027, note of
+// 2026-12-25, second).
+func TestTheWalkCrossesValuesUpToItsFirstFailure(t *testing.T) {
+	for name, line := range map[string]string{
+		"a second value":            `{}{"a":1,"a":2}`,
+		"a third value":             `{} [1] {"a":{"b":1,"b":2}}`,
+		"a key read before a colon": `{"a":1,"a"`,
+	} {
+		if match, _ := scanRepeatedKeys([]byte(line)); match == nil {
+			t.Errorf("%s: no match, want one", name)
+		}
+	}
+	for name, line := range map[string]string{
+		"a key cut mid-token": `{"a":1,"a`,
+		"a cut escape":        `{"a":1,"\u00`,
+	} {
+		if match, err := scanRepeatedKeys([]byte(line)); match != nil || err == nil {
+			t.Errorf("%s: match %v, error %v; want a walk error and no match", name, match, err)
+		}
+	}
+	for name, line := range map[string]string{
+		"a whole object":             `{"a":1}`,
+		"two plain values":           `{"a":1}{"a":1}`,
+		"a malformed second":         `{"a":1}x{"a":1,"a":2}`,
+		"a second cut short":         `{"a":1}{"b":`,
+		"the same key in two values": `{"a":1}{"a":2}`,
+	} {
+		if match, err := scanRepeatedKeys([]byte(line)); match != nil || err != nil {
+			t.Errorf("%s: match %v, error %v; want neither", name, match, err)
+		}
+	}
+	if match, err := scanRepeatedKeys([]byte(`{"a":1,x}{"a":1,"a":2}`)); match != nil || err == nil {
+		t.Errorf("a first value the walk refuses: match %v, error %v; want the error", match, err)
+	}
+}
