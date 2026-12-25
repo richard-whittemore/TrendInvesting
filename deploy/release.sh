@@ -1581,10 +1581,11 @@ restart_dashboard_verified() {
   while ! "$systemctl" is-active --quiet ti-dashboard; do
     i=$((i + 1))
     test "$i" -lt "$wait_s" || return 1
-    if test "$wait_s" -gt 3; then sleep 1; fi
+    if test "$wait_s" -gt 3; then sleep 1 || return 1; fi
   done
+  # A delay cut short proves nothing about the dashboard staying up.
   for _ in 1 2 3; do
-    sleep "$settle_s"
+    sleep "$settle_s" || return 1
     "$systemctl" is-active --quiet ti-dashboard || return 1
   done
 }
@@ -1742,9 +1743,14 @@ restore_kept() {
 # instead of restoring these. That holds for a program this run left alone too:
 # what is installed is what the next run must be able to put back. A copy that
 # cannot be removed loses its checksum, so kept_ok refuses it: no later
-# put-back installs it, and the next install is refused until it is removed by
-# hand (fail closed, docs/manual/server.md, "If a release fails part way"). The
-# call fails once every copy has been tried if any copy was left.
+# put-back installs it, and check_kept refuses the next install until it is
+# removed by hand. The one exception is the starter's copy: drop_legacy_starter
+# removes one with no checksum that is byte-identical to the installed starter,
+# since it stands for nothing the installed one does not. A copy or checksum
+# that is left with its pair, or a checksum left alone, is refused by
+# left_kept at the next install (fail closed, docs/manual/server.md, "If a
+# release fails part way"). The call fails once every copy has been tried if
+# any copy or checksum was left.
 drop_kept() {
   local p k left=0
   for p in $programs; do
@@ -1754,13 +1760,38 @@ drop_kept() {
       if rm -f "$k.sha256"; then
         log "WARNING: could not remove the kept copy $k; its checksum was removed, so it will not be put back and the next install is refused until it is removed by hand"
       else
-        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; remove both by hand before the next install"
+        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; the next install is refused until both are removed by hand"
       fi
       continue
     fi
-    rm -f "$k.sha256" || true
+    if test -e "$k.sha256" && ! rm -f "$k.sha256"; then
+      left=1
+      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; the next install is refused until it is removed by hand"
+    fi
   done
   test "$left" = 0
+}
+
+# left_kept NAME: prints the first copy kept with NAME, or its checksum, that
+# is still there, and fails if there is none. Run only at the start of a run
+# with no unfinished-run mark: every run that finishes, puts a build back or
+# settles one removes the copies kept with the build it leaves current
+# (drop_kept), so one still there is one it could not remove, and a later
+# failed install would put that old copy back over a program installed since
+# (fail closed, docs/manual/server.md, "If a release fails part way").
+# Engine-class copies, which an older ti-release could keep, are never put
+# back, so are not looked for.
+left_kept() {
+  local p k
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$1/$(kept_name "$p")
+    if test -e "$k" || test -e "$k.sha256"; then
+      printf '%s\n' "$k"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # restored_kept NAME: every program the unfinished run's mark names that NAME
@@ -1799,7 +1830,7 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 remedy=$2 d=$releases/.engine-before/initial
+  local restored=1 engine_restored=1 keep_pending=0 remedy=$2 d=$releases/.engine-before/initial
   if test "$engine" = 1; then
     if test ! -f "$d/ti-engine"; then
       log "there was no engine before this install"
@@ -1814,12 +1845,18 @@ put_back() {
         match_operator || engine_restored=0
       else
         put_back_unfinished="the operator may not match the engine put back"
+        # The engine install stays unfinished until --engine completes.
+        keep_pending=1
         log "ALERT: no operator was kept with the engine put back, so the installed operator may not match it; do not approve a fresh run with it until sudo ti-release --engine <tag> completes (docs/manual/server.md, Installing a release)"
       fi
     fi
     if test "$engine_restored" = 1; then
       if flush_engine; then
-        rm -f "$releases/.engine-before/pending" || engine_restored=0
+        if test "$keep_pending" = 1; then
+          log "$releases/.engine-before/pending is kept, so the engine install counts as unfinished until sudo ti-release --engine <tag> completes"
+        else
+          rm -f "$releases/.engine-before/pending" || engine_restored=0
+        fi
       else
         put_back_unfinished+="${put_back_unfinished:+, }the engine could not be forced to disk"
         log "WARNING: the engine put back could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished; check the disk, then run $remedy at the approved fresh run"
@@ -1881,7 +1918,7 @@ die_after_put_back() {
     die "$message could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
   fi
   if test -n "$put_back_unfinished"; then
-    die "$message was put back but recovery is unfinished: $put_back_unfinished; see the WARNING or ALERT above${4:-}"
+    die "$message was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above${4:-}"
   fi
   die "$message was put back${4:-}"
 }
@@ -2002,13 +2039,18 @@ if test "$settled" != "$state_current"; then
     die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
-  settled_left=
-  if ! drop_kept "$settled"; then settled_left="; a copy kept with it could not be removed (see the WARNING or ALERT above), so the next install is refused until it is removed by hand"; fi
+  # A copy or checksum left is not recorded over: the run after this one
+  # settles the build again, checking what is left against what is installed
+  # then (docs/manual/server.md, "If a release fails part way").
+  if ! drop_kept "$settled"; then
+    flush "$releases/$settled" || true
+    die "the last run died as it recorded $settled, and a copy kept with it could not be removed (see the WARNING or ALERT above), so the records still name $state_current and $releases/installing is kept; nothing installed. Once the programs installed now are known good, remove what is left by hand, then run ti-release again, which checks the copies left against the installed programs first (docs/manual/server.md, After an install or rollback that died)"
+  fi
   # The copies are gone from the disk before current names the build, as in
   # put_back, or a power cut could bring them back for a later failed install.
   flush "$releases/$settled" || die "ALERT: the last run died as it recorded $settled, and the folder $releases/$settled could not be forced to disk after the copies kept with it were removed, so the records still name $state_current and $releases/installing is kept. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
   write_state current "$settled" || die "could not record $settled as the current build; nothing installed"
-  log "the last run died as it recorded $settled; it is now recorded as the current build$settled_left"
+  log "the last run died as it recorded $settled; it is now recorded as the current build"
 fi
 
 if test "$mode" = release; then
@@ -2119,6 +2161,7 @@ if test "$mode" = release; then
   check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing installed"
   drop_legacy_starter "$cur"
   check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing installed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
+  if test -z "$state_installing" && left=$(left_kept "$cur"); then die "a copy kept with the current build ($cur) was left by a run that could not remove it ($left), so a later failed install could put that old copy back; nothing installed. Once the programs installed now are known good, remove it and its .sha256 by hand (docs/manual/server.md, If a release fails part way)"; fi
 
   open_window
   refuse_if_engine_busy
@@ -2275,6 +2318,7 @@ test -z "$unknown" || die "rolling back to $prev is refused: its ti-reporter doe
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
+if left=$(left_kept "$cur"); then die "a copy kept with the current build ($cur) was left by a run that could not remove it ($left), so a later failed install could put that old copy back; nothing changed. Once the programs installed now are known good, remove it and its .sha256 by hand (docs/manual/server.md, If a release fails part way)"; fi
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
 # Only what the last install moved is put back; the rest is left exactly as it
 # is. One it moved that the previous build does not carry comes back from its
