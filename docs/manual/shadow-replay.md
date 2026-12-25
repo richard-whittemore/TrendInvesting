@@ -113,10 +113,10 @@ commit:
    has been read, as every log is (below): its size and modification time
    must be those listed and the bytes read must be that size, or it fails
    as `the log changed while it was read`. None of the files refused at the
-   open is read; the refusals at the listing (a linked or non-regular
-   entry), at the folder's open (a folder replaced since it was named) and
-   at the check against the held folder (below) also leave a file unread,
-   while every other refusal is made once the log has been read. The open
+   open is read, and a refusal at the folder's listing or open (a linked,
+   non-regular or unreadable entry, a folder replaced since it was named or
+   while it was listed, a folder that cannot be listed) or at the check
+   against the held folder (below) also leaves its files unread. The open
    never waits on a named pipe. A log replaced before it
    is reached, while an earlier one is replayed, is read as the log then at
    that path.
@@ -163,7 +163,8 @@ commit:
    since it was named`, and nothing in it is read, unless the file system
    gives the new folder the old one's identity (its inode), when it is
    listed as the folder then at that path; each of its logs is still
-   checked against the held folder and read twice, as every log is. It is held open
+   checked against the held folder, and read again once recovery has
+   read it to its listed size, as every log is. It is held open
    while its logs are read, so a replay holds that one folder and one log
    open at a time; its entries are read through a second open of the same
    path, which must be the same folder and is closed once they are read.
