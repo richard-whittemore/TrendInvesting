@@ -184,21 +184,33 @@ func PlanSale(in SaleInput) (Sale, error) {
 // listedSellDetail states every sell of instrumentID that snapshot s lists,
 // whatever its client ID and status, or "" when it lists none (ADR 0019,
 // note of 2026-12-25, rule 2: the page names the instrument and the listed
-// quantity, and says to check IBKR and decide by hand).
+// quantity, and says to check IBKR and decide by hand). Each listed
+// quantity is positive (event.BrokerSnapshotPayload.Validate); a total past
+// the int64 range is stated as more than that range, never as a wrapped
+// number, and each row still states its own quantity.
 func listedSellDetail(s *event.BrokerSnapshotPayload, instrumentID string) string {
 	var listed []string
 	var total int64
+	overflow := false
 	for _, o := range s.OpenOrders {
 		if o.InstrumentID == instrumentID && o.Side == event.OrderSideSell {
 			listed = append(listed, fmt.Sprintf("%s (client ID %q, %d shares, %s)", o.BrokerOrderID, o.ClientOrderID, o.RemainingQuantity, o.Status))
-			total += o.RemainingQuantity
+			if overflow || total > math.MaxInt64-o.RemainingQuantity {
+				overflow = true
+			} else {
+				total += o.RemainingQuantity
+			}
 		}
 	}
 	if len(listed) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("IBKR lists %d shares of %s being sold, sell %s: CONTAINMENT REQUIRED; no sale is placed beside a listed sell, even one this program released, and the program will not try again; check IBKR and decide by hand",
-		total, instrumentID, strings.Join(listed, ", "))
+	quantity := fmt.Sprintf("%d", total)
+	if overflow {
+		quantity = fmt.Sprintf("more than %d", int64(math.MaxInt64))
+	}
+	return fmt.Sprintf("IBKR lists %s shares of %s being sold, sell %s: CONTAINMENT REQUIRED; no sale is placed beside a listed sell, even one this program released, and the program will not try again; check IBKR and decide by hand",
+		quantity, instrumentID, strings.Join(listed, ", "))
 }
 
 func (in SaleInput) validate() error {

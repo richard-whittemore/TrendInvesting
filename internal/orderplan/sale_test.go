@@ -1,6 +1,7 @@
 package orderplan_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,49 @@ func TestAnIncidentSaleIsWithheldBesideAnyListedSellOfItsInstrument(t *testing.T
 						t.Errorf("client %q %s: detail %q lacks %q", client, status, w.Detail, want)
 					}
 				}
+			}
+		}
+	}
+}
+
+// TestAListedSellDetailTotalsOnlyItsInstrumentsSellsAndNeverWraps: ADR
+// 0019, note of 2026-12-25, rule 2: the page names the listed quantity. It
+// totals every listed sell of the instrument and nothing else, and a total
+// past the int64 range is stated as such, never as a wrapped number, while
+// the sale is still withheld.
+func TestAListedSellDetailTotalsOnlyItsInstrumentsSellsAndNeverWraps(t *testing.T) {
+	sell := func(id, instrument, side string, quantity int64) event.BrokerOrder {
+		return event.BrokerOrder{BrokerOrderID: id, ClientOrderID: "tw-ours", InstrumentID: instrument, Side: side, Status: event.BrokerOrderWorking, RemainingQuantity: quantity}
+	}
+	for name, c := range map[string]struct {
+		orders  []event.BrokerOrder
+		want    []string
+		wantNot []string
+	}{
+		"ordinary": {
+			orders: []event.BrokerOrder{sell("ib-1", "SPY", event.OrderSideSell, 20), sell("ib-2", "QQQ", event.OrderSideSell, 100), sell("ib-3", "SPY", event.OrderSideBuy, 7), sell("ib-4", "SPY", event.OrderSideSell, 30)},
+			want:   []string{"IBKR lists 50 shares of SPY being sold", "ib-1", "ib-4"},
+		},
+		"overflow": {
+			orders:  []event.BrokerOrder{sell("ib-1", "SPY", event.OrderSideSell, math.MaxInt64), sell("ib-2", "SPY", event.OrderSideSell, 1)},
+			want:    []string{"IBKR lists more than 9223372036854775807 shares of SPY being sold", "9223372036854775807 shares,", "1 shares,"},
+			wantNot: []string{"-9223372036854775808"},
+		},
+	} {
+		s := workedExample()
+		s.OpenOrders = c.orders
+		w := sale(t, saleInput(s)).Withheld
+		if w == nil || w.Reason != event.SaleWithheldUnknownWorkingSell || !w.Attempted() {
+			t.Fatalf("%s: %+v, want an attempted unknown-working-sell withhold", name, w)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(w.Detail, want) {
+				t.Errorf("%s: detail %q lacks %q", name, w.Detail, want)
+			}
+		}
+		for _, not := range c.wantNot {
+			if strings.Contains(w.Detail, not) {
+				t.Errorf("%s: detail %q states a wrapped total %q", name, w.Detail, not)
 			}
 		}
 	}
