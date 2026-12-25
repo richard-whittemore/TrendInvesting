@@ -418,6 +418,14 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 	ownIDFirst := twice("refused:own-first", "input_id", unrelated.Envelope.ID, "input_id", retired.Envelope.ID)
 	caseVariant := twice("refused:case-variant", "Input_ID", retired.Envelope.ID, "input_id", unrelated.Envelope.ID)
 	upperVariant := twice("refused:upper-variant", "input_id", unrelated.Envelope.ID, "INPUT_ID", retired.Envelope.ID)
+	// typeTwice states a mark's input type twice, in two cases, and names
+	// idMember, a raw member, as its input ID (no member when empty).
+	typeTwice := func(id, idMember string) journal.Entry {
+		raw := fmt.Sprintf(`{%s"input_type":%q,"Input_Type":%q,"reason":"refused by the gate"}`, idMember, unrelated.Envelope.Type, event.OrderRetiredEventType)
+		return recorded(t, journal.KindDecision, id, event.InputRefusedEventType, event.InputRefusedSchemaVersion, json.RawMessage(raw))
+	}
+	typeTwiceNoID := typeTwice("refused:type-twice-no-id", "")
+	typeTwiceSaleID := typeTwice("refused:type-twice-sale-id", fmt.Sprintf(`"input_id":%q,`, retired.Envelope.ID))
 	wrongType := retired
 	wrongType.Envelope.Type = fill.Envelope.Type
 	for _, c := range []struct {
@@ -449,6 +457,8 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		{"input ID in another case before its own", afterRelease(retired, unrelated), caseVariant, nil, nil},
 		{"input ID in another case after its own", afterRelease(retired, unrelated), upperVariant, nil, nil},
 		{"input ID twice, before the retirement", afterRelease(unrelated), saleIDFirst, []journal.Entry{retired}, nil},
+		{"input type twice, no input ID, before sale", []journal.Entry{unrelated}, typeTwiceNoID, released, nil},
+		{"input type twice, the sale's input ID", afterRelease(retired, unrelated), typeTwiceSaleID, nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
@@ -495,6 +505,8 @@ func TestRepeatedMarkIdentityIsMisplacedForEveryInput(t *testing.T) {
 		{"ID in three cases", fmt.Sprintf(`{"Input_ID":"sale","input_id":%q,"INPUT_ID":"fill","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{"sale", own.Envelope.ID, "fill"}, false},
 		{"type in two cases", fmt.Sprintf(`{"input_id":%q,"Input_Type":"order.retired","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{own.Envelope.ID}, false},
 		{"ID twice, one copy unreadable", fmt.Sprintf(`{"input_id":7,"input_id":"sale","input_type":%q,"reason":"r"}`, own.Envelope.Type), []string{"sale"}, true},
+		{"type twice, no ID", `{"input_type":"a","Input_Type":"b","reason":"r"}`, nil, true},
+		{"type twice, ID unreadable", fmt.Sprintf(`{"input_id":7,"input_type":%q,"INPUT_TYPE":"b","reason":"r"}`, own.Envelope.Type), nil, true},
 		{"payload not JSON", `{"input_id":"sale","input_id":`, nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

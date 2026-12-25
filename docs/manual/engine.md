@@ -652,7 +652,10 @@ strategies do. The refusal still reaches the adapter, which still stops.
   command the same way. A mark that states `input_id` or `input_type` twice,
   in any case (`Input_ID` beside `input_id`, say), names no one input: the
   command reads it as misplaced for every input any copy of `input_id`
-  names, its own group's too, whichever copy comes first. A fill or status with
+  names, its own group's too, whichever copy comes first. One that names no
+  input ID at all, or none that can be read (`input_type` twice and no
+  `input_id`, say), has no readable input ID and stops the command as any
+  mark with no readable ID does. A fill or status with
   an unknown order ID may name any order already released. Any mark that cannot be fully validated stops
   `operator approve` before these checks, wherever it stands and whatever it
   names: stop for a person. The `CHECK IBKR FIRST` warning and its book
@@ -768,7 +771,8 @@ record do for any log.
 `TestRefusedRetirementLeavesSaleAttempted`,
 `TestDamagedSaleMarkRefusesApprovalAndStart`,
 `TestMisplacedMarkNamesSaleEvidence` (a mark names sale evidence in
-another input's group, including by one of two copies of its input ID),
+another input's group, including by one of two copies of its input ID or
+beside a repeated input type),
 `TestRepeatedMarkIdentityIsMisplacedForEveryInput`,
 `TestDamagedMarkOutsideTheSaleAttempt` and `TestDamagedMarkOnASettledOrder`
 check the Boost sale attempt. All are in `internal/restart`.

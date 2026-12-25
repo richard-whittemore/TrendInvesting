@@ -470,8 +470,10 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 // once, in any case, has no readable identity: encoding/json matches keys
 // case-insensitively and keeps the last copy, so which input it names would
 // depend on the reader. It is misplaced for every input ID any copy names,
-// its own group's included, and never matches its group's input (ADR 0015,
-// fail closed; docs/manual/engine.md, "A venue report the engine refuses").
+// its own group's included, and never matches its group's input; one with
+// no readable copy of input_id, none stated included, has no readable input
+// ID (ADR 0015, fail closed; docs/manual/engine.md, "A venue report the
+// engine refuses").
 // A later misplaced mark for the same ID replaces the earlier one. The
 // second result names the last mark whose input ID cannot be read, if any.
 func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
@@ -519,8 +521,11 @@ func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 // value of every key matching input_id case-insensitively (strings.EqualFold,
 // as encoding/json matches a field), whether any of those values is not a
 // non-empty string, and whether input_id or input_type is stated more than
-// once in any case. A payload that is not one valid object is not repeated:
-// MisplacedRefusalMarks reads it as it reads any other mark.
+// once in any case. A repeated payload with no readable input_id copy, none
+// stated included, is unreadable, so a repeated input_type alone never
+// leaves a mark with no ID unflagged (ADR 0015, fail closed). A payload that
+// is not one valid object is not repeated: MisplacedRefusalMarks reads it as
+// it reads any other mark.
 func statedIdentity(payload json.RawMessage) (ids []string, unreadable, repeated bool) {
 	if !json.Valid(payload) {
 		return nil, false, false
@@ -552,7 +557,8 @@ func statedIdentity(payload json.RawMessage) (ids []string, unreadable, repeated
 			ids = append(ids, id)
 		}
 	}
-	return ids, unreadable, idKeys > 1 || typeKeys > 1
+	repeated = idKeys > 1 || typeKeys > 1
+	return ids, unreadable || (repeated && len(ids) == 0), repeated
 }
 
 // refuse records that the log or this build refuses a retirement of the
