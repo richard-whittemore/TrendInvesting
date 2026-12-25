@@ -514,9 +514,8 @@ the key while the bytes state another, so nothing in it is trusted.
   reads `the engine refused <type> <id>, so its state needs investigation:
   <type> payload: key "<key>" is stated more than once, at <path>` (a key
   that is not a plain lower-case name reads `a key`), `... a key outside
-  ASCII, which encoding/json can match to another key, at <path>`, or
-  `<type> payload cannot be walked for repeated keys, so it is refused
-  whole`. It never shows a value.
+  ASCII, which encoding/json can match to another key, at <path>`. It
+  never shows a value.
 - The run stops: it applies no later input, and the adapter stops. The next
   start, resume or fresh run, refuses the log for a person
   ([restart](restart.md#the-stop-sentence)).
@@ -536,9 +535,12 @@ the key while the bytes state another, so nothing in it is trusted.
   so its mark is never committed either: the run stops on the recording
   failure (`engine: recording failed, so the run stops; recover the log to
   see where it ends: ...`), and the log reads clean to its previous commit,
-  with no byte of the input. The next start does not refuse that log by
-  itself; the stop sentence and the adapter's pending input are the
-  evidence, so the stop sentence still applies.
+  with no byte of the input. The refusal's reason, `<type> payload cannot
+  be walked for repeated keys, so it is refused whole`, appears only in the
+  stop error and the adapter's log, never in a committed mark. The next
+  start does not refuse that log by itself; the stop sentence and the
+  adapter's pending input are the evidence, so the stop sentence still
+  applies.
 
 What you do: follow [the stop sentence](restart.md#the-stop-sentence). Keep
 both programs stopped and the pending input unchanged; do not settle it as

@@ -58,7 +58,12 @@ func VenueReportNames(in Envelope, released func(clientOrderID string) bool) (na
 // cannot be encoded into a log line by LogWriter.Append at all, so its
 // refusal and mark are never committed and the run stops on the recording
 // failure, with no byte of the input in the log (ADR 0027, "How it is
-// read"; docs/manual/engine.md, "An input that repeats a key").
+// read"; docs/manual/engine.md, "An input that repeats a key"). That stop
+// rests on no check of this package: it is the line encoder's own depth
+// limit on the whole line (encoding/json's, the same 10000 levels the reader
+// walks). TestTheLivePayloadBoundIsTheDeepestALogReadsBack, in the journal
+// package, pins the relation: a payload at this depth reads back clean, and
+// one or two levels deeper makes Append fail with no byte written.
 const LivePayloadKeyDepth = 10000 - 3
 
 // MaxKeyPathSegments is how many of a key's innermost path segments a

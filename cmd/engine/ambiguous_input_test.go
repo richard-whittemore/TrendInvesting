@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -72,14 +73,35 @@ func TestAnAmbiguousBrokerSnapshotStopsTheRunAndBothStarts(t *testing.T) {
 	}
 }
 
-// A paper IRA's account.broker.snapshot that nests one level deeper than
-// event.LivePayloadKeyDepth cannot be encoded into a log line, so its
-// refusal and mark are never durable: the run stops on the recording
-// failure, the log reads clean to its previous commit with no byte of the
-// input, and the stop sentence and the adapter's pending input are the
-// evidence (ADR 0027, "How it is read"; docs/manual/engine.md, "An input
-// that repeats a key"; fail closed, AGENTS.md).
+// A paper IRA's account.broker.snapshot or execution.fill that nests one
+// level deeper than event.LivePayloadKeyDepth cannot be encoded into a log
+// line, so its refusal and mark are never durable: the run stops on the
+// recording failure, the log reads clean to its previous commit with no byte
+// of the input, and the stop sentence and the adapter's pending input are
+// the evidence. A resume from that log, sent the same input at its original
+// sequence, stops the same way and leaves the log unchanged (ADR 0027, "How
+// it is read"; docs/manual/engine.md, "An input that repeats a key"; fail
+// closed, AGENTS.md).
 func TestATooDeepBrokerSnapshotStopsTheRunOnTheRecordingFailure(t *testing.T) {
+	testTooDeepInputStops(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:deep", func(cfg event.TargetWeightConfigurationPayload) string {
+		return `{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:01:00Z","market_open":true,"unreadable":[],` +
+			`"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[],"x":`
+	})
+}
+
+func TestATooDeepFillStopsTheRunOnTheRecordingFailure(t *testing.T) {
+	testTooDeepInputStops(t, event.FillEventType, event.FillTargetWeightVersion, "fill:deep", func(cfg event.TargetWeightConfigurationPayload) string {
+		return `{"account_id":"` + cfg.AccountID + `","fill_id":"fill-deep","client_order_id":"tw-deep","instrument_id":"SPY",` +
+			`"side":"buy","quantity":1,"price":100,"commission":0,"executed_at":"2025-02-03T15:01:00Z","x":`
+	})
+}
+
+// testTooDeepInputStops sends, after the synthetic month, one input of the
+// given type whose payload is head's fields and then a key nested to one
+// level past event.LivePayloadKeyDepth, and checks the recording-failure
+// stop, the unchanged log, and the same stop on a resume from that log.
+func testTooDeepInputStops(t *testing.T, eventType string, version uint32, id string, head func(event.TargetWeightConfigurationPayload) string) {
+	t.Helper()
 	dir := t.TempDir()
 	opts, cfg := paperMomentumOptions(t, dir)
 	stop := startEngine(t, opts)
@@ -89,39 +111,68 @@ func TestATooDeepBrokerSnapshotStopsTheRunOnTheRecordingFailure(t *testing.T) {
 	}
 	before, err := recoverLogFile(opts.logPath)
 	if err != nil {
-		t.Fatalf("the log before the deep snapshot reads back as %v", err)
+		t.Fatalf("the log before the deep input reads back as %v", err)
 	}
 	at := time.Date(2025, time.February, 3, 15, 0, 0, 0, time.UTC)
 	depth := event.LivePayloadKeyDepth + 1
-	deep := json.RawMessage(`{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:01:00Z","market_open":true,"unreadable":[],` +
-		`"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[],"x":` +
-		strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1) + `}`)
+	deep := json.RawMessage(head(cfg) + strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1) + `}`)
 	const sentence = "engine: recording failed, so the run stops; recover the log to see where it ends"
-	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:deep", at.Add(time.Minute), deep); err == nil {
-		t.Fatal("the too-deep snapshot was answered, want the run stopped")
+	// The refusal's reason is in the stop error only, never in a mark.
+	reason := eventType + " payload cannot be walked for repeated keys, so it is refused whole"
+	sequence := feed.sequence
+	if err := feed.trySend(eventType, version, id, at.Add(time.Minute), deep); err == nil {
+		t.Fatal("the too-deep input was answered, want the run stopped")
 	}
 	later := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at.Add(2 * time.Minute), MarketOpen: true, Unreadable: []string{},
 		NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
 	if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later); err == nil {
-		t.Error("an input after the too-deep snapshot was applied")
+		t.Error("an input after the too-deep input was applied")
 	}
 	_ = feed.client.Close()
-	if err := stop(); err == nil || !strings.Contains(err.Error(), sentence) {
-		t.Fatalf("run = %v, want it stopped with %q", err, sentence)
+	if err := stop(); err == nil || !strings.Contains(err.Error(), sentence) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("run = %v, want it stopped with %q, giving %q", err, sentence, reason)
 	}
-
-	after, err := recoverLogFile(opts.logPath)
-	if err != nil {
-		t.Fatalf("the log after the deep snapshot reads back as %v, want it clean", err)
-	}
-	if len(after.Entries) != len(before.Entries) {
-		t.Fatalf("the log holds %d entries after the deep snapshot, want the %d before it", len(after.Entries), len(before.Entries))
-	}
-	for _, entry := range after.Entries {
-		if entry.Envelope.ID == "broker:deep" || entry.Envelope.Type == event.InputRefusedEventType {
-			t.Fatalf("the log holds %s %s, want nothing of the deep snapshot durable", entry.Envelope.Type, entry.Envelope.ID)
+	assertCleanTo := func(name, path string) {
+		t.Helper()
+		after, err := recoverLogFile(path)
+		if err != nil {
+			t.Fatalf("%s: the log after the deep input reads back as %v, want it clean", name, err)
+		}
+		if len(after.Entries) != len(before.Entries) || after.FinalRecordHash != before.FinalRecordHash {
+			t.Fatalf("%s: the log holds %d entries ending %s after the deep input, want the %d before it ending %s",
+				name, len(after.Entries), after.FinalRecordHash, len(before.Entries), before.FinalRecordHash)
+		}
+		for _, entry := range after.Entries {
+			if entry.Envelope.ID == id || entry.Envelope.Type == event.InputRefusedEventType {
+				t.Fatalf("%s: the log holds %s %s, want nothing of the deep input durable", name, entry.Envelope.Type, entry.Envelope.ID)
+			}
 		}
 	}
+	assertCleanTo("first run", opts.logPath)
+	stopped, err := os.ReadFile(opts.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The log reads clean, so a resume starts on it; the adapter's pending
+	// input, resent at its original sequence, stops the resumed run the same
+	// way, and neither log gains a byte of it.
+	resume := momentumOptions(t, dir)
+	resume.mode, resume.configPath, resume.resumePath = modePaper, opts.configPath, opts.logPath
+	resume.outPath, resume.logPath = filepath.Join(dir, "resume.journal"), filepath.Join(dir, "resume.log")
+	stop = startEngine(t, resume)
+	feed = newMomentumFeed(t, resume.socketPath, cfg, "test-build", sequence)
+	if err := feed.trySend(eventType, version, id, at.Add(time.Minute), deep); err == nil {
+		t.Fatal("the resumed run answered the too-deep input, want it stopped")
+	}
+	_ = feed.client.Close()
+	if err := stop(); err == nil || !strings.Contains(err.Error(), sentence) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("resumed run = %v, want it stopped with %q, giving %q", err, sentence, reason)
+	}
+	if now, err := os.ReadFile(opts.logPath); err != nil || !bytes.Equal(now, stopped) {
+		t.Errorf("the resumed run changed the stopped log (%v), want it byte-identical", err)
+	}
+	assertCleanTo("resume", resume.logPath)
 }
 
 // assertCommittedRefusal reads the durable log at path line by line, apart

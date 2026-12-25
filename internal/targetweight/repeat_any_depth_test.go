@@ -3,8 +3,10 @@ package targetweight_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
@@ -180,4 +182,105 @@ func TestAnAmbiguousReportOnAnotherOrderNamesEveryReleasedOrder(t *testing.T) {
 			})
 		}
 	}
+}
+
+// prefixHandler is a fresh handler, deciding from decideFrom, that has
+// applied inputs, the run's configuration first, and the decisions it made.
+func prefixHandler(t *testing.T, inputs []event.Envelope, decideFrom time.Time) (*targetweight.Handler, []event.Envelope) {
+	t.Helper()
+	var cfg event.TargetWeightConfigurationPayload
+	decode(t, inputs[0], &cfg)
+	h, err := targetweight.New(strategyVersion, cfg, targetweight.Options{DecideFrom: decideFrom})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decisions []event.Envelope
+	for _, in := range inputs {
+		decisions = append(decisions, mustApply(t, h, in)...)
+	}
+	return h, decisions
+}
+
+// assertAmbiguousCopyStops applies, to a handler holding inputs, a copy of
+// fill with a key repeated below its top level, and checks the stopping
+// refusal, that no order is released, and that the handler is left as it
+// was before the copy, a momentum run's report on every order it released
+// included.
+func assertAmbiguousCopyStops(t *testing.T, inputs []event.Envelope, fill event.Envelope, decideFrom time.Time, momentum bool) {
+	t.Helper()
+	before, decisions := prefixHandler(t, inputs, decideFrom)
+	live, _ := prefixHandler(t, inputs, decideFrom)
+	in := withExtension(fill, `"x":{"a":1,"a":2}`)
+	out, err := live.Apply(t.Context(), in)
+	assertStoppingRefusal(t, in, out, err, fill.Type+` payload: key "a" is stated more than once, at x.a`)
+	if got := ofType(out, event.OrderReleasedEventType); len(got) != 0 {
+		t.Errorf("the refused fill released %d orders, want none", len(got))
+	}
+	if !targetweight.SameBooksBesideNames(live, before) {
+		t.Error("the refused fill changed the books, want them as before it")
+	}
+	if !momentum {
+		return
+	}
+	for _, o := range released(t, decisions) {
+		was, _ := before.MomentumOrder(o.ClientOrderID)
+		now, _ := live.MomentumOrder(o.ClientOrderID)
+		if was.Filled != now.Filled || was.Terminal != now.Terminal || !reflect.DeepEqual(was.Fills, now.Fills) {
+			t.Errorf("order %s after the refused fill: filled %d, ended %v; want filled %d, ended %v as before it",
+				o.ClientOrderID, now.Filled, now.Terminal, was.Filled, was.Terminal)
+		}
+	}
+}
+
+// TestAnAmbiguousFillOnTheLastOpenSellReleasesNoBuys: a current-version
+// fill that completes a Momentum rebalance's last open sell, which read
+// clean releases the rebalance's buys, is refused whole and stops the run
+// when a key is repeated below its top level: no buy is released and the
+// books are as before it (ADR 0026, point 3; ADR 0027, "How it is read";
+// fail closed, AGENTS.md).
+func TestAnAmbiguousFillOnTheLastOpenSellReleasesNoBuys(t *testing.T) {
+	r := simulateMomentum(t, momentumOptions{})
+	from := closeOf(momentumCalendar()[0])
+	h, _ := prefixHandler(t, r.inputs[:1], from)
+	for i, in := range r.inputs[1:] {
+		out := mustApply(t, h, in)
+		if in.Type != event.FillEventType {
+			continue
+		}
+		var buys int
+		for _, o := range released(t, out) {
+			if o.Side == event.OrderSideBuy {
+				buys++
+			}
+		}
+		if buys == 0 {
+			continue
+		}
+		if in.SchemaVersion != event.FillTargetWeightVersion {
+			t.Fatalf("setup: the releasing fill is version %d, want the current %d", in.SchemaVersion, event.FillTargetWeightVersion)
+		}
+		assertAmbiguousCopyStops(t, r.inputs[:i+1], in, from, true)
+		return
+	}
+	t.Fatal("setup: no fill released the rebalance's buys")
+}
+
+// TestAnAmbiguousBoostFillOnAnOpenOrderStops: a current-version fill on an
+// order a Boost run released and still has open, read clean, is counted;
+// with a key repeated below its top level it is refused whole, stops the
+// run, and leaves the books as before it (ADR 0027, "How it is read"; fail
+// closed, AGENTS.md).
+func TestAnAmbiguousBoostFillOnAnOpenOrderStops(t *testing.T) {
+	r := simulate(t, options{})
+	for i, in := range r.inputs {
+		if in.Type != event.FillEventType {
+			continue
+		}
+		if in.SchemaVersion != event.FillTargetWeightVersion {
+			t.Fatalf("setup: the fill is version %d, want the current %d", in.SchemaVersion, event.FillTargetWeightVersion)
+		}
+		assertAmbiguousCopyStops(t, r.inputs[:i], in, sessionEnd(0), false)
+		return
+	}
+	t.Fatal("setup: the Boost run made no fill")
 }
