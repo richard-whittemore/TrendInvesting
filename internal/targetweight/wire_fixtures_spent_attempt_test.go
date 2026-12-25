@@ -51,13 +51,31 @@ func spentListedRun(t *testing.T, full run, at20 func(*event.BrokerSnapshotPaylo
 // clears, the account still above 98%, the urgent margin alarm fires the
 // sale again and nothing is planned, released or withheld; crash resume
 // replays the journalled inputs to the same decisions. The control run,
-// withheld instead for values that are not positive (no attempt), sells
-// from the same later snapshots, so the no-sale checks can fail.
+// withheld instead as nothing-to-sell (no attempt, no retry armed), sells
+// when the alarm turns urgent, so the no-sale checks can fail.
 func TestTheHandlerJournalsTheSpentListedWithholdAndResumeKeepsIt(t *testing.T) {
 	full := simulate(t, options{brokers: true})
-	control := spentListedRun(t, full, func(b *event.BrokerSnapshotPayload) { b.NetLiquidation = 0 })
-	if sold := sales(t, control.decisions); len(sold) == 0 {
-		t.Fatal("control: with the attempt unspent the later snapshots planned no sale, so the no-sale check below is vacuous")
+	// The control holds one share at session 20, so the incident's sale
+	// there is nothing-to-sell: no attempt, and nothing armed to retry, so
+	// only the alarm turning urgent at session 22 can fire it again.
+	control := spentListedRun(t, full, func(b *event.BrokerSnapshotPayload) {
+		for i := range b.Positions {
+			if b.Positions[i].InstrumentID == "SPY" {
+				b.Positions[i].Quantity = 1
+			}
+		}
+	})
+	controlWithheld := ofType(control.decisions, event.SaleWithheldEventType)
+	if len(controlWithheld) == 0 {
+		t.Fatal("control: session 20 withheld nothing")
+	}
+	var cw event.SaleWithheldPayload
+	decode(t, controlWithheld[0], &cw)
+	if cw.Reason != event.SaleWithheldNothingToSell || cw.Attempted() {
+		t.Fatalf("control: session 20 withheld %+v, want nothing-to-sell, not attempted", cw)
+	}
+	if sold := sales(t, control.decisions); len(sold) != 1 || sold[0].Sale.Trigger != event.SaleTriggerMarginUrgent || sold[0].Sale.SnapshotID != "broker:22" || sold[0].Tag != cw.Tag {
+		t.Fatalf("control: incident sales %+v, want one fired by the urgent alarm at broker:22, so the no-sale check below can fail", sold)
 	}
 	r := spentListedRun(t, full, func(b *event.BrokerSnapshotPayload) {
 		b.OpenOrders = append(b.OpenOrders, event.BrokerOrder{BrokerOrderID: "ib-9", InstrumentID: "SPY",

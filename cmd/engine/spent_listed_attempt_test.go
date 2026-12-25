@@ -32,28 +32,39 @@ func TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval(t *testing.T)
 		t.Fatal(err)
 	}
 	halted := event.Envelope{ID: incident, Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion, Payload: raw}
-	previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted)
-	approval, err := json.Marshal(event.OperatorRunApprovedPayload{
-		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: previous.FinalRecordHash,
-		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
-		Boost:           event.BoostStateInForce{Latched: new(false)},
-		IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)},
-	})
-	if err != nil {
-		t.Fatal(err)
+	// firstApproval crafts run 1, ended in the Halted incident, in dir and
+	// writes the approval of the fresh run after it, the attempt unspent.
+	firstApproval := func(dir string) string {
+		t.Helper()
+		previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted)
+		approval, err := json.Marshal(event.OperatorRunApprovedPayload{
+			AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: previous.FinalRecordHash,
+			ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
+			Boost:           event.BoostStateInForce{Latched: new(false)},
+			IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "approval.json")
+		if err := os.WriteFile(path, approval, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
 
 	// run feeds one boosted session, its broker snapshot listing listed,
 	// to a run started on approvalPath, and returns its log.
-	run := func(name, approvalPath, asOf string, session int, listed []event.BrokerOrder) journal.Recovery {
+	run := func(dir, name, approvalPath, asOf string, session int, held int64, listed []event.BrokerOrder) journal.Recovery {
 		t.Helper()
 		opts := boostOptions(t, dir)
 		opts.logPath, opts.outPath, opts.asOf = filepath.Join(dir, name+".log"), filepath.Join(dir, name+".journal"), asOf
 		opts.approvalPath = approvalPath
 		stop := startEngine(t, opts)
 		feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 3)
-		// Boosted by hand: 15 shares at about 400 against 4,000 of net liquidation.
-		feed.held, feed.cash = 15, 4000-float64(15*boostClose(3))
+		// Boosted by hand: 15 shares at about 400 against 4,000 of net
+		// liquidation; one share is below 98%.
+		feed.held, feed.cash = held, 4000-float64(float64(held)*boostClose(3))
 		feed.beforeClose = func(i int) {
 			at, price := boostSession(i), boostClose(i)
 			netLiq := feed.cash + float64(float64(feed.held)*price)
@@ -102,12 +113,9 @@ func TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval(t *testing.T)
 		return planned, released, withheld
 	}
 
-	approvalPath := filepath.Join(t.TempDir(), "approval.json")
-	if err := os.WriteFile(approvalPath, approval, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	approvalPath := firstApproval(dir)
 	listing := []event.BrokerOrder{{BrokerOrderID: "ib-9", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 1}}
-	second := run("run-2", approvalPath, laterAsOf, 3, listing)
+	second := run(dir, "run-2", approvalPath, laterAsOf, 3, 15, listing)
 	if planned, released, withheld := sales(second, event.SaleWithheldUnknownWorkingSell); planned != 0 || released != 0 || withheld != 1 {
 		t.Fatalf("beside the listing: %d planned, %d released, %d withheld as unknown-working-sell; want one withhold alone", planned, released, withheld)
 	}
@@ -129,8 +137,37 @@ func TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval(t *testing.T)
 	if in := proposed.IncidentInForce; in == nil || in.IncidentID != incident || in.SaleAttempted == nil || !*in.SaleAttempted {
 		t.Fatalf("proposed approval's incident %+v, want %s with its sale attempted", in, incident)
 	}
-	third := run("run-3", writeJSON(t, "approval-3.json", proposed), boostSession(4).Format(time.RFC3339), 4, []event.BrokerOrder{})
+	third := run(dir, "run-3", writeJSON(t, "approval-3.json", proposed), boostSession(4).Format(time.RFC3339), 4, 15, []event.BrokerOrder{})
 	if planned, released, _ := sales(third, ""); planned != 0 || released != 0 {
 		t.Errorf("the fresh run with the listing cleared: %d incident sale(s) planned, %d order(s) released, want none", planned, released)
+	}
+
+	// Matched control: run 2 holds one share, below 98%, and lists nothing,
+	// so it sells nothing and the attempt stays unspent; the
+	// approval read from that log states it not attempted, and the same run
+	// 3 sells. An approval stating run 2's spent attempt unspent is refused
+	// (the log records an attempt), so the control is built from its own log.
+	controlDir := t.TempDir()
+	controlSecond := run(controlDir, "control-2", firstApproval(controlDir), laterAsOf, 3, 1, []event.BrokerOrder{})
+	if planned, released, withheld := sales(controlSecond, event.SaleWithheldUnknownWorkingSell); planned != 0 || released != 0 || withheld != 0 {
+		t.Fatalf("control run 2: %d planned, %d released, %d withheld as unknown-working-sell; want none", planned, released, withheld)
+	}
+	controlEnd, err := restart.ReadEndState(controlSecond.Entries, "joint", "control-2.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if controlEnd.IncidentID != incident || controlEnd.SaleAttempted {
+		t.Fatalf("control end state: incident %q attempted %v, want %s unspent", controlEnd.IncidentID, controlEnd.SaleAttempted, incident)
+	}
+	controlApproval, err := restart.ProposeApproval(controlEnd, restart.ApprovalRequest{
+		AccountID: "joint", PreviousLog: "control-2.log", PreviousLogFinalHash: controlSecond.FinalRecordHash,
+		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 18, 13, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlThird := run(controlDir, "control-3", writeJSON(t, "control-approval-3.json", controlApproval), boostSession(4).Format(time.RFC3339), 4, 15, []event.BrokerOrder{})
+	if planned, released, _ := sales(controlThird, ""); planned != 1 || released != 1 {
+		t.Errorf("control run 3: %d incident sale(s) planned, %d order(s) released, want one of each, so the check above can fail", planned, released)
 	}
 }
