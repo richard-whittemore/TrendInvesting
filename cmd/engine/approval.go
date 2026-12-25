@@ -487,7 +487,8 @@ func stateBefore(opts options, named string, latest journal.Recovery) (journal.R
 	if !older {
 		// The directory no longer lists the approved log, so which runs
 		// are older cannot be told: refuse (fail closed, ADR 0027).
-		return journal.Recovery{}, "", fmt.Errorf("engine: -approval: %s is no longer among the runs in %s; check the log folder before approving again", named, prefix)
+		dir, _ := journal.SplitAsSpelled(opts.logPath)
+		return journal.Recovery{}, "", fmt.Errorf("engine: -approval: %s is no longer among the runs in %s; check the log folder before approving again", named, dir)
 	}
 	return latest, named, nil
 }
