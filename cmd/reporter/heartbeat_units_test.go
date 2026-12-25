@@ -638,6 +638,29 @@ func TestUnitRecordGoneSinceTheUnitStepWithholds(t *testing.T) {
 		}
 		wantUnitWithheld(t, e, out, err, reasonGone)
 	})
+	// Written by the unit step itself: no record before the firing, a unit
+	// sampled failed inside a maintenance window is recorded as held rather
+	// than stopping the ping, and the record is removed before the ping. Only
+	// the look just after the unit step sees it.
+	t.Run("written-by-unit-step", func(t *testing.T) {
+		f := newUnitPingFiring(t)
+		f.systemd.fail(pingUnit)
+		openWindow(t, f.dir, f.at, f.at.Add(10*time.Minute))
+		if _, err := os.Lstat(f.unitPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a record before the firing: %v", err)
+		}
+		written := false
+		beforePing(t, func() {
+			_, err := os.Lstat(f.unitPath())
+			written = err == nil
+			_ = os.Remove(f.unitPath())
+		})
+		e, out, err := f.fire(t)
+		if !written {
+			t.Fatal("the unit step wrote no record; this test needs one")
+		}
+		wantUnitWithheld(t, e, out, err, reasonGone)
+	})
 }
 
 // A record never written (a healthy host) reads as empty, and the ping goes.
