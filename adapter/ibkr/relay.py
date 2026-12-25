@@ -1253,7 +1253,9 @@ class PendingInput:
             reports += [(struck["id"], struck["event_type"], struck["schema_version"], struck["payload"])
                         for struck in entry["outbox"]]
             for input_id, event_type, version, payload in reports:
-                unread = report_versions.problem(input_id, event_type, version, payload)
+                # The ID is shown masked and bounded (_shown_id): this stop
+                # reaches the start's hand-over line whole.
+                unread = report_versions.problem(_shown_id(input_id), event_type, version, payload)
                 if unread:
                     raise HandoverRecordInvalid("{} cannot be read: {}".format(self.run_ended_path, unread))
                 cid = payload.get("client_order_id") if isinstance(payload, dict) else None
@@ -3621,8 +3623,10 @@ def _quantity_schema(version, payload, legacy, fractional):
 
 def _refuse_unlisted(path, n, kind, envelope):
     """ResolveRefused, naming the way out, for a committed report of IBKR's at a version the adapter never wrote."""
+    # The ID is shown masked and bounded (_shown_id): this stop reaches the
+    # start's hand-over line whole.
     unlisted = kind == LOG_INPUT and report_versions.unlisted(
-        envelope.get("id"), envelope.get("type"), envelope["schema_version"], envelope["payload"])
+        _shown_id(envelope.get("id")), envelope.get("type"), envelope["schema_version"], envelope["payload"])
     if unlisted:
         raise ResolveRefused("the engine's durable log {} cannot be read at line {}: {}".format(path, n, unlisted))
 

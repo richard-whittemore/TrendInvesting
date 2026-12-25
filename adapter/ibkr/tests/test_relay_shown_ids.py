@@ -26,6 +26,10 @@ from outbox_guard import check_at_start
 from snapshot import BROKER_SNAPSHOT_TYPE
 from test_book_basis import FILL
 from test_outbox_guard import STOP, reading
+import limits
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from test_limits import DECIDED, REBALANCE, SOLD, lifecycle_input, snapshot_input
 
 # Damaged IDs as a hand edit or a torn write could leave them: a line break
 # that would forge a journal line, a terminal control character, NUL, made-up
@@ -137,6 +141,57 @@ class ShownIdTests(unittest.TestCase):
                     self.assertLess(len(damage), BOUNDED, damage[:200])
                     if raw is not None:
                         self.assertNotIn(raw, damage)
+
+
+    def assert_shown_once(self, message, ident, raw):
+        """A refusal naming a damaged ID is one printable, bounded line showing the ID as relay._shown_id does."""
+        self.assertEqual(message.splitlines(), [message], "the refusal is one line")
+        self.assertTrue(message.isprintable(), repr(message[:120]))
+        self.assertLess(len(message), BOUNDED, message[:200])
+        self.assertIn(relay._shown_id(ident), message)
+        if raw is not None:
+            self.assertNotIn(raw, message)
+
+    def test_a_committed_report_at_an_unlisted_version_shows_its_id_as_shown(self):
+        # A report of IBKR's at a version this build never wrote stops the
+        # log's reading (docs/manual/order-lifecycle.md, "After a refused
+        # report"), and the stop reaches the start's line whole.
+        for name, (ident, raw) in DAMAGED.items():
+            with self.subTest(name):
+                envelope = {"id": ident, "type": relay.FILL_TYPE, "schema_version": 99, "payload": {}}
+                with self.assertRaises(relay.ResolveRefused) as caught:
+                    relay._refuse_unlisted("engine.log", 3, relay.LOG_INPUT, envelope)
+                self.assertIn("version 99", str(caught.exception))
+                self.assert_shown_once(str(caught.exception), ident, raw)
+
+    def test_a_settled_report_at_an_unlisted_version_shows_its_id_as_shown(self):
+        # An earlier run's settled input that is such a report stops the
+        # hand-over record's reading (relay.PendingInput.settled_orders).
+        for name, (ident, raw) in DAMAGED.items():
+            with self.subTest(name):
+                self.setUp()
+                settled = {"id": ident, "type": relay.FILL_TYPE, "schema_version": 99, "payload": {}}
+                self.pending.record_run_ended(dict(input=settled, outbox=[], unsent=[], refused=relay.RUN_ENDED,
+                                                   reason="a fresh run", run="earlier", at="2027-01-14T21:00:00Z",
+                                                   session_date="2027-01-14"))
+                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    self.pending.settled_orders()
+                self.assertIn("version 99", str(caught.exception))
+                self.assert_shown_once(str(caught.exception), ident, raw)
+
+    def test_a_damaged_report_refusing_the_buys_shows_its_id_as_shown(self):
+        # The sell-fill limit refuses the buys on a report whose counting is
+        # not known (ADR 0026, note of 2026-12-17), naming the report.
+        for name, (ident, raw) in DAMAGED.items():
+            with self.subTest(name):
+                end = lifecycle_input(2, SOLD, "AAA", "submitted", "2030-01-07T15:05:00Z")._replace(
+                    id=ident, damaged="the log cannot be read at line 4")
+                inputs = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 50)], total=5000.0), end]
+                with self.assertRaises(limits.LimitRefused) as caught:
+                    limits.decision_account(inputs, "total-cash", datetime(2030, 1, 4, 21, 0, tzinfo=timezone.utc),
+                                            REBALANCE, timedelta(minutes=30), 9, {SOLD: Decimal(50)}, {SOLD: 1})
+                self.assertIn("line 4", str(caught.exception))
+                self.assert_shown_once(str(caught.exception), ident, raw)
 
 
 if __name__ == "__main__":
