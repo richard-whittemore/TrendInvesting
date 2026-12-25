@@ -196,6 +196,14 @@ either copy from the queue by hand to make the start pass. When both
 copies are committed in this run's log, the log is never edited: the
 stop stands for as long as this run's log is the one the adapter reads.
 
+A correction of an execution keeps every segment of its ID but the last,
+and is never another fill, so a fill whose execution ID differs from
+another's only in the last segment stops the start and the reading the
+same way. And a queued fill is set aside as a copy only when it carries
+exactly the content committed under its input ID: other content under that
+ID stops them with `the fill "A" in FILE carries other content than the
+input FILE commits under that ID, ...`; check it against IBKR as above.
+
 **A first snapshot committed without its reconciliation.** If the engine
 committed the reading's account snapshot but its paired reconciliation is
 still queued (a crash between the two), the start stops with

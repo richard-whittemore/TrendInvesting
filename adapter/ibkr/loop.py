@@ -2605,7 +2605,7 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares, cash and commission are never counted towards this account's book; check it against "
                     "IBKR before starting (docs/manual/redelivery.md)".format(item.id, self._engine_log_path))
-        committed = {i.id for i in inputs}
+        committed = {i.id: i for i in inputs}
         fills = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE]
         # Every queued fill is checked before the committed IDs are set
         # aside: a copy under a committed ID is never left unchecked
@@ -2629,12 +2629,25 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares and cash are never counted towards this account's book; check it against IBKR before "
                     "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
+            # A queued copy is set aside below only as the very input the
+            # engine committed under its ID, as the drain strikes one off
+            # (AGENTS.md: fail closed).
+            held = committed.get(entry["id"])
+            if held is not None and (held.event_type, held.schema_version, held.payload) != (
+                    entry["event_type"], entry["schema_version"], entry["payload"]):
+                raise ResolveRefused(
+                    "the fill {} in {} carries other content than the input {} commits under that ID, so which "
+                    "of them counts towards this account's book is unknown; check it against IBKR before starting "
+                    "(docs/manual/paper-trading.md)".format(
+                        _shown_name(entry["id"]), self.outbox.path, self._engine_log_path))
         pending = [e["payload"] for e in fills if e["id"] not in committed]
         # A queued copy under a committed input ID is set aside above; one
         # execution (its fill_id, IBKR's execution ID) under two different
         # input IDs, both committed in this run's log, one committed and one
         # queued, or both queued, would have its shares, cash and commission
-        # counted twice, so the reading and the start stop for a person
+        # counted twice, and so would a correction of it, which keeps its
+        # base (reports._exec_base) and is never another fill, so the
+        # reading and the start stop for a person
         # rather than guess which copy is the engine's
         # (docs/manual/ibkr-adapter.md, "The book basis"; AGENTS.md: fail
         # closed). IDs are shown by relay's display form, masked and bounded:
@@ -2643,13 +2656,16 @@ class AdapterLoop:
         copies += [(e["id"], e["payload"]["fill_id"], self.outbox.path) for e in fills if e["id"] not in committed]
         holders = {}
         for ident, execution, where in copies:
-            held = holders.setdefault(execution, (ident, where))
+            # An execution with no base, which the reporter never records
+            # (reports._exec_base), is compared whole.
+            base = execution.rpartition(".")[0] or execution
+            held = holders.setdefault(base, (ident, where, execution))
             if held[0] != ident:
                 raise ResolveRefused(
                     "the fill {} in {} and the fill {} in {} name the same execution {}, so its shares, cash and "
                     "commission would be counted twice towards this account's book; check it against IBKR before "
                     "starting (docs/manual/ibkr-adapter.md, \"The book basis\")".format(
-                        _shown_name(held[0]), held[1], _shown_name(ident), where, _shown_name(execution)))
+                        _shown_name(held[0]), held[1], _shown_name(ident), where, _shown_name(held[2])))
         # The kept file is only refreshed, never evidence: every required log
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,

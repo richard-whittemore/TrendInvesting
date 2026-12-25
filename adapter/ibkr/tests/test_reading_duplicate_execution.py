@@ -80,6 +80,36 @@ class DuplicateExecutionTests(unittest.TestCase):
         self.assert_stops_both(loop, 148, "99998", "fill-first", "fill-second")
         loop.close()
 
+    def test_a_correction_of_a_committed_execution_queued_under_another_id_stops_both(self):
+        # IBKR keeps an execution's base (every segment of its ID but the
+        # last) in a correction of it, which is never another fill
+        # (reports._exec_base): counted beside the original, its shares
+        # and cash would be counted twice.
+        loop = self.loop()
+        commit(self.engine, "fill-original", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.01.02"), AT,
+                    input_id="fill-correction")
+        self.assert_stops_both(loop, 149, "99996", "fill-original", "fill-correction")
+        loop.close()
+
+    def test_a_queued_fill_under_a_committed_id_with_other_content_stops_both(self):
+        # A queued copy is set aside only as the very input committed under
+        # its ID; other content under that ID is never left out unseen.
+        loop = self.loop()
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.02.01", quantity=2), AT,
+                    input_id="fill")
+        for row, run in (("the reading", lambda: self.comparison(loop, 148, "99998")),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn(_shown_name("fill"), message)
+                self.assertIn("other content", message)
+                self.assertNotIn(ACCOUNT, message)
+        loop.close()
+
     def test_an_input_id_holding_an_account_number_is_shown_masked(self):
         # The input IDs reach logs and pages: shown by the shared display
         # form, an account number inside one is masked, never printed.
@@ -101,7 +131,7 @@ class DuplicateExecutionTests(unittest.TestCase):
     def test_control_two_executions_under_two_ids_are_each_counted(self):
         loop = self.loop()
         commit(self.engine, "fill-committed", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
-        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.01.02"), AT, input_id="fill-queued")
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.02.01"), AT, input_id="fill-queued")
         self.assertEqual(self.comparison(loop, 149, "99996"), (0, 0, False, []))
         loop._check_book_basis()
         loop.close()
