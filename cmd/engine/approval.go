@@ -608,7 +608,7 @@ func readLogs(opts options) ([]string, []journal.Recovery, error) {
 			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on: stop for a person; keep %s unchanged where it is; do not quarantine, edit, delete or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\")",
 				err, names[i])
 		case errors.As(err, &unrecoverable):
-			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"An unrecoverable log\")",
+			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"An unrecoverable log\"); a Boost start then refuses while it sits there, so for Boost move it on to an evidence folder outside the state directory (docs/manual/restart.md, \"A log set aside in quarantine\")",
 				err, names[i], prefix+quarantineFolder)
 		default:
 			return nil, nil, readFault(err, prefix, logs, recovered, failed, i)

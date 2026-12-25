@@ -50,7 +50,7 @@ func TestTheOperatorToolWritesTheEnginesInboxFixtures(t *testing.T) {
 // data job and the IBKR adapter's tests read (ADR 0015, ADR 0027).
 func TestTheOperatorToolWritesTheRunApprovalFixture(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "approval.json")
-	if _, err := invoke(t, "approve", "-first-run", "-account", "acct-fixture-1", "-by", "owner", "-at", wireAt,
+	if _, err := invoke(t, "approve", "-first-run", "-state-dir", filepath.Dir(out), "-account", "acct-fixture-1", "-by", "owner", "-at", wireAt,
 		"-positions", "AAA=10,BBB=5", "-cash", "1000.5", "-currency", "USD", "-out", out); err != nil {
 		t.Fatal(err)
 	}

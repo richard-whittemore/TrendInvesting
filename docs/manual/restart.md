@@ -269,10 +269,12 @@ Before that first run:
    account. The new run cannot explain them, and its adapter stops.
 3. If the kill switch was engaged, record it again in Boost's inbox
    ([the kill switch](states-and-kill-switch.md#the-kill-switch)).
-4. Move each of Boost's logs, unchanged, into the quarantine folder
-   ([An unrecoverable log](../runbooks/durable-log.md#an-unrecoverable-log),
-   steps 1 and 2). A first run is refused while an earlier log is in the
-   folder.
+4. Move each of Boost's logs, unchanged, out of the state directory to an
+   evidence folder, as [A log set aside in quarantine](#a-log-set-aside-in-quarantine)
+   says. A first run is refused while an earlier log is in the folder, and a
+   Boost start is refused while a log sits in its `quarantine/`. Then approve
+   the first run with
+   `operator approve -first-run -state-dir /var/lib/trend-investing/engines/boost ...`.
 
 A running engine is unchanged: it reads each listing as before, and a
 crash resume replays the log as recorded. Only a new approval is refused.
@@ -466,7 +468,10 @@ earlier Boost rules versions whose recorded latch, incident and sale
 attempt a restart may read (`BoostRecoverableRules`, next to Boost's rules
 version in the code). **No version is listed in this build**, so
 everything below about another rules version applies to every earlier
-version. A version joins the list only by its own reviewed change, never
+version. An earlier run that holds no approval is not refused by this check
+(its latch is derived from its decisions), which is one reason a Boost start
+with anything in quarantine stops for a person
+([A log set aside in quarantine](#a-log-set-aside-in-quarantine)). A version joins the list only by its own reviewed change, never
 by a setting, and only with a written statement that the four restart
 readers (`ReadEndState`, `CheckApprovedLatch`, `CheckIncidentInForce`,
 `CheckSaleAttempt`) give the same result under the new rules (ADR 0016,
@@ -775,11 +780,16 @@ IBKR cannot tell you the latch.
 - The engine can still technically accept a remaining run without an
   approval, a cut-short start or a first run after a log was set aside.
   That acceptance does **not** establish the set-aside log's latch or
-  incident: the engine does not read quarantine/. The install hold is a
-  procedure; what the rules check enforces is only that a recorded Boost
-  approval names the current rules (or a listed version). No version will
-  be listed until a guard in code refuses any start while quarantine/
-  holds such a log (ADR 0016, note of 2026-12-25).
+  incident: the engine lists quarantine/'s entries, never their contents.
+  What the code enforces is that a recorded Boost approval names the current
+  rules (or a listed version), and that no Boost start goes on while
+  quarantine/ holds any entry ([A log set aside in quarantine](#a-log-set-aside-in-quarantine)).
+  That guard is not the clearance ADR 0016's note of 2026-12-25 asks for:
+  it records nothing, so moving the files out of quarantine/ admits the
+  next start with no record of who cleared them or why, and it never sees a
+  log moved straight from the state directory to an evidence folder. Only
+  the owner's procedure below, not the code, establishes that a set-aside
+  log's latch, incident and spent sales were dealt with.
 - If no run remains, `operator approve -first-run` requires the checked
   starting book, Boost unlatched and no incident.
 
@@ -817,7 +827,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder itself, never `quarantine`. | Durable log runbook, "An unrecoverable log". |
+| `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs; it lists `quarantine`'s entries to refuse a Boost start, never reading their contents. For Boost, a log left in `quarantine/` refuses every start, so moving it there and starting again is refused a second time: the message says so. | Durable log runbook, "An unrecoverable log". For Boost, then move the log on to an evidence folder outside the state directory as [A log set aside in quarantine](#a-log-set-aside-in-quarantine) says, before the start. |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
 | `... could not be read, a fault in reading it, ...; if it persists, ..., a log holding a record, was modified after it` | Refuses every start: an older log cannot be read, and a newer one holding a record exists. | Fix the disk if you can; if not, check the service journal as the runbook says ("A log that cannot be read") before moving the file, unchanged, into `quarantine`. |
@@ -845,6 +855,79 @@ reading that differs halts the account as unverifiable
 ([reconciliation](reconciliation.md), "What can go wrong"). But it compares
 only positions and cash, not open orders, and it cannot know what the lost
 log recorded, so it does not replace your check.
+
+## A log set aside in quarantine
+
+While Boost's state directory (`/var/lib/trend-investing/engines/boost`) has
+a `quarantine/` holding any entry (a log or anything else; a folder named
+`Quarantine/` or in any other letter case counts too), no Boost start goes on: not a fresh run, not a
+resume, not a first run, and `operator approve` writes no approval for one.
+A log set aside may hold a later latch, incident or spent sale the next start
+would lose, and the engine never reads it to find out. The refusal reads:
+
+| Message | What it means |
+|---|---|
+| `<prog>: <dir>/quarantine holds "a.log", "sub", set aside, so no Boost start goes on: stop for a person and follow docs/manual/restart.md "A log set aside in quarantine"` | Every entry of the folder is named, whatever its name or type (`run-7.log`, `run-7.log.gz`, `run-7.LOG`, `notes.txt`, a folder, a link, a pipe): the folder must be empty or absent for a Boost start. |
+| `<prog>: <dir>/quarantine is a symbolic link` (or `regular file`, `special file`) `, not a plain folder, ...` | `quarantine` itself is not a real folder. |
+| `<prog>: cannot read <dir>/quarantine: ...; no Boost start goes on: ...` | The folder could not be inspected or listed. |
+| `operator: cannot name the engine's state directory: ...; give the full path as the manual's commands do` | The operator's `-log` or `-state-dir` is relative or unclean, has a component named `quarantine` in any case, has a symbolic link anywhere in it, or a part of it cannot be inspected. Nothing is followed or normalised. |
+| `operator: -state-dir is required for a Boost first run` | A Boost first run's command names the state directory in full. IRA first runs leave `-state-dir` out. |
+| `operator: -out ... is not written in -state-dir ...` | A Boost first run's `-out` must be an absolute, clean name directly in `-state-dir`, as the manual's command writes it, so a mistyped or other instance's `-state-dir` cannot pass the check for another folder. The approval itself does not record `-state-dir`. |
+
+The check runs once, at admission, after every other refusal (an existing
+`-log` or `-out` keeps its own refusal). It does not see a change made after
+it; leave the state directory and its quarantine folder unchanged from the
+approval until the start is admitted. The operator opens its `-log` before
+this check, as it always has, so a `-log` that is a pipe can still block
+that open: name only the regular log file. IRA (Momentum) starts are not
+checked.
+
+**The procedure**, done by the owner with the engine and adapter stopped and
+every prerequisite of "An unrecoverable log"
+([durable log runbook](../runbooks/durable-log.md#an-unrecoverable-log),
+steps 1 to 3: evidence kept, reconciled baseline, the adapter's recent
+history, inbox re-delivery) still met:
+
+1. **Inventory first.** `ls -la` the state directory's `quarantine/` and write
+   down every entry, name, type and size, before moving anything; do the
+   same for any folder there named `quarantine` in another letter case
+   (`Quarantine/`). Check each such folder is a real directory (`ls -ld`
+   shows `d`, not `l`). **If one is not** (a linked `quarantine`, a regular
+   file or pipe of that name) **or a check fails, stop for a person and
+   investigate; move nothing.** Every entry inside, whatever its name or
+   type (a log, `notes.txt`, a subfolder, a pipe, a link), is moved out in
+   step 3: the folder must end up empty.
+2. **Inspect the evidence folder.** Choose an evidence folder physically
+   outside the state directory, such as `/var/lib/trend-investing/evidence/<date>`.
+   Create it with `mkdir` (no `-p`), then check with `ls -ld` that it and
+   every folder above it is a real directory, not a link, and that its full
+   path does not start with the state directory's. If any check fails, stop
+   for a person.
+3. **Move every entry unchanged** with `mv -n` into the evidence folder (a link
+   is moved as the link itself, never what it points to), and check each move
+   against the inventory: the source is gone and the destination exists with
+   the same type and size (`mv -n` silently skips an existing name). A
+   skipped or failed move: stop for a person.
+4. Check `quarantine/` and any other-case spelling of it are empty or gone
+   (any entry left, whatever its name, refuses),
+   then follow the existing give-up or first-run procedure.
+
+The same steps 1 to 3 apply to a log moved straight from the state directory
+to the evidence folder.
+
+This **only restores today's ordinary admission checks**. It is **not** a
+statement that the next start is safe: the engine still cannot tell whether
+a set-aside log held a later run's latch, incident or spent sale, whether an
+abandoned resume copy becomes a run again, whether an approval reuses a lost
+run's ID, or whether an inbox instruction recorded only there is delivered
+again. Every existing prohibition stands ("Keep the engine and adapter
+stopped" above, [Investigating a Boost approval](#investigating-a-boost-approval),
+and the operator manual's inbox re-delivery). IRA procedures are unchanged.
+
+**Install precondition.** At the 2026-12-24 install, nine Boost logs were set
+aside in the server's `engines/boost/quarantine/` (copies are on the Mac
+mini). Before installing a build with this check, follow the procedure above
+for them, or Boost's next start refuses (safe, but a stopped session).
 
 ## What the engine cannot tell
 

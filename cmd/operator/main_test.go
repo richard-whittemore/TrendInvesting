@@ -828,7 +828,7 @@ func TestTheApprovalPrintsTheOrderScopeInForce(t *testing.T) {
 func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 	dir := t.TempDir()
 	first := filepath.Join(dir, "first.json")
-	out, err := invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "SPY=147,IEF=3", "-cash", "-4211.37", "-currency", "USD", "-out", first, "-at", at)
+	out, err := invoke(t, "approve", "-first-run", "-state-dir", dir, "-account", "joint", "-by", "owner", "-positions", "SPY=147,IEF=3", "-cash", "-4211.37", "-currency", "USD", "-out", first, "-at", at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,7 +851,7 @@ func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 		}
 	}
 	empty := filepath.Join(dir, "empty.json")
-	if _, err := invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "", "-cash", "4000", "-currency", "USD", "-out", empty, "-at", at); err != nil {
+	if _, err := invoke(t, "approve", "-first-run", "-state-dir", dir, "-account", "joint", "-by", "owner", "-positions", "", "-cash", "4000", "-currency", "USD", "-out", empty, "-at", at); err != nil {
 		t.Fatalf("a first run holding nothing: %v", err)
 	}
 

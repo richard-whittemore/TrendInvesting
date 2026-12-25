@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -613,8 +614,116 @@ func TestAnUnrecoverableLogIsSetAsideInTheQuarantineFolder(t *testing.T) {
 	if err := os.Rename(damaged, filepath.Join(dir, "quarantine", "run-1.log")); err != nil {
 		t.Fatal(err)
 	}
+	// A Boost start refuses while the log sits in quarantine/: it may hold
+	// state the next start would lose (docs/manual/restart.md "A log set
+	// aside in quarantine"; fail closed, AGENTS.md).
+	refuse(t, "a start while the log sits in quarantine", fresh, `quarantine holds "run-1.log", set aside, so no Boost start goes on: stop for a person and follow docs/manual/restart.md "A log set aside in quarantine"`)
+	evidence := t.TempDir()
+	if err := os.Rename(filepath.Join(dir, "quarantine", "run-1.log"), filepath.Join(evidence, "run-1.log")); err != nil {
+		t.Fatal(err)
+	}
 	if err := startEngine(t, fresh)(); err != nil {
-		t.Fatalf("a first run once the unrecoverable log is quarantined: %v", err)
+		t.Fatalf("a first run once the set-aside log is moved to an evidence folder: %v", err)
+	}
+}
+
+// TestAResumeIsRefusedWhileALogSitsInQuarantine: a crash's resume is a
+// Boost start like any other, so it refuses while quarantine/ holds a log
+// and resumes once the log is moved out (docs/manual/restart.md "A log set
+// aside in quarantine"; fail closed, AGENTS.md).
+func TestAResumeIsRefusedWhileALogSitsInQuarantine(t *testing.T) {
+	dir := t.TempDir()
+	first := nextRun(t, dir, "1")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	resumed := nextRun(t, dir, "2")
+	resumed.resumePath = asCrashed(t, first.logPath)
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quarantine", "run-0.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, "a resume while a log sits in quarantine", resumed, `quarantine holds "run-0.log", set aside, so no Boost start goes on`)
+	if err := os.Rename(filepath.Join(dir, "quarantine", "run-0.log"), filepath.Join(t.TempDir(), "run-0.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := startEngine(t, resumed)(); err != nil {
+		t.Fatalf("the resume once the set-aside log is moved out: %v", err)
+	}
+}
+
+// TestAMomentumStartIgnoresTheQuarantineFolder: the guard is Boost's; an
+// IRA's start goes on with a log in quarantine/ (a stated limit).
+func TestAMomentumStartIgnoresTheQuarantineFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quarantine", "run-0.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := startEngine(t, momentumOptions(t, dir))(); err != nil {
+		t.Fatalf("an IRA start with a log in quarantine: %v", err)
+	}
+}
+
+// TestAQuarantineThatIsNotAPlainFolderRefusesABoostStart: a quarantine entry
+// that is a file or a symbolic link is a layout no one can read safely, so
+// the start stops for a person with its own text, never "holds quarantine".
+func TestAQuarantineThatIsNotAPlainFolderRefusesABoostStart(t *testing.T) {
+	for kind, build := range map[string]func(q string) error{
+		"regular file":  func(q string) error { return os.WriteFile(q, []byte("x"), 0o600) },
+		"symbolic link": func(q string) error { return os.Symlink("nowhere", q) },
+	} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := build(filepath.Join(dir, "quarantine")); err != nil {
+				t.Fatal(err)
+			}
+			fresh := boostOptions(t, dir)
+			fresh.logPath, fresh.outPath = filepath.Join(dir, "run-1.log"), filepath.Join(dir, "run-1.journal")
+			refusedStart(t, fresh, "quarantine is a "+kind+", not a plain folder, so no Boost start goes on: stop for a person")
+		})
+	}
+}
+
+// TestAnExistingLogRefusalComesBeforeTheQuarantineGuard: a start whose -log
+// already exists keeps today's refusal, and the log is left unchanged
+// (ADR 0018), even with a log set aside in quarantine.
+func TestAnExistingLogRefusalComesBeforeTheQuarantineGuard(t *testing.T) {
+	dir := t.TempDir()
+	first, firstLog := firstBoostRun(t, dir)
+	latch, _ := lastLatch(t, firstLog.Entries)
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quarantine", "q.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(first.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := first
+	fresh.outPath = filepath.Join(dir, "run-2.journal")
+	fresh.asOf = laterAsOf
+	fresh.approvalPath = writeApproval(t, dir, "run-1.log", firstLog.FinalRecordHash, latch)
+	err = run(context.Background(), fresh, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "already exists: a durable log is recorded evidence") || strings.Contains(err.Error(), "Boost start goes on") {
+		t.Fatalf("run() = %v, want today's already-exists refusal", err)
+	}
+	if got, _ := os.ReadFile(fresh.logPath); !bytes.Equal(got, before) {
+		t.Fatal("the existing log changed")
+	}
+	// The final exclusive create still refuses past the precheck.
+	if _, err := createLogFile(fresh.logPath); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("createLogFile on an occupied path = %v", err)
 	}
 }
 
@@ -795,8 +904,15 @@ func TestAnUnreadableLogSupersededByANewerRunMayBeQuarantined(t *testing.T) {
 	if err := os.Rename(old, filepath.Join(dir, quarantineFolder, "run-1.log")); err != nil {
 		t.Fatal(err)
 	}
+	// While it sits in quarantine/ a Boost start refuses (docs/manual/
+	// restart.md "A log set aside in quarantine"); moved to an evidence
+	// folder outside the state directory, today's checks admit the start.
+	refuse(t, "a start while the log sits in quarantine", fresh, `quarantine holds "run-1.log", set aside`)
+	if err := os.Rename(filepath.Join(dir, quarantineFolder, "run-1.log"), filepath.Join(t.TempDir(), "run-1.log")); err != nil {
+		t.Fatal(err)
+	}
 	if err := startEngine(t, fresh)(); err != nil {
-		t.Fatalf("the fresh run after the unreadable log was quarantined: %v", err)
+		t.Fatalf("the fresh run after the unreadable log was moved to an evidence folder: %v", err)
 	}
 }
 

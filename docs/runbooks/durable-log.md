@@ -70,7 +70,7 @@ procedure. An upgrade is always a new run.
    been recorded under the new rules, so the new build carries its latch
    and incident forward. No build carries the kill switch: a fresh run
    starts with it released, whatever the old log recorded. Then skip the first-run steps (the
-   first-run approval and the quarantine move of step 7) and the hold on a
+   first-run approval) and the hold on a
    latch or incident in the "end state is unlatched with no incident"
    bullet below; step 7 approves the latest log as for any fresh run. Still
    run that bullet's `operator approve -log` command: it must still exit 0
@@ -137,11 +137,16 @@ procedure. An upgrade is always a new run.
    `-resume`. The new log begins with its own configuration input. For
    Boost after a change to a rules version the new build does not list as
    recoverable (checked at step 3a), approve a first run instead: a first run's approval is refused while the state directory
-   holds an earlier run, so first move each of Boost's logs, unchanged, into
-   the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
-   new run's adapter follows the Run approvals back only to the first run,
-   so it reads none of them. Then use `operator approve -first-run` with the
-   book you reconciled at step 6 ([operator](../manual/operator.md)). The
+   holds an earlier run, so first move each of Boost's logs, unchanged, out
+   of the state directory to an evidence folder outside it, as
+   [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
+   says (steps 1 to 3 apply to a log moved straight there), never into
+   `quarantine/`: a Boost start and its approval are refused while
+   `quarantine/` holds any entry. The new run's adapter follows the Run
+   approvals back only to the first run, so it reads none of them. Then use
+   `operator approve -first-run -state-dir /var/lib/trend-investing/engines/boost`
+   with the book you reconciled at step 6 and `-out` directly in that folder
+   ([operator](../manual/operator.md)). The
    new `TI_RUN` needs its market-data warm-up before the adapter starts, as
    for any new run ([market data](../manual/market-data.md)).
 8. **Check** the new run's first session against the broker before leaving it
@@ -539,14 +544,30 @@ with step 3 as that message says).
 1. **Do not edit or delete the file.** It is recorded evidence (ADR 0018).
 2. **Move it, unchanged, into the quarantine folder** beside the logs:
 
+   If `quarantine` exists, check it is a real directory (`ls -ld` shows `d`,
+   not `l`); if it is anything else, stop for a person and move nothing. If
+   it is absent, create it without `-p`. Then move with `mv -n`, which never
+   overwrites a same-named log already there (ADR 0018):
+
    ```sh
-   sudo -u ti-trader mkdir -p /var/lib/trend-investing/engines/<instance>/quarantine
-   sudo -u ti-trader mv /var/lib/trend-investing/engines/<instance>/<name>.log \
+   sudo -u ti-trader ls -ld /var/lib/trend-investing/engines/<instance>/quarantine \
+     || sudo -u ti-trader mkdir /var/lib/trend-investing/engines/<instance>/quarantine
+   sudo -u ti-trader mv -n /var/lib/trend-investing/engines/<instance>/<name>.log \
      /var/lib/trend-investing/engines/<instance>/quarantine/
    ```
 
-   The engine reads only the state directory's root, never the quarantine
-   folder, so the file is kept and no longer counted as a run. The IBKR
+   Check the move: the source is gone and `quarantine/<name>.log` exists
+   with the original size. If the source is still there (a same-named log
+   already in quarantine: `mv -n` skipped it), stop for a person: both files
+   are evidence; neither is moved again or renamed by guesswork.
+
+   The engine reads only the state directory's root logs; it lists the
+   quarantine folder's entries to refuse a Boost start, and never reads
+   their contents, so the file is kept and no longer counted as a run.
+   **For Boost, a log left in `quarantine/` refuses every start** (the
+   engine's message says so): move it on to an evidence folder as
+   [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
+   says before the start. The IBKR
    adapter still reads a superseded log through the chain of Run approvals
    when it is one of those its manual says to keep ([paper
    trading](../manual/paper-trading.md), "cannot read the engine's durable

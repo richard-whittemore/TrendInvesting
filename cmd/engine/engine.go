@@ -372,6 +372,11 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			return err
 		}
 	}
+	if comp.strategyID != event.TargetWeightStrategyMomentum {
+		if err := admitBoostStart(opts.logPath); err != nil {
+			return err
+		}
+	}
 	logFile, err := createLogFile(opts.logPath)
 	if err != nil {
 		return err
