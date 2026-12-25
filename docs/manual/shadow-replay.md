@@ -93,17 +93,17 @@ commit:
    device given directly as an argument, whatever its name, fails the
    replay the same way.
 
-   The logs are opened one at a time, each just before it is read, so a
-   replay of many logs never holds more than one open. The opened file must
-   be a regular file and the very file the listing found at that path, and
-   the log is read only through it. A path replaced after it was listed,
-   by a named pipe or a device, fails as `not a regular file`; by another
-   file, as `the log was replaced since it was listed`. Neither is read,
-   and the open never waits on a named pipe. A replacement can pass that
-   check only if the system gave it the listed file's own identity (its
-   inode), which it can reuse only once the listed file is gone; such a
-   file is then read as the log at that path. The replay also does not
-   notice a listed file edited in place while it runs, so copy the logs
+   The logs are taken one at a time, in that order: each is found, opened,
+   checked, read and closed before the next is found, so a replay of many
+   logs never holds more than one open. The opened file must be a regular
+   file and the very file found at that path just before, and the log is
+   read only through it, so a path replaced after that open changes nothing
+   read. A path replaced between being found and being opened, by a named
+   pipe or a device, fails as `not a regular file`; by another file, as `the
+   log was replaced since it was listed`. Neither is read, and the open never
+   waits on a named pipe. A log replaced before it is reached, while an
+   earlier one is replayed, is read as the log then at that path. The replay
+   also does not notice a log edited in place while it runs, so copy the logs
    into a folder nothing else writes.
 
 A log may end in a **torn tail**: the part after its last commit that a
@@ -712,7 +712,7 @@ older-rules result. Together with `internal/shadow/refused_close_test.go`
 it checks that the report counts inputs, names each refused close date
 once and counts each affected log once.
 
-`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe or dangling link fails, a named pipe given directly as an argument fails the same way, and a link to a regular file is listed. `TestListingHoldsNoLogOpen` checks that listing 64 logs holds none open. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe.
+`cmd/engine/shadow_folder_listing_test.go` checks the folder listing: a folder named with glob characters lists only its own logs, hidden `*.log` entries are kept in name order, a folder reached through a link and `..` yields paths that open the folder listed, an unreadable folder or one with no log fails, and a `*.log` folder, named pipe or dangling link fails, a named pipe given directly as an argument fails the same way, and a link to a regular file is listed. `TestAReplayHoldsOneLogOpenAtATime` replays 64 logs and checks that each is closed before the next is opened and none is left open; only its first count of open descriptors may skip it, where they cannot be counted at all. `TestEachLogIsCheckedWhenItIsOpenedNotWhenTheFolderIsListed` replaces a later log while an earlier one is replayed, and the current log just after it is opened: the later log is read as the file then at its path, never refused against a stat taken earlier, and the current log is read whole from the file opened. `TestOpeningANamedPipeIsRefusedAtOnce` opens a named pipe with no writer: it is refused at once as not a regular file and no descriptor is left open. `TestALogSwappedAfterItIsListedIsRefused` replaces a listed log's path after the listing, by a named pipe and by a new file, while the listed file is kept under another name: each is refused unread, and nothing blocks on the pipe.
 
 `cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
 the real engine (invented prices, never market data) and replays them: the
