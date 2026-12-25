@@ -161,8 +161,8 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 // TestMarkAsInputRefusesWhenTheStrategyIsUnknown: a log whose strategy is
 // missing or unknown is read by the same check as every other log, so a
 // refusal mark recorded as an input beside a retirement, fill or order
-// status refuses every approval reader (sale attempt, latch, incident, pending cash), naming the mark and
-// saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
+// status refuses every approval reader (sale attempt, latch, incident,
+// pending cash), naming the mark and saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
 // closed, AGENTS.md; docs/manual/restart.md, "A refusal mark recorded as an
 // input"). RebalanceAtEnd refuses any such mark in such a log.
 func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
@@ -292,7 +292,8 @@ func TestBoostMarkAsInputRefusesWithNoRetirementFillOrStatus(t *testing.T) {
 	})
 	// A mark recorded as an input before the approval moves the approval
 	// off its place as the second input; the refusal names the mark, the
-	// more specific cause, not the approval's place.
+	// more specific cause, not the approval's place. Unlike the cases
+	// above, this log ends Normal: the mark alone refuses it.
 	t.Run("before_the_approval", func(t *testing.T) {
 		config := configurationEntry()
 		entries := started(asInputMark(t, "mark:1", config), boostApproval(t, "operator-run-approved:x", false, true))
@@ -336,8 +337,8 @@ func TestBoostMarkAsInputRefusesANormalLog(t *testing.T) {
 // TestBoostPlacedMarkWithNoVenueRecordReadsAsBefore: a refusal mark placed
 // among its own input's decisions is not recorded as an input, so a Boost
 // log holding one and no retirement, fill or order status reads, Normal or
-// in an incident, exactly as the same log does with the input refused
-// otherwise: only a mark recorded as an input refuses the whole log
+// in an incident, exactly as the same log does without the mark: only a
+// mark recorded as an input refuses the whole log
 // (journal.Refusals; ADR 0027, note of 2026-12-17).
 func TestBoostPlacedMarkWithNoVenueRecordReadsAsBefore(t *testing.T) {
 	session := sessionInput(t, "session:2")
