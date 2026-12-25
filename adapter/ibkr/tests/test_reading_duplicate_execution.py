@@ -3,8 +3,8 @@
 The reading and the start take this run's committed fills and the outbox's
 queued fills together (AdapterLoop._book_bases). A queued copy under a
 committed input ID is the same input and is counted once; but one execution
-(one fill_id, IBKR's execution ID) under two different input IDs would be
-counted twice: its shares in the holdings and its cash and commission in the
+(one fill_id, IBKR's execution ID) under two different input IDs, both
+committed, one committed and one queued, or both queued, would be counted twice: its shares in the holdings and its cash and commission in the
 book. Rather than guess which copy is the engine's, the adapter stops for a
 person, naming both input IDs as relay._shown_name shows a name (masked,
 quoted, escaped, bounded) and never the account (AGENTS.md: fail closed).
@@ -61,6 +61,16 @@ class DuplicateExecutionTests(unittest.TestCase):
         # Counted once the account would match (148 SPY, $99,998); the
         # refusal comes first, so it never matches by chance either way.
         self.assert_stops_both(loop, 148, "99998", "fill-committed", "fill-queued")
+        loop.close()
+
+    def test_one_execution_committed_under_two_ids_stops_both(self):
+        # Both copies already in this run's log: the engine took the second
+        # as a redelivery of the execution, but the book basis would count
+        # it twice, so the reading and the start stop as for a queued copy.
+        loop = self.loop()
+        commit(self.engine, "fill-first", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        commit(self.engine, "fill-second", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.assert_stops_both(loop, 148, "99998", "fill-first", "fill-second")
         loop.close()
 
     def test_one_execution_queued_under_two_ids_stops_both(self):
