@@ -670,6 +670,8 @@ func accountPointDate(e event.Envelope) string {
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
 // snapshot and target decision (the standing-close rule needs both), every
+// approval acceptance (an IRA run's only evidence its approval was applied,
+// which FollowChain reads, ADR 0027, note of 2026-10-28), every
 // broker snapshot that cannot be read or says why it could not stand for
 // a close (failedReadings excludes the paired reading from the costs'
 // average and an unreadable pair from the closes too), of every fill
@@ -685,7 +687,7 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 		env := e.Envelope
 		keep := i < 2
 		switch {
-		case env.Type == event.TargetsDecidedEventType:
+		case env.Type == event.TargetsDecidedEventType, env.Type == event.RunApprovalAcceptedEventType:
 			keep = true
 		case e.Kind != journal.KindInput:
 		case env.Type == event.TargetWeightConfigurationEventType, env.Type == event.OperatorRunApprovedEventType, env.Type == event.AccountSnapshotEventType:

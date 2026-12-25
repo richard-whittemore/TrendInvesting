@@ -219,12 +219,13 @@ func identityOf(name string, recovery journal.Recovery) (identity, *ChainError) 
 // readers, takes one only straight after the configuration, so one anywhere
 // else names no earlier run the engine started from, and following it would
 // join another log's equity and costs to the history. Placement is necessary
-// for an approval to have been applied, not sufficient: the engine also
-// checks its source, configuration hash, strategy version and account, and
-// an IRA's acceptance of it, which the chain of runs does not read. The
-// checks run per approval input in log order, as the engine's resume makes
-// them: a second approval, then the placement of the first, then its
-// decoding. Records of the approval's type that are not inputs are not the
+// for an approval to have been applied, not sufficient, so with placed the
+// approval must also be one the engine applied (appliedApproval): its
+// source, sequence, configuration hash, strategy version, schema version,
+// account and strategy's state, and an IRA's acceptance of it. The checks
+// run per approval input in log order, as the engine's resume makes them: a
+// second approval, then the placement of the first, then the rest. Without
+// placed the approval is only decoded. Records of the approval's type that are not inputs are not the
 // approval the engine read, and are skipped.
 func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.OperatorRunApprovedPayload, *ChainError) {
 	var found *event.OperatorRunApprovedPayload
@@ -239,6 +240,14 @@ func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.Ope
 		if placed && !secondAfterConfiguration(recovery.Entries, i) {
 			return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not its second record, straight after its configuration, so the engine did not apply it and it names no earlier run the engine started from (ADR 0027, amended 2026-10-17): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID)}
 		}
+		if placed {
+			applied, err := appliedApproval(recovery.Entries, i, name)
+			if err != nil {
+				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID, err)}
+			}
+			found = applied
+			continue
+		}
 		approval, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 		if err != nil {
 			return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval does not read: %v", err)}
@@ -246,6 +255,53 @@ func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.Ope
 		found = &approval
 	}
 	return found, nil
+}
+
+// appliedApproval returns the approval at index i of entries, already in
+// its place, when the engine that wrote the log applied it, and otherwise
+// why not, by the engine's own rule, taking the stricter side where its
+// readers differ (ADR 0027, amended 2026-10-17, notes of 2026-10-28 and
+// 2026-12-17): the configuration names Boost or Momentum; both inputs are
+// the engine's, at sequences 1 and 2, the approval of the configuration's
+// hash and strategy version, at a schema version the handler reads, for
+// the configuration's account, stating only that strategy's state in force
+// (checkApprovalPlace, checkApprovalContents); a Boost log records no
+// acceptance; and an IRA's run accepted this approval, the only evidence
+// it was applied, since its log commits a refused approval with no mark
+// (acceptedApprovalIndex). The Boost readers' rules-version check is not
+// applied: a chain of runs spans rules versions, and every upgrade is a
+// fresh run (ADR 0016).
+func appliedApproval(entries []journal.Entry, i int, name string) (*event.OperatorRunApprovedPayload, error) {
+	strategy, err := logStrategy(entries, name)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("its strategy cannot be read, so neither Boost's nor Momentum's approval rule applies: %w", err)
+	case strategy != event.TargetWeightStrategyBoost && strategy != event.TargetWeightStrategyMomentum:
+		return nil, fmt.Errorf("it is a log of strategy %q, which is neither Boost nor Momentum, so no approval rule applies", strategy)
+	}
+	if err := checkApprovalPlace(entries, i, name); err != nil {
+		return nil, err
+	}
+	approval, err := checkApprovalContents(entries, entries[i].Envelope, strategy, name)
+	if err != nil {
+		return nil, err
+	}
+	if strategy == event.TargetWeightStrategyBoost {
+		for _, entry := range entries {
+			if entry.Kind == journal.KindDecision && entry.Envelope.Type == event.RunApprovalAcceptedEventType {
+				return nil, acceptanceOutsideMomentum(name, entry.Envelope.ID)
+			}
+		}
+		return approval, nil
+	}
+	accepted, _, err := acceptedApprovalIndex(entries, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case accepted != i:
+		return nil, fmt.Errorf("engine: its run accepted no approval at its second record, so %s was not applied (ADR 0027, note of 2026-10-28)", entries[i].Envelope.ID)
+	}
+	return approval, nil
 }
 
 // secondAfterConfiguration reports whether the record at index i of entries
