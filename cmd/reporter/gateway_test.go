@@ -138,6 +138,7 @@ func gatewayRunEnv(t *testing.T, r http.RoundTripper, dir, check, account string
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m",
 		"-account", account, "-journalctl", check, "-systemctl", filepath.Join(filepath.Dir(check), "systemctl"), "-gateway-adapters", "ti-adapter-boost.service", "-gateway-owner", "boost"}
 	args = append(args, extra...)
+	args = withPassingClock(t, args)
 	return run(args, env(environment), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
 }
 

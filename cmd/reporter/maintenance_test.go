@@ -297,6 +297,7 @@ func TestAWindowedFiringStillPingsTheHeartbeatThoughAHeldUnitIsFailed(t *testing
 		t.Helper()
 		environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
 		args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args = withPassingClock(t, args)
 		if err := run(args, env(environment), func() time.Time { return at }, &bytes.Buffer{}, server.Client()); err != nil {
 			t.Fatal(err)
 		}
@@ -339,8 +340,13 @@ func TestAWindowThatClosesDuringAFiringHoldsNothingFromThenOn(t *testing.T) {
 	}
 	environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost, "TI_HEARTBEAT_URL": "https://hc.test/ping/x"}
 	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
-	if err := run(args, env(environment), clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+	args = withPassingClock(t, args)
+	var out bytes.Buffer
+	if err := run(args, env(environment), clock, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
+	}
+	if lines := withheldLines(out.String()); len(lines) != 0 {
+		t.Fatalf("the clock gate, not the failed unit, stopped the ping: %q", lines)
 	}
 	if n := len(r.to("hc.test")); n != 0 {
 		t.Errorf("pinged with a failed unit after the window closed mid-firing: %d pings", n)
@@ -1063,8 +1069,13 @@ func TestOneFiringClassifiesTheSessionOnce(t *testing.T) {
 	}
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
-	if err := run(args, getenv, clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+	args = withPassingClock(t, args)
+	var out bytes.Buffer
+	if err := run(args, getenv, clock, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
+	}
+	if lines := withheldLines(out.String()); len(lines) != 0 {
+		t.Fatalf("the clock gate, not the failed unit, stopped the ping: %q", lines)
 	}
 	if n := len(r.to(hb)); n != 0 {
 		t.Errorf("sent %d pings with a capital-safety failure paged at startup", n)
@@ -1643,6 +1654,7 @@ func TestAFiringCrossingTheSessionOpenWithholdsTheHeartbeatForAPagedEngineFailur
 			}
 			environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost, "TI_HEARTBEAT_URL": "https://hc.test/ping/x"}
 			args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+			args = withPassingClock(t, args)
 			if err := run(args, env(environment), clock, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 				t.Fatal(err)
 			}

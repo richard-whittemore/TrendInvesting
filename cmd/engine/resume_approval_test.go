@@ -294,3 +294,29 @@ func TestACrashResumeRefusesAnAccountLogThatRecordsNoApproval(t *testing.T) {
 		t.Error("the refused resume opened its socket")
 	}
 }
+
+// A resume cut short before recording its approval must check the run
+// before that start, even when the resumed configuration matches (ADR 0027,
+// docs/manual/restart.md, "A previous run of another account").
+func TestCutShortResumeChecksPreviousRunIdentity(t *testing.T) {
+	for _, tc := range []struct{ account, want string }{
+		{"joint", ""},
+		{"other", `names account "other"`},
+	} {
+		t.Run(tc.account, func(t *testing.T) {
+			dir := t.TempDir()
+			comp := previousBoost(t, modeDryRun, tc.account, 0)
+			previous := craftedLog(t, filepath.Join(dir, "previous.log"), comp)
+			resumed := boostOptions(t, dir)
+			resumed.asOf = laterAsOf
+			resumed.resumePath = filepath.Join(dir, "cut.log")
+			recordedLog(t, resumed.resumePath, resumed)
+			later := time.Now().Add(time.Hour)
+			if err := os.Chtimes(resumed.resumePath, later, later); err != nil {
+				t.Fatal(err)
+			}
+			resumed.approvalPath = writeApproval(t, dir, "previous.log", previous.FinalRecordHash, false)
+			checkPreviousRunApproval(t, resumed, "previous.log", tc.want)
+		})
+	}
+}

@@ -304,9 +304,9 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	if err := refusalStop(recovery.Entries); err != nil {
 		return nil, fmt.Errorf("engine: -approval refuses %s: %w", latest, err)
 	}
-	entries, stateLog := recovery.Entries, latest
+	state, stateLog := recovery, latest
 	if restart.CutShort(recovery) {
-		if entries, stateLog, err = stateBefore(opts, latest); err != nil {
+		if state, stateLog, err = stateBefore(opts, latest, recovery); err != nil {
 			return nil, err
 		}
 		// No earlier run holds more: latest is an account's first start cut
@@ -320,6 +320,7 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 				latest, opts.mode, latest)
 		}
 	}
+	entries := state.Entries
 	// The state in force a fresh run cannot recompute: Boost's latch, or an
 	// IRA's rebalance in progress (ADR 0026, point 5).
 	if comp.strategyID == event.TargetWeightStrategyMomentum {
@@ -337,6 +338,17 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 	}
 	if err := restart.CheckPendingCash(entries, approval, stateLog); err != nil {
 		return nil, err
+	}
+	// A cut-short log can supply the starting book while an older log
+	// supplies the state in force. Check both after the existing refusals
+	// (docs/manual/restart.md, "A previous run of another account").
+	if _, err := restart.PreviousRun(recovery, comp.accountID, latest); err != nil {
+		return nil, fmt.Errorf("engine: -approval: %w", err)
+	}
+	if stateLog != latest {
+		if _, err := restart.PreviousRun(state, comp.accountID, stateLog); err != nil {
+			return nil, fmt.Errorf("engine: -approval: %w", err)
+		}
 	}
 	return &approval, nil
 }
@@ -439,18 +451,17 @@ func checkRecordedApproval(opts options, comp composition, recovery journal.Reco
 	return recorded, nil
 }
 
-// stateBefore returns the entries and name of the latest run older than
-// named, a log holding nothing past its configuration, that holds more: the
-// run whose state is still in force, since a log holding only its
-// configuration decided nothing and records no state. When there is none,
-// as for a first run, it returns named's own entries: its configuration,
-// which records no state either (no latch, no incident, no rebalance in
-// progress), and which a momentum log's state is read under
-// (restart.RebalanceAtEnd).
-func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
+// stateBefore returns the recovery and name of the last run before named
+// that holds more than its configuration (ADR 0027, the restart model).
+// Its state is still in force because a cut-short start decided nothing.
+// If there is no such run, return the recovery checked against the
+// approval's hash. Its configuration records no latch, incident or
+// rebalance, but is needed to read a Momentum log's state
+// (restart.RebalanceAtEnd). If the directory no longer lists named, refuse.
+func stateBefore(opts options, named string, latest journal.Recovery) (journal.Recovery, string, error) {
 	found, err := runsByAge(opts)
 	if err != nil {
-		return nil, "", err
+		return journal.Recovery{}, "", err
 	}
 	prefix, _ := filepath.Split(opts.logPath)
 	logs, older := found.Runs, false
@@ -464,20 +475,22 @@ func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
 		}
 		recovery, err := recoverLogFile(prefix + logs[i])
 		if err != nil {
-			return nil, "", err
+			return journal.Recovery{}, "", err
 		}
 		if err := refusalStop(recovery.Entries); err != nil {
-			return nil, "", fmt.Errorf("engine: -approval refuses %s: %w", logs[i], err)
+			return journal.Recovery{}, "", fmt.Errorf("engine: -approval refuses %s: %w", logs[i], err)
 		}
 		if !restart.CutShort(recovery) {
-			return recovery.Entries, logs[i], nil
+			return recovery, logs[i], nil
 		}
 	}
-	recovery, err := recoverLogFile(prefix + named)
-	if err != nil {
-		return nil, "", err
+	if !older {
+		// The directory no longer lists the approved log, so which runs
+		// are older cannot be told: refuse (fail closed, ADR 0027).
+		dir, _ := journal.SplitAsSpelled(opts.logPath)
+		return journal.Recovery{}, "", fmt.Errorf("engine: -approval: %s is no longer among the runs in %s; check the log folder before approving again", named, dir)
 	}
-	return recovery.Entries, named, nil
+	return latest, named, nil
 }
 
 // checkResumesLatest refuses a -resume that names a log other than the

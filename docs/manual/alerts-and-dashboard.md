@@ -746,9 +746,14 @@ clock is near as it begins to deliver. It uses that one answer for the
 state-at-start page, every hold, the unit check's routes (Pushover included)
 and its Pushover receipts, and the ping, which also counts as near when the
 clock is near at the ping, so a firing that runs across 05:30
-or 16:00 New York time never pages a failure and also pings, or holds it and
-stops the ping, and a failure it classified capital-safety still reaches
-Pushover if the delivery comes after 16:00. The unit check also counts as
+or 16:00 New York time never pages a failure and also pings, and a failure it classified capital-safety still reaches
+Pushover if the delivery comes after 16:00. The ping's own check is the one
+place a hold can end inside a firing: it is taken after the clock wait
+("The clock at the ping", below), with the clock read then, so a failure the
+firing held before 05:30, or inside a window that expires during the wait,
+stops the ping once the wait crosses 05:30 or the window's end. That firing
+does not then send the held page; the next firing judges the failure afresh,
+as at the window's close ("What happens when it closes", below). The unit check also counts as
 near when the clock, read under the unit-state lock at each unit's decision,
 is near, and that decision routes the unit's page as well as its hold: a
 failure decided after 05:30 reaches Pushover in the same firing, even when
@@ -758,6 +763,52 @@ near when either its first reading or the reading under the lock is near. A
 broader rule, no ping while any capital-safety incident is open on any
 account, is not built yet: today another open capital-safety alert (a Halted
 account, say) does not by itself stop the ping.
+
+**The clock at the ping.** The ping also waits on the host's clock
+evidence, judged before the hold above, so the hold is taken with the clock
+after the wait. The firing takes the host clock lock (the one the clock check
+takes), trying again every 50 milliseconds for up to 50 seconds while another
+reporter holds it (one check of at most 45 seconds and its write), and then
+reads `host-clock.json` without blocking, at most 64 KiB, in the exact layout
+the reporter writes. It pings only when the last check passed, no failure is
+counted, and the check is less than 150 seconds old and not dated after the
+time read once the record is in hand. A lock file removed and made again
+while the firing waits is not the lock, so it counts as a lock that could not
+be taken. Otherwise the firing logs one fixed line,
+`reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
+succeeds without a ping, provided the firing got that far: a record or lock
+that already fails the firing's own clock step earlier (a record it cannot
+parse, a lock it cannot open, a record it cannot write, a failed resolve of
+the clock alert) fails the firing with that step's error, as before, and the
+ping is never reached. The withheld line covers what the ping finds that the
+clock step did not fail on. The reasons are: no clock check is configured; the
+host clock lock could not be taken; the host clock lock stayed busy past 50s;
+no clock check is recorded; the clock record cannot be read; the clock record
+is not one the reporter writes; the last clock check failed; the clock record
+counts failures; the last clock check is stale; the last clock check is dated
+in the future. None carries the check's output, the path or the address. A
+single failed check withholds the ping, although the clock alert waits for two
+in a row; Healthchecks pages only after its grace, so one withheld firing pages
+nothing, but evidence that stays bad (failing, missing, unreadable) or a lock
+held past 50 seconds at every firing takes the check down. The judgement holds
+when it is made, not at the moment of the request: the hold check and the
+address check run after it. Known limits: the delivery bookkeeping in the
+record (`keys`, `sent`, `repeats`, `baselines`) is accepted by name and not
+checked; a passing check whose clock-alert resolve failed in another
+reporter's firing (which fails that firing, not this one) still lets this
+firing ping; and a fresh record
+in a layout the reporter does not write, but which the clock check's lenient
+reader accepts and rewrites cleanly without running a check (when it drops an
+expired receipt or resolves the clock alert), would ping although no passing
+check ran. Only the reporter writes `host-clock.json` today, so that last case
+needs another writer. The 50-second wait is counted from the moment the
+firing reaches the ping, not capped by what is left of the reporter unit's
+4-minute start limit: on a firing that is already slow (slow phone requests,
+Gateway check and summary) with the lock busy, systemd can stop the firing
+during the wait. No ping is sent either way, but the firing then ends as a
+failed reporter unit instead of a quiet withheld line, so you get the failed
+unit's page (`<host>: ti-reporter@<instance>.service failed`) and its journal
+shows the stop at the time limit, not `heartbeat withheld`.
 
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends
