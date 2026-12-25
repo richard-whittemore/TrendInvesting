@@ -658,7 +658,7 @@ keep sell 2 working too.
   trades.** Do it for each trade of sell 2 that IBKR shows, that the ended run's
   log does not hold, and that carries the same IBKR order ID as the refused
   cancellation. With the adapter stopped:
-  `python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"`.
+  `sudo -u ti-trader python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"`.
   `ENGINE_LOG` is the ended run's log, `EXEC_ID` the trade's execution ID, and
   `CLIENT_ORDER_ID` sell 2's. The book you stated already includes these trades,
   and the adapter then passes over them. Without this it sends them to the new

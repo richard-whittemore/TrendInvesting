@@ -681,8 +681,8 @@ start command, without a suffix such as `.handover`. **ENGINE_LOG** is the engin
 (B4). **CLIENT_ORDER_ID** is the order's tag, shown in the stop message and
 in IBKR as the order's reference. Replace the capitals and give your own
 reason. On the server, run the relay commands from
-`/opt/trend-investing/adapter` as the file owner, `ti-trader`. Put
-`sudo -u ti-trader` before `python3`.
+`/opt/trend-investing/adapter` as the file owner, `ti-trader`, as shown below.
+The commands refuse root and other users without changing any files.
 
 ### D1. Expiry and refusal
 
@@ -735,7 +735,7 @@ If any check fails or the record is unclear, stop for a person.
   name. The relay refuses the name `adapter`.
 
   ```sh
-  python3 adapter/ibkr/relay.py retire PENDING_FILE CLIENT_ORDER_ID --by "NAME" --reason "what was wrong and what you fixed"
+  sudo -u ti-trader python3 adapter/ibkr/relay.py retire PENDING_FILE CLIENT_ORDER_ID --by "NAME" --reason "what was wrong and what you fixed"
   ```
 
   The relay refuses `--never-sent` here. It queues `execution.order.retired`
@@ -749,7 +749,7 @@ If any check fails or the record is unclear, stop for a person.
   session cannot be determined even from the log.
 
   ```sh
-  python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --never-sent --reason "why this order can never go out"
+  sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --never-sent --reason "why this order can never go out"
   ```
 
   The relay records your reason and marks the order never sent.
@@ -798,7 +798,7 @@ or conflicts, stop for a person. Do not resend or guess.
   IBKR showed an order previously marked never sent.
 
   ```sh
-  python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"
+  sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"
   ```
 
   Reconcile with IBKR. The command does not tell the engine of a
@@ -806,7 +806,7 @@ or conflicts, stop for a person. Do not resend or guess.
 - **IBKR shows no trace and the adapter recorded that nothing reached
   Gateway.** Only with the `handing-over` mark and a matching entry for
   this input and order in `PENDING_FILE.not-handed-over` can you use
-  `resolve ... --not-handed-over` on any day. Use it if the order must
+  `--not-handed-over` in place of `--sent` on any day. Use it if the order must
   never go out. For Boost, then follow [Boost clearance](#boost-clearance).
   Without this proof, never claim the order was never sent.
 - **No trace and a resend is still wanted.** Only consider `--resend`
@@ -841,7 +841,7 @@ If unsure, stop for a person.
   CORRECTED_EXEC_ID and ORIGINAL_EXEC_ID):
 
   ```sh
-  python3 adapter/ibkr/relay.py acknowledge-correction PENDING_FILE --journal ENGINE_LOG CORRECTED_EXEC_ID --corrects ORIGINAL_EXEC_ID --reason "what IBKR shows"
+  sudo -u ti-trader python3 adapter/ibkr/relay.py acknowledge-correction PENDING_FILE --journal ENGINE_LOG CORRECTED_EXEC_ID --corrects ORIGINAL_EXEC_ID --reason "what IBKR shows"
   ```
 
   The repeat is never recorded as a fill. Reconcile the account before
@@ -859,9 +859,14 @@ If unsure, stop for a person.
   [adapter manual's two procedures](../manual/ibkr-adapter.md#every-stop-and-the-command-that-settles-it)
   (`adapter/ibkr/reports.py`, `adapter/ibkr/relay.py`).
   - **Trade ("after the order was recorded as").** Check the trade in IBKR.
-    Use `acknowledge-late-fill` only with that trade's execution ID from the
-    stop message. Never substitute an order ID for `EXEC_ID`. The engine
-    records no fill for the trade, so [reconcile the account](reconciliation.md).
+    Use only that trade's execution ID from the stop message for `EXEC_ID`.
+    Never substitute an order ID.
+
+    ```sh
+    sudo -u ti-trader python3 adapter/ibkr/relay.py acknowledge-late-fill PENDING_FILE --journal ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason "what IBKR shows"
+    ```
+
+    The engine records no fill for the trade, so [reconcile the account](reconciliation.md).
   - **Status only ("after reporting it").** Leave delivery stopped. Check
     IBKR's order and execution history and [reconcile the account](reconciliation.md).
     There is no execution ID. Do not run `acknowledge-late-fill`.
