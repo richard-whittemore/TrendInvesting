@@ -30,15 +30,6 @@ func withHost(t *testing.T, name string) {
 	t.Cleanup(func() { osHostname = saved })
 }
 
-// issueLiterals is the host's names as the issues channel gives them to its
-// Redactor (hostLiterals): the full name and the part before the first dot.
-// hostLiterals reads the machine's own name, not the osHostname seam, so the
-// test builds the same list from the name it set.
-func issueLiterals(name string) []string {
-	short, _, _ := strings.Cut(name, ".")
-	return []string{name, short}
-}
-
 // Pins that the clock page on the owner's own ntfy server names a host with
 // digit runs as given: phone masking removes only account-shaped words
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone"), and
@@ -91,7 +82,10 @@ func TestAnAlertIssueRemovesTheHostNameWholeAndEveryAccountID(t *testing.T) {
 			}
 			for _, a := range alerts {
 				tr := &fakeTracker{}
-				s := &issuesSender{tracker: tr, redactor: report.NewRedactor(append([]string{"topic-secret"}, issueLiterals(hostName())...))}
+				s := &issuesSender{tracker: tr}
+				// The redactor the run gives the channel, the host's names
+				// from the same lookup the page names it by (withRedaction).
+				withRedaction([]sender{s}, []string{"topic-secret"})
 				s.evidence = func() string { return "order refused for DF1234567 and U1234567 on " + hostName() }
 				if err := s.send(a, 0); err != nil {
 					t.Fatal(err)
