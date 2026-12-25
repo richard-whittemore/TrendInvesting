@@ -519,6 +519,29 @@ func TestSaleSettlementAfterMissingListingInstrument(t *testing.T) {
 			t.Errorf("ReadEndState = %v, want the undecodable listing refused", err)
 		}
 	})
+	// Each row that is not an object, except null, fails the listing's
+	// decode, so the log is refused even before the release; a null row
+	// decodes and is weighed only from the release on (docs/manual/restart.md,
+	// "an undecodable listing").
+	for name, rows := range map[string]string{"a text row": `["x"]`, "a true row": `[true]`, "a false row": `[false]`, "a list row": `[[]]`} {
+		t.Run("before the release, "+name, func(t *testing.T) {
+			entries := append([]journal.Entry{listingInput(`{"account_id":"joint","open_orders":` + rows + `}`)}, endedWithAnUnsentSale(t)...)
+			settlement := neverSent("joint-sale-1")
+			settlement.Run = "broker:listing@0001-01-01T00:00:00Z" // the log's first input names its run
+			if _, err := restart.ReadEndState(entries, "joint", "run-1.log", settlement); err == nil || !strings.Contains(err.Error(), "decode broker:listing in run-1.log") {
+				t.Errorf("ReadEndState = %v, want the undecodable listing refused", err)
+			}
+		})
+	}
+	t.Run("before the release, a null row", func(t *testing.T) {
+		entries := append([]journal.Entry{listingInput(`{"account_id":"joint","open_orders":[null]}`)}, endedWithAnUnsentSale(t)...)
+		settlement := neverSent("joint-sale-1")
+		settlement.Run = "broker:listing@0001-01-01T00:00:00Z" // the log's first input names its run
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log", settlement)
+		if err != nil || end.SaleAttempted || end.SaleRetiredAttempts != 1 {
+			t.Errorf("ReadEndState = %+v, %v, want the settled sale not attempted", end, err)
+		}
+	})
 	// A listing before the sale's release names no later order.
 	t.Run("a partial listing before the release", func(t *testing.T) {
 		entries := append([]journal.Entry{listingInput(ambiguousListings["the sale's ID with no instrument"])}, endedWithAnUnsentSale(t)...)

@@ -156,8 +156,8 @@ recorded before the sale's release does not refuse the log, and nor does
 one in a log with no incident and no `-never-sent` file. One exception:
 in a log that is checked, a snapshot that does not decode as a broker
 snapshot at all (a number where an account, client order ID or instrument
-belongs, a list that is not a list, or a number where a row belongs, as in
-`"open_orders":[1]`) refuses the log even before the release, with the
+belongs, a list that is not a list, or a row that is a number, text,
+`true`, `false` or a list, as in `"open_orders":[1]`) refuses the log even before the release, with the
 decode error as the reason.
 
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
