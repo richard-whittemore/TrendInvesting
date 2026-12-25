@@ -69,8 +69,11 @@ procedure. An upgrade is always a new run.
    quarantine move of step 7); the pending cash check, the adapter steps,
    the IBKR holdings and open-order checks and the kill switch check below
    still apply, and step 7 approves the latest log as for any fresh run.
-   With the old build still installed, hold the install unless every one
-   of these holds. Holding means: start a fresh run on the old build with an
+   For a listed version the "end state is unlatched with no incident"
+   hold below does not apply (the new build reads that state); the other
+   checks below still do. For an unlisted version (every version today)
+   all of them apply: with the old build still installed, hold the
+   install unless every one of these holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
    - **Still no undecided pending cash difference.** Run the same check as
@@ -121,8 +124,8 @@ procedure. An upgrade is always a new run.
    trading decision.
 7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
    `-resume`. The new log begins with its own configuration input. For
-   Boost after a rules version change (checked at step 3a), approve a first
-   run instead: a first run's approval is refused while the state directory
+   Boost after a change to a rules version the new build does not list as
+   recoverable (checked at step 3a), approve a first run instead: a first run's approval is refused while the state directory
    holds an earlier run, so first move each of Boost's logs, unchanged, into
    the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
    new run's adapter follows the Run approvals back only to the first run,

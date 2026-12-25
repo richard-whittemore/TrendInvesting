@@ -1,6 +1,7 @@
 package restart_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -155,11 +156,13 @@ func TestAListedEarlierVersionReadsAsTheCurrentRulesDo(t *testing.T) {
 				}
 			}
 			earlier, id := stamped(t, earlierRules, "test")
+			// The refusal text main's latch.go gave before the list existed.
+			refusal := fmt.Sprintf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", "boost/"+earlierRules+"+test", targetweight.RulesVersion)
 			for reader, got := range readAll(earlier, proposal) {
 				if reader == "end" {
 					t.Errorf("unlisted earlier rules yielded an end state %q", got)
-				} else if !strings.Contains(got, id) || !strings.Contains(got, "does not establish the current Boost rules") {
-					t.Errorf("unlisted %s = %q, want the rules refusal naming %s", reader, got, id)
+				} else if !strings.Contains(got, id) || !strings.Contains(got, refusal) {
+					t.Errorf("unlisted %s = %q, want the unchanged rules refusal %q naming %s", reader, got, refusal, id)
 				}
 			}
 			restart.DeclareRecoverableBoostRules(t, earlierRules)

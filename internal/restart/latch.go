@@ -146,7 +146,8 @@ var recoverableBoostRules = targetweight.BoostRecoverableRules
 // share the exact strategy version, including the build, under current
 // Boost rules or an earlier version listed as recoverable (ADR 0015, ADR
 // 0016 and its note of 2026-12-25, docs/manual/restart.md, "What the
-// approval says"). The refusal reads as before the list existed.
+// approval says"). Any other version gets the same refusal message as an
+// unlisted one, so with the list empty every reader refuses as before.
 func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName string) (*event.OperatorRunApprovedPayload, error) {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
 	if err != nil || strategy != event.TargetWeightStrategyBoost ||

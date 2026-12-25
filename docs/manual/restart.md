@@ -410,16 +410,21 @@ version. A version joins the list only by its own reviewed change, never
 by a setting, and only with a written statement that the four restart
 readers (`ReadEndState`, `CheckApprovedLatch`, `CheckIncidentInForce`,
 `CheckSaleAttempt`) give the same result under the new rules (ADR 0016,
-note of 2026-12-25). That change must also meet the note's listing
+note of 2026-12-25). The statement must also cover the pending cash check
+(`CheckPendingCash`) and the pending cash difference, latest snapshot cash
+and kill switch that `ReadEndState` returns, since the same rules check
+gates them. That change must also meet the note's listing
 prerequisites first, among them a guard that refuses any Boost start while
-the state directory's quarantine/ holds a latched, incident-bearing or
-unreadable log of the account. A listed version changes only the rules
+the state directory's quarantine/ holds a log of the account that ends
+latched, has an incident in force, has an undecided pending cash
+difference, or cannot be read, until the owner records a clearance. A listed version changes only the rules
 check: the stamps must still match exactly, build included, the approval
 must still decode strictly at its recorded schema, sit at input sequence
 2, and be the run's only approval. Unknown, newer and unlisted versions
-refuse as below. To tell whether a version is listed, read the release
-notes of the build's rules-bump change: it says whether the previous
-version joined the list. When it did not, the install hold below applies.
+refuse as below. The source of truth is the list in the installed build's
+code, `BoostRecoverableRules` in `internal/targetweight/handler.go`; it is
+empty today, and any addition is its own reviewed change. When the old
+version is not in it, the install hold below applies.
 
 **If the approval was recorded under another Boost rules version that is
 not listed, recovery stops.** The refusal names the log and approval ID. Every Boost
