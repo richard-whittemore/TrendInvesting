@@ -131,9 +131,11 @@ def render_all(out_dir):
     and copy the helper beside each. The IRA template carries no T-bill
     table, so none is read; a template that did would be refused. Every
     run is rendered and every target checked before any file is written,
-    and a write that finds its file already there (it appeared after the
-    check) removes the files this render wrote and refuses: an earlier
-    file is never replaced, and no mixture of new and earlier files is
+    and any error while writing (a file that appeared after the check, a
+    full disk, an encoding error, an interrupt) removes the files this
+    render wrote, naming any it could not remove, and refuses with exit 2
+    (an interrupt propagates after the cleanup): an earlier file is never
+    replaced, and no mixture of new and earlier files is
     left (runbook, "Ground rules": never overwrite)."""
     _safe_target(out_dir)
     with open(HELPER) as g:
@@ -160,12 +162,20 @@ def render_all(out_dir):
     try:
         for folder, path, body in planned:
             os.makedirs(folder, exist_ok=True)
-            with open(path, "x") as f:
+            with open(path, "x", encoding="utf-8") as f:
                 written.append(path)
                 f.write(body)
-    except OSError as e:
+    except BaseException as e:
+        stuck = []
         for done in written:
-            os.remove(done)
+            try:
+                os.remove(done)
+            except OSError:
+                stuck.append(done)
+        if stuck:
+            print("could not remove: {}".format(", ".join(stuck)), file=sys.stderr)
+        if not isinstance(e, Exception):
+            raise
         if isinstance(e, FileExistsError) and e.filename == path:
             _refuse("refusing to overwrite {}: it appeared while rendering; render into a new folder".format(path))
         _refuse("could not render ({}); nothing from this render was kept".format(e))

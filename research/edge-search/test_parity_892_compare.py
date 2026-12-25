@@ -1157,6 +1157,68 @@ class RenderTest(unittest.TestCase):
             for folder in os.listdir(out):
                 self.assertEqual(os.listdir(os.path.join(out, folder)), [])
 
+    def _render_failing_on_third_write(self, error):
+        real_open = open
+        seen = []
+
+        def failing(path, mode="r", *a, **k):
+            if mode == "x":
+                seen.append((path, k.get("encoding")))
+                if len(seen) == 3:
+                    raise error
+            return real_open(path, mode, *a, **k)
+        return failing, seen
+
+    def test_rendered_files_are_written_as_utf_8(self):
+        failing, seen = self._render_failing_on_third_write(OSError(28, "full"))
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit):
+                    c.render_all(os.path.join(d, "paste"))
+        self.assertTrue(all(enc == "utf-8" for _, enc in seen))
+
+    def test_any_error_while_rendering_is_a_refusal_and_nothing_is_left(self):
+        failing, _ = self._render_failing_on_third_write(UnicodeEncodeError("ascii", "\u00e9", 0, 1, "x"))
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def test_an_interrupt_while_rendering_removes_the_files_and_propagates(self):
+        failing, _ = self._render_failing_on_third_write(KeyboardInterrupt())
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(KeyboardInterrupt):
+                    c.render_all(out)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def test_a_failed_removal_does_not_stop_the_cleanup_and_is_reported(self):
+        failing, _ = self._render_failing_on_third_write(OSError(28, "full"))
+        real_remove = os.remove
+        tried = []
+
+        def remove(path):
+            tried.append(path)
+            if len(tried) == 1:
+                raise PermissionError(13, "denied")
+            real_remove(path)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            err = io.StringIO()
+            with mock.patch("builtins.open", failing), mock.patch.object(c.os, "remove", remove), \
+                    mock.patch("sys.stderr", err):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            self.assertEqual(len(tried), 2)
+            self.assertIn(tried[0], err.getvalue())
+
     def test_a_run_folder_taken_by_a_plain_file_is_a_refusal(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "paste")
