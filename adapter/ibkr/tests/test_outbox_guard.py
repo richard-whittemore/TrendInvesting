@@ -17,7 +17,9 @@ import test_delivery as fixtures
 import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
+import margin_reading
 import relay
+import urgent_snapshot
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -102,10 +104,27 @@ def evidence(loop):
     return saved_evidence(loop.pending, loop.outbox, loop.delivery)
 
 
-def turn_effects(loop):
+def turn_effects():
     """Every call a turn strikes, records, saves or sends through, patched on the class so every instance is seen."""
     return [(relay.Outbox, "strike_all"), (relay.Outbox, "strike"), (relay.Outbox, "append"),
-            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (type(loop.relay), "exchange")]
+            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (relay.Relay, "exchange")]
+
+
+@contextlib.contextmanager
+def no_effects(loop):
+    """A refused start or turn stops before any cleanup, resume or retry (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    effects = turn_effects() + [
+        (relay.Outbox, "extend"), (relay.Outbox, "append_once"), (delivery.Deliverer, "resume"),
+        (margin_reading.MarginReadings, "drop_unsent"), (urgent_snapshot.UrgentSnapshots, "drop_unsent"),
+        (type(loop), "_settle_waiting"),
+    ]
+    with contextlib.ExitStack() as patches:
+        spies = [patches.enter_context(mock.patch.object(
+            owner, name, side_effect=AssertionError(f"refusal reached {owner.__name__}.{name}")))
+            for owner, name in effects]
+        yield
+        for spy in spies:
+            spy.assert_not_called()
 
 
 class StartTests(unittest.TestCase):
@@ -128,7 +147,7 @@ class StartTests(unittest.TestCase):
 
     def refused(self, *words, exception=relay.OutboxInvalid):
         before, sent = evidence(self.loop), list(self.engine.received)
-        with self.assertRaises(exception) as caught:
+        with no_effects(self.loop), self.assertRaises(exception) as caught:
             self.loop.start()
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(self.loop), before)
@@ -1068,6 +1087,43 @@ class StartTests(unittest.TestCase):
                 Path(loop.pending.path).write_text(text)
                 self.refused(loop.pending.path, "not an input object")
 
+    def test_a_pending_file_that_holds_text_masks_an_account_number_in_the_refusal(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.fresh()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.refused(loop.pending.path, "not an input object")
+        self.assertNotIn("1234567", message)
+
+    def test_a_saved_entry_whose_envelope_states_no_exact_type_is_refused(self):
+        # The engine reads the type field case-insensitively, so an envelope
+        # spelling it "TYPE", or stating none, cannot be passed as unrelated
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
+        for spelling in ("TYPE", None):
+            for where in ("outbox", "staged"):
+                with self.subTest(spelling=spelling, where=where):
+                    loop = self.fresh()
+                    item = snapshot("stream", excess=1e300, nl=1e-300)
+                    item.pop("run")
+                    envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, item["payload"], 1)
+                    kind = envelope.pop("type")
+                    if spelling:
+                        envelope[spelling] = kind
+                    entry = dict(item, event_type=None, envelope=envelope)
+                    if where == "outbox":
+                        loop.outbox.append(entry)
+                        self.refused("stream", loop.outbox.path, "cannot be judged", "event type")
+                    else:
+                        stage(loop, [snapshot(), entry], 1)
+                        self.refused("stream", loop.delivery.staged.path, "line 2", "cannot be judged", "event type")
+
+    def test_a_saved_entry_whose_event_type_is_not_text_is_refused(self):
+        for kind in (None, 7, ""):
+            with self.subTest(kind=kind):
+                loop = self.fresh()
+                loop.outbox.append(dict(reading("odd"), event_type=kind))
+                self.refused("odd", "cannot be judged", "event type")
+
     def test_a_staged_entry_whose_envelope_is_not_an_object_is_refused(self):
         for envelope in (None, [], "x"):
             with self.subTest(envelope=envelope):
@@ -1179,14 +1235,8 @@ class RunningTests(unittest.TestCase):
         before, sent = evidence(loop), list(self.engine.received)
         waiting = os.path.lexists(loop.pending.path)
         tracking = json.dumps(loop.delivery._tracking, default=repr, sort_keys=True) if loop.delivery else None
-        never = AssertionError("a refused turn must not strike, save, record or send")
-        with contextlib.ExitStack() as patches:
-            spies = [patches.enter_context(mock.patch.object(owner, name, side_effect=never))
-                     for owner, name in turn_effects(loop)]
-            caught = patches.enter_context(self.assertRaises(exception))
+        with no_effects(loop), self.assertRaises(exception) as caught:
             loop.step()
-        for spy in spies:
-            spy.assert_not_called()
         self.caught = caught.exception
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(loop), before)
@@ -1265,9 +1315,10 @@ class RunningTests(unittest.TestCase):
         # Finite is not enough; each readable figure is judged alone, and an
         # unreadable component beside an invalid one still refuses.
         cases = [(dict(excess_liquidity=1.7e308, net_liquidation=-100), "excess_liquidity"),
-                 (dict(unreadable=["excess-liquidity"], net_liquidation="x"), "net_liquidation"),
-                 (dict(unreadable=["net-liquidation"], excess_liquidity=None), "excess_liquidity"),
-                 (dict(unreadable=["net-liquidation"], excess_liquidity=1.7976931348623157e308), "excess_liquidity")]
+                 (dict(unreadable=["excess-liquidity"], excess_liquidity=0, net_liquidation="x"), "net_liquidation"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=None), "excess_liquidity"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=sys.float_info.max),
+                  "excess_liquidity")]
         for figures, field in cases:
             with self.subTest(field=field, figures=figures):
                 loop = self.started()
@@ -1300,7 +1351,7 @@ class RunningTests(unittest.TestCase):
                 self.stopped(entry["id"], "pending")
 
     def test_running_null_or_non_object_pending_stops_before_drops(self):
-        for content in ("null", "[]", "7"):
+        for content in ("null", "[]", "1", "7", '"tick"'):
             with self.subTest(content=content):
                 loop = self.started()
                 loop.outbox.append(reading())
@@ -1309,6 +1360,14 @@ class RunningTests(unittest.TestCase):
                 loop.close()
                 self.loop = self.site.loop()
                 self.refused("not an input object")
+
+    def test_running_text_pending_masks_an_account_number_in_the_stop(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.started()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.stopped("not an input object", restart=False)
+        self.assertNotIn("1234567", message)
 
     def test_running_unreadable_files_stop_with_the_loaders_error(self):
         # Pending not UTF-8 is a refusal, as at start (docs/manual/ibkr-adapter.md).
@@ -1504,7 +1563,7 @@ class PassingTurnTests(unittest.TestCase):
         with contextlib.ExitStack() as patches:
             spies = {name: patches.enter_context(mock.patch.object(owner, name, autospec=True,
                                                                    side_effect=getattr(owner, name)))
-                     for owner, name in turn_effects(loop)}
+                     for owner, name in turn_effects()}
             loop.step()
         for name, spy in spies.items():
             with self.subTest(name=name):

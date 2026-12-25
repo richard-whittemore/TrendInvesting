@@ -12,13 +12,13 @@ from decimal import Decimal
 
 import relay
 from delivery import DeliveryRecordInvalid
-from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, margin_pair_problems
+from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, margin_pair_problems
 from values import is_unset_figure
 from wire import kinds
 
 
 class CannotJudge(ValueError):
-    """A saved margin entry or account snapshot does not state a usable reading."""
+    """A saved input cannot be classified, or its figures cannot be judged."""
 
 
 Refusal = namedtuple("Refusal", "ident where why content")
@@ -33,6 +33,60 @@ ACCOUNT_FIGURES = {
     kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]: ("net_liquidation", "settled_cash", "total_cash"),
     kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]: ("net_liquidation", "total_cash"),
 }
+
+# Every payload field the checks below read, by its exact name.
+JUDGED_FIELDS = ("unreadable", "as_of_close", "excess_liquidity", "net_liquidation", "read_net_liquidation",
+                 "settled_cash", "total_cash")
+
+
+def _shown_value(value):
+    """A saved value as a refusal shows it: a number as its JSON, other values masked, then cut to 40.
+
+    A number, a bool and null are shown as their JSON unmasked, so a refusal
+    states the figure it refuses. Text, and every list or object, is masked
+    with relay._shown_name's mask (ADR 0028) before the cut, so a damaged
+    value can never carry an account number past the stop's masking. Showing
+    never raises: a value json cannot encode is named by its type alone, so
+    the stop keeps its check-IBKR and do-not-edit lines
+    (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    try:
+        if isinstance(value, str):
+            shown = relay._shown_name(value)
+        elif value is None or isinstance(value, (bool, int, float)):
+            shown = json.dumps(value)
+        else:
+            shown = relay._NAME_TOKEN.sub(relay._mask_name_token, json.dumps(value))
+    except (TypeError, ValueError, RecursionError):
+        return f"a {type(value).__name__} that cannot be shown"
+    return shown if len(shown) <= 40 else shown[:39] + "\u2026"
+
+
+def _classified(item, where):
+    """Require a text type and an object payload of every saved input, unrelated ones included.
+
+    Fail closed (AGENTS.md): cleanup keeps only the saved copy that matches
+    the pending input, and the engine reads an envelope's type field
+    case-insensitively, so an input or entry that states no kind under its
+    exact field name cannot be passed as unrelated
+    (docs/manual/ibkr-adapter.md, "The margin ratio"). The type checked is
+    the one sent: a stream entry's envelope's, else an outbox or staged
+    entry's own.
+    """
+    if where == "pending":
+        head, field, named = item, "type", "the pending input"
+    elif "envelope" in item:
+        head, field, named = item["envelope"], "type", "the entry's envelope"
+        if not isinstance(head, dict):
+            return  # margin_pair refuses an envelope that is not an object
+    else:
+        head, field, named = item, "event_type", "the entry"
+    if field not in head:
+        raise CannotJudge(f"{named} states no event type")
+    if not relay._is_text(head[field]):
+        raise CannotJudge(f"{named}'s event type must be non-empty text, not {_shown_value(head[field])}")
+    if not isinstance(head.get("payload"), dict):
+        raise CannotJudge("payload must be a JSON object")
 
 
 def _content(item, where):
@@ -76,6 +130,34 @@ def _net_field(kind, version, payload):
     return "net_liquidation"
 
 
+def _declared_unreadable(payload):
+    """The unreadable list, checked as BrokerSnapshotPayload.Validate checks it (ADR 0019, "An unavailable balance is not zero").
+
+    Only the four components, strictly ascending (so never twice), and a
+    listed balance carries no value: absent, null or a JSON number equal to
+    zero. A bool is never a number, and anything else is refused, a
+    non-finite token included.
+    """
+    names = payload.get("unreadable", [])
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise CannotJudge("unreadable must be a list of strings")
+    for index, name in enumerate(names):
+        if name not in (EXCESS, NET, OPEN_ORDERS, POSITIONS):
+            raise CannotJudge(f"unreadable component {relay._shown_name(name)} is not recognised")
+        if index and name <= names[index - 1]:
+            raise CannotJudge(f'unreadable components must be strictly ascending; "{name}" follows "{names[index - 1]}"')
+
+    for component, field in ((EXCESS, "excess_liquidity"), (NET, "net_liquidation"), (NET, "read_net_liquidation")):
+        if component not in names:
+            continue
+        value = payload.get(field)
+        if value is None or (type(value) in (int, float) and value == 0):
+            continue
+        balance = component.replace("-", " ")
+        raise CannotJudge(f"an unreadable {balance} carries no value ({field} is {_shown_value(value)})")
+    return names
+
+
 def margin_pair(item, where, zero_rule=True):
     """The floats the alarm would divide, or None for another kind or an incomplete reading.
 
@@ -97,9 +179,17 @@ def margin_pair(item, where, zero_rule=True):
     else:
         return None
     if type(version) is not int or version not in versions:
-        raise CannotJudge(f"unknown schema_version {version!r} for {kind}")
+        raise CannotJudge(f"unknown schema_version {_shown_value(version)} for {kind}")
     if not isinstance(payload, dict):
         raise CannotJudge("payload must be a JSON object")
+    # Fail closed (AGENTS.md): the engine matches a payload's field names in
+    # any case (Go's encoding/json), so a judged field stated in another case
+    # is one it reads but this check would not (docs/manual/ibkr-adapter.md,
+    # "The margin ratio").
+    for key in payload:
+        field = next((name for name in JUDGED_FIELDS if key != name and key.casefold() == name), None)
+        if field:
+            raise CannotJudge(f"{field} is stated in another case, as {relay._shown_name(key)}")
     if kind == kinds.ACCOUNT_SNAPSHOT[0]:
         # The engine has no unset-figure check of its own, so a saved account
         # snapshot's figures get the rule of a fresh read (ADR 0019,
@@ -112,9 +202,7 @@ def margin_pair(item, where, zero_rule=True):
     unreadable = []
     net_field = _net_field(kind, version, payload)
     if kind == BROKER_SNAPSHOT_TYPE:
-        unreadable = payload.get("unreadable", [])
-        if not isinstance(unreadable, list) or not all(isinstance(name, str) for name in unreadable):
-            raise CannotJudge("unreadable must be a list of strings")
+        unreadable = _declared_unreadable(payload)
         close = payload.get("as_of_close", False)
         if type(close) is not bool:
             raise CannotJudge("as_of_close must be a boolean")
@@ -137,22 +225,25 @@ def margin_pair(item, where, zero_rule=True):
 
 def _problem(item, where, zero_rule=True):
     try:
+        _classified(item, where)
         pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
-    if pair is None:
-        return None
-    excess, nl = pair
-    net_field = _net_field(*_content(item, where))
-    zeros = zero_problems(excess, nl, net_field) if zero_rule else []
-    problems = margin_pair_problems(excess, nl)
-    if zeros:
-        why = "zero rule: " + ", ".join(zeros)
-    elif problems:
-        why = "ratio rule: " + ", ".join(problems.values())
-    else:
-        return None
-    return f"{why} (excess_liquidity={excess}, {net_field}={nl})"
+    if pair is not None:
+        excess, nl = pair
+        net_field = _net_field(*_content(item, where))
+        zeros = zero_problems(excess, nl, net_field) if zero_rule else []
+        problems = margin_pair_problems(excess, nl)
+        if zeros:
+            return f"zero rule: {', '.join(zeros)} (excess_liquidity={excess}, {net_field}={nl})"
+        if problems:
+            return f"ratio rule: {', '.join(problems.values())} (excess_liquidity={excess}, {net_field}={nl})"
+    # Checked last, so a more specific refusal above is kept: cleanup matches
+    # the pending input to its saved copies by ID, so every exit needs one
+    # (docs/manual/ibkr-adapter.md, "The margin ratio").
+    if where == "pending" and not relay._is_text(item.get("id")):
+        return "cannot be judged: the pending input has no usable ID"
+    return None
 
 
 def _shown_id(ident):
@@ -195,7 +286,7 @@ def start_refusals(pending, outbox, delivery):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing
         # file, and one lookup that cannot tell counts the file as there.
         where = f"pending {pending.path}"
-        refusals.append(Refusal(None, where, f"cannot be judged: holds {json.dumps(waiting)[:40]}, not an input object",
+        refusals.append(Refusal(None, where, f"cannot be judged: holds {_shown_value(waiting)}, not an input object",
                                 None))
     elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
@@ -303,7 +394,7 @@ def check_while_running(pending, outbox, delivery=None):
     if not isinstance(waiting, dict) and (waiting is not None or there):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
-                        f"holds {json.dumps(waiting)[:40]}, not an input object")
+                        f"holds {_shown_value(waiting)}, not an input object")
     elif waiting is not None:
         judge(waiting, "pending", f"pending {pending.path}")
     try:
@@ -429,7 +520,7 @@ def _handover(pending, path, current, unread=None):
         return warning + f"pending {pending.path} is not an input object: released orders could not be checked"
     ident = waiting.get("id")
     if not relay._is_text(ident):
-        return warning + f"pending {pending.path} has no usable ID to check for released orders"
+        return warning + f"pending {pending.path} has no usable ID to check for released orders; {_CHECK_ANY}"
     prefix = f"pending input {_shown_id(ident)}"
     if current is None:
         why = f": {unread}" if unread is not None else ""

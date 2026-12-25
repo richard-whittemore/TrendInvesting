@@ -426,7 +426,7 @@ class ExtraSnapshotTests(unittest.TestCase):
             ("part sent", lambda loop: (mock.patch("loop.delivery_part_sent", return_value=True),
                                         mock.patch.object(loop.delivery, "deliver"))),
             ("awaits the engine's reply", lambda loop: (
-                mock.patch.object(loop.pending, "load", return_value={"id": "synthetic"}),
+                mock.patch.object(loop.pending, "load", return_value={"id": "synthetic", "type": "market.session.closed", "payload": {}}),
                 mock.patch.object(loop, "_drain"))),
         )
         for why, hold in holds:
