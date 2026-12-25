@@ -526,7 +526,7 @@ func checkResumesLatest(opts options) error {
 				opts.resumePath, source, step, attempt)
 		}
 	}
-	if latest == "" || !samePath(opts.resumePath, prefix+latest) {
+	if latest == "" || !sameExactPath(opts.resumePath, prefix+latest) {
 		step := "resume that log, or start a fresh run with -approval"
 		if found.LatestStopped {
 			step = "that run was stopped cleanly and is not resumed, so start a fresh run with -approval naming it"
