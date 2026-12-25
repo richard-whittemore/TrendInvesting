@@ -97,17 +97,16 @@ If the sync succeeds but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
 The message names the installed file first and the temporary file after it.
 The installed file is whole: keep it, and do not record or re-fetch it
-again (the second write is refused). A recording is also durable by then.
-A stream written into a newly created run folder is not yet guaranteed to
-survive a power cut: the job syncs only the stream's own folder, not the
-parent folders it created. After a power cut, check that the stream is
-still in its run folder. If it is gone, restore it from the backup,
-unchanged, and never write it again (as for "... is missing: the job
-published it" in [A job for the IRAs](#a-job-for-the-iras)). Fix the fault
-(a full disk or wrong permissions, say), then delete the `.part` file it
-names by hand.
+again (the second write is refused). A recording is also durable by then. Fix the fault (a full disk or wrong
+permissions, say), then delete the `.part` file it names by hand.
 The next run reuses the installed file. When both fail, `NotDurable` is the
 one reported.
+A stream written into a newly created run folder is not yet guaranteed to
+survive a power cut: the job syncs only the stream's own folder, not the
+parent folders it created. After a power cut, check that the stream and
+its run folder are still there. If either is gone, write nothing and stop:
+bring it to the owner. Do not restore the server snapshot for it, since
+that rolls back both accounts.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
