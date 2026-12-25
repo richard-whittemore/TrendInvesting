@@ -677,7 +677,8 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    and nothing is planned or sent. It prints no account number. Invented
    prices must never become a paper or live account's facts, so the feed
    checks before connecting that the configuration and the log's own
-   configuration input both say dry-run and name the same account.
+   configuration input both say dry-run and name the same account; a
+   missing, empty or non-text account on either side is refused.
 
    In the configuration and every log line from the header through that
    input, the feed refuses a repeated key, a non-ASCII key, non-finite
@@ -685,8 +686,11 @@ the checkout, once the build with this slice is installed (`sudo ti-release
    followed by `mode` and `mode` followed by `Mode` are ambiguous. The feed
    rejects non-JSON constants such as `NaN` and `Infinity` as well as valid
    JSON numbers such as `1e400` that overflow a float. Integers may have
-   up to 4,300 digits unless Python sets a lower limit. Each refusal names
-   the file and the fault without printing the file's contents.
+   up to 4,300 digits unless Python sets a lower limit; a longer one is
+   refused as "an integer longer than the feed reads". Each of these
+   refusals names the file and the fault without printing the file's
+   contents. A file that is not UTF-8 text also stops the feed before it
+   connects, but with Python's own decoding error.
 6. `sudo systemctl stop ti-engine@trad-ira`, then `sudo journalctl -u
    ti-engine@trad-ira -n 3` shows `wrote .../demo-<today>.journal`: the run
    stopped cleanly. `sudo grep -c '"withheld_reason":"histories-missing"'

@@ -387,7 +387,7 @@ class RepeatedKeyTest(unittest.TestCase):
         for name, (lines, config, path) in cases.items():
             with self.subTest(name):
                 message = self.refuse(lines, config)
-                self.assertEqual(message, f"feed-month: {path} holds a line that cannot be read as JSON, so it is refused")
+                self.assertEqual(message, f"feed-month: {path} holds a line with an integer longer than the feed reads, so it is refused")
                 self.assertNotIn("99999", message)
 
     def test_integer_digit_limit_applies_even_when_python_disables_its_limit(self):
@@ -400,7 +400,29 @@ class RepeatedKeyTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as stop:
                     feed_month.strict(literal + "9", self.config)
                 self.assertEqual(str(stop.exception),
-                                 f"feed-month: {self.config} holds a line that cannot be read as JSON, so it is refused")
+                                 f"feed-month: {self.config} holds a line with an integer longer than the feed reads, so it is refused")
+
+    def test_an_integer_longer_than_the_feed_reads_is_refused_as_such(self):
+        literal = "9" * 4301
+        payload = '{"strategy_id":"momentum","account_id":"DUTEST0001","mode":"dry-run","limit":%s}' % literal
+        message = self.refuse([self.HEADER, self.CONFIGURATION % self.PAYLOAD], payload)
+        self.assertEqual(message, f"feed-month: {self.config} holds a line with an integer longer than the feed "
+                                  "reads, so it is refused")
+
+    def test_a_missing_empty_or_non_string_account_is_refused_before_connecting(self):
+        # The engine requires a nonempty string account_id (internal/event target-weight configuration), so the
+        # same-account check compares only two such strings (AGENTS.md rule 5).
+        good = '"DUTEST0001"'
+        for config_account, logged_account in ((None, '""'), ('""', '""'), ("null", "null"), ("true", "1"),
+                                               (good, '""'), ('""', good), (good, "null"), ("1", good)):
+            with self.subTest(config=config_account, logged=logged_account):
+                def payload(account):
+                    if account is None:
+                        return '{"strategy_id":"momentum","mode":"dry-run"}'
+                    return '{"strategy_id":"momentum","account_id":%s,"mode":"dry-run"}' % account
+                message = self.refuse([self.HEADER, self.CONFIGURATION % payload(logged_account)],
+                                      payload(config_account))
+                self.assertIn("names no account", message)
 
     def test_truncated_json_is_refused_naming_the_path_only(self):
         full = self.CONFIGURATION % self.PAYLOAD

@@ -16,7 +16,7 @@ and the configuration's account in place of the month's placeholder, "trad-ira".
 It feeds only a dry-run (AGENTS.md rule 5): invented prices and cash
 recorded in a paper or live run would become that account's facts, so it
 checks before connecting that the configuration and the log's configuration
-input both say dry-run and name the same account. In the configuration and
+input both say dry-run and name the same nonempty account. In the configuration and
 every log line from the header through that input, it refuses a repeated key,
 a non-ASCII key, non-finite numbers and incomplete or unreadable JSON (ADR 0027,
 Momentum manual, dry-run step 5). Integers may have at most 4,300 digits,
@@ -49,7 +49,13 @@ class NonAsciiKey(ValueError):
 
 
 class NotStandardJson(ValueError):
-    """The feed refuses non-JSON constants such as NaN and valid JSON numbers such as 1e400 that overflow a float."""
+    """The feed refuses non-JSON constants such as NaN and valid JSON numbers such as 1e400 that overflow a float
+    (Momentum manual, dry-run step 5)."""
+
+
+class IntegerTooLong(ValueError):
+    """A JSON integer longer than the feed reads: 4,300 digits, or fewer under a stricter Python limit (Momentum
+    manual, dry-run step 5)."""
 
 
 def reject_constant(_):
@@ -68,8 +74,11 @@ def finite_float(text):
 def bounded_int(text):
     """Keep Python's default 4,300-digit ceiling and any stricter runtime limit (Momentum manual, dry-run step 5)."""
     if len(text.removeprefix("-")) > 4300:
-        raise ValueError()
-    return int(text)
+        raise IntegerTooLong()
+    try:
+        return int(text)
+    except ValueError:
+        raise IntegerTooLong() from None
 
 
 def unique(pairs):
@@ -103,6 +112,9 @@ def strict(text, path):
     except NotStandardJson:
         raise SystemExit("feed-month: {} holds a line with a non-JSON constant or a number that overflows a float, "
                          "so it is refused".format(path)) from None
+    except IntegerTooLong:
+        raise SystemExit("feed-month: {} holds a line with an integer longer than the feed reads, so it is "
+                         "refused".format(path)) from None
     except NonAsciiKey:
         raise SystemExit("feed-month: {} holds a line that states a key outside ASCII, so what it states is "
                          "ambiguous and it is refused".format(path)) from None
@@ -158,7 +170,7 @@ def feed(socket_path, log_path, config_path, month_path, first_sequence=2):
     """Send every line of the month to the engine at socket_path; return the decision log's lines."""
     with open(config_path) as f:
         config = strict(f.read(), config_path)
-    account = config.get("account_id", "")
+    account = config.get("account_id")
     if config.get("mode") != DRY_RUN:
         raise SystemExit("feed-month: {} is not a dry-run configuration: the synthetic month is fed only to a dry-run "
                          "engine".format(config_path))
@@ -166,6 +178,10 @@ def feed(socket_path, log_path, config_path, month_path, first_sequence=2):
     if logged is None or logged.get("mode") != DRY_RUN:
         raise SystemExit("feed-month: {} is not a dry-run run's log: the synthetic month is fed only to a dry-run "
                          "engine".format(log_path))
+    if not (isinstance(account, str) and account and isinstance(logged.get("account_id"), str)
+            and logged["account_id"]):
+        raise SystemExit("feed-month: {} or {} names no account: the engine's configuration needs one "
+                         "(Momentum manual, dry-run step 5)".format(config_path, log_path))
     if logged.get("account_id") != account:
         raise SystemExit("feed-month: {} is not the run of the account {} names".format(log_path, config_path))
     sock = socket.socket(socket.AF_UNIX)
