@@ -1161,6 +1161,11 @@ class RunLockTest(unittest.TestCase):
                 status, out, err = job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")
             self.assertEqual((status, out), (0, ""), err)
             self.assertIn("another run of the trad-ira data job holds its lock", err)
+            # A warm-up or a run by hand has no OnFailure, so the holder is not promised to page
+            # (docs/live-trading/lessons-2026-10.md L2): the operator inspects it instead.
+            self.assertNotIn("pages", err)
+            self.assertIn("inspect the run holding the lock", err)
+            self.assertIn("verify that the session's file was published before the 09:00 cutoff", err)
             self.assertFalse(job.stream_dir().exists())
 
 
@@ -1594,6 +1599,9 @@ class LastFiringLockTest(unittest.TestCase):
             self.assertEqual(status, 1, err)
             self.assertIn("holds its lock", err)
             self.assertIn("last morning firing", err)
+            self.assertNotIn("fails and pages", err)
+            self.assertIn("inspect the run holding the lock", err)
+            self.assertIn("verify that the session's file was published before the 09:00 cutoff", err)
 
 
 

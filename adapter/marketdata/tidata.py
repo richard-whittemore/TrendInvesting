@@ -991,8 +991,14 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
                                            without_universe=without.get(os.path.basename(path), without_universe))
             again = _digest_of(envelopes)
         except fx.NoRecording as e:
-            raise Refused("the run's file {} needs ECB conversion input ({}); replace the run with a fresh run "
-                          "after this upgrade (docs/manual/market-data.md, \"Upgrading to dividend currency conversion\")".format(path, e)) from None
+            # Absent ECB recordings do not by themselves establish a run written before the conversion: the
+            # advice puts restoring them first (docs/manual/market-data.md, "What can go wrong, and what the
+            # step does"); the refusal itself is unchanged.
+            raise Refused("the run's file {} needs ECB conversion input ({}): check for the missing ECB recordings "
+                          "and restore them unchanged from backup first (docs/manual/market-data.md, \"What can go "
+                          "wrong, and what the step does\"); only if the run's files were written before dividend "
+                          "currency conversion, replace the run with a fresh run after this upgrade (\"Upgrading "
+                          "to dividend currency conversion\")".format(path, e)) from None
         except Exception as e:   # a recording missing, a gap or a conflict: the file cannot be re-derived
             raise Refused("the run's file {} cannot be encoded again from its recordings ({}: {}); this stops the "
                           "job for a person".format(path, type(e).__name__, e)) from None
@@ -1165,8 +1171,8 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
         # (a warm-up or a run by hand) has no OnFailure of its own: the firing fails, so it pages
         # (docs/live-trading/lessons-2026-10.md L2; ADR 0019, "Alerting").
         if now() >= quiet_until(settled_session(now(), settle)):
-            raise Refused("{}, and this is the last morning firing: nothing asks again before the 09:00 cutoff, "
-                          "so it fails (check the run holding the lock)".format(e)) from None
+            raise Refused("{}; and this is the last morning firing: nothing asks again before the 09:00 cutoff, "
+                          "so this firing fails".format(e)) from None
         raise
 
 
@@ -1187,8 +1193,12 @@ def _instance_lock(streams, instance):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Busy("another run of the {} data job holds its lock; this one writes nothing (the run holding it "
-                       "writes the file, or fails and pages)".format(instance)) from None
+            # The holder may be a warm-up or a run by hand, which has no OnFailure, so nothing here promises
+            # that it pages (docs/live-trading/lessons-2026-10.md L2; ADR 0019, "Alerting").
+            raise Busy("another run of the {} data job holds its lock; this one writes nothing. A warm-up or a "
+                       "run by hand holding it has no OnFailure and does not page if it fails: inspect the run "
+                       "holding the lock and verify that the session's file was published before the 09:00 "
+                       "cutoff".format(instance)) from None
         try:
             yield
         finally:
