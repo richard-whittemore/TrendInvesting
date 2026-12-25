@@ -681,7 +681,40 @@ class CompareTest(unittest.TestCase):
         self._runs(_RUNS.replace("2020-01-07", "2020-01-06"))
         code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
         self.assertEqual(code, 1, out)
-        self.assertIn("pairs is and oos: FAIL: both were run on the same day", out)
+        self.assertIn("pairs is and oos: FAIL: the in-sample and held-out pairs share a date: 2020-01-06", out)
+        # A split in-sample pair overlapping the held-out day: named as such.
+        lines = _RUNS.splitlines(True)
+        self._runs(lines[0] + lines[1].replace("2020-01-06", "2020-01-07") + lines[2] + lines[3])
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pair is: FAIL: the two runs were not run on the same day", out)
+        self.assertIn("share a date: 2020-01-07", out)
+        self.assertNotIn("both were run", out)
+
+    def test_a_field_name_that_only_unicode_folds_to_one_read_is_an_input_error(self):
+        # Field names are matched in ASCII letter case only; a look-alike
+        # (a ligature, the Kelvin or long s sign) is refused, never read.
+        for name in ("backte\ufb06Id", "bac\u212atestId", "back\u017ftestId"):
+            with self.subTest(name=name):
+                self._pair()
+                body = json.load(open(self._path("IRA_PARITY")))
+                body[name] = body.pop("backtestId")
+                with open(self._path("IRA_PARITY"), "w") as f:
+                    json.dump(body, f)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+        orders = _orders("IRA_PARITY")
+        events = [e for o in orders.values() for e in o.pop("events")]
+        self._results("IRA_PARITY", orders=orders, extra={"orderEvent\u017f": events})
+        with self.assertRaises(c.InputError):
+            self._orders_of("IRA_PARITY")
+
+    def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
+        self._pair()
+        self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record("IRA_PARITY", **{
+            "\u017fhare_quantity": "fractional"})))
+        self.assertEqual(self._compare("is", _Runner({}))[0], 2)
 
     def test_an_unreadable_template_or_default_is_an_input_error(self):
         bad = os.path.join(self.dir, "template.py")

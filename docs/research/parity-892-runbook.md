@@ -77,6 +77,17 @@ repository or through an existing symlink. `parity_export.py` is
 `research/edge-search/momentum/parity_export.py`, copied unchanged. Paste
 these files, not the repository's templates: the template alone will not run.
 
+### Before day 1: check one Download Results file (no credits spent)
+
+The comparison refuses a results file that does not carry its own
+`backtestId` (Step 4), and no Download Results file from the web IDE has
+been checked for one yet. Before running any of the four backtests, open
+the **Download Results** file of any backtest you have already made (any
+project; it costs nothing) in TextEdit and search it for `backtestId`. If it
+is there, go on. If it is not, **stop and tell the supervisor before
+spending any credits**: the comparison would refuse every run's file with
+exit 2.
+
 ## Step 2: set up a project in QuantConnect (once per run)
 
 For each run, in the order of the table:
@@ -129,7 +140,7 @@ The download lands in `~/Downloads`; move it and rename it exactly as shown.
 
 The comparison needs each order's events (its fills and cancels, each with
 its `orderId`, `orderEventId` and `fillQuantity`), either inside every
-order or as a separate `orderEvents` list (its name in any letter case) in the same file, not both; an `orderEvents` that is present but empty of a list (`null`) is refused too.
+order or as a separate `orderEvents` list (its name in any letter case) in the same file, not both. An `orderEvents` that is present but is not a list of events (`null`, a number, text or an object included) is refused. Field names are read in any ASCII letter case; a name spelled with other characters that only look alike (a ligature, the Kelvin sign, a long s) is refused.
 
 Then record each finished run in the day's folder, in a plain text file
 named `runs.txt` (TextEdit: Format, Make Plain Text), one line per run,
@@ -149,7 +160,7 @@ carry its own `backtestId` or carries one other than its run's line. A
 results file without its `backtestId` is refused, not guessed at: nothing
 else ties the file to the run recorded. If the pair's two dates differ, the
 pair is a FAIL (not a same-day pair); and when both pairs are compared
-together, the two pairs on the same day is a FAIL too (the in-sample and
+together, a date shared by the two pairs is a FAIL too (the in-sample and
 out-of-sample pairs are run on different days).
 
 Also add one line per run to `~/Desktop/Trend_Investing/data/parity-892/runs.md`:
@@ -240,7 +251,7 @@ final status. Both are listed in issue #1686.
 | Exit | Meaning |
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0` with `logged` equal to its IRA export orders, every exported month's execution settings and the `IraParity` delay are the run's, and each pair's two `Fundamentals` readings and `runs.txt` dates are the same |
-| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or both pairs were run on one day; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
+| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or the two pairs share a date; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
 | 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.

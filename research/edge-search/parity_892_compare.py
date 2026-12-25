@@ -202,8 +202,13 @@ ABSENT = object()
 
 
 def _one(body, name, where, absent=None):
-    # Any letter case, as Go's encoding/json matches field names.
-    present = [k for k in body if k.casefold() == name.casefold()]
+    # Any ASCII letter case, as Go's encoding/json matches field names. A
+    # non-ASCII name that only Unicode folding makes this one (a ligature,
+    # the Kelvin or long s sign) is refused, never read nor ignored.
+    lookalike = [k for k in body if not k.isascii() and k.casefold() == name.casefold()]
+    if lookalike:
+        raise InputError("{}: field {!r} is not an ASCII spelling of {}".format(where, lookalike[0], name))
+    present = [k for k in body if k.isascii() and k.lower() == name.lower()]
     if len(present) > 1:
         raise InputError("{}: both {} and {}".format(where, *present[:2]))
     return body[present[0]] if present else absent
@@ -301,6 +306,11 @@ def ira_records(orders, where):
                 raise InputError("{}: order {}'s IRA record cannot be read: {}".format(where, o["id"], e))
             if not isinstance(record, dict):
                 raise InputError("{}: order {}'s IRA record is not an object".format(where, o["id"]))
+            # The template writes ASCII field names only; any other name
+            # could be read by Go's case folding as a setting unseen here.
+            odd = [k for k in record if not k.isascii()]
+            if odd:
+                raise InputError("{}: order {}'s IRA record has a non-ASCII field {!r}".format(where, o["id"], odd[0]))
             records.append(record)
     return records
 
@@ -347,10 +357,11 @@ def settings_differ(records, want):
     was planned under, and the comparison is of the variant named only
     (the parity chapter, "The one rule: no mismatch is ever excused"; ADR
     0026, D7-F and its amendment of 2026-10-31 for the D7-F fields).
-    Field names are matched in any letter case, as Go's encoding/json
-    reads them (keys are unique case-folded, _no_duplicates)."""
+    Field names are matched in any ASCII letter case, as Go's encoding/json
+    reads them (keys are unique case-folded, _no_duplicates; a non-ASCII
+    name is refused, ira_records)."""
     for record in records:
-        record = {k.casefold(): v for k, v in record.items()}
+        record = {k.lower(): v for k, v in record.items()}
         for k, v in want.items():
             got = record.get(k)
             if type(got) is bool or got is None or type(got) is not type(v) and not (
@@ -613,8 +624,11 @@ def compare(directory, pair, calendar, runner, out):
     if len(pairs) == 2:
         # The in-sample pair on one day, the held-out pair on another
         # (runbook, "Ground rules").
-        if {item[6][0] for item in planned if item[0] == "is"} & {item[6][0] for item in planned if item[0] == "oos"}:
-            print("pairs is and oos: FAIL: both were run on the same day", file=out)
+        shared = sorted({item[6][0] for item in planned if item[0] == "is"}
+                        & {item[6][0] for item in planned if item[0] == "oos"})
+        if shared:
+            print("pairs is and oos: FAIL: the in-sample and held-out pairs share a date: {}".format(
+                ", ".join(shared)), file=out)
             code = 1
     try:
         with tempfile.TemporaryDirectory(prefix="parity-892-work-") as work:
