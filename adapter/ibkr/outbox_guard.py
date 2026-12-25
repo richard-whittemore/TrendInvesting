@@ -76,11 +76,13 @@ def _net_field(kind, version, payload):
     return "net_liquidation"
 
 
-def margin_pair(item, where):
+def margin_pair(item, where, zero_rule=True):
     """The floats the alarm would divide, or None for another kind or an incomplete reading.
 
     Use the read-time balance on a close valuation (BrokerSnapshotPayload.AlarmNetLiquidation,
     ADR 0019). Only an explicitly unreadable component can carry a placeholder zero.
+    With zero_rule False (the running check) a readable zero beside an
+    unreadable component passes; every other check is the same.
     """
     if "envelope" in item and where != "pending" and not isinstance(item["envelope"], dict):
         # Fail closed (AGENTS.md): an envelope that is not an object states no kind to pass.
@@ -126,23 +128,23 @@ def margin_pair(item, where):
     excess = None if EXCESS in unreadable else _amount(payload, "excess_liquidity")
     nl = None if NET in unreadable else _amount(payload, net_field)
     if excess is None or nl is None:
-        if zero_problems(excess, nl):
+        if zero_rule and zero_problems(excess, nl):
             field = net_field if excess is None else "excess_liquidity"
             raise CannotJudge(f"zero rule: readable {field} is {payload[field]}")
         return None
     return excess, nl
 
 
-def _problem(item, where):
+def _problem(item, where, zero_rule=True):
     try:
-        pair = margin_pair(item, where)
+        pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
     if pair is None:
         return None
     excess, nl = pair
     net_field = _net_field(*_content(item, where))
-    zeros = zero_problems(excess, nl, net_field)
+    zeros = zero_problems(excess, nl, net_field) if zero_rule else []
     problems = margin_pair_problems(excess, nl)
     if zeros:
         why = "zero rule: " + ", ".join(zeros)
@@ -177,8 +179,9 @@ def start_refusals(pending, outbox, delivery):
         # Not UTF-8 stops as a refusal, so check_at_start adds the hand-over
         # risk and the do-not-edit list (docs/manual/ibkr-adapter.md).
         raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
-    if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
-        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
+    if not isinstance(waiting, dict) and (waiting is not None or _pending_there(pending)):
+        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing
+        # file, and one lookup that cannot tell counts the file as there.
         where = f"pending {pending.path}"
         refusals.append(Refusal(None, where, f"cannot be judged: holds {json.dumps(waiting)[:40]}, not an input object",
                                 None))
@@ -195,6 +198,114 @@ def start_refusals(pending, outbox, delivery):
         pending.handovers()
         pending.decisions()
     return refusals, locations
+
+
+def _do_not_edit(pending, outbox, delivery):
+    """The stop line, naming every file the next start's verdict reads (docs/manual/ibkr-adapter.md)."""
+    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
+    if delivery is not None:
+        files.extend((delivery.record.path, delivery.staged.path))
+    return "developer intervention required; do not edit the files: " + ", ".join(files)
+
+
+# A pending file at the top of a turn is an exchange left unfinished, which
+# may already have released orders; the running check cannot judge them, so
+# the person checks IBKR first (docs/manual/ibkr-adapter.md, "The margin ratio").
+_CHECK_PENDING = ("a pending input was waiting and may already have released orders: check IBKR's open orders, "
+                  "executions and order history before anything restarts.")
+
+
+def _pending_there(pending):
+    """Whether a pending file is there; one that cannot be looked at counts as there (fail closed, AGENTS.md)."""
+    try:
+        os.lstat(pending.path)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
+
+
+def _restated(err, text):
+    """err's own type saying text; a decoder error keeps its position, an OS error its number.
+
+    Any other type whose message would not read as text becomes relay.OutboxInvalid.
+    """
+    if isinstance(err, OSError):
+        return type(err)(err.errno, text) if err.errno is not None else type(err)(text)
+    err.args = (text,)
+    return err if str(err) == text else relay.OutboxInvalid(text)
+
+
+def check_while_running(pending, outbox, delivery=None):
+    """Judge the pending input and outbox entries saved before the turn, before any cleanup.
+
+    The rule is docs/manual/ibkr-adapter.md, "The margin ratio".
+
+    It loads each file once, at the top of the turn, and judges what they
+    hold then. An entry recorded after that load, by this turn from a fresh
+    read under the fresh-read rules or by another program through the
+    outbox's lock, is first judged at the top of the next turn; this turn
+    may already have sent it. The start scan's rules apply, except the zero
+    rule (docs/manual/ibkr-adapter.md, "The margin ratio"): a genuine fresh
+    zero must still reach the engine, where Excess Liquidity below 20% of
+    net liquidation, or net liquidation of zero or less, is urgent
+    (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm"). It
+    never refuses what the next start would pass, and writes nothing. A
+    refusal raises relay.OutboxInvalid, a stop for a person. A loader's own
+    error, of any type, keeps its type, naming the file.
+
+    Every stop ends with one line: a summary, the check-IBKR line when a
+    pending file is there, then the do-not-edit line. A failed-unit page
+    reads only that last line, and only its first 300 characters
+    (internal/report.UnitFailedReason), so the summary and the check-IBKR
+    line come before the long file list.
+    """
+    refusals = []
+    # One conservative lookup decides both the check-IBKR line and whether a
+    # null pending input is a file (fail closed, AGENTS.md).
+    there = _pending_there(pending)
+    check = f"{_CHECK_PENDING} " if there else ""
+    files = _do_not_edit(pending, outbox, delivery)
+
+    def stop(summary):
+        return f"Saved margin readings {summary} while running: {check}{files}"
+
+    unreadable = stop("could not be read")
+
+    def judge(item, source, where):
+        why = _problem(item, source, zero_rule=False)
+        if why:
+            ident = item.get("id")
+            refusals.append(f"{where}: {ident if relay._is_text(ident) else 'no usable ID'}: {why}")
+
+    try:
+        waiting = pending.load()
+    except UnicodeDecodeError as err:
+        # As at start (start_refusals): not UTF-8 is a refusal.
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{unreadable}") from None
+    except json.JSONDecodeError as err:
+        raise _restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}")
+    except Exception as err:
+        raise _restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}")
+    if not isinstance(waiting, dict) and (waiting is not None or there):
+        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
+        refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
+                        f"holds {json.dumps(waiting)[:40]}, not an input object")
+    elif waiting is not None:
+        judge(waiting, "pending", f"pending {pending.path}")
+    try:
+        entries = outbox.load()
+    except relay.OutboxInvalid as err:
+        # The loader's message names the outbox.
+        raise _restated(err, f"{err}\n{unreadable}")
+    except Exception as err:
+        raise _restated(err, f"outbox {outbox.path} could not be read: {err}\n{unreadable}")
+    for index, entry in enumerate(entries, 1):
+        judge(entry, "outbox", f"outbox {outbox.path} element {index}")
+    if refusals:
+        raise relay.OutboxInvalid("\n".join(
+            ["Saved margin readings refused while running:", *refusals, stop("refused")]))
 
 
 def _log_view(refusal, committed):
@@ -386,10 +497,7 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     risk = _handover(pending, engine_log_path, current, unread)
     if risk:
         lines.append(risk)
-    files = [pending.path, outbox.path, pending.handover_path, pending.decisions_path, pending.run_ended_path]
-    if delivery is not None:
-        files.extend((delivery.record.path, delivery.staged.path))
-    lines.append("developer intervention required; do not edit the files: " + ", ".join(files))
+    lines.append(_do_not_edit(pending, outbox, delivery))
     message = "\n".join(lines)
     if failed_load is not None:
         # Preserve the loader's exception type and metadata, including the

@@ -312,6 +312,48 @@ summary is no longer used.
   prevent the engine replaying its own log before it listens. It leaves
   the pending input, outbox, hand-over marks and decisions, delivery record
   and staged file unchanged on refusal. See `OutboxInvalid` below.
+
+  **While running**, at the top of every turn and before it drops any
+  unsent margin reading or urgent snapshot, retries the pending input or
+  sends anything, the adapter checks the pending input and every outbox
+  entry again by the same rules, with one exception: a zero is not refused
+  while running. A genuine fresh zero Excess Liquidity must still reach
+  the engine and count as urgent ([the margin-cushion
+  alarm](states-and-kill-switch.md#the-margin-cushion-alarm)). A pending
+  file that holds JSON `null` or anything but an input object is refused
+  here too. It does not check staged files while running. At start and
+  while running, a pending file the adapter cannot tell is there counts
+  as there, so a JSON `null` read from it is refused, never taken as no file.
+
+  The check reads the pending file and the outbox once, at the top of the
+  turn, so it judges what was saved before the turn began. An entry
+  recorded later in the same turn (a margin reading or broker snapshot
+  from the adapter's own fresh read, which the fresh-read rules above
+  cover, or an entry another program adds to the outbox) is first checked
+  at the top of the next turn, and the turn that recorded it may already
+  have sent it.
+
+  A refusal stops the adapter for a person with "Saved margin readings
+  refused while running". A pending file or an outbox the adapter cannot
+  read (torn mid-write, not readable, or past a reader's limit) also stops
+  it for a person, with the reader's own error and type in place of that
+  heading, naming the file. Whenever a pending file is there, or the
+  adapter cannot tell, the message also says the pending input may already
+  have released orders: check IBKR's open orders, executions and order
+  history before anything restarts. The message's last line is the one a
+  failed-unit page shows: it begins "Saved margin readings refused while
+  running:" (or "Saved margin readings could not be read while running:"),
+  then that check-IBKR sentence when it applies, then the do-not-edit line
+  naming the same files as the start's. The pending input, the outbox, its set-aside file, the
+  hand-over marks, decisions, run, run-ended, never-sent, refused and
+  not-handed-over records, and the delivery record and staged file are all
+  left as they were. Like every stop for a person, it ends an open
+  incomplete-read episode: its `.incomplete-read` record is removed, so a
+  later start never resumes an episode that has already paged (ADR 0025,
+  amended 2026-12-14, clarification 4). Anything refused while running is refused
+  again at the next start, so restarting does not clear it. Leave the
+  adapter stopped, keep the named files intact and give the message to the
+  developer.
 - **Cash in another currency.** IBKR also sends a cash line per currency
   the account holds (`CashBalance` and `TotalCashBalance`). The engine
   keeps its books in US dollars only. So if one of those lines shows a
@@ -1323,6 +1365,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | A warning: "stream folder ... skipped: its log's first records cannot be read, so it cannot be matched to any run" | The warning that comes with the stop in the row above | As that row |
 | "the delivery record ... cannot be read" | The `.delivered` file beside the pending file holds something the adapter did not write | Restore it from the backup as it was; never edit it |
 | "the staged batch ... cannot be read" | This run's unfinished `.delivered.staged` file is missing, unreadable or differs in checksum or length from the `.delivered` record. At startup the adapter stops before sending even the part already in the outbox. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Check IBKR first for any orders named. Leave the adapter stopped and involve the developer to restore both files together from backup. Never edit either ([market data](market-data.md), "What can go wrong") |
+| "Saved margin readings refused while running" (`OutboxInvalid`) | At the top of a turn, before any cleanup, retry or send, the pending input or an outbox entry saved before the turn failed the margin check ("The margin ratio" above): an unsafe ratio, a reading or figure that cannot be judged, or a pending file that is not an input object. A pending file or outbox that cannot be read stops with the reader's own error, naming the file; the last line then begins "Saved margin readings could not be read while running". Each line names the location, the input's ID (or "no usable ID") and the reason. A zero is not refused while running. With a pending file there, the message's last line, the one a failed-unit page shows, says the pending input may already have released orders, before the do-not-edit list | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the message says a pending input was waiting, check IBKR's open orders, executions and order history for orders it may have released first. Leave the adapter stopped, keep all named files intact and give the message to the developer. Restarting stops at "Saved margin readings refused at start" on the same files |
 | "Saved margin readings refused at start" (`OutboxInvalid`) | The message gives each refused input's ID or position, location, reason and what the current engine log shows. A pending file that is not a JSON object (JSON `null` included), and a staged entry whose envelope is not an object, are refused as "cannot be judged". It also identifies orders released for the pending input, even if another input caused the stop. For a pending input with a usable ID, the adapter first reads the log twice. It compares the header's configuration hash and strategy version, the committed group count and the next sequence. It also compares committed input IDs, types, schema versions, sequences, payloads and marks, along with release payloads. The comparison excludes envelope timestamps, sources, correlation and causation IDs, and release envelope metadata. A mismatch or a broken record hash chain prevents it from listing orders. If it already found the input committed in an earlier run, that log must still show the input and every order it identified as unsent for that input. The message distinguishes an earlier run it could not identify from a named run whose log it could not read. If the pending input is "absent from the engine log on the first read" and no earlier run confirms a commit, the adapter checks the current log again. It reports "was not found committed" if the input is still absent, "commitment changed during the check" if the commit now appears, or "commitment could not be rechecked" if the log cannot be read or verified. In each case it asks you to check IBKR for any order the input released. An unmarked order or one cleared for resending may already be at IBKR | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR for those orders first.** Leave the adapter stopped, keep all named files intact and give the message to the developer. Restarting repeats the check. No `relay.py resolve` option clears a refused margin reading or account snapshot |
 | "is not JSON", "is not ... as ... writes one", "is not a list of inputs as the adapter records them", "names one input twice", "states the field ... twice in one object", "is not a record of the run an input was sent to" or "is not a list of held reports", naming another of the adapter's files: the pending file, `.handover`, `.handover.decisions`, `.run`, `.run-ended`, `.not-handed-over`, `.corrections`, `.late-fills`, `.outbox`, `.outbox.set-aside` or `.held` | The file holds something the adapter did not write. A pending file that is not UTF-8 is refused as "pending <path> is not JSON", followed by "pending input could not be read to check released orders" (no released order was checked, so check IBKR) and the list of files not to edit. A pending file that is UTF-8 but not JSON stops with the JSON reader's own message (such as "Expecting value"), with the same lines after it. “States the field ... twice in one object” means a field such as an open order’s `client_order_id` occurs twice, even if the values agree. The message quotes the name, masks account numbers (only a client order ID of the engine's own form, `tw-` and 24 hex digits, is shown whole; any other name, a `tw-` one included, is masked) and limits the displayed name to 64 characters. Before resuming delivery or retrying a pending input, the adapter checks `.outbox`, `.handover`, `.handover.decisions` and `.run-ended` (including any set-aside texts in its lines). A repeat stops it before cleanup or sending. The pending input and the `.run`, `.not-handed-over`, `.corrections`, `.late-fills`, `.refused` and `.never-sent` records are not yet checked for a repeated field. Only a settlement that needs to set entries aside reads the separate `.outbox.set-aside` file. A command that encounters a repeat refuses. During a run, the delivery warning lists an unreadable outbox as waiting, and the order-due check counts unreadable evidence as an order due. A repeat on a send or cleanup read ends the run. The failing read sends, strikes, sets aside and rewrites nothing. Earlier exchanges, hand-overs and recorded broker evidence stand. | Never edit or delete it to get past the stop, and never put back an old `.outbox`: it would lose inputs recorded since. For `.handover`, `.handover.decisions` and `.run-ended`, follow [re-delivery](redelivery.md), "What can go wrong". For the others, leave the adapter stopped, check IBKR's open orders and today's trades, and tell the developer |
 | IBKR error 326 | At startup, or after the 30-second grace following its own session close, another program holds this engine's client ID; the adapter stops and never picks another | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Stop the other program. A transient 326 after its own close is retried as described under "Scheduled interruptions" |
