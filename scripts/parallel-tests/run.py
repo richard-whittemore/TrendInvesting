@@ -146,7 +146,9 @@ def run_units(units, workers, args, work):
     waiting, running = list(units), []
     try:
         while waiting or running:
+            check_interrupted()
             while waiting and len(running) < workers:
+                check_interrupted()  # between one start and the next: a signal recorded before this check starts no further child
                 unit = waiting.pop(0)
                 running.append(unit)  # before it starts, so an interruption in between still ends it
                 print("start {:21}{}".format("", unit.name), flush=True)
@@ -237,8 +239,23 @@ def parent(args, work):
     return 0 if ok else 1
 
 
+# The first signal that asked this run to end: a list, empty until one arrives. The handler only records it:
+# an exception raised from inside the handler could surface in the middle of a Popen call (just after poll took
+# the handle's waitpid lock, say), leaving the handle unusable and the later wait on that child unable to return.
+# The run ends at its own check instead, between one Popen call and the next (docs/development.md, "Ending
+# processes").
+INTERRUPTED = []
+
+
 def interrupted(signum, frame):
-    raise SystemExit(128 + signum)
+    if not INTERRUPTED:
+        INTERRUPTED.append(signum)
+
+
+def check_interrupted():
+    """End the run, as a signal would, once one has asked it to."""
+    if INTERRUPTED:
+        raise SystemExit(128 + INTERRUPTED[0])
 
 
 def main():
@@ -259,7 +276,9 @@ def main():
     for number in SIGNALS:
         signal.signal(number, interrupted)
     with tempfile.TemporaryDirectory(prefix="p") as work:
-        return parent(args, work)
+        status = parent(args, work)
+    check_interrupted()  # a signal after the last child ended still fails the run
+    return status
 
 
 if __name__ == "__main__":
