@@ -529,6 +529,22 @@ func TestSaleSettlementAfterMissingListingInstrument(t *testing.T) {
 			t.Errorf("ReadEndState = %+v, %v, want the settled sale not attempted", end, err)
 		}
 	})
+	// Outside an incident a listing that could name an order being settled
+	// as never sent refuses the reading too, even after a later clear
+	// listing: it may name that order (ADR 0019, amended 2026-10-17,
+	// reading 4; fail closed, AGENTS.md).
+	for name, raw := range ambiguousListings {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("no incident, a settled release, %s/later clear listing %v", name, later), func(t *testing.T) {
+				entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, "joint-sale-1"), listingInput(raw)}
+				if later {
+					entries = append(entries, clearListing())
+				}
+				_, err := restart.ReadEndState(entries, "joint", "run-1.log", neverSent("joint-sale-1"))
+				refused(t, "ReadEndState with the settlement", err)
+			})
+		}
+	}
 	// Without an incident or a settlement the sale scan does not run.
 	t.Run("a log with no incident and no settlement", func(t *testing.T) {
 		entries := []journal.Entry{sessionInput(t, "session:1"), saleReleased(t, "joint-sale-1"), listingInput(ambiguousListings["the sale's ID with no instrument"])}
