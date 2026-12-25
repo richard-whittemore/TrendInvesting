@@ -89,21 +89,17 @@ func decidedLatch(env event.Envelope, logName string) (bool, error) {
 // incident or sale attempt (ADR 0019, amended 2026-10-15). Fail closed
 // even when the acceptance stands alone (AGENTS.md). Every reading of a
 // log's sale attempt, latch, incident and pending cash starts here, so here
-// a refusal mark recorded as an input refuses them: only in a log whose
-// configuration reads cleanly as Boost's, one beside a retirement, fill or
-// order status (checkBoostMarkAsInput); in any other log, Momentum's or one
-// whose strategy is missing, unreadable or unknown, any such mark
-// (checkAnyMarkAsInput), so an unread strategy never loosens the check
-// (ADR 0026, point 5; fail closed, AGENTS.md).
+// any refusal mark recorded as an input refuses them, whatever the log's
+// strategy, end state or other records and whatever input ID the mark
+// states (checkAnyMarkAsInput). It runs before the strategy is read, so no
+// strategy, read or unread, loosens it (ADR 0026, point 5; ADR 0027, note
+// of 2026-12-17, "a refused venue report is marked in the log"; fail
+// closed, AGENTS.md).
 func approvalIndex(entries []journal.Entry, logName string) (int, *event.OperatorRunApprovedPayload, error) {
-	strategy, strategyErr := logStrategy(entries, logName)
-	check := checkAnyMarkAsInput
-	if strategyErr == nil && strategy == event.TargetWeightStrategyBoost {
-		check = checkBoostMarkAsInput
-	}
-	if err := check(entries, logName); err != nil {
+	if err := checkAnyMarkAsInput(entries, logName); err != nil {
 		return -1, nil, err
 	}
+	strategy, strategyErr := logStrategy(entries, logName)
 	if strategyErr == nil && strategy == event.TargetWeightStrategyMomentum {
 		return acceptedApprovalIndex(entries, logName)
 	}

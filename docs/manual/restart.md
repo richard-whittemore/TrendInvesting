@@ -783,17 +783,14 @@ sale attempt, latch, incident, pending cash and rebalance refuse such a
 mark too, so no reading of the log can free a sale or end a sell. You
 should not reach this check through either command:
 
-- **Boost:** whatever input ID the mark states, and wherever it stands in the
-  log, once the log records a retirement, fill or order status, every reading
-  of the log's sale attempt, latch, incident and pending cash refuses. A Boost
-  log with such a mark and none of those records reads as it would without
-  the mark, because none of its records can free the sale. This applies only
-  to a log whose configuration reads cleanly as Boost's.
-- **Traditional IRA (Momentum):** any such mark refuses every reading of the
-  log, wherever it stands. A log whose strategy is missing, unreadable or
+- **Every strategy, Boost and Traditional IRA (Momentum) alike:** any such
+  mark, whatever input ID it states and wherever it stands, refuses every
+  reading of the log's sale attempt, latch, incident, pending cash and
+  rebalance, whether the run ended Normal or in an incident and whatever
+  else the log records. A log whose strategy is missing, unreadable or
   unknown is refused the same way, so a strategy that cannot be read never
-  loosens the check. The rebalance reading refuses any such mark in a log of
-  any strategy.
+  loosens the check. A mark placed among the decisions of the input it
+  refuses is not affected and reads as before.
 
 Their message says `<log> cannot be read back` and names the mark's type
 and ID.
