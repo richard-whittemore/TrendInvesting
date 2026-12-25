@@ -226,8 +226,14 @@ the installer writes its PID or just after it removes it.
    `sudo fuser -v /opt/trend-investing/releases/.install.flock`. The folder
    can still contain a private build copy. Never remove
    `releases/.install.flock`: it is the kernel lock both installers hold while
-   they run, and the kernel frees it when they end. Deal with any `.replaced`
-   build as above and check status again. Finish any unfinished release
+   they run, and the kernel frees it when they end. If `.replaced` exists,
+   check whether `releases/<tag>` for its tag exists too. If both exist
+   (a reinstall of the same tag stopped after setting the old copy aside),
+   keep both and follow the two-folder steps under "Release state" in
+   [server](../manual/server.md): read `current`, `previous` and
+   `installing` first, and decide with the owner which copy is the rollback
+   build before parking either. Only when the tag's folder is absent, handle
+   `.replaced` as in "If a release fails part way" above. Then check status again. Finish any unfinished release
    before running services. An installer that resumes after the folder was
    removed finds its `pid` file gone and stops with `lost the install lock
    before publishing NAME; NAME unchanged`, changing nothing more, putting
