@@ -490,9 +490,10 @@ Each record, including the first `current`, is written to a fresh file and flush
 
 **If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases.
 
-Read the whole final line. Before printing it, `ti-release` closes any maintenance window it opened, clears its temporary files and removes the release lock. If it cannot close the window or remove the lock, the line names each failure, even when the build was put back.
+Read the whole final line. Before printing it, `ti-release` tries once to close its own maintenance window, clear its temporary files and remove the release lock, in that order. If it cannot close the window or remove the lock, the line names each failure, even when the build was put back.
 
-- If the window could not be closed, it ends by itself within 7 minutes.
+- `ti-maintenance end --id <id>` succeeds without changing anything if the marker is absent or belongs to a different window. If it cannot read an existing marker, it leaves the marker in place and fails. The final line includes `ALERT: the maintenance window could not be closed`. The release's own window expires within 7 minutes.
+- If a stop signal interrupts cleanup of temporary files, `ti-release` leaves the lock in place and still prints the outcome with `ALERT: the release lock could not be removed`. If the lock was already removed, it prints the outcome without trying to remove the lock again.
 - If the lock remains, run `sudo ti-release --status` and check both `ti-release` and `provision.sh services` before clearing it. If the PID is unknown or either installer may still be running, leave the lock alone. Follow the [stale lock instructions](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
 
 The same line tells you what happened to the build.

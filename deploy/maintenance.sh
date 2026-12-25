@@ -177,10 +177,13 @@ case $cmd in
     take_lock
     if test "${2-}" = --id; then
       test $# -eq 3 && [[ $3 =~ ^[0-9a-f]{16}$ ]] || die "usage: ti-maintenance end [--id ID]"
-      # Only the window with that id, checked and removed under the lock: one
-      # started since, by anyone else, stays.
-      read_marker
-      raw=$(cat "$file" 2>/dev/null || true)
+      # Check and remove under the lock. A missing marker or a different id
+      # needs no action, but a failed read cannot confirm either one
+      # (docs/manual/server.md, "If a release fails part way").
+      raw=
+      if test -e "$file" || test -L "$file"; then
+        raw=$(cat "$file") || die "could not read $file to close window $3"
+      fi
       if [[ $raw =~ $layout ]] && test "${BASH_REMATCH[1]}" = "$3"; then
         if test "${TI_MAINTENANCE_NO_ROOT:-0}" = 1 && test -n "${TI_MAINTENANCE_AFTER_CHECK:-}"; then eval "$TI_MAINTENANCE_AFTER_CHECK"; fi
         rm -f "$file"

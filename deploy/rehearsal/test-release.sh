@@ -322,8 +322,22 @@ interrupted_release() {
       local arg
       for arg in "$@"; do
         if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
+        if test "${FAKE_CLEANUP_TERM:-}" = scratch && test "$arg" = "$TI_PREFIX/releases/.replaced"; then
+          echo "remove scratch" >>"$FAKE_CTL_LOG"
+          if test -z "${signalled:-}"; then
+            signalled=1
+            kill -TERM "$$"
+          fi
+        fi
       done
       command rm "$@"
+    }
+    rmdir() {
+      command rmdir "$@" || return 1
+      if test "${FAKE_CLEANUP_TERM:-}" = lock && test "$1" = "$TI_PREFIX/releases/.lock"; then
+        echo "removed lock" >>"$FAKE_CTL_LOG"
+        kill -TERM "$$"
+      fi
     }
     source "$0"
   ' "$script" "$@"
@@ -333,7 +347,7 @@ interrupted_release() {
 run() {
   local s=0 release=$script
   rm -f "$work/ctl.log.lists"
-  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}"; then release=interrupted_release; fi
+  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}${FAKE_CLEANUP_TERM:-}"; then release=interrupted_release; fi
   "$release" "$@" >"$work/out" 2>&1 || s=$?
   echo "$s"
 }
@@ -2131,6 +2145,47 @@ expect "the failed close is attempted once" "MAINT end --id 0123456789abcdef;" "
 expect "the final line reports the failed close" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
 says "the failed close" "it ends by itself within 7 minutes"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "the failed close prevented lock removal"
+
+# Use the real helper throughout. Only end --id loses the ability to read
+# the marker, after the install has checked how long the window has left.
+fresh_server
+mkdir "$work/unreadable"
+cat >"$work/unreadable/maintenance" <<'STUB'
+#!/bin/bash
+if test "$1" = end; then PATH="${0%/*}:$PATH"; fi
+exec "$REAL_MAINTENANCE" "$@"
+STUB
+cat >"$work/unreadable/cat" <<'STUB'
+#!/bin/bash
+if test "$1" = "$TI_MAINTENANCE_FILE"; then
+  echo "marker read failed" >>"$FAKE_CTL_LOG"
+  exit 1
+fi
+exec /bin/cat "$@"
+STUB
+chmod +x "$work/unreadable/maintenance" "$work/unreadable/cat"
+expect "a failed release with an unreadable marker" 1 "$(TI_RELEASE_WAIT=1 PATH="$PATH:$here/stubs" \
+  TI_MAINTENANCE="$work/unreadable/maintenance" REAL_MAINTENANCE="$repo/deploy/maintenance.sh" \
+  TI_MAINTENANCE_FILE="$work/maintenance.json" TI_MAINTENANCE_NO_ROOT=1 TI_MAINTENANCE_NOW=1793200000 run --engine v1.2.0)"
+expect "one failed marker read" "marker read failed;" "$(lines_of '^marker read failed')"
+test -s "$work/maintenance.json" || fail "the unreadable window marker was removed"
+expect "the final line reports the unreadable marker" "$outcome; ALERT: the maintenance window could not be closed" "$(tail -n 1 "$work/out")"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the unreadable marker prevented lock removal"
+
+# A signal cannot restart cleanup or suppress the outcome (docs/manual/server.md,
+# "If a release fails part way"). Interrupt only the release shell itself.
+fresh_server
+expect "TERM during scratch removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=scratch run --engine v1.2.0 2>/dev/null)"
+expect "scratch removal attempted once" "remove scratch;" "$(lines_of '^remove scratch')"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "TERM during scratch removal dropped the lock"
+expect "the interrupted cleanup reports the lock" "$outcome; ALERT: the release lock could not be removed" "$(tail -n 1 "$work/out")"
+
+fresh_server
+expect "TERM just after lock removal" 1 "$(TI_RELEASE_WAIT=1 FAKE_CLEANUP_TERM=lock run --engine v1.2.0 2>/dev/null)"
+expect "TERM followed lock removal" "removed lock;" "$(lines_of '^removed lock')"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "the lock remains after removal"
+if grep -q 'cannot confirm ownership' "$work/out"; then fail "TERM repeated cleanup after dropping the lock"; fi
+expect "TERM after lock removal preserves the outcome" "$outcome" "$(tail -n 1 "$work/out")"
 
 fresh_server
 expect "a failed release with a stuck lock is nonzero" nonzero "$(nonzero "$(TI_RELEASE_WAIT=1 FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid run --engine v1.2.0)")"

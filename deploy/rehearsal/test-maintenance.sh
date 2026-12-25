@@ -149,12 +149,24 @@ run $t0 start --replace 5m >"$work/out"
 expect "the marker's layout" "{\"id\":\"$(sed -n 's/^id //p' "$work/out")\",\"opened\":\"2026-10-28T15:06:40Z\",\"until\":\"2026-10-28T15:11:40Z\",\"opened_unix\":$t0,\"until_unix\":$((t0 + 300))}" "$(cat "$TI_MAINTENANCE_FILE")"
 id=$(sed -n 's/^id //p' "$work/out")
 [[ $id =~ ^[0-9a-f]{16}$ ]] || fail "start did not print a 16-digit hexadecimal id: $(cat "$work/out")"
-# end --id ends only the window with that id.
-run $t0 end --id 0000000000000000 >/dev/null || fail "end --id of another window failed"
-test -e "$TI_MAINTENANCE_FILE" || fail "end --id of another window ended this one"
+# end --id must read the marker before deciding it belongs to someone else
+# (docs/manual/server.md, "If a release fails part way").
+cp "$TI_MAINTENANCE_FILE" "$work/saved"
+mkdir "$work/unreadable"
+printf '#!/bin/bash\nexit 1\n' >"$work/unreadable/cat"
+chmod +x "$work/unreadable/cat"
+if PATH="$work/unreadable:$PATH" run $t0 end --id "$id" >"$work/out" 2>&1; then
+  fail "end --id succeeded when it could not read its marker"
+fi
+cmp -s "$work/saved" "$TI_MAINTENANCE_FILE" || fail "end --id changed the unreadable marker"
+other=0000000000000000
+if test "$id" = "$other"; then other=1111111111111111; fi
+run $t0 end --id "$other" >/dev/null || fail "end --id of another window failed"
+cmp -s "$work/saved" "$TI_MAINTENANCE_FILE" || fail "end --id changed another window"
 run $t0 end --id "$id" >/dev/null || fail "end --id failed"
 test ! -e "$TI_MAINTENANCE_FILE" || fail "end --id left its own window"
-run $t0 end --id "$id" >/dev/null || fail "end --id with no window failed"
+PATH="$work/unreadable:$PATH" run $t0 end --id "$id" >/dev/null || fail "end --id with no window failed"
+test ! -e "$TI_MAINTENANCE_FILE" || fail "end --id created a missing marker"
 if run $t0 end --id >/dev/null 2>&1; then fail "end --id with no id was accepted"; fi
 run $t0 start --replace 5m >/dev/null
 # A new marker is always in a folder that exists afterwards.

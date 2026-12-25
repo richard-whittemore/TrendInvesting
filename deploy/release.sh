@@ -1102,9 +1102,10 @@ ensure_window() {
   die "could not get a maintenance window with $need seconds left; nothing installed"
 }
 
-# close_window: runs as ti-release exits, on every path, and ends only the
-# window this run opened, by its id; a window that cannot be closed ends by
-# itself at its expiry, and says so.
+# close_window: ends only this run's window by id. Clearing window_id first
+# limits the attempt to one. The exit trap calls it, as does die_after_put_back
+# before its final line. A failed close logs an ALERT and returns 1, so every
+# caller must guard the result (docs/manual/server.md, "If a release fails part way").
 close_window() {
   if test -n "$window_id"; then
     local id=$window_id
@@ -1208,6 +1209,7 @@ sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {
 if test "$asks" = 2; then check_confirm; fi
 refuse_if_engine_busy
 
+cleanup_interrupted=0
 # Shared scratch is safe to remove only while the pid still names this
 # installer (server.md, Installing a build). Drop the lock last. Stop on
 # removal errors even when the caller tests the result and disables set -e.
@@ -1221,16 +1223,18 @@ cleanup_release() {
     fi
   fi
   require_install_lock || return 1
-  rm -f "$lock/pid" && rmdir "$lock"
+  rm -f "$lock/pid" && test "$cleanup_interrupted" = 0 && rmdir "$lock"
 }
 
-# Check before touching scratch and again before unlinking the pid. A
-# manual takeover can happen during cleanup (server.md, Installing a build).
+# Check before touching scratch and again before unlinking the pid. Stop
+# after an interruption even if the last removal succeeded. A manual takeover
+# can happen during cleanup (server.md, Installing a build).
 require_install_lock() {
   if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" || ! printf '%s\n' "$$" | cmp -s - "$lock/pid"; then
     log "ALERT: cannot confirm ownership of $lock; leaving it in place. Check both installers with sudo ti-release --status"
     return 1
   fi
+  test "$cleanup_interrupted" = 0
 }
 
 # The lock comes first, so a second run during another run's legitimate swap
@@ -1914,7 +1918,9 @@ put_back() {
 }
 
 # die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed
-# even if recovery succeeded (docs/manual/server.md, "If a release fails part way").
+# even if recovery succeeded. Clear the exit trap so cleanup runs once, close
+# the window and remove the lock before printing the outcome, and name each
+# cleanup failure on that line (docs/manual/server.md, "If a release fails part way").
 die_after_put_back() {
   local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
   remedy="sudo ti-release$(finish_flag) <a good tag>"
@@ -1926,9 +1932,12 @@ die_after_put_back() {
     message+=" was put back"
   fi
   message+="${4:-}"
+  # Stop before the next removal without losing the outcome. Once rmdir
+  # succeeds, a signal must not send us back to check a lock we gave up.
+  trap 'cleanup_interrupted=1' HUP INT TERM
+  trap - EXIT
   close_window || message+="; ALERT: the maintenance window could not be closed"
   cleanup_release full || message+="; ALERT: the release lock could not be removed"
-  trap - EXIT
   die "$message"
 }
 
