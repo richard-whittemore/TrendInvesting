@@ -28,6 +28,14 @@ class ProbeModeTests(unittest.TestCase):
                 self.assertTrue(any(line.startswith("probe: FAIL the adapter started") for line in report.lines),
                                 report.lines)
 
+    def test_a_valid_but_different_stated_mode_fails_the_start_check(self):
+        for mode in ("dry-run", "live"):
+            with self.subTest(mode=mode):
+                report = probe.Report()
+                probe.check_journal([START], 12, mode, report)
+                self.assertTrue(any(line.startswith("probe: FAIL the adapter started") for line in report.lines),
+                                report.lines)
+
     def test_the_stated_mode_still_passes_a_matching_start(self):
         report = probe.Report()
         probe.check_journal([START], 12, "paper", report)
