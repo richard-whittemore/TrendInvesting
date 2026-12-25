@@ -36,7 +36,7 @@ func TestAVersion1MarkWithAConflictingDuplicateInputIDIsNotEvidence(t *testing.T
 	const reason = "unknown order"
 	conflicting := duplicatedInputID(t, refusalMark(t, in, reason))
 	log := replayRefusal(t, in, nil, []event.Envelope{conflicting}, reason)
-	Declare("boost", &log.Run, venueDeclarations(t), map[int]bool{})
+	Declare("boost", "run-1.log", &log.Run, venueDeclarations(t), map[int]bool{})
 	if len(log.Run.UnmatchedRefusedInputs) != 1 {
 		t.Errorf("unmatched inputs = %+v, want the conflicting mark refused as evidence", log.Run.UnmatchedRefusedInputs)
 	}
@@ -128,7 +128,7 @@ func TestAMarkWithANonCanonicalKeyIsNotEvidence(t *testing.T) {
 	mark.Payload = bytes.Replace(mark.Payload, []byte(`"input_type":`), []byte(`"INPUT_TYPE":`), 1)
 	mark.PayloadHash = event.HashPayload(mark.Payload)
 	log := replayRefusal(t, in, nil, []event.Envelope{mark}, reason)
-	Declare("boost", &log.Run, venueDeclarations(t), map[int]bool{})
+	Declare("boost", "run-1.log", &log.Run, venueDeclarations(t), map[int]bool{})
 	if len(log.Run.UnmatchedRefusedInputs) != 1 {
 		t.Fatalf("unmatched inputs = %+v, want the non-canonical mark refused as evidence", log.Run.UnmatchedRefusedInputs)
 	}

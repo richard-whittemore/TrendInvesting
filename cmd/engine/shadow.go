@@ -90,12 +90,14 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	reports = append(reports, replayed...)
 	// Only logs recorded under the current rules decide the result, so only
 	// their differences are declared (docs/manual/shadow-replay.md, "Logs
-	// recorded under older rules").
+	// recorded under older rules"). A declaration naming a log is matched by
+	// the log's base name (docs/manual/shadow-replay.md, "Declaring an
+	// expected difference").
 	shadow.ClassifyRules(reports)
 	used := map[int]bool{}
 	for i, r := range reports {
 		if r.Failure == "" && !r.OlderRules && !r.Abandoned && !r.Undeclarable {
-			shadow.Declare(r.Strategy, &reports[i].Run, declarations, used)
+			shadow.Declare(r.Strategy, filepath.Base(r.Name), &reports[i].Run, declarations, used)
 		}
 	}
 	var unused []shadow.Declaration

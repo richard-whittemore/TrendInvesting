@@ -64,7 +64,7 @@ func TestDeclareMarksEachCoveredDifferenceAndTheDeclarationsUsed(t *testing.T) {
 		{Kind: KindNotRecorded, Type: "u", ID: "z"},
 	}}
 	used := map[int]bool{}
-	Declare("boost", &run, declarations, used)
+	Declare("boost", "run-1.log", &run, declarations, used)
 	if run.Differences[0].Declared != &declarations[1] || run.Differences[1].Declared != nil || run.Differences[2].Declared != nil {
 		t.Fatalf("declared %+v", run.Differences)
 	}
@@ -94,7 +94,7 @@ func TestDeclareRepeatedDifferences(t *testing.T) {
 		used := map[int]bool{}
 		for i := range logs {
 			logs[i].Run = Run{Sessions: []string{diff.Session}, Differences: []Difference{diff}}
-			Declare(logs[i].Strategy, &logs[i].Run, declarations, used)
+			Declare(logs[i].Strategy, logs[i].Name, &logs[i].Run, declarations, used)
 		}
 		if logs[0].Run.Differences[0].Declared != &declarations[0] || logs[1].Run.Differences[0].Declared != nil {
 			t.Error("one exact declaration must cover only the first log's difference")
@@ -109,7 +109,7 @@ func TestDeclareRepeatedDifferences(t *testing.T) {
 	t.Run("one entry within a log", func(t *testing.T) {
 		declarations := []Declaration{exact}
 		run := Run{Differences: []Difference{diff, diff}}
-		Declare("momentum", &run, declarations, map[int]bool{})
+		Declare("momentum", "run-1.log", &run, declarations, map[int]bool{})
 		if run.Differences[0].Declared != &declarations[0] || run.Differences[1].Declared != nil {
 			t.Error("one exact declaration must cover only the first difference in the log")
 		}
@@ -119,7 +119,7 @@ func TestDeclareRepeatedDifferences(t *testing.T) {
 		declarations := []Declaration{exact, exact}
 		run := Run{Differences: []Difference{diff, diff}}
 		used := map[int]bool{}
-		Declare("momentum", &run, declarations, used)
+		Declare("momentum", "run-1.log", &run, declarations, used)
 		for i, d := range run.Differences {
 			if d.Declared != &declarations[i] || !used[i] {
 				t.Errorf("difference %d should use declaration %d, used = %v", i, i, used)
@@ -137,7 +137,7 @@ func TestDeclareRepeatedDifferences(t *testing.T) {
 			broad.Session, broad.RecordID = tc.session, tc.id
 			declarations := []Declaration{broad}
 			run := Run{Differences: []Difference{diff, diff}}
-			Declare("momentum", &run, declarations, map[int]bool{})
+			Declare("momentum", "run-1.log", &run, declarations, map[int]bool{})
 			for i, d := range run.Differences {
 				if d.Declared != &declarations[0] {
 					t.Errorf("broad declaration missed difference %d", i)

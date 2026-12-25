@@ -33,6 +33,11 @@ type Declaration struct {
 	// ID with that prefix.
 	Session  string `json:"session,omitempty"`
 	RecordID string `json:"record_id,omitempty"`
+	// Log, when set, is the base name of the one log whose differences it
+	// covers (a file name, never a folder), so it can never cover the same
+	// record in another log. The committed logs' declarations must set it
+	// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+	Log string `json:"log,omitempty"`
 }
 
 // referencePattern is a section of an ADR or a manual chapter.
@@ -83,6 +88,9 @@ func (d Declaration) validate() error {
 	}
 	if d.Strategy != event.TargetWeightStrategyBoost && d.Strategy != event.TargetWeightStrategyMomentum {
 		errs = append(errs, fmt.Errorf("strategy must be %s or %s, not %q", event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum, d.Strategy))
+	}
+	if d.Log != "" && (d.Log == "." || d.Log == ".." || strings.ContainsAny(d.Log, `/\`) || strings.TrimSpace(d.Log) != d.Log) {
+		errs = append(errs, fmt.Errorf("log %q must be the base name of one log file, with no folder and no surrounding space", d.Log))
 	}
 	if strings.TrimSpace(d.RecordType) == "" {
 		errs = append(errs, errors.New("record_type is required"))
@@ -177,10 +185,16 @@ func slug(text string) string {
 }
 
 // Matches reports whether the declaration covers a difference found in a
-// run of strategy. An unrecorded input or wrong strategy identity is
-// never covered (docs/manual/shadow-replay.md, "Reading the result").
-func (d Declaration) Matches(strategy string, diff Difference) bool {
+// run of strategy recorded in the log with base name log. An unrecorded
+// input or wrong strategy identity is never covered
+// (docs/manual/shadow-replay.md, "Reading the result"), and a declaration
+// naming a log covers no other log's difference
+// (docs/manual/shadow-replay.md, "Declaring an expected difference").
+func (d Declaration) Matches(strategy, log string, diff Difference) bool {
 	if !declarable(diff.Kind) || strategy != d.Strategy || diff.Type != d.RecordType {
+		return false
+	}
+	if d.Log != "" && d.Log != log {
 		return false
 	}
 	if d.Kind != diff.Kind {
@@ -203,17 +217,18 @@ func (d Declaration) Exact() bool {
 	return d.Session != "" && d.RecordID != "" && !strings.HasSuffix(d.RecordID, "*")
 }
 
-// Declare marks each difference with the first available matching declaration
-// and records its index in used. An exact declaration covers one difference
+// Declare marks each difference of a run of strategy, recorded in the log
+// with base name log, with the first available matching declaration and
+// records its index in used. An exact declaration covers one difference
 // across the replay (docs/manual/shadow-replay.md, "Declaring an expected
 // difference"). Share the same declarations and used map across all runs.
-func Declare(strategy string, run *Run, declarations []Declaration, used map[int]bool) {
+func Declare(strategy, log string, run *Run, declarations []Declaration, used map[int]bool) {
 	for i := range run.Differences {
 		for j := range declarations {
 			if used[j] && declarations[j].Exact() {
 				continue
 			}
-			if declarations[j].Matches(strategy, run.Differences[i]) {
+			if declarations[j].Matches(strategy, log, run.Differences[i]) {
 				run.Differences[i].Declared = &declarations[j]
 				used[j] = true
 				break

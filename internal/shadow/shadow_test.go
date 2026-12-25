@@ -223,7 +223,7 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Difference{Kind: KindChanged, Session: "2026-01-06", Type: event.TargetsDecidedEventType, ID: "decided:session:1"}
-	if !declared[0].Matches("boost", d) {
+	if !declared[0].Matches("boost", "run-1.log", d) {
 		t.Fatal("the declaration does not match its difference")
 	}
 	for name, other := range map[string]Difference{
@@ -231,11 +231,11 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 		"type":    {Kind: KindChanged, Session: d.Session, Type: "x", ID: d.ID},
 		"id":      {Kind: KindChanged, Session: d.Session, Type: d.Type, ID: "other"},
 	} {
-		if declared[0].Matches("boost", other) {
+		if declared[0].Matches("boost", "run-1.log", other) {
 			t.Errorf("the declaration matches a difference of another %s", name)
 		}
 	}
-	if declared[0].Matches("momentum", d) {
+	if declared[0].Matches("momentum", "run-1.log", d) {
 		t.Error("the declaration matches another strategy's difference")
 	}
 	for name, bad := range map[string]string{
@@ -250,6 +250,11 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 		"no kind":           `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]}`,
 		"bad kind":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"x"}]}`,
 		"unrecorded kind":   `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"input not recorded"}]}`,
+		"log in a folder":   `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","log":"logs/a.log"}]}`,
+		"log climbs out":    `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","log":".."}]}`,
+		"log a dot":         `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","log":"."}]}`,
+		"log backslash":     `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","log":"logs\\a.log"}]}`,
+		"log spaced":        `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","log":" a.log"}]}`,
 		"none":              `{"declarations":[]}`,
 		"not json":          `declarations`,
 		"trailing":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]} {}`,
@@ -261,6 +266,47 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 	fault := errors.New("disk fault")
 	if _, err := ReadDeclarations(io.MultiReader(strings.NewReader(good), iotest.ErrReader(fault))); !errors.Is(err, fault) {
 		t.Errorf("a file with a read fault after its declarations: error = %v, want the fault", err)
+	}
+}
+
+// TestADeclarationNamingALogCoversOnlyThatLog: a declaration that names the
+// base name of the log it covers matches a difference in that log alone,
+// and one that names no log matches in any log (docs/manual/shadow-replay.md,
+// "Declaring an expected difference").
+func TestADeclarationNamingALogCoversOnlyThatLog(t *testing.T) {
+	declared, err := ReadDeclarations(strings.NewReader(`{"declarations":[{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost",` +
+		`"record_type":"t","kind":"changed","session":"2026-01-06","record_id":"x","log":"boost-1.49.0.log"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declared[0].Log != "boost-1.49.0.log" {
+		t.Fatalf("Log = %q, want the named log", declared[0].Log)
+	}
+	diff := Difference{Kind: KindChanged, Session: "2026-01-06", Type: "t", ID: "x"}
+	if !declared[0].Matches("boost", "boost-1.49.0.log", diff) {
+		t.Error("the declaration does not match its difference in the log it names")
+	}
+	if declared[0].Matches("boost", "boost-1.49.0-held.log", diff) {
+		t.Error("the declaration matches the same record in a log it does not name")
+	}
+	unbound := declared[0]
+	unbound.Log = ""
+	if !unbound.Matches("boost", "boost-1.49.0-held.log", diff) {
+		t.Error("a declaration naming no log does not match in every log")
+	}
+
+	// Across a replay, the bound declaration is used by its own log and
+	// left unused by the other, whichever is replayed first.
+	used := map[int]bool{}
+	other := Run{Differences: []Difference{diff}}
+	Declare("boost", "boost-1.49.0-held.log", &other, declared, used)
+	if other.Differences[0].Declared != nil || used[0] {
+		t.Fatalf("the declaration covered a log it does not name: %+v, used %v", other.Differences, used)
+	}
+	own := Run{Differences: []Difference{diff}}
+	Declare("boost", "boost-1.49.0.log", &own, declared, used)
+	if own.Differences[0].Declared != &declared[0] || !used[0] {
+		t.Fatalf("the declaration did not cover its own log: %+v, used %v", own.Differences, used)
 	}
 }
 
@@ -332,7 +378,7 @@ func TestAChangeDeclarationNeverCoversAStoppedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Declare("boost", &run, declared, map[int]bool{})
+	Declare("boost", "run-1.log", &run, declared, map[int]bool{})
 	if len(run.Differences) != 3 {
 		t.Fatalf("differences = %+v, want the three orders not re-decided", run.Differences)
 	}
@@ -510,7 +556,7 @@ func TestIdentityIsIndependentOfOtherDecisionDifferences(t *testing.T) {
 				declarations = append(declarations, Declaration{Strategy: "boost", Kind: want.kind, RecordType: event.TargetsDecidedEventType, Session: "2026-01-05", RecordID: want.id})
 			}
 			used := map[int]bool{}
-			Declare("boost", &run, declarations, used)
+			Declare("boost", "run-1.log", &run, declarations, used)
 			got := map[finding]bool{}
 			for _, d := range run.Differences {
 				got[finding{d.Kind, d.ID, d.Record}] = d.Declared != nil
@@ -533,7 +579,7 @@ func TestIdentityCannotBeDeclared(t *testing.T) {
 	diff := Difference{Kind: KindIdentity, Type: "t", ID: "decision", Session: "2026-01-05"}
 	for _, id := range []string{"decision", "dec*", ""} {
 		d := Declaration{Kind: diff.Kind, RecordType: diff.Type, Strategy: "boost", Session: diff.Session, RecordID: id}
-		if d.Matches("boost", diff) {
+		if d.Matches("boost", "run-1.log", diff) {
 			t.Errorf("matched an identity difference with %+v", d)
 		}
 	}

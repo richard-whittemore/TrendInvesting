@@ -358,14 +358,17 @@ fresh-run approval.
   rules version declares it, as below, in
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
   nightly run and `make check` all pass with `-expected` when it exists.
-  A declaration there must name its `session` and one exact `record_id`
-  (no trailing `*`). It covers exactly one difference. If the same record
-  changes in two logs, add one entry per log, so a single entry never
-  covers a second difference unseen; a resumed log's copy of the log it
-  resumed counts as a log of its own. The committed logs are never rewritten,
-  so a broader declaration would exempt every later change of that kind
-  in that log for as long as its rules version is current. `make check`
-  refuses a broader one (`TestTheCommittedDeclarationsAreNarrow`).
+  A declaration there must name its `session`, one exact `record_id`
+  (no trailing `*`) and, in `log`, the committed log it covers (its file
+  name in this folder). It covers exactly one difference, in that log only.
+  If the same record changes in two logs, add one entry per log, each
+  naming its own log, so a single entry never covers a second difference
+  unseen; a resumed log's copy of the log it resumed counts as a log of its
+  own. The committed logs are never rewritten, so a broader declaration
+  would exempt every later change of that kind in that log for as long as
+  its rules version is current. `make check` refuses a broader one, or one
+  whose `log` is missing or is not a committed log
+  (`TestTheCommittedDeclarationsAreNarrow`).
 - **When an entry is removed.** An entry stays while the log it covers is
   under the current rules: that log still differs, and always will, so
   removing the entry fails the replay. Remove an entry in the pull request
@@ -597,13 +600,19 @@ decides it:
 
 `reference`, `reason`, `strategy` (`boost` or `momentum`), `record_type`
 and `kind` are required; `session` (a New York date) and `record_id` (an
-exact ID, or a prefix ending in `*`) narrow it.
+exact ID, or a prefix ending in `*`) narrow it. `log`, the base name of one
+log file (`boost-1.49.0.log`, never a folder), binds it to that log: it
+covers no difference in any other log, whatever folder the log was passed
+in. A `log` with a folder, a `.` or `..`, a backslash or surrounding space
+is refused. Without `log` a declaration covers matching differences in
+every log; the committed logs' declarations must name theirs ("In the
+release and nightly on main", above).
 
 A declaration naming one `session` and one exact `record_id` covers
 **exactly one difference** across the replay. A second match in the same
 log or another log fails the replay unless another declaration covers it.
 If the same record is meant to change in two logs, list the declaration
-twice, once per log.
+twice, once per log, best with each entry naming its log in `log`.
 A resumed run's log begins with a copy of the log it resumed (ADR 0027 §6),
 so a record committed before a crash appears again in each later log of
 the chain that copied it. A record committed after a resume is not in the
@@ -865,8 +874,9 @@ result, one that does not match its checksum and one attested for another
 commit are each refused with nothing changed, while the same release installs
 without `--engine`. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
-refuses a committed declaration that does not name its session and record,
-and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
+refuses a committed declaration that does not name its session, record and
+committed log, `TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs` checks
+that an entry naming one log never covers the same record in another, and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
 committed declaration no log under the current rules uses fails the
 committed logs' replay. In `cmd/engine/input_refused_test.go`,
 `TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore` checks that a log

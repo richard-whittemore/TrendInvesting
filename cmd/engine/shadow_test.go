@@ -274,6 +274,24 @@ func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
 	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
 		t.Fatalf("an exact declaration listed once per log did not cover both: %v\n%s", err, report)
 	}
+
+	// Bound to its log by base name, an entry covers that log's difference
+	// alone: two entries naming the same log leave the other log's
+	// difference undeclared and one entry unused, and one entry per log
+	// passes.
+	bound := func(log string) string {
+		return strings.TrimSuffix(entry, "}") + `,"log":"` + log + `"}`
+	}
+	declare(bound("run-1.log"), bound("run-1.log"))
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, "declared but not seen: boost") {
+		t.Fatalf("a declaration naming run-1.log covered the same record in run-2.log: %v\n%s", err, report)
+	}
+	declare(bound("run-2.log"), bound("run-1.log"))
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("one declaration naming each log did not cover both: %v\n%s", err, report)
+	}
 }
 
 // An older log with a refused input must leave the exact declaration for
@@ -1123,7 +1141,7 @@ func TestShadowConfigurationIdentity(t *testing.T) {
 				t.Fatalf("want %v, got failure %q, stopped %q, inputs %d, differences %+v", tc.kinds, r.Failure, r.Run.Stopped, r.Run.Inputs, r.Run.Differences)
 			}
 			if !r.Undeclarable {
-				shadow.Declare("boost", &r.Run, []shadow.Declaration{{Strategy: "boost", Kind: shadow.KindConfiguration, RecordType: first.Type}}, map[int]bool{})
+				shadow.Declare("boost", filepath.Base(r.Name), &r.Run, []shadow.Declaration{{Strategy: "boost", Kind: shadow.KindConfiguration, RecordType: first.Type}}, map[int]bool{})
 			}
 			for i, d := range r.Run.Differences {
 				if d.Record != 1 || d.Session != shadow.SessionOf(first.EventTime) || d.Input != first.ID || d.ID != first.ID || d.Type != first.Type ||
