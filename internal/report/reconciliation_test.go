@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -481,5 +482,33 @@ func TestAPendingCashDifferenceIsDecidedWithItsOwnBody(t *testing.T) {
 	}
 	if !strings.Contains(got[1].Body, "The account is Degraded on cash [total-cash]") || strings.Contains(got[1].Body, "stays") {
 		t.Errorf("the Degraded decision keeps its body:\n%s", got[1].Body)
+	}
+}
+
+// TestAPendingCashDecreaseIsStatedByItsSize: the alert states a cash decrease
+// by its size, never as a negative "decrease", at every int64 the residual can
+// hold, the lowest included, whose negation overflows back to itself
+// (docs/manual/reconciliation.md, "A deposit or withdrawal you make"). Every
+// other residual prints as it always has.
+func TestAPendingCashDecreaseIsStatedByItsSize(t *testing.T) {
+	for _, c := range []struct {
+		residual int64
+		want     string
+	}{
+		{math.MinInt64, "by 92233720368547758.08 USD (a decrease"},
+		{math.MinInt64 + 1, "by 92233720368547758.07 USD (a decrease"},
+		{-1, "by 0.01 USD (a decrease"},
+		{-123456, "by 1234.56 USD (a decrease"},
+		{math.MaxInt64 - 100000, "by 92233720368546758.07 USD (an increase"},
+	} {
+		s := newStream(t)
+		s.pendingRead(1, "reconciliation:1", c.residual, "")
+		got, err := report.Alerts(s.out, "boost")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("residual %d: alerts = %+v, %v", c.residual, got, err)
+		}
+		if !strings.Contains(got[0].Body, "cash differs from the book "+c.want) {
+			t.Errorf("residual %d: body:\n%s\nwant it to say %q", c.residual, got[0].Body, c.want)
+		}
 	}
 }
