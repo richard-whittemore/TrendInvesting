@@ -11,7 +11,6 @@ from collections import defaultdict, namedtuple
 from decimal import Decimal
 
 import relay
-from delivery import DeliveryRecordInvalid
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, margin_pair_problems
 from values import is_unset_figure
 from wire import kinds
@@ -72,6 +71,21 @@ def _content(item, where):
             return None, None, envelope
         return envelope.get("type"), envelope.get("schema_version"), envelope.get("payload")
     return item.get("event_type"), item.get("schema_version"), item.get("payload")
+
+
+def _copies_differ(item):
+    """Whether an entry's own fields and its envelope differ as JSON (relay._is_outbox_entry names the fields).
+
+    Compared as JSON text: Python equality calls false 0 and 1.0 1. Content
+    that cannot be written as JSON counts as differing (fail closed, AGENTS.md).
+    """
+    envelope = item["envelope"]
+    try:
+        return any(json.dumps(item.get(own), sort_keys=True) != json.dumps(envelope.get(stated), sort_keys=True)
+                   for stated, own in (("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
+                                       ("event_time", "event_time"), ("payload", "payload")))
+    except (TypeError, ValueError, RecursionError):
+        return True
 
 
 def _amount(payload, field):
@@ -187,10 +201,10 @@ def _problem(item, where, zero_rule=True):
     try:
         if where == "pending":
             _pending_classified(item)
-        if where != "pending" and isinstance(item.get("envelope"), dict):
-            # Judge the outer copy on its own as well: equality would let a
-            # false beside an envelope's 0 pass (fail closed, AGENTS.md; ADR 0019).
-            margin_pair({k: v for k, v in item.items() if k != "envelope"}, where, zero_rule)
+        if where != "pending" and isinstance(item.get("envelope"), dict) and _copies_differ(item):
+            # Fail closed (AGENTS.md; ADR 0019): only the envelope is judged
+            # below, so an entry stating anything else beside it is refused.
+            raise CannotJudge("the entry and its envelope state different content")
         pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
@@ -548,7 +562,10 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     failed_load = None
     try:
         refusals, locations = start_refusals(pending, outbox, delivery)
-    except (relay.OutboxInvalid, relay.HandoverRecordInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
+    except (ValueError, OSError) as err:
+        # Every reader failure, the adapter's own refusals included, gets the
+        # hand-over risk and the do-not-edit line (docs/manual/ibkr-adapter.md,
+        # "Every stop, and the command that settles it").
         failed_load = err
     else:
         if not refusals:
@@ -578,6 +595,5 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     if failed_load is not None:
         # Preserve the loader's exception type and metadata, including the
         # pending JSON decoder's position in a torn file.
-        failed_load.args = (message,)
-        raise failed_load
+        raise _restated(failed_load, message)
     raise relay.OutboxInvalid(message)

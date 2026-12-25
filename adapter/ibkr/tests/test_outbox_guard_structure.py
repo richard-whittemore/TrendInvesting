@@ -336,7 +336,7 @@ class StartStructureTests(StructureCases, unittest.TestCase):
         """A pending file the reader cannot load stops with its own error type and the check-IBKR line."""
         loop = self.prepare()
         Path(loop.pending.path).write_text('{"id": %s}' % ("9" * 5000))
-        message = self.reject(CHECK_ANY, exception=ValueError)
+        self.reject(CHECK_ANY, exception=ValueError)
         self.prepare()
         denied = PermissionError(13, "Permission denied")
         with mock.patch.object(relay.PendingInput, "load", side_effect=denied), \
