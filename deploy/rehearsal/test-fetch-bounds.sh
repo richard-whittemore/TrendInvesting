@@ -28,6 +28,11 @@ mkdir -p "$work/path"
 cat >"$work/path/curl" <<STUB
 #!/bin/bash
 printf '%s\n' "\$*" >"$work/curl.args"
+# Like a successful curl, write the body to the -o path.
+while test "\$#" -gt 0; do
+  if test "\$1" = -o; then printf 'body\n' >"\$2"; fi
+  shift
+done
 STUB
 chmod +x "$work/path/curl"
 eval "$(extract "$repo/deploy/provision.sh")"
@@ -42,6 +47,56 @@ case $args in *"--max-filesize 2147483648"*) ;; *) fail "no --max-filesize 21474
 case $args in *"--speed-limit 1024 --speed-time 60"*) ;; *) fail "no stall bound (--speed-limit 1024 --speed-time 60): $args" ;; esac
 case $args in *"--retry-max-time 3600"*) ;; *) fail "no --retry-max-time 3600: $args" ;; esac
 case $args in *"-o $work/out"*"https://example.invalid/f") ;; *) fail "output or URL not passed: $args" ;; esac
+
+# A curl that exits 0 but writes nothing is a failed download.
+mkdir -p "$work/silent"
+cat >"$work/silent/curl" <<'STUB'
+#!/bin/bash
+echo "curl: (37) Couldn't open file" >&2
+exit 0
+STUB
+chmod +x "$work/silent/curl"
+rm -f "$work/out"
+if PATH="$work/silent:$PATH" bounded_fetch file:///missing "$work/out" 600 1048576 2>/dev/null; then
+  fail "curl exiting 0 without writing the file was taken as a download"
+fi
+# A file left at the output path by an earlier fetch does not pass for this one:
+# it is removed before curl runs.
+printf 'stale\n' >"$work/out"
+if PATH="$work/silent:$PATH" bounded_fetch file:///missing "$work/out" 600 1048576 2>/dev/null; then
+  fail "a stale file at the output path was taken as a download"
+fi
+test ! -e "$work/out" || fail "the stale file at the output path was kept"
+# A symlink at the output path is refused, and its target is not touched.
+printf 'elsewhere\n' >"$work/target"
+ln -sf "$work/target" "$work/out"
+if PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a symlink at the output path was downloaded through"
+fi
+test "$(cat "$work/target")" = elsewhere || fail "the symlink's target was changed"
+rm -f "$work/out"
+# A directory at the output path is refused, not removed.
+mkdir "$work/out"
+if PATH="$work/path:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "a directory at the output path was taken as a download"
+fi
+test -d "$work/out" || fail "the directory at the output path was removed"
+rmdir "$work/out"
+# curl's own nonzero status stays a failure, even with a file written.
+mkdir -p "$work/broken"
+cat >"$work/broken/curl" <<'STUB'
+#!/bin/bash
+while test "$#" -gt 0; do
+  if test "$1" = -o; then printf 'partial\n' >"$2"; fi
+  shift
+done
+exit 22
+STUB
+chmod +x "$work/broken/curl"
+if PATH="$work/broken:$PATH" bounded_fetch https://example.invalid/f "$work/out" 600 1048576 2>/dev/null; then
+  fail "curl's nonzero exit was taken as a download"
+fi
+rm -f "$work/out"
 
 # provision.sh's fetch downloads through it, and no raw curl download is left.
 fetch_body=$(sed -n '/^fetch() {/,/^}/p' "$repo/deploy/provision.sh")
