@@ -96,8 +96,11 @@ will be refused.
 If the sync succeeds but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
 The message names the installed file first and the temporary file after it.
-The installed file is whole and durable: keep it, and do not record or
-re-fetch it again (the second write is refused). Fix the fault (a full disk
+The installed file is whole: keep it, and do not record or re-fetch it
+again (the second write is refused). A recording is also durable by then.
+A stream written into a newly created run folder is not yet guaranteed to
+survive a power cut: the job syncs only the stream's own folder, not the
+parent folders it created, and that is not done yet. Fix the fault (a full disk
 or wrong permissions, say), then delete the `.part` file it names by hand.
 The next run reuses the installed file. When both fail, `NotDurable` is the
 one reported.

@@ -394,6 +394,14 @@ BROKEN = (
     ("but its last line closes session", lambda e: e, "trad-ira-2027-01-15.jsonl"),
     ("carries no instrument and raw close", _edit(0, payload={
         "instrument_id": "IEF", "period_end": "2027-01-14T21:00:00Z", "raw": {"close": 0}}), None),
+    ("has a period_end that cannot be read", _edit(0, payload={
+        "instrument_id": "IEF", "period_end": "9999-12-31T23:59:59-23:59", "raw": {"close": 101.5}}), None),
+    ("closes a session whose instrument_ids is not a non-empty list", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": []}), None),
+    ("closes a session whose instrument id 2 is not a non-empty string", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["IEF", "", "SPY"]}), None),
+    ("closes a session whose instrument ids are not strictly ascending: 'IEF' follows 'SHY'", _edit(-1, payload={
+        "period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SHY", "IEF", "SPY"]}), None),
     ("names no instrument", _edit(4, payload={"session": "2027-01-14"}), None),
     ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
     ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(

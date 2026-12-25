@@ -1,5 +1,6 @@
 """engine_log.Follower: the shared reader of the engine's durable log, read again and again, gives read's answer
 and parses only the lines appended since its last read. Synthetic logs only."""
+import datetime
 import hashlib
 import json
 import os
@@ -329,16 +330,75 @@ class ReadStreamCloseInstantTests(ReadStreamOrderTests):
     def test_a_close_payload_with_a_field_named_only_by_case_like_period_end_is_refused(self):
         # The engine's decoder matches field names without regard to case and keeps the last copy, so it would
         # read the second period_end, 01:00Z on the 15th, which this check never saw.
-        for extra in ("PERIOD_END", "Period_End", "period_\u017fnd".encode().decode("unicode_escape")):
+        for extra in ("PERIOD_END", "Period_End"):
             payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SPY"],
                        extra: "2027-01-15T01:00:00Z"}
             said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
                                 "momentum-2027-01-14.jsonl")
             self.assertEqual(said, "line 1 closes a session with a payload that does not carry exactly the fields "
                                    "instrument_ids, period_end")
+        # U+017F LATIN SMALL LETTER LONG S folds to "s" under Go's EqualFold, so the engine reads this key as
+        # instrument_ids.
+        long_s = "in\u017ftrument_ids"
+        payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SPY"], long_s: ["QQQ"]}
+        path, name = self.stream([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
+                                 "momentum-2027-01-14.jsonl")
+        with open(path, "rb") as f:
+            self.assertIn(json.dumps(long_s).encode("utf-8"), f.read())
+        said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)], "momentum-2027-01-14.jsonl")
+        self.assertEqual(said, "line 1 closes a session with a payload that does not carry exactly the fields "
+                               "instrument_ids, period_end")
         payload = {"period_end": "2027-01-14T21:00:00Z", "INSTRUMENT_IDS": ["SPY"]}
         said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)], "momentum-2027-01-14.jsonl")
         self.assertIn("does not carry exactly the fields instrument_ids, period_end", said)
+
+
+    def test_a_close_whose_instrument_ids_break_the_engine_contract_is_refused_naming_the_line(self):
+        # internal/event/session.go, SessionClosedPayload.Validate: a non-empty list of non-empty ids, strictly
+        # ascending.
+        for ids, want in (("SPY", "line 1 closes a session whose instrument_ids is not a non-empty list"),
+                          ({"SPY": 1}, "line 1 closes a session whose instrument_ids is not a non-empty list"),
+                          ([], "line 1 closes a session whose instrument_ids is not a non-empty list"),
+                          (["SPY", 7], "line 1 closes a session whose instrument id 2 is not a non-empty string"),
+                          (["", "SPY"], "line 1 closes a session whose instrument id 1 is not a non-empty string"),
+                          (["SPY", "SPY"], "line 1 closes a session whose instrument ids are not strictly "
+                                           "ascending: 'SPY' follows 'SPY'"),
+                          (["SPY", "QQQ"], "line 1 closes a session whose instrument ids are not strictly "
+                                           "ascending: 'QQQ' follows 'SPY'")):
+            with self.subTest(ids=ids):
+                payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ids}
+                said = self.refused([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
+                                    "momentum-2027-01-14.jsonl")
+                self.assertEqual(said, want)
+        payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["AAPL", "QQQ", "SPY"]}
+        read = self.read([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)], "momentum-2027-01-14.jsonl")
+        self.assertEqual(str(read.session), "2027-01-14")
+
+
+class LastClosesTests(unittest.TestCase):
+    """LastCloses takes each last-session bar's raw close, skips a bar of another session, and refuses a bar whose
+    period_end cannot be read rather than lose its mark."""
+
+    SESSION = datetime.date(2027, 1, 14)
+
+    def bar(self, n, end, instrument="SPY", close=101.5):
+        return {"id": "bar-{}".format(n), "type": kinds.BAR[0], "schema_version": kinds.BAR[1],
+                "payload": {"instrument_id": instrument, "period_end": end, "raw": {"close": close}}}
+
+    def test_a_bar_whose_period_end_cannot_be_read_is_refused_naming_it(self):
+        for end in ("9999-12-31T23:59:59-23:59", "2027-01-14T21:00:00", None):
+            with self.subTest(end=end):
+                marked = engine_log.LastCloses(self.SESSION, kinds, nyse_calendar.NEW_YORK)
+                marked.add(self.bar(1, "2027-01-14T21:00:00Z"))
+                with self.assertRaises(engine_log.StreamFault) as caught:
+                    marked.add(self.bar(2, end, instrument="QQQ"))
+                self.assertEqual(str(caught.exception), "its bar bar-2 has a period_end that cannot be read")
+
+    def test_a_bar_of_another_session_is_skipped(self):
+        marked = engine_log.LastCloses(self.SESSION, kinds, nyse_calendar.NEW_YORK)
+        marked.add(self.bar(1, "2027-01-13T21:00:00Z", close=99.0))
+        marked.add(self.bar(2, "2027-01-14T21:00:00Z"))
+        self.assertEqual(marked.closes(), {"SPY": 101.5})
 
 
 if __name__ == "__main__":

@@ -577,6 +577,8 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
     payload carries exactly its period_end and instrument_ids, spelled
     exactly: the engine matches field names without regard to case and
     keeps the last copy, so a case variant would be the period_end it reads.
+    Its instrument_ids are a non-empty list of non-empty IDs, strictly
+    ascending, as the engine requires (internal/event/session.go).
 
     keep is called with each envelope, in order, once its own line is
     checked; the file is accepted only when this returns. One line is held
@@ -611,6 +613,7 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
                     if tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
                         raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
                                           "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
+                    _check_close_instruments(n, envelope["payload"]["instrument_ids"])
                     previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
                     if closed is None:
                         raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
@@ -663,6 +666,21 @@ def _exact(text):
     """An RFC 3339 time with its zone (TIME) as (its whole second, its nanoseconds), so instants compare exactly."""
     fraction = TIME.fullmatch(text).group(1)
     return _instant(text), int((fraction[1:] + "0" * 9)[:9]) if fraction else 0
+
+
+def _check_close_instruments(n, ids):
+    """StreamFault unless line n's close names a non-empty list of non-empty instrument IDs in strictly ascending
+    order, the engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate;
+    ADR 0015, fail closed). Python orders strings by code point, as Go orders their UTF-8 bytes."""
+    if not isinstance(ids, list) or not ids:
+        raise StreamFault("line {} closes a session whose instrument_ids is not a non-empty list".format(n))
+    for k, instrument in enumerate(ids):
+        if not isinstance(instrument, str) or not instrument:
+            raise StreamFault("line {} closes a session whose instrument id {} is not a non-empty string".format(
+                n, k + 1))
+        if k and instrument <= ids[k - 1]:
+            raise StreamFault("line {} closes a session whose instrument ids are not strictly ascending: {!r} "
+                              "follows {!r}".format(n, instrument, ids[k - 1]))
 
 
 def _check_close_instant(n, envelope, session, calendar):
@@ -748,7 +766,14 @@ class LastCloses:
             rows = payload.get("rows")
             self._universe = {r["instrument_id"]: r.get("close") for r in (rows if isinstance(rows, list) else [])
                               if isinstance(r, dict) and is_text(r.get("instrument_id"))}
-        elif kind == kinds.BAR and closed_session(payload, self._new_york) == self._session:
+        elif kind == kinds.BAR:
+            # A bar whose period_end cannot be read is refused rather than skipped: its session is unknown, so
+            # skipping it could drop a last-session mark (ADR 0015, fail closed).
+            session = closed_session(payload, self._new_york)
+            if session is None:
+                raise StreamFault("its bar {} has a period_end that cannot be read".format(envelope["id"]))
+            if session != self._session:
+                return
             raw = payload.get("raw")
             price = raw.get("close") if isinstance(raw, dict) else None
             if not _is_price(price) or not is_text(payload.get("instrument_id")):
