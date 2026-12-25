@@ -231,7 +231,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// holds (windowNow, asked at that moment with the clock at that moment):
 	// one that ends mid-firing holds nothing from then on.
 	windowFile := maintenancePath(*maintenanceFile)
-	windowUntil, windowProblem, windowPrint := windowRead(windowFile, sampledAt)
+	windowUntil, windowProblem, windowPrint, windowMarker := windowRead(windowFile, sampledAt)
 	windowOpen := !windowUntil.IsZero()
 	windowNow := func() time.Time {
 		if !windowOpen {
@@ -496,11 +496,22 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// and no resolve-only unit is asked again under the record's lock, which
 	// the hook also waits on; unitsErr has already failed the firing, so the
 	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
+	// Whether the unit-failure record was there at the unit step, by a look
+	// just before it and one just after; any fault but not-exist counts as
+	// there. A record there and missing at the ping withholds the ping
+	// (alerts-and-dashboard.md, "The unit record at the ping").
+	recordAtUnitStep := false
+	recordThere := func() bool {
+		_, err := os.Lstat(unitStatePath)
+		return !errors.Is(err, fs.ErrNotExist)
+	}
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
+		recordAtUnitStep = recordThere()
 		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), now, near, *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
+		recordAtUnitStep = recordAtUnitStep || recordThere()
 		if soft != nil {
 			_, _ = fmt.Fprintln(out, "reporter: the data job's page or resolve could not be completed and is retried at the next firing: "+soft.Error())
 		}
@@ -603,8 +614,30 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the hook recorded during the firing on a unit sampled healthy withholds
 	// the ping (alerts-and-dashboard.md, "The unit record at the ping").
 	if len(tradingUnits) > 0 {
-		if reason := unitsAtPing(unitStatePath, tradingUnits, failedNow); reason != "" {
+		if reason := unitsAtPing(unitStatePath, tradingUnits, failedNow, recordAtUnitStep, windowUntil); reason != "" {
 			_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", reason)
+			return nil
+		}
+	}
+	// The hold of a failed unit is judged once more after the record's
+	// tries: it stands only under the very marker read at the firing's start,
+	// still open now, and with the session not near now
+	// (alerts-and-dashboard.md, "Maintenance windows"). The marker is read
+	// without any lock.
+	pingWindow := func() time.Time {
+		if !windowOpen {
+			return time.Time{}
+		}
+		until, _, _, marker := windowRead(windowFile, now())
+		if until.IsZero() || !bytes.Equal(marker, windowMarker) {
+			return time.Time{}
+		}
+		return until
+	}
+	pingNearAfter := near || sessionNear(now())
+	for unit, failed := range failedNow {
+		if failed && holdFor(unitFailure(unit), pingNearAfter, pingWindow).IsZero() {
+			_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", heldDidNotStand)
 			return nil
 		}
 	}
