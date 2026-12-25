@@ -94,6 +94,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -929,15 +930,17 @@ def _print_failure(work, account, text):
     engine's approval mismatch names both), and so can an unexpected error's
     text: each is masked before it is printed (ADR 0028;
     docs/manual/paper-trading.md, "your account number is never printed").
+    A log byte that is not UTF-8 is replaced, not raised on, so a damaged
+    log cannot turn the report into a crash.
     """
     print("FAIL: {}".format(mask_accounts(text, account)))
     adapter_log = work / "adapter.log"
     if adapter_log.exists():
-        print("adapter log:\n" + mask_accounts(adapter_log.read_text(), account))
+        print("adapter log:\n" + mask_accounts(adapter_log.read_text(errors="replace"), account))
     else:
         print("adapter.log does not exist yet")
     for out in sorted(work.glob("*.out")):
-        print("{}:\n{}".format(out.name, mask_accounts(out.read_text(), account)))
+        print("{}:\n{}".format(out.name, mask_accounts(out.read_text(errors="replace"), account)))
 
 
 def main(argv=None):
@@ -948,13 +951,20 @@ def main(argv=None):
     # A short directory: a Unix-domain socket path is limited to about 100 bytes.
     base = os.environ.get("TI_TEST_SOCKET_DIR") or ("/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) else None)
     with tempfile.TemporaryDirectory(prefix="ti-rehearse-", dir=base) as work:
+        # The failure's text is taken inside the except clauses and printed
+        # outside them, so an error while printing cannot chain the original
+        # failure, whose unmasked text the default handler would then print
+        # (ADR 0028).
+        failure = None
         try:
             rehearse(Path(work), account)
         except RehearsalFailed as failed:
-            _print_failure(Path(work), account, str(failed))
-            return 1
+            failure = str(failed)
         except Exception as error:  # noqa: BLE001 - any other error is a failure, shown masked
-            _print_failure(Path(work), account, "unexpected {}: {}".format(type(error).__name__, error))
+            failure = "unexpected {}: {}\n{}".format(
+                type(error).__name__, error, "".join(traceback.format_exception(error)).rstrip("\n"))
+        if failure is not None:
+            _print_failure(Path(work), account, failure)
             return 1
     print("rehearsal passed: nothing was sent to IBKR")
     return 0

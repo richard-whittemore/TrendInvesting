@@ -99,6 +99,39 @@ class RehearsalFailureMaskingTests(unittest.TestCase):
         self.assertNotIn(CONFIGURED, out)
         self.assertNotIn(OTHER, out)
 
+    def test_an_unexpected_error_shows_its_traceback_masked(self):
+        # The location of an unexpected error is the owner's main diagnostic:
+        # its traceback is printed, masked like the rest.
+        error = KeyError("no fill for {} in the payload".format(OTHER))
+        out = self.fail_with(None, None, stand_in=crashing_rehearsal(error, {}))
+        self.assertIn("Traceback (most recent call last):", out)
+        self.assertIn("in rehearse", out)
+        self.assertIn("KeyError: 'no fill for <account> in the payload'", out)
+        self.assertNotIn(OTHER, out)
+
+    def test_a_log_that_is_not_utf8_is_still_printed_masked(self):
+        # A captured engine log holding a byte that is not UTF-8 must not
+        # turn the failure report into a crash whose traceback carries the
+        # unmasked failure text.
+        def rehearse(work, account):
+            (Path(work) / "engine.out").write_bytes(b"run on " + OTHER.encode() + b" \xff\n")
+            raise rehearse_paper.RehearsalFailed("approval account {} does not match".format(OTHER))
+        out = self.fail_with(None, None, stand_in=rehearse)
+        self.assertIn("FAIL: approval account <account> does not match", out)
+        self.assertIn("engine.out:\nrun on <account>", out)
+        self.assertNotIn(OTHER, out)
+
+    def test_an_error_while_printing_carries_no_unmasked_context(self):
+        # If printing the report itself fails, the error that escapes must
+        # not chain the original failure, whose text names the account.
+        failure = rehearse_paper.RehearsalFailed("approval account {} does not match".format(OTHER))
+        broken = mock.patch.object(rehearse_paper, "_print_failure", side_effect=BrokenPipeError("stdout closed"))
+        with mock.patch.dict(os.environ, {"TI_REHEARSAL_ACCOUNT": ""}), \
+                mock.patch.object(rehearse_paper, "rehearse", failing_rehearsal(str(failure), {})), broken, \
+                self.assertRaises(BrokenPipeError) as raised:
+            rehearse_paper.main()
+        self.assertIsNone(raised.exception.__context__)
+
 
 if __name__ == "__main__":
     unittest.main()
