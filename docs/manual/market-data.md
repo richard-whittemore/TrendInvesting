@@ -97,16 +97,26 @@ If the sync succeeds but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
 The message names the installed file first and the temporary file after it.
 The installed file is whole: keep it, and do not record or re-fetch it
-again (the second write is refused). A recording is also durable by then. Fix the fault (a full disk or wrong
-permissions, say), then delete the `.part` file it names by hand.
-The next run reuses the installed file. When both fail, `NotDurable` is the
-one reported.
+again (the second write is refused). A recording is also durable by then.
+Fix the fault (a full disk or wrong permissions, say), then delete the
+`.part` file it names by hand. The next run reuses the installed file. When
+both fail, `NotDurable` is the one reported.
 A stream written into a newly created run folder is not yet guaranteed to
 survive a power cut: the job syncs only the stream's own folder, not the
 parent folders it created. After a power cut, check that the stream and
 its run folder are still there. If either is gone, write nothing and stop:
-bring it to the owner. Do not restore the server snapshot for it, since
-that rolls back both accounts.
+stop every data timer (`ti-data.timer` and each `ti-data@*.timer`), do not
+run `provision.sh` or restart the server (either one starts the timers
+again) while it waits, and bring it to the owner. Do not restore the server
+snapshot for it, since that rolls back both accounts.
+
+If the whole run folder is gone, a firing that runs anyway writes nothing
+and refuses. A timer firing cannot start a run's stream over, because only
+the warm-up (`--backfill-from`) does. If the engine's log holds no market
+data, the message says the run has no stream yet and tells you to run the
+warm-up. If the log already holds market data, the message says to restore
+an earlier run's log. Do neither: the message does not know the folder was
+lost, so leave it for the owner.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
@@ -1471,8 +1481,11 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the build that reads that version.
 - "the run's files are not one unbroken chain", "... is missing: the job
   published it", or "... changed since it was published": a file the job
-  wrote for the run is gone or changed. Restore it from the backup,
-  unchanged; never write it again.
+  wrote for the run is gone or changed. Write nothing and stop (the IRA
+  steps under "What happens to the file", below, say how), keep the file
+  as it is if it is there, and bring it to the owner; never restore a
+  server snapshot for it (the backup is the whole server, so a restore
+  rolls back both accounts' records), and never write it again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
@@ -1486,7 +1499,8 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
   It refuses while the manifest can be read: a file the manifest lists that
-  is gone is restored from the backup, never forgotten by a rebuild.
+  is gone is never forgotten by a rebuild: write nothing, stop, and
+  bring it to the owner.
 - "the run's manifest lists ... which is not that file's name or a span of
   sessions", "the run's manifest ... does not list one unbroken chain of
   files", "ends at ..., not at the ... its manifest lists", or "manifest
