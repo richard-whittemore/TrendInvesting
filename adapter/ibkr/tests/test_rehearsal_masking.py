@@ -132,6 +132,24 @@ class RehearsalFailureMaskingTests(unittest.TestCase):
             rehearse_paper.main()
         self.assertIsNone(raised.exception.__context__)
 
+    def test_an_interrupt_whose_context_names_the_account_is_masked(self):
+        # Ctrl-C while a failing rehearsal waits in its clean-up leaves the
+        # failure as the interrupt's context; nothing of it is printed
+        # unmasked, and the run still fails.
+        def rehearse(work, account):
+            try:
+                raise rehearse_paper.RehearsalFailed("approval account {} does not match".format(OTHER))
+            finally:
+                raise KeyboardInterrupt()
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"TI_REHEARSAL_ACCOUNT": ""}), \
+                mock.patch.object(rehearse_paper, "rehearse", rehearse), redirect_stdout(out):
+            status = rehearse_paper.main()
+        self.assertEqual(status, 130, out.getvalue())
+        self.assertIn("FAIL: interrupted", out.getvalue())
+        self.assertIn("approval account <account> does not match", out.getvalue())
+        self.assertNotIn(OTHER, out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

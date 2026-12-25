@@ -955,7 +955,11 @@ def main(argv=None):
         # outside them, so an error while printing cannot chain the original
         # failure, whose unmasked text the default handler would then print
         # (ADR 0028).
-        failure = None
+        # An interrupt (Ctrl-C, or a stop the rehearsal raises) is caught too:
+        # Python's own handler would print its chained context, which can be
+        # a failure naming the account, unmasked. It still fails, with 130
+        # for Ctrl-C.
+        failure, status = None, 1
         try:
             rehearse(Path(work), account)
         except RehearsalFailed as failed:
@@ -963,9 +967,13 @@ def main(argv=None):
         except Exception as error:  # noqa: BLE001 - any other error is a failure, shown masked
             failure = "unexpected {}: {}\n{}".format(
                 type(error).__name__, error, "".join(traceback.format_exception(error)).rstrip("\n"))
+        except BaseException as error:  # noqa: BLE001 - an interrupt is a failure, shown masked
+            failure = "interrupted ({})\n{}".format(
+                type(error).__name__, "".join(traceback.format_exception(error)).rstrip("\n"))
+            status = 130 if isinstance(error, KeyboardInterrupt) else 1
         if failure is not None:
             _print_failure(Path(work), account, failure)
-            return 1
+            return status
     print("rehearsal passed: nothing was sent to IBKR")
     return 0
 
