@@ -1161,8 +1161,8 @@ in place. Follow [Recording](#recording) before retrying.
   history is wrong from that date on: stop the engine, and start a new run
   (a fresh `TI_RUN`, `docs/runbooks/durable-log.md`) with its own warm-up,
   which builds the whole history with the action in it. If a file was edited
-  or removed, restore it from the backup, unchanged ([server](server.md),
-  "Backups"). If it began after a new
+  or removed, keep the run's files exactly as they are, stop every data
+  timer and bring it to the owner; never restore a server snapshot. If it began after a new
   ti-data build was installed, put the previous build back
   (`/opt/trend-investing/bin/ti-data`) and the job carries on; install a new
   build only together with a fresh engine run and its warm-up, or check it
@@ -2194,8 +2194,13 @@ Choose between them only with help.
   stops and nothing is logged. The adapter never reads the file: every start
   and reading walks the earlier runs again, and a walk for both historical
   bases overwrites it. An earlier run's log that cannot be read, or whose record
-  hash chain is broken, does stop it, naming the log: restore it from the
-  backup as the engine wrote it.
+  hash chain is broken, does stop it, naming the log. Keep that log exactly
+  as it is, stop every data timer and bring it to the owner, as the data
+  job's own refusal of a damaged log says ("A crash resume", above); never
+  restore a server snapshot for it, since the only backup is the whole
+  server and restoring it rolls back both accounts ([server](server.md),
+  "Backups"). If the adapter's message still says to restore the log from
+  the backup, do not follow that part.
 - **The `.delivered` file cannot be read**: something other than the adapter
   changed it. The adapter stops before delivering anything. Restore it from
   the backup as it was ([server](server.md), "Backups"); never edit it.
@@ -2278,18 +2283,22 @@ Choose between them only with help.
 - **A log beside a stream folder that cannot be read**: one whose first
   records cannot be read cannot be matched to any run. The adapter warns,
   naming its folder, and refuses to start ("cannot be matched to any run"),
-  whether or not a folder of the running run's own name exists: after a
-  crash resume, restore the first run's log from the backup; for an old
-  run's log, once its run has ended, move the folder out of `streams/boost/`
-  and its log out of the engine's log folder, beside the running log,
-  keeping both as evidence. One whose first records name this run but whose later
-  records cannot be read stops the adapter ("names this run in its first
-  records but cannot be read"), and one whose stated record hashes are not
-  the ones its records give stops it too ("does not follow its record hash
-  chain"): restore that log from the backup as the engine wrote it. The
-  market-data jobs refuse the same logs differently: they write nothing, stop
-  every data timer and bring it to the owner, and never restore a server
-  snapshot ("A crash resume").
+  whether or not a folder of the running run's own name exists. After a
+  crash resume, keep the logs and folders exactly as they are, stop every
+  data timer and bring it to the owner, who finds the first run's log as
+  the engine wrote it; for an old run's log, once its run has ended, move
+  the folder out of `streams/boost/` and its log out of the engine's log
+  folder, beside the running log, keeping both as evidence. One whose first
+  records name this run but whose later records cannot be read stops the
+  adapter ("names this run in its first records but cannot be read"), and
+  one whose stated record hashes are not the ones its records give stops it
+  too ("does not follow its record hash chain"): keep that log exactly as it
+  is, stop every data timer and bring it to the owner. The market-data jobs
+  refuse the same logs and say the same ("A crash resume", above). Never
+  restore a server snapshot for any of these logs: the only backup is the
+  whole server, and restoring it rolls back both accounts ([server](server.md),
+  "Backups"). If the adapter's message still says to restore a log from the
+  backup, do not follow that part.
 
 ## Dividend currencies
 

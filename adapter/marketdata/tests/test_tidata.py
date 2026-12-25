@@ -968,7 +968,10 @@ class DailyTest(unittest.TestCase):
             status, _, err = job.main(after_settle(D(2026, 3, 16)))
             self.assertEqual(status, 1)
             self.assertIn("names this run in its first records but cannot be read", err)
+            self.assertIn("run-y.log", err)
+            self.assertIn(str(job.streams / "boost" / "run-y"), err)
             self.assert_stops_for_the_owner(err)
+            self.assertEqual(err.count("bring it to the owner"), 1, err)
 
     def test_an_unsettled_session_is_refused_and_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as root:

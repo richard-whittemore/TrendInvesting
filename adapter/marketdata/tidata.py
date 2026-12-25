@@ -273,7 +273,12 @@ class Momentum(namedtuple("Momentum", "required trend_closes settings")):
 
 
 class Refused(Exception):
-    """The job refused to run; nothing was written for this session."""
+    """The job refused to run; nothing was written for this session. ``owner_stop`` is true when the message
+    already ends with the owner-stop remedy (_owner_stop), so a caller adding context does not repeat it."""
+
+    def __init__(self, message, owner_stop=False):
+        super().__init__(message)
+        self.owner_stop = owner_stop
 
 
 class NotAvailableYet(Exception):
@@ -364,7 +369,8 @@ def _require_intact_chain(path, log):
         raise Refused("the engine's durable log {} does not follow its record hash chain at record {}. The stored "
                       "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Never edit "
                       "the log: {}".format(path, log.chain_break,
-                                           _owner_stop("keep the log as the engine wrote it", section=CRASH)))
+                                           _owner_stop("keep the log as the engine wrote it", section=CRASH)),
+                      owner_stop=True)
 
 
 def read_engine_log(path, engine=ENGINE):
@@ -606,10 +612,11 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         try:
             chains[name] = read_engine_log(path, engine)
         except Refused as e:
+            why = e if e.owner_stop else "{}. Never edit it: {}".format(
+                e, _owner_stop("keep that log as the engine wrote it", section=CRASH))
             raise Refused("the log {} of the stream folder {} names this run in its first records but cannot be "
-                          "read: {}. Never edit it: {}".format(
-                              path, os.path.join(engine_streams, name), e,
-                              _owner_stop("keep that log as the engine wrote it", section=CRASH))) from None
+                          "read: {}".format(path, os.path.join(engine_streams, name), why),
+                          owner_stop=True) from None
         if chains[name].identity == log.identity:
             found.append(name)
     if len(found) > 1:
