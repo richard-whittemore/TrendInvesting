@@ -252,8 +252,11 @@ func visitShadowFolder(arg string, info os.FileInfo, visit func(shadowListedLog)
 // blocking, so a named pipe put at path is refused rather than hanging the
 // open, and returns that open folder and its entries. The folder opened must
 // be named, the folder the argument was found to be when it was stat'ed
-// (os.SameFile), so a folder, or a link naming it, replaced between that
-// stat and this open is refused, never listed as the replacement. The caller
+// (os.SameFile, which compares device and inode), so a folder, or a link
+// naming it, replaced between that stat and this open is refused, unless
+// the file system gives the new folder the old one's inode, when it is
+// listed as the folder then at path; its logs are still each checked
+// against this open folder and read twice, as every log is. The caller
 // holds the folder open while its logs are read and closes it after: each
 // log is checked against the entry of that name in this open folder
 // (shadowLogInFolder), whatever path names the folder by then. The entries
