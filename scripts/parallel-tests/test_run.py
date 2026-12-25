@@ -78,6 +78,23 @@ def signal_sites(source):
             if (node.asname or node.name) == "kill":
                 self.rebound.append("import as kill")
 
+        def visit_ExceptHandler(self, node):
+            if node.name == "kill":
+                self.rebound.append("except as kill")
+            self.generic_visit(node)
+
+        def visit_MatchAs(self, node):
+            if node.name == "kill":
+                self.rebound.append("match capture kill")
+            self.generic_visit(node)
+
+        visit_MatchStar = visit_MatchAs
+
+        def visit_MatchMapping(self, node):
+            if node.rest == "kill":
+                self.rebound.append("match capture kill")
+            self.generic_visit(node)
+
         def visit_Global(self, node):
             if "kill" in node.names:
                 self.rebound.append("global kill")
@@ -105,7 +122,7 @@ def signal_sites(source):
         def visit_Constant(self, node):
             if isinstance(node.value, str) and (node.value in names + ("wait", "waitpid") or any(
                     word in node.value for word in ("pkill", "killall")) or re.search(
-                        r"(^|[\s/;&|(])kill(\s|$)", node.value)):
+                        r"(^|[\s/;&|(`'\"])kill(\s|$)", node.value)):
                 self.forbidden.append(repr(node.value))
 
         def visit_Attribute(self, node):
@@ -943,6 +960,12 @@ class RunTest(unittest.TestCase):
             "kill in a shell=True string": "import subprocess\ndef f(): subprocess.run('kill -9 -1', shell=True)\n",
             "kill by path in a list": "import subprocess\ndef f(): subprocess.run(['/bin/kill', '0'])\n",
             "kill after a separator": "import os\ndef f(): os.system('true; kill 0')\n",
+            "kill in a quoted sh -c": "import os\ndef f(): os.system('sh -c \"kill 0\"')\n",
+            "kill in a bash -c list": "import subprocess\ndef f(): subprocess.run(['bash', '-c', \"'kill -9 -1'\"])\n",
+            "kill in a backtick": "import os\ndef f(): os.system('echo `kill 0`')\n",
+            "kill bound by except": "import os\nkill = os.kill\ntry:\n    pass\nexcept OSError as kill:\n    pass\n",
+            "kill bound by a match capture": "import os\nkill = os.kill\nmatch 1:\n    case kill:\n        pass\n",
+            "kill bound by a match as": "import os\nkill = os.kill\nmatch 1:\n    case 1 as kill:\n        pass\n",
             "pkill shell-out": "import subprocess\ndef f(): subprocess.run(['pkill', 'x'])\n",
             "killall in a shell string": "import os\ndef f(): os.system('killall x')\n",
         }
