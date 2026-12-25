@@ -127,6 +127,35 @@ class CreateTest(Base):
             with self.assertRaises(VerdictUnrecorded):
                 create_verdict_file(self.path)
 
+    def test_a_failing_file_fsync_is_unrecorded_unchained_and_keeps_the_file(self):
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=OSError(5, "io")):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                create_verdict_file(self.path)
+        self.assertIn("sync", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        self.assertEqual(self.raw(), b"")
+
+    def test_a_directory_sync_error_naming_the_account_directory_is_masked_and_unchained(self):
+        acct_dir = os.path.join(self.dir.name, "DU7654321")
+        os.mkdir(acct_dir)
+        path = os.path.join(acct_dir, "pending.json.verdicts")
+        real = os.fsync
+
+        def failing(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, "io", acct_dir)
+            real(fd)
+
+        with mock.patch.object(verdict_record.os, "fsync", side_effect=failing):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                create_verdict_file(path)
+        self.assertIn("directory", str(cm.exception))
+        self.assertNotIn("DU7654321", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        self.assertEqual(Path(path).read_bytes(), b"")
+
     def test_exists_message_masks_the_path(self):
         acct_dir = os.path.join(self.dir.name, "DU7654321")
         os.mkdir(acct_dir)
@@ -146,8 +175,11 @@ class CreateTest(Base):
             raise OSError(5, "io")
 
         with mock.patch.object(verdict_record.os, "close", side_effect=failing):
-            with self.assertRaises(VerdictUnrecorded):
+            with self.assertRaises(VerdictUnrecorded) as cm:
                 create_verdict_file(self.path)
+        self.assertIn("close", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
         self.assertEqual(self.raw(), b"")
 
     def test_missing_directory_is_unrecorded(self):
@@ -241,6 +273,10 @@ class AppendTest(Base):
             entry(input_id="in-1 "),
             entry(instrument_id=" SYN"),
             entry(run="\t"),
+            entry(run=" "),
+            entry(run="run-a "),
+            entry(read_time_source="none", read_time_fresh=False,
+                  mirror={"outcome": "refused", "limit": "net-liquidation-unavailable", "detail": "none"}),
             entry(run="a\x9bb"),
             entry(input_id="in\u202e1"),
             entry(client_order_id="co\u2066"),
@@ -357,13 +393,22 @@ class AppendTest(Base):
     def test_refuses_a_retry_whose_order_differs(self):
         self.log().append(entry())
         before = self.raw()
-        for over in ({"instrument_id": "SYN2"}, {"side": "sell"}, {"quantity": "11"}, {"risk_reducing": True},
+        for over in ({"instrument_id": "SYN2"}, {"side": "sell"}, {"quantity": "11"},
                      {"mode": "dry-run"}, {"input_sequence": 8}, {"input_sequence": None},
                      {"input_event_time": "2026-01-05T14:29:58Z"}, {"input_event_time": None}):
             with self.subTest(over=over), self.assertRaises(VerdictUnrecorded):
                 self.log().append(entry(attempt_kind="resend", **over))
         self.assertEqual(self.raw(), before)
         self.log().append(entry(attempt_kind="resend", at="2026-01-05T14:31:00Z"))
+
+    def test_refuses_a_retry_that_changes_the_risk_class_of_a_sell(self):
+        # A sell, so the changed retry is a pass the mirrored check could give: only the order comparison refuses it.
+        self.log().append(entry(side="sell"))
+        before = self.raw()
+        with self.assertRaises(VerdictUnrecorded) as cm:
+            self.log().append(entry(side="sell", attempt_kind="resend", risk_reducing=True))
+        self.assertIn("risk_reducing", str(cm.exception))
+        self.assertEqual(self.raw(), before)
 
     def test_refuses_a_retry_under_another_configuration(self):
         refused = {"outcome": "error", "limit": "ConfigurationUnusable", "detail": "d"}
@@ -386,11 +431,55 @@ class AppendTest(Base):
         self.assertEqual(self.raw(), before)
         self.assertEqual(read_verdicts(self.path).attempt_count(), 1)
 
-    def test_a_short_write_is_unrecorded(self):
-        with mock.patch.object(verdict_record.os, "write", return_value=3):
+    def test_a_short_write_is_unrecorded_and_its_torn_prefix_is_refused(self):
+        self.log().append(entry())
+        before = self.raw()
+        real = os.write
+
+        def short(fd, data):
+            return real(fd, data[:3])
+
+        with mock.patch.object(verdict_record.os, "write", side_effect=short):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                self.log().append(entry(client_order_id="co-2"))
+        self.assertIn("short write", str(cm.exception))
+        self.assertEqual(self.raw(), before + b'{"a')
+        with self.assertRaises(VerdictRecordInvalid):
+            read_verdicts(self.path)
+        with self.assertRaises(VerdictUnrecorded):
+            self.log().append(entry(client_order_id="co-2"))
+        self.assertEqual(self.raw(), before + b'{"a')
+
+    def test_a_close_failure_does_not_replace_an_earlier_write_failure(self):
+        real = os.close
+
+        def failing(fd):
+            real(fd)
+            raise OSError(5, "io")
+
+        with mock.patch.object(verdict_record.os, "write", side_effect=OSError(28, "full")), \
+                mock.patch.object(verdict_record.os, "close", side_effect=failing):
             with self.assertRaises(VerdictUnrecorded) as cm:
                 self.log().append(entry())
-        self.assertIn("short write", str(cm.exception))
+        self.assertIn("cannot write or sync", str(cm.exception))
+        self.assertNotIn("cannot close", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertEqual(self.raw(), b"")
+
+    def test_a_close_failure_after_a_whole_synced_line_is_unrecorded_and_the_line_stays(self):
+        real = os.close
+
+        def failing(fd):
+            real(fd)
+            raise OSError(5, "io")
+
+        with mock.patch.object(verdict_record.os, "close", side_effect=failing):
+            with self.assertRaises(VerdictUnrecorded) as cm:
+                self.log().append(entry())
+        self.assertIn("cannot close", str(cm.exception))
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
+        self.assertEqual(read_verdicts(self.path).attempt_count(), 1)
 
     def test_refuses_a_fifo_at_the_path(self):
         os.unlink(self.path)
@@ -593,6 +682,30 @@ class ReaderTest(Base):
                 self.assertInvalid()
                 os.unlink(self.path)
 
+    def test_a_stated_time_without_a_reading_is_invalid(self):
+        refused = {"outcome": "refused", "limit": "net-liquidation-unavailable", "detail": "none"}
+        self.write_obj(self.good_line(read_time_source="none", read_time_fresh=False, mirror=refused))
+        self.assertInvalid()
+
+    def test_a_symlink_to_a_valid_record_is_invalid(self):
+        self.good_line()
+        real = os.path.join(self.dir.name, "real")
+        os.rename(self.path, real)
+        os.symlink(real, self.path)
+        self.assertEqual(read_verdicts(real).attempt_count(), 1)
+        self.assertInvalid()
+
+    def test_first_kind_belongs_to_attempt_one_only(self):
+        create_verdict_file(self.path)
+        self.log().append(entry())
+        self.log().append(entry(attempt_kind="resend"))
+        first, second = (json.loads(x) for x in self.raw().splitlines())
+        for pair in ((first, dict(second, attempt_kind="first")), (dict(first, attempt_kind="resend"), second)):
+            with self.subTest(kinds=[x["attempt_kind"] for x in pair]):
+                self.put(b"".join((json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                                  for x in pair))
+                self.assertIn("attempt_kind first", str(self.assertInvalid()))
+
     def test_unmasked_account_number_is_refused(self):
         obj = self.good_line(mirror={"outcome": "refused", "limit": "gross", "detail": "U1234567 over"})
         self.write_obj(obj)
@@ -648,7 +761,37 @@ class StrictRereadTest(Base):
                     read_verdicts(self.path)
 
 
+    def test_a_stored_retry_under_a_later_configuration_is_invalid_after_a_null_hash(self):
+        # null, A, null, B: the first named hash (A) is kept past a later null, so B is refused by the reader alone.
+        create_verdict_file(self.path)
+        error = {"outcome": "error", "limit": "ConfigurationUnusable", "detail": "d"}
+        self.log().append(entry(configuration_hash=None, mirror=error))
+        self.log().append(entry(attempt_kind="resend"))
+        self.log().append(entry(attempt_kind="resend", configuration_hash=None, mirror=error))
+        lines = [json.loads(x) for x in self.raw().splitlines()]
+        fourth = dict(lines[1], line=4, attempt=4, configuration_hash="sha256:" + "b" * 64)
+        self.put(b"".join((json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                          for x in lines + [fourth]))
+        with self.assertRaises(VerdictRecordInvalid) as cm:
+            read_verdicts(self.path)
+        self.assertIn("configuration_hash", str(cm.exception))
+
+
 class ErrorPathTest(Base):
+    def test_reader_messages_mask_an_account_shaped_path_without_the_account(self):
+        folder = os.path.join(self.dir.name, "DU7654321")
+        os.mkdir(folder)
+        path = os.path.join(folder, "p.verdicts")
+        for data in (None, b"torn"):
+            with self.subTest(data=data):
+                if data is not None:
+                    with open(path, "wb") as f:
+                        f.write(data)
+                with self.assertRaises(VerdictRecordInvalid) as cm:
+                    read_verdicts(path)
+                self.assertNotIn("DU7654321", str(cm.exception))
+                self.assertIn("<account>", str(cm.exception))
+
     def test_reader_messages_mask_the_configured_account_in_the_path(self):
         folder = os.path.join(self.dir.name, ODD_ACCOUNT)
         os.mkdir(folder)

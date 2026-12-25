@@ -1069,11 +1069,15 @@ refusals).
   its exclusive close lock (that wiring is a later step). Two writes at the
   same moment would leave two lines with one number, and the file would
   then be refused for good: it fails closed, it does not guess.
-- **After a crash or a failed sync.** The line may already be in the file
-  even though the write was reported as failed. Writing the same decision
-  again as a first attempt is then refused, because the order already has
-  attempt 1. The file is kept as it is and a person reads it to decide what
-  happened; there is no automatic repair.
+- **After a crash or a failed sync or close.** The line may already be in
+  the file even though the write was reported as failed; after a failed
+  close it is, whole and saved to disk. Writing the same decision again as
+  a first attempt is then refused, because the order already has attempt
+  1. Writing it again as a resend, held retry or re-check is accepted, and
+  would count one decision as two attempts that the record cannot tell
+  apart, so nothing is retried until a person has read the file. The file
+  is kept as it is and a person reads it to decide what happened; there is
+  no automatic repair.
 - **Orders and attempts are counted apart.** A resend, a held retry and a
   re-check after a refusal each add a numbered attempt to the same order.
   A passed line is never proof an order was sent; when one order has more
