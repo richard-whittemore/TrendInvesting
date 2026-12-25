@@ -8,6 +8,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // configurationInput returns the log's first target-weight configuration
@@ -189,8 +190,9 @@ func cannotReadBack(logName string, err error) error {
 // is the same under any build (ADR 0027 refuses to recompute a run under
 // another build's rules), with one exception, which only makes it stricter:
 // IBKR's listings are read from every broker snapshot of the account that
-// decodes, marked refused or not, by the rule of 1.47.0, which runs before
-// 1.47.0 did not apply (ADR 0026, point 2, note of 2026-12-24). So for a log
+// decodes, marked refused or not, by the listing rules of the log's
+// strategy as this build knows them: Momentum's (ADR 0026, points 2 and 5,
+// notes of 2026-12-24), any other's those of 1.47.0. So for a log
 // of rules before 1.47.0 an order a snapshot listed and its run then
 // retired, unmarked, is read here as working, not retired; where that
 // leaves orders of two rebalances working, the log is refused for a person,
@@ -249,6 +251,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// so it is not read here: a run of rules before 1.47.0 retired an order
 	// an IBKR listing had named (ADR 0026, point 2, note of 2026-12-24).
 	unretired := map[string]bool{}
+	// Only a log whose configuration reads cleanly as Boost's keeps the
+	// listing rule of 1.47.0; any other, its strategy missing, unreadable or
+	// unknown, is read by Momentum's stricter rule, so an unread strategy
+	// never loosens the check (ADR 0026, points 2 and 5, notes of
+	// 2026-12-24). An approval acceptance still needs a log that reads as
+	// Momentum's.
+	strategy, strategyErr := logStrategy(entries, logName)
+	momentum := strategyErr == nil && strategy == event.TargetWeightStrategyMomentum
+	boostListings := strategyErr == nil && strategy == event.TargetWeightStrategyBoost
 	for i, entry := range entries {
 		env := entry.Envelope
 		refusal, marked := refusals[i]
@@ -258,7 +269,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
-				if !IsMomentumLog(entries) {
+				if !momentum {
 					return nil, "", acceptanceOutsideMomentum(logName, env.ID)
 				}
 				carried, _, err = readAcceptance(env, entries[input], accountID, logName, accepted)
@@ -305,19 +316,21 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				refusedPrevious = &p.PreviousLog
 			}
 		}
-		// IBKR's listings: every broker snapshot of the log's account that
-		// decodes, marked or not, is read by the listing rule of 1.47.0
-		// (event.OrderReports' CheckListings, then LearnListings), more
-		// strictly than the run, which learns only from snapshots its gate
-		// accepted. A listing of an order retired as never sent proves the
-		// retirement wrong, so the log is not read back; an order a listing
-		// names is never retired here, which holds a log of rules before
-		// 1.47.0, whose run retired it unmarked, to the stricter rule (ADR
-		// 0026, point 2, note of 2026-12-24; fail closed, AGENTS.md).
+		// Check even unmarked historical snapshots before learning any
+		// row. In a Momentum log only preceding releases in this log can
+		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24),
+		// and so in any log not read as Boost's; a Boost log keeps the
+		// listing rule of 1.47.0
+		// (event.OrderReports' CheckListings), as its rules version is
+		// unchanged (ADR 0016; keep strategies separate, AGENTS.md).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
-				if err := reports.CheckListings(p); err != nil {
+				if !boostListings {
+					if err := targetweight.CheckMomentumListings(reports, p, env.Payload); err != nil {
+						return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", env.ID, err))
+					}
+				} else if err := reports.CheckListings(p); err != nil {
 					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (same section)", env.ID, err))
 				}
 				reports.LearnListings(p)

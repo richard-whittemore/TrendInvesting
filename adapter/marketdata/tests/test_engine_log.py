@@ -88,6 +88,17 @@ class FollowerTests(unittest.TestCase):
                              (whole.header, whole.final_hash, whole.chain_break))
         self.assertIsNone(engine_log.read(self.path).chain_break)
 
+    def test_commit_sequence_must_be_a_positive_integer(self):
+        for sequence in (True, False, 1.0, 0, -1):
+            with self.subTest(sequence=sequence):
+                log = Log(self.path)
+                log.group("input:1", committed=False)
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"commit": {"sequence": sequence,
+                                                   "record_hash": "sha256:" + log.chain.hex()}}) + "\n")
+                with self.assertRaisesRegex(engine_log.LogUnreadable, "not the commit"):
+                    engine_log.read(self.path)
+
     def test_a_group_not_yet_committed_is_returned_once_it_is_committed(self):
         follower = engine_log.Follower(self.path, keep=lambda group: group[0][2]["id"])
         self.log.group("input:1")

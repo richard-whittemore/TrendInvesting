@@ -703,8 +703,20 @@ surface each released Turtle version declared, and the CI job
 `rule-surface-append-only` refuses a pull request that changes or removes one.
 No row is added any more. The tests that computed a row, the decision corpus
 (`testdata/decision-corpus/`) and the guide to both are kept at the
-`turtle-final` tag. A live strategy's rules version is
-`targetweight.RulesVersion` (ADR 0026).
+`turtle-final` tag. Each live strategy declares its own rules version
+(ADR 0016, amendment of 2026-11-21; ADR 0026), in
+`internal/targetweight/handler.go`:
+
+- `targetweight.RulesVersion` is **Boost's** (it keeps its old name, from
+  when both strategies shared it). Bump it, and only it, when a change
+  alters Boost's rules.
+- `targetweight.MomentumRulesVersion` is **Momentum's**. Bump it, and only
+  it, when a change alters Momentum's rules.
+
+A change to both strategies' rules bumps both. Each bump is a replay
+boundary of its own strategy: add that strategy's shadow-replay log under
+the new version, and its declarations file when records are expected to
+differ ([shadow replay](manual/shadow-replay.md)).
 
 ## Ending processes
 
