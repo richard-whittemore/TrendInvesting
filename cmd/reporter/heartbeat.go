@@ -60,7 +60,7 @@ func postPing(address string, client *http.Client) error {
 // sent, so the evidence is not consulted and nothing is said. A refusal is
 // one fixed line and never fails the run: the next firing tries again, and
 // the outside service pages only when the pings stop
-// (docs/manual/alerts-and-dashboard.md, "The outside heartbeat").
+// (docs/manual/alerts-and-dashboard.md, "The clock at the ping").
 func heartbeatClockGate(getenv func(string) string, out io.Writer, evidence func() string) bool {
 	if getenv("TI_HEARTBEAT_URL") == "" {
 		return false

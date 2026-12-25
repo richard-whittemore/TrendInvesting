@@ -586,7 +586,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	// The ping also waits on the host clock evidence, judged first so the
 	// hold below is taken with the clock after the wait
-	// (alerts-and-dashboard.md, "The outside heartbeat").
+	// (alerts-and-dashboard.md, "The clock at the ping").
 	if heartbeatOff || !heartbeatClockGate(heartbeatEnv, out, func() string {
 		return clockAtPing(*clockCheck, hostClockPath(*clockState, *statePath), now)
 	}) {

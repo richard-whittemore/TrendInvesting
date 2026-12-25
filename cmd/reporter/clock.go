@@ -355,7 +355,7 @@ func forgetAlert(key string, keep, seen map[string]bool, sent map[string]time.Ti
 // The clock gate at the heartbeat ping. A ping says the firing finished well,
 // and a firing on a wrong or unchecked clock has not (ADR 0019, "Alerting":
 // the clock drifting behind IBKR's withholds every sell;
-// docs/manual/alerts-and-dashboard.md, "The outside heartbeat"). So the ping
+// docs/manual/alerts-and-dashboard.md, "The clock at the ping"). So the ping
 // waits on the host clock record, read under the same lock clockStep takes,
 // and goes only when the record is one the reporter writes and holds a fresh
 // passing check with no failure counted.
@@ -370,6 +370,11 @@ var clockLockWait = 50 * time.Second
 // clockLockBusy runs after each busy attempt at the lock. It does nothing in
 // production; tests replace it to act only once the gate was seen waiting.
 var clockLockBusy = func() {}
+
+// clockLockAttempt runs just before each attempt at the lock. It does nothing
+// in production; tests replace it to let the budget pass between the check
+// before an attempt and a successful one.
+var clockLockAttempt = func() {}
 
 // clockLockPoll is the step between attempts at a busy lock.
 const clockLockPoll = 50 * time.Millisecond
@@ -406,7 +411,7 @@ type clockRecordAtPing struct {
 // clockAtPing judges the host clock record for the heartbeat ping. It returns
 // "" for a record that lets the ping go, or one fixed reason why not, never
 // built from the record, the path or the check's output, since the reason is
-// logged (alerts-and-dashboard.md, "The delivery rules"). It never writes the
+// logged (alerts-and-dashboard.md, "The clock at the ping"). It never writes the
 // record, and the lock is released before it returns, so before any request.
 func clockAtPing(command, path string, clock func() time.Time) string {
 	if command == "" {
@@ -428,6 +433,7 @@ func clockAtPing(command, path string, clock func() time.Time) string {
 		if !time.Now().Before(deadline) {
 			return busy
 		}
+		clockLockAttempt()
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			if !time.Now().Before(deadline) {

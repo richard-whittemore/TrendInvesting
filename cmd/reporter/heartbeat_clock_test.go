@@ -204,6 +204,31 @@ func TestClockLockReleasedAfterDeadlineIsRefused(t *testing.T) {
 	}
 }
 
+// A lock that comes free only after the budget is spent is not taken: the
+// attempt itself succeeds past the deadline, and the gate still refuses it
+// (alerts-and-dashboard.md, "The clock at the ping": a lock held past 50
+// seconds withholds the ping).
+func TestClockLockTakenAfterDeadlineIsRefused(t *testing.T) {
+	shortLockWait(t, 100*time.Millisecond)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	writeClock(t, path, cleanClock(gateAt.Add(-10*time.Second), true, 0))
+	deadline := time.Now().Add(clockLockWait)
+	attempts := 0
+	old := clockLockAttempt
+	clockLockAttempt = func() {
+		attempts++
+		time.Sleep(time.Until(deadline) + 20*time.Millisecond)
+	}
+	t.Cleanup(func() { clockLockAttempt = old })
+	got := clockAtPing("/bin/true", path, func() time.Time { return gateAt })
+	if got != "the host clock lock stayed busy past 100ms" {
+		t.Fatalf("reason = %q, want the busy reason for a lock taken late", got)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want the one attempt that succeeded late", attempts)
+	}
+}
+
 func TestContendedFiringWaitsForSiblingThenPings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host-clock.json")
 	writeClock(t, path, cleanClock(gateAt.Add(-10*time.Minute), false, 3))
@@ -361,8 +386,8 @@ func TestClockAtPingRefusesMalformedRecord(t *testing.T) {
 		{"negative count", `{"last":` + last + `,"consecutive_failures":-1}`, "the clock record counts failures"},
 		{"zero time", `{"last":{"At":"0001-01-01T00:00:00Z","Passed":true,"Output":"ok"},"consecutive_failures":0}`, "the last clock check is stale"},
 		// A null nested inside a delivery member is not interpreted: a
-		// pinned residual (docs/manual/alerts-and-dashboard.md, "The outside
-		// heartbeat").
+		// pinned residual (docs/manual/alerts-and-dashboard.md, "The clock at
+		// the ping").
 		{"nested null in keys pings", `{"keys":[null],"last":` + last + `,"consecutive_failures":0}`, ""},
 		{"clean with delivery members", `{"keys":["k"],"sent":{"k":"2024-01-02T21:00:00Z"},"repeats":{"k":1},"last":` + last + `,"consecutive_failures":0}`, ""},
 	} {

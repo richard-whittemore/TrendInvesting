@@ -1013,7 +1013,7 @@ the record is missing, unreadable or not in the reporter's layout. Such a
 firing logs `reporter: heartbeat withheld: <reason> (the next firing tries
 again)` and still succeeds; a fault that persists takes the check down
 ([alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping",
-under "The outside heartbeat", has the reasons and the known limits).
+under "Maintenance windows", has the reasons and the known limits).
 
 Only `ti-reporter@boost` pings this check. The reporter reads
 `TI_HEARTBEAT_URL` from the private credential file (`%d/secrets`), never

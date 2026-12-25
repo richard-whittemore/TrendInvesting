@@ -787,7 +787,14 @@ in a layout the reporter does not write, but which the clock check's lenient
 reader accepts and rewrites cleanly without running a check (when it drops an
 expired receipt or resolves the clock alert), would ping although no passing
 check ran. Only the reporter writes `host-clock.json` today, so that last case
-needs another writer.
+needs another writer. The 50-second wait is counted from the moment the
+firing reaches the ping, not capped by what is left of the reporter unit's
+4-minute start limit: on a firing that is already slow (slow phone requests,
+Gateway check and summary) with the lock busy, systemd can stop the firing
+during the wait. No ping is sent either way, but the firing then ends as a
+failed reporter unit instead of a quiet withheld line, so you get the failed
+unit's page (`<host>: ti-reporter@<instance>.service failed`) and its journal
+shows the stop at the time limit, not `heartbeat withheld`.
 
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends
