@@ -11,10 +11,11 @@
 #                                          open; --replace replaces it
 #   sudo ti-maintenance end [--id ID]      close it; with --id, only the window
 #                                          that has that id (ti-release closes
-#                                          only the window it opened). It
-#                                          refuses (status 1) unless it can
-#                                          confirm the marker: a regular
-#                                          file, or none at all
+#                                          only the window it opened). With
+#                                          --id it refuses (status 1) unless
+#                                          it can confirm the marker: a
+#                                          regular file, or none at all.
+#                                          Plain end removes whatever is there
 #   ti-maintenance status                  say whether one is open, and until when
 #   ti-maintenance left                    print the seconds a window has left, 0 if none
 #   ti-maintenance is-open                 exit 0 when one is open, 1 when not
@@ -183,7 +184,9 @@ case $cmd in
       # Only the window with that id, checked and removed under the lock: one
       # started since, by anyone else, stays. The marker is looked up with
       # lstat before anything opens it, and only a regular file that is not a
-      # symlink is read. "Not found" (no marker, or no marker folder) is proof
+      # symlink is then read, by name. The lookup and the read are two steps:
+      # only root can write the marker folder, so only root could swap the
+      # entry between them. "Not found" (no marker, or no marker folder) is proof
       # there is no window to close. Anything else at the path (a symlink,
       # folder or FIFO) and any other lookup error (EIO, ELOOP, EACCES, or no
       # python3) confirms neither, so the window is left as it is and the

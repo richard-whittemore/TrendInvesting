@@ -220,6 +220,18 @@ if test "$(id -u)" -ne 0; then
   chmod 755 "$work/shut"
   test -e "$work/shut/maintenance.json" || fail "end --id removed a marker it could not look up"
   rm -rf "$work/shut"
+  # A regular marker that cannot be read (EACCES on the file itself) is
+  # refused too, and kept: it confirms no id.
+  run $t0 start --replace 5m >"$work/out"
+  rid=$(sed -n 's/^id //p' "$work/out")
+  chmod 000 "$TI_MAINTENANCE_FILE"
+  s=0
+  run $t0 end --id "$rid" >"$work/out" 2>&1 || s=$?
+  chmod 644 "$TI_MAINTENANCE_FILE"
+  expect "an unreadable marker: end --id exit status" 1 "$s"
+  grep -q "could not read .* to close window $rid" "$work/out" || fail "an unreadable marker: the refusal does not say it could not read the marker: $(cat "$work/out")"
+  test -f "$TI_MAINTENANCE_FILE" || fail "end --id removed a marker it could not read"
+  rm -f "$TI_MAINTENANCE_FILE"
 fi
 # A missing marker, or a missing marker folder, is proof there is no marker:
 # nothing to close, and nothing is created.
