@@ -212,7 +212,15 @@ for a in "\$@"; do
   fi
 done
 STUB
-chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm"
+# The stand-in sleep fails when FAKE_SLEEP_FAIL is set, as a sleep cut short
+# by a signal does; otherwise it is the real one.
+real_sleep=$(command -v sleep)
+cat >"$work/path/sleep" <<STUB
+#!/bin/bash
+if test -n "\${FAKE_SLEEP_FAIL:-}"; then echo "sleep: interrupted" >&2; exit 1; fi
+exec "$real_sleep" "\$@"
+STUB
+chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
 export PATH="$work/path:$PATH"
 
 # fresh_server: a prefix with an earlier hand-installed build, like a server
@@ -338,6 +346,13 @@ all_are() { # description build: every program in bin is that build's
 }
 
 says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
+# unfinished WHAT ROLE LIST: the run ended with a recovery that is not finished,
+# and never says the build was put back (docs/manual/server.md, "If a release
+# fails part way").
+unfinished() {
+  says "$1" "was not fully put back: recovery is unfinished: $3; the programs in $TI_PREFIX/bin may not all be the $2 build's. See the WARNING or ALERT above"
+  if grep -Fq "was put back" "$work/out"; then fail "$1 says the build was put back: $(cat "$work/out")"; fi
+}
 
 # A build saved by the six-program ti-release (marker "six", no
 # ti-gateway-heal or universe-rank: those were installed by provision.sh
@@ -463,7 +478,10 @@ expect "interrupted retry restores original engine bytes" "$engine_before" "$(sh
 expect "interrupted retry restores original BUILD bytes" "$build_before" "$(sha "$TI_PREFIX/bin/BUILD")"
 expect "interrupted retry keeps original snapshot" "$engine_before" "$(sha "$saved_engine/initial/ti-engine")"
 grep -q 'keeping.*pending.*engine snapshot' "$work/out" || fail 'retry does not explain pending snapshot preservation'
-test ! -e "$saved_engine/pending" || fail 'completed engine recovery leaves pending marker'
+# No operator was kept with the engine put back, so the engine install stays
+# unfinished until --engine completes (docs/manual/server.md, "If a release fails part way").
+test -e "$saved_engine/pending" || fail 'engine recovery with no kept operator drops the pending marker'
+grep -Fq 'pending is kept, so the engine install counts as unfinished' "$work/out" || fail 'engine recovery with no kept operator does not say the pending marker is kept'
 expect "recovered engine snapshot status" 0 "$(run --status)"
 grep -qx 'engine before last --engine: hand-build' "$work/out" || fail 'completed recovery loses saved engine identity'
 
@@ -640,9 +658,12 @@ for tag in v1.0.0 v1.1.0; do
   else
     expect "a failed retry restores the engine" "echo ti-engine hand" "$(installed ti-engine)"
     says "a failed retry without the engine's build" "ALERT: no operator was kept"
+    unfinished "a failed retry without the engine's build" previous "the operator may not match the engine put back"
     expect "a failed retry leaves the newer operator" "echo operator v1.2.0" "$(installed operator)"
+    # The operator may not match, so the engine install stays unfinished.
+    test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "a failed retry without the engine's build dropped the engine's mark"
     expect "status after a failed retry without the engine's build" 0 "$(run --status)"
-    says "status after a failed retry without the engine's build" "operator: WARNING: UNPROVED"
+    says "status after a failed retry without the engine's build" "operator: WARNING: an --engine install did not finish"
   fi
 done
 
@@ -1571,17 +1592,24 @@ fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start previous"
 expect "an upgrade whose dashboard fails is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
 expect "the previous starter is put back after the failed upgrade" "echo ti-gateway-start previous" "$(installed ti-gateway-start)"
 
-# An upgrade that was interrupted left the original starter with the build,
-# with its recorded checksum; a retry that then fails puts that one back, not
-# the candidate it had installed.
+# A starter copy kept with the build, with its recorded checksum, but no
+# unfinished-run mark: begin_moves writes the mark before keep_uncarried makes
+# any copy, so the copy was left by a run that could not remove it, and an
+# install that later failed would put that old copy back over the starter
+# installed since. The next install is refused with nothing installed, and the
+# copy is left for the owner to remove by hand (fail closed,
+# docs/manual/server.md, "If a release fails part way").
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_five v1.0.0
 fake_program "$TI_PREFIX/releases/v1.0.0/.starter-installed" "echo ti-gateway-start original"
 sha "$TI_PREFIX/releases/v1.0.0/.starter-installed" >"$TI_PREFIX/releases/v1.0.0/.starter-installed.sha256"
-fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start candidate-from-the-interrupted-upgrade"
-expect "a retried upgrade whose dashboard fails is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
-expect "the original starter is put back, not the interrupted candidate" "echo ti-gateway-start original" "$(installed ti-gateway-start)"
+fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start installed-since"
+expect "an upgrade over a starter copy left with its checksum is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
+grep -q "was left by a run that could not remove it" "$work/out" || fail "the refusal does not say the kept starter copy was left: $(cat "$work/out")"
+grep -q "nothing installed" "$work/out" || fail "the refusal does not say nothing was installed: $(cat "$work/out")"
+expect "the starter installed since is left in place" "echo ti-gateway-start installed-since" "$(installed ti-gateway-start)"
+test -f "$TI_PREFIX/releases/v1.0.0/.starter-installed" || fail "the refused upgrade removed the left starter copy"
 
 # A copy of the starter that is cut short is not the original: a cp that fails
 # after writing part of the file leaves nothing a retry would trust.
@@ -3344,6 +3372,44 @@ fi
 
 if section durability; then
 
+# Damage the kept build during the wait, after its preflight check. The
+# final error must agree with the recovery check, even when other programs
+# came back (docs/manual/server.md, "If a release fails part way").
+for what in install save rollback; do
+  fresh_server
+  expect "prepare failed $what" 0 "$(run v1.0.0)"
+  flag='' fail_mv='' build=previous
+  case $what in
+    install) args=(--auto-only v1.2.0); flag=" --auto-only"; reason="release v1.2.0 not installed" ;;
+    save) args=(--engine v1.1.0); flag=" --engine"; fail_mv=$TI_PREFIX/releases/v1.1.0; reason="release v1.1.0 not recorded" ;;
+    rollback) args=(--rollback); build=current; fail_mv=$TI_PREFIX/bin/ti-dashboard; reason="not rolled back" ;;
+  esac
+  expect "failed $what, intact build" 1 "$(FAKE_MV_FAIL=$fail_mv run "${args[@]}")"
+  says "failed $what, intact build" "the $build build (v1.0.0) was put back"
+  if test -n "$fail_mv"; then rm -f "$fail_mv.failed-once"; fi
+  expect "failed $what, damaged build" 1 "$(TI_RELEASE_NOW=0 FAKE_TOUCH_AFTER_SLEEP=$TI_PREFIX/releases/v1.0.0/ti-reporter FAKE_MV_FAIL=$fail_mv run "${args[@]}")"
+  says "failed $what" "ALERT: the kept build v1.0.0 failed its checksums"
+  if grep -Fq "was put back" "$work/out"; then fail "failed $what claims recovery succeeded"; fi
+  case $(tail -1 "$work/out") in
+    *"$reason"*"build (v1.0.0) could NOT be put back"*"the programs in $TI_PREFIX/bin may be a mix of builds"*"ALERT above"*"sudo ti-release$flag <a good tag>"*) ;;
+    *) fail "failed $what omits the recovery failure or remedy: $(tail -1 "$work/out")" ;;
+  esac
+done
+
+# The original dashboard also fails its check after the programs come back
+# (docs/manual/server.md, "If a release fails part way").
+fresh_server
+fake_program "$TI_PREFIX/bin/ti-dashboard" "echo BAD"
+expect "dashboard down after recovery" 1 "$(run v1.2.0)"
+says "dashboard down after recovery" "WARNING: the dashboard could not be confirmed active on initial"
+unfinished "dashboard down after recovery" previous "the dashboard could not be confirmed active"
+# A settling delay that fails is no proof that the dashboard stayed up, even
+# when systemctl says it is active.
+fresh_server
+expect "a failed settling delay" 1 "$(FAKE_SLEEP_FAIL=1 run v1.3.0)"
+says "a failed settling delay" "v1.3.0 did not install, or the dashboard did not stay up on it"
+unfinished "a failed settling delay" previous "the dashboard could not be confirmed active"
+
 # Links planted during the wait, after check_state, must leave both records
 # intact if the second list fails to flush (docs/manual/server.md, "Release state").
 fresh_server
@@ -3748,6 +3814,7 @@ for f in bin bin/ti-engine bin/operator bin/BUILD; do
   expect "an engine put back, $f not flushed" 1 "$(FAKE_SYNC_FAIL="$f v1.2.0 *" synced --engine v1.2.0)"
   flushed "an engine put back" "$f v1.2.0 marked v1.0.0"
   says "an engine put back, $f not flushed" "the engine put back could not be forced to disk"
+  unfinished "an engine put back, $f not flushed" previous "the engine could not be forced to disk"
   on "an engine put back, $f not flushed" v1.0.0 v1.0.0
   expect "the engine's mark after $f not flushed" pending "$(pending)"
   expect "the programs' mark after $f not flushed" unmarked "$(marked)"
@@ -3933,6 +4000,7 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "the programs put back could not be forced to disk"
+unfinished "$what" previous "the programs could not be forced to disk"
 says "$what" "the copies kept with v1.1.0 were left"
 for p in $weekend; do
   k=$TI_PREFIX/releases/v1.1.0/.$p-installed
@@ -3950,9 +4018,141 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.1.0" synced v1.2.0)"
 says "$what" "WARNING: the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after its kept copies were removed"
+unfinished "$what" previous "the build folder could not be forced to disk"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: the copy of ti-gateway-start was kept"
 expect "$what: the mark" marked "$(marked)"
 on "$what" v1.1.0 v1.0.0
+# A put-back whose unfinished-run mark cannot be removed is not a finished
+# recovery: the next --rollback would be refused.
+what="a failed install whose mark cannot be removed"
+fresh_server
+run v1.0.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/installing FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.1.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+says "$what" "WARNING: could not remove $TI_PREFIX/releases/installing, so the next --rollback will be refused; run sudo ti-release <a good tag>"
+unfinished "$what" previous "$TI_PREFIX/releases/installing could not be removed"
+expect "$what: the mark" marked "$(marked)"
+# A put-back whose kept copies cannot be removed is not a finished recovery,
+# and each copy left loses its checksum, so no later put-back installs it and
+# the next install is refused until it is removed by hand (fail closed,
+# docs/manual/server.md, "If a release fails part way").
+what="a failed install whose kept copies cannot be removed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL="$TI_PREFIX/releases/v1.1.0/.*-installed" FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+says "$what" "WARNING: could not remove the kept copy"
+unfinished "$what" previous "a copy kept with v1.1.0 could not be removed"
+for p in $weekend; do
+  k=$TI_PREFIX/releases/v1.1.0/.$p-installed
+  if test "$p" = ti-gateway-start; then k=$TI_PREFIX/releases/v1.1.0/.starter-installed; fi
+  test -e "$k" || fail "$what: the copy of $p was removed"
+  test ! -e "$k.sha256" || fail "$what: the checksum of the copy of $p left was kept"
+done
+expect "$what: the next install" nonzero "$(nonzero "$(run v1.2.0)")"
+says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+# The same after a rollback: the copies it put back but could not remove lose
+# their checksums, and the rollback does not say it finished.
+what="a rollback whose kept copies cannot be removed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL="$TI_PREFIX/releases/v1.1.0/.*-installed" run --rollback)"
+says "$what" "WARNING: could not remove the kept copy"
+says "$what" "the rollback to v1.1.0 is installed and recorded, but a copy kept with v1.1.0 could not be removed; see the WARNING or ALERT above"
+expect "$what: current" v1.1.0 "$(state current)"
+for p in $weekend; do
+  k=$TI_PREFIX/releases/v1.1.0/.$p-installed
+  if test "$p" = ti-gateway-start; then k=$TI_PREFIX/releases/v1.1.0/.starter-installed; fi
+  test -e "$k" || fail "$what: the copy of $p was removed"
+  test ! -e "$k.sha256" || fail "$what: the checksum of the copy of $p left was kept"
+done
+expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
+says "$what: the next install" "a copy kept with the current build (v1.1.0) failed its check"
+# kept_v110_left: the copies kept with v1.1.0 and their checksums still there.
+kept_v110_left() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do if test -e "$f"; then echo "$f"; fi; done); }
+# When neither a kept copy nor its checksum can be removed, or only its
+# checksum is left, the next install is refused until both are removed by
+# hand: a program installed meanwhile would otherwise be replaced by that old
+# copy at a later failed install (fail closed, docs/manual/server.md, "If a
+# release fails part way").
+for how in both checksum; do
+  case $how in
+    both) left="$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256)" said="ALERT: could not remove the kept copy" ;;
+    checksum) left="$TI_PREFIX/releases/v1.1.0/.*-installed.sha256" said="WARNING: removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum $TI_PREFIX/releases/v1.1.0/.starter-installed.sha256" ;;
+  esac
+  what="a failed install that leaves kept files ($how)"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  expect "$what" 1 "$(FAKE_RM_FAIL=$left FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+  rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+  says "$what" "$said"
+  unfinished "$what" previous "a copy kept with v1.1.0 could not be removed"
+  test -n "$(kept_v110_left)" || fail "$what: nothing was left"
+  for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p newer"; done
+  expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
+  says "$what: the next install" "was left by a run that could not remove it"
+  says "$what: the next install" "nothing installed"
+  for p in $weekend; do expect "$what: $p left as it is" "echo $p newer" "$(installed "$p")"; done
+  what="a rollback that leaves kept files ($how)"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  expect "$what" 1 "$(FAKE_RM_FAIL=$left run --rollback)"
+  says "$what" "$said"
+  says "$what" "the rollback to v1.1.0 is installed and recorded, but a copy kept with v1.1.0 could not be removed"
+  test -n "$(kept_v110_left)" || fail "$what: nothing was left"
+  for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p newer"; done
+  expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
+  says "$what: the next install" "was left by a run that could not remove it"
+  for p in $weekend; do expect "$what: $p left as it is" "echo $p newer" "$(installed "$p")"; done
+  # The run after a rollback that died as it recorded its build: the build is
+  # not recorded and the mark stays, so the run after it settles it again and
+  # checks those copies against what is installed then.
+  what="a run after a killed rollback that leaves kept files ($how)"
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  expect "$what: killed" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/v1.1.0/.starter-installed run --rollback 2>/dev/null)"
+  rm -r "$TI_PREFIX/releases/.lock"
+  expect "$what" 1 "$(FAKE_RM_FAIL=$left run v1.3.0)"
+  says "$what" "$said"
+  says "$what" "the last run died as it recorded v1.1.0, and a copy kept with it could not be removed"
+  expect "$what: current" v1.3.0 "$(state current)"
+  expect "$what: the mark" marked "$(marked)"
+  test -n "$(kept_v110_left)" || fail "$what: nothing was left"
+  if test "$how" = both; then
+    fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start newer"
+    expect "$what: the next run" 1 "$(run v1.3.0)"
+    says "$what: the next run" "Stop and ask the owner to decide which ti-gateway-start should be installed"
+    expect "$what: ti-gateway-start left as it is" "echo ti-gateway-start newer" "$(installed ti-gateway-start)"
+  else
+    expect "$what: the next run" 1 "$(run --rollback)"
+    says "$what: the next run" "now recorded as the current build"
+    test -z "$(kept_v110_left)" || fail "$what: the next run left $(kept_v110_left)"
+  fi
+done
+# A starter copy left without its checksum, byte-identical to the installed
+# starter, is the one exception: the next install removes it, since it stands
+# for nothing the installed one does not (docs/manual/server.md, "Upgrading
+# from the six-program ti-release").
+what="a failed install that leaves only the starter copy"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_MV_FAIL=$TI_PREFIX/bin/ti-reporter run v1.2.0)"
+rm -f "$TI_PREFIX/bin/ti-reporter.failed-once"
+unfinished "$what" previous "a copy kept with v1.1.0 could not be removed"
+expect "$what: what is left" .starter-installed "$(kept_v110_left)"
+expect "$what: the next install" 0 "$(run v1.3.0)"
+# drop_legacy_starter removed the copy left, and keep_uncarried kept the
+# installed starter again, with its checksum, for a rollback to v1.1.0.
+test -e "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256" || fail "$what: the next install did not keep the starter again with its checksum"
 # From the hand-installed build, a rollback whose restored bin cannot be flushed
 # names the tag it was rolling back to: installing it finishes the run, and a
 # second rollback would put the hand-installed build back.
