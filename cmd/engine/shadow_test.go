@@ -344,8 +344,8 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
-	// A .log link whose target is gone is a log missing when it is opened,
-	// not a damaged one: copying the logs again is the remedy.
+	// A .log link in a folder, its target gone or not, is refused as a link
+	// before it is opened (the shadow-replay manual, "Running it").
 	dangling := func() string {
 		dir := t.TempDir()
 		if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "run.log")); err != nil {
@@ -366,7 +366,7 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		"header cut":            {write("header.log", good[:40]), "cannot be replayed", false},
 		"chain broken":          {write("broken.log", broken), "damaged", false},
 		"folder, no logs":       {t.TempDir(), "holds no durable log", true},
-		"folder, dangling link": {dangling(), "cannot be replayed", true},
+		"folder, dangling link": {dangling(), "is a symbolic link", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)
