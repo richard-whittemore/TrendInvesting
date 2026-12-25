@@ -19,6 +19,27 @@ def put(directory, day, *rows):
 
 
 class BackfillTest(unittest.TestCase):
+    def test_one_session_at_the_start_of_the_calendar_stops_after_that_session(self):
+        day = D(2022, 1, 3)
+        for source in ("new", "existing", "concurrent"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
+                client, opener, _ = make_client(grouped(bar("A", day=day)))
+                if source == "existing":
+                    put(d, day, bar("A", day=day))
+                elif source == "concurrent":
+                    fetch = client.grouped
+
+                    def racing_fetch(session):
+                        put(d, session, bar("B", day=session))
+                        return fetch(session)
+
+                    client.grouped = racing_fetch
+                got = history.backfill(client, d, asof=day, sessions=1, now=lambda: NOW)
+                self.assertEqual(got, {"sessions": 1, "fetched": 1 if source == "new" else 0})
+                self.assertEqual(len(opener.requests), 0 if source == "existing" else 1)
+                rec = record.read(os.path.join(d, "grouped_2022-01-03.json"))
+                self.assertEqual(rec["bars"][0]["T"], "B" if source == "concurrent" else "A")
+
     def test_records_one_request_per_session_and_skips_existing(self):
         with tempfile.TemporaryDirectory() as d:
             put(d, D(2026, 3, 26), bar("A", day=D(2026, 3, 26)))

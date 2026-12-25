@@ -73,9 +73,9 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     fetched nor counted. Returns counts."""
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
-    for n, day in enumerate(_weekdays_back(asof)):
-        if have == sessions:
-            break
+    days = enumerate(_weekdays_back(asof))
+    while have != sessions:
+        n, day = next(days)
         if day in retracted:
             continue
         if n >= max_weekdays:
