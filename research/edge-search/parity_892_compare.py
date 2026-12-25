@@ -172,13 +172,14 @@ def render_all(out_dir):
                 os.remove(done)
             except OSError:
                 stuck.append(done)
-        if stuck:
-            print("could not remove: {}".format(", ".join(stuck)), file=sys.stderr)
+        kept = "nothing from this render was kept" if not stuck else "kept: {}".format(", ".join(stuck))
         if not isinstance(e, Exception):
+            if stuck:
+                print(kept, file=sys.stderr)
             raise
         if isinstance(e, FileExistsError) and e.filename == path:
-            _refuse("refusing to overwrite {}: it appeared while rendering; render into a new folder".format(path))
-        _refuse("could not render ({}); nothing from this render was kept".format(e))
+            _refuse("refusing to overwrite {}: it appeared while rendering; render into a new folder ({})".format(path, kept))
+        _refuse("could not render ({}); {}".format(e, kept))
 
 
 def _no_duplicates(pairs):

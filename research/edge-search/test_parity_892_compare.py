@@ -1218,6 +1218,8 @@ class RenderTest(unittest.TestCase):
             self.assertEqual(e.exception.code, 2)
             self.assertEqual(len(tried), 2)
             self.assertIn(tried[0], err.getvalue())
+            self.assertNotIn("nothing from this render was kept", err.getvalue())
+            self.assertIn("kept: " + tried[0], err.getvalue())
 
     def test_a_run_folder_taken_by_a_plain_file_is_a_refusal(self):
         with tempfile.TemporaryDirectory() as d:
