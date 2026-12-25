@@ -261,12 +261,17 @@ func TestFollowChainRefusesAnApprovalAtASchemaVersionThisBuildDoesNotRead(t *tes
 
 // TestFollowChainRefusesAnIRAApprovalItsRunDidNotAccept: an IRA run commits
 // a refused approval with no mark, so its acceptance is the only evidence
-// the approval was applied (ADR 0027, note of 2026-10-28).
+// the approval was applied (ADR 0027, note of 2026-10-28). A run that
+// accepted none is given restart.md's remedy for that refusal: check the
+// log's identity, quarantine it, approve the run before it.
 func TestFollowChainRefusesAnIRAApprovalItsRunDidNotAccept(t *testing.T) {
+	const remedy = "as docs/manual/restart.md says for `its run refused its approval ... and accepted none`"
 	for _, at := range []string{"b.log", "a.log"} {
-		checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, "refused its approval", func(_ *testing.T, e []journal.Entry) []journal.Entry {
-			return e[:2]
-		})
+		for _, want := range []string{"refused its approval", remedy} {
+			checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, want, func(_ *testing.T, e []journal.Entry) []journal.Entry {
+				return e[:2]
+			})
+		}
 		// The run accepted a later approval input, not the one in its
 		// place: the placed one was not applied.
 		checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, "accepted no approval at its second record", func(t *testing.T, e []journal.Entry) []journal.Entry {

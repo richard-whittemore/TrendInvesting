@@ -242,7 +242,12 @@ func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.Ope
 		}
 		if placed {
 			applied, err := appliedApproval(recovery.Entries, i, name)
-			if err != nil {
+			switch {
+			case errors.Is(err, errAcceptedNone):
+				// The engine writes this log when its run refuses the
+				// approval, and restart.md gives it its own remedy.
+				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): check the log's identity, then move it unchanged into the quarantine folder and approve the run before it, as docs/manual/restart.md says for `its run refused its approval ... and accepted none`", env.ID, err)}
+			case err != nil:
 				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID, err)}
 			}
 			found = applied
