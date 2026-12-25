@@ -1020,13 +1020,13 @@ class RelayTests(unittest.TestCase):
         relay = self.relay(connect)
         bad = dict(envelope(0), payload={"price": float("nan")})
         with self.assertRaisesRegex(relay_module.FileNotEncodable,
-                                    "cannot write .*pending.json: it would hold NaN or an infinity"):
+                                    "cannot encode .*pending.json: it holds or would hold NaN or an infinity"):
             relay.exchange(bad)
         self.assertIsNone(self.pending.load())
         held = json.dumps(bad)
         Path(self.pending.path).write_text(held, encoding="utf-8")
         with self.assertRaisesRegex(relay_module.FileNotEncodable,
-                                    "cannot write .*pending.json: it would hold NaN or an infinity"):
+                                    "cannot encode .*pending.json: it holds or would hold NaN or an infinity"):
             relay.exchange(self.pending.load())
         self.assertEqual(Path(self.pending.path).read_text(encoding="utf-8"), held)
         self.assertEqual([e.asked for e in connect.engines], [])

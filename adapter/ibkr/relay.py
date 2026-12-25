@@ -592,8 +592,8 @@ class FileNotEncodable(ValueError):
     def __init__(self, path, input_id=None):
         what = "" if input_id is None else "input {} holds it, and ".format(_shown_id(input_id))
         super().__init__(
-            "cannot write {}: it would hold NaN or an infinity, which JSON cannot carry; {}the file is as it "
-            "was; orders sent earlier in the session are not undone".format(path, what))
+            "cannot encode {}: it holds or would hold NaN or an infinity, which JSON cannot carry; {}the file is "
+            "as it was; orders sent earlier in the session are not undone".format(path, what))
 
 
 class _StatedTwice(ValueError):
@@ -2711,7 +2711,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             # Encoded before anything is set aside, recorded or struck, so a
             # pending file holding NaN or an infinity refuses the settlement
             # with nothing changed (fail closed, AGENTS.md).
-            _encoded(settlement, pending.run_ended_path, input_id)
+            for report in behind:
+                _encoded(report, outbox.path, report["id"])
+            _encoded(waiting, pending.path, input_id)
+            _encoded(settlement, pending.run_ended_path)
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).

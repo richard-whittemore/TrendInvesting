@@ -9,6 +9,7 @@ All values are synthetic.
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -128,9 +129,60 @@ class ResolveRefusalTests(unittest.TestCase):
         lines = err.getvalue().splitlines()
         self.assertEqual(len(lines), 1, err.getvalue())
         self.assertTrue(lines[0].startswith("refused: "))
-        self.assertIn(self.loops.pending + ".run-ended", lines[0])
+        self.assertIn(self.loops.pending + ": it holds", lines[0])
         self.assertIn("session:1", lines[0])
         self.assertEqual(snapshot(folder), before, "nothing on disk changed")
+
+    def test_a_refused_resolve_sets_no_malformed_entry_aside(self):
+        # The settlement is encoded before anything is set aside, so a refused
+        # resolve copies no entry into the set-aside file (fail closed,
+        # AGENTS.md).
+        def bool_version(e):
+            e["schema_version"] = True
+
+        second, _ = self.loops.damaged_retirement_left_by_the_first_run(bool_version)
+        self.hand_edit_to_hold_nan()
+        folder = Path(self.loops.pending).parent
+        before = snapshot(folder)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = relay.main(["resolve", "--run-ended", self.loops.pending, "session:1", "--journal",
+                               str(second.path), "--reason", "a fresh run after a reboot",
+                               "--set-aside-malformed"])
+        self.assertEqual(code, 1)
+        self.assertTrue(err.getvalue().startswith("refused: "), err.getvalue())
+        self.assertEqual(snapshot(folder), before, "nothing on disk changed, no .set-aside file")
+
+    def test_nan_in_a_struck_outbox_report_does_not_blame_the_waiting_input(self):
+        second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)
+        outbox_path = Path(self.loops.pending + ".outbox")
+        outbox_path.write_text(json.dumps([{
+            "id": "fill:tw-paper-1:1", "event_type": relay.FILL_TYPE, "schema_version": relay.FILL_VERSION,
+            "event_time": "2027-01-14T21:00:00Z",
+            "payload": {"client_order_id": "tw-paper-1", "price": float("nan")}}]))
+        folder = Path(self.loops.pending).parent
+        before = snapshot(folder)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = relay.main(["resolve", "--run-ended", self.loops.pending, "session:1", "--journal",
+                               str(second.path), "--reason", "a fresh run after a reboot"])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+        self.assertIn(str(outbox_path), err.getvalue())
+        self.assertIn("fill:tw-paper-1:1", err.getvalue())
+        self.assertNotIn("session:1", err.getvalue())
+        self.assertEqual(snapshot(folder), before)
+
+    def test_a_retry_met_by_a_pending_file_holding_nan_says_the_file_holds_it(self):
+        second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)
+        self.hand_edit_to_hold_nan()
+        pending = PendingInput(self.loops.pending)
+        with self.assertRaises(ValueError) as caught:
+            relay._canonical(pending.load(), self.loops.pending)
+        self.assertIn(self.loops.pending, str(caught.exception))
+        self.assertIn("holds", str(caught.exception))
+        self.assertNotIn("cannot write", str(caught.exception))
+        self.assertIn("it holds or would hold", str(caught.exception))
 
 
 if __name__ == "__main__":
