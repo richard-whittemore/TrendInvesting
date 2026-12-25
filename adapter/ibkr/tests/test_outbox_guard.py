@@ -1753,7 +1753,7 @@ class CopiesAtStartTests(unittest.TestCase):
         loop = self.fresh()
         entry = snapshot(excess=0)
         self.engine.decide(loop._envelope(entry, relay.read_engine_log(self.site.engine_log)))
-        self.waiting(snapshot(excess=40), record_run=False)
+        self.waiting(snapshot(excess=40))
         loop.outbox.append(entry)
         message = self.refused('"daily"', "zero")
         self.assertNotIn("committed, same content", message)

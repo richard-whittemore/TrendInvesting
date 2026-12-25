@@ -261,11 +261,15 @@ def _shown_id(ident):
 def start_refusals(pending, outbox, delivery):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
+    # Each ID's saved contents as JSON, across pending, outbox and staged: an
+    # ID whose copies differ is never shown as the commit's content.
+    contents, held = defaultdict(set), {}
 
     def judge(item, source, where):
         ident = item.get("id")
         if relay._is_text(ident):
             locations[ident].append(where)
+            contents[ident].add(relay._canonical_json(list(_content(item, source))))
         else:
             ident = None
         why = _problem(item, source)
@@ -292,9 +296,23 @@ def start_refusals(pending, outbox, delivery):
         judge(waiting, "pending", f"pending {pending.path}")
     for index, entry in enumerate(outbox.load(), 1):
         judge(entry, "outbox", f"outbox {outbox.path} element {index}")
+        held[entry["id"]] = entry
+
+    def staged(entry, path, line):
+        where = f"staged {path} line {line}"
+        judge(entry, "staged", where)
+        # A staged copy and the outbox copy under one ID are one input only
+        # when they are equal as whole entries; otherwise which is right is
+        # a person's to decide (docs/manual/redelivery.md, "What can go wrong").
+        other = held.get(entry["id"])
+        if other is not None and not relay._same_json(entry, other):
+            refusals.append(Refusal(entry["id"], where, "cannot be judged: its copies disagree", None))
+            contents[entry["id"]].add(None)
+
     if delivery is not None:
-        delivery.scan_staged_at_start(
-            lambda entry, path, line: judge(entry, "staged", f"staged {path} line {line}"))
+        delivery.scan_staged_at_start(staged)
+    refusals[:] = [r._replace(content=None) if r.ident is not None and len(contents[r.ident]) > 1 else r
+                   for r in refusals]
     # Validate before delivery.resume can strike entries (docs/manual/redelivery.md).
     # On a margin refusal _handover reports damaged records alongside the refusal.
     if not refusals:
@@ -412,12 +430,13 @@ def check_while_running(pending, outbox, delivery=None):
 
 
 def _log_view(refusal, committed):
-    if committed is None or refusal.ident is None:
+    # No content: the refusal's copies differ, or none can be read whole.
+    if committed is None or refusal.ident is None or refusal.content is None:
         return "could not be judged against the engine log"
     saved = committed.get(refusal.ident)
     if saved is None:
         return "absent from the engine log on the first read"
-    if (saved.event_type, saved.schema_version, saved.payload) == refusal.content:
+    if relay._same_json([saved.event_type, saved.schema_version, saved.payload], list(refusal.content)):
         return "committed, same content"
     return "committed, other content"
 
