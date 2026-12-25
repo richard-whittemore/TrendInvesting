@@ -1015,6 +1015,66 @@ What of the adapter is built, and what is not, is in the one table in the
 [README](README.md#built-today-and-not-built-yet). The first-paper-order
 runbook marks the steps that wait on unbuilt pieces.
 
+## The send-verdict record
+
+Built, not yet wired: nothing in the adapter calls it, so no order is sent,
+held or refused differently because of it. It is the record ADR 0026's
+amendment of 2026-12-24 asks for while the adapter's own check runs beside
+the mirrored one on paper (decision 8, and the hard-limits proposal's
+"Migration", step 2: record both results and preserve existing logs and
+refusals).
+
+- **The file.** `pending.json.verdicts`, beside the pending file. One line
+  per decision on an order: the mirrored check's outcome as it was given,
+  and, in this first version, "not built" for the adapter's own check, and
+  "not compared" for any disagreement. No account number is written: the
+  mirrored check's limit and detail are masked, and any other field that
+  holds the configured account, or anything shaped like an account number,
+  is refused and nothing is written. Every text is kept to one line, with
+  no control or text-direction character. Identifiers (the run, input,
+  order and instrument) must not be blank or carry surrounding spaces.
+- **Created once, never replaced.** No step creates the file yet. The
+  upgrade step, when it is built, will create an empty file and refuse if
+  anything is already there, a link included. A refused creation is not an
+  error to clear by removing the file: an existing file, even an empty one
+  from an earlier attempt, is kept and used as it is. Nothing deletes,
+  empties, rewrites or renames the file, after a migration review or ever
+  (AGENTS.md rule 6). Removing it is not a step of any procedure.
+- **Read strictly.** A torn last line, a field stated twice, an unknown
+  version, a gap in the line numbers, a field it does not know, a time not
+  written as the engine writes it (`2026-01-05T14:30:00Z`, or with a
+  fraction such as `2026-01-05T14:30:00.25Z`), an input sequence of 0, a
+  quantity with more than four decimal places or larger than the engine
+  can write, a side other than buy or sell, a pass the mirrored check
+  could not have given (a risk-reducing buy, or, unless it is a
+  risk-reducing sell, a pass without a fresh reading or without the
+  input's sequence and time), an order
+  whose mode, input sequence or input time, instrument, side, quantity or
+  risk class changes between attempts, a retry under a different
+  configuration than an earlier attempt named (a new run is allowed: a
+  resend after a restart is one), or an account
+  number in any text (the configured account included, whenever the
+  account is known) makes the whole file
+  unreadable, and nothing more is added to it until a person has looked.
+  When the account is known, the error message masks it too.
+  Anything at the path that is not a plain file (a pipe, a folder) is
+  refused at once, without waiting. Removing whole lines from the end
+  cannot be detected from the file alone.
+- **One writer at a time.** Each write must happen while the relay holds
+  its exclusive close lock (that wiring is a later step). Two writes at the
+  same moment would leave two lines with one number, and the file would
+  then be refused for good: it fails closed, it does not guess.
+- **After a crash or a failed sync.** The line may already be in the file
+  even though the write was reported as failed. Writing the same decision
+  again as a first attempt is then refused, because the order already has
+  attempt 1. The file is kept as it is and a person reads it to decide what
+  happened; there is no automatic repair.
+- **Orders and attempts are counted apart.** A resend, a held retry and a
+  re-check after a refusal each add a numbered attempt to the same order.
+  A passed line is never proof an order was sent; when one order has more
+  than one passed attempt, the record says so (ambiguous) and does not pick
+  one.
+
 ## The saved order number
 
 Every order goes to IBKR under an order number, and IBKR's own numbering
