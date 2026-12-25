@@ -1,16 +1,22 @@
 """Tests of run.py: a unittest suite run one module (or class) to a process passes only when every discovered
 test ran once and passed (docs/development.md, "Parallel Python suites"). Each test runs run.py on a small suite
 it writes itself."""
+import ast
 import fcntl
+import importlib.util
+import json
 import os
 import re
 import signal
+import struct
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import termios
 import textwrap
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -186,9 +192,9 @@ class RunTest(unittest.TestCase):
         self.write("test_a.py", "import no_such_module_anywhere\n")
         self.assertFails("test_a", "no_such_module_anywhere", extra=("--split", "test_a"))
 
-    def write_hanging(self, *modules, on_term=""):
-        """Write modules whose one test hangs (first doing on_term), marking it with a .hung file and holding a
-        .lock file's lock until its process ends."""
+    def write_hanging(self, *modules, on_term="", sleep=30):
+        """Write modules whose one test hangs for sleep seconds (first doing on_term), marking it with a .hung file
+        and holding a .lock file's lock until its process ends."""
         for name in modules:
             self.write(name + ".py", """
                 import fcntl, os, signal, time, unittest
@@ -201,8 +207,8 @@ class RunTest(unittest.TestCase):
                         {}
                         print("printed before it hung", flush=True)
                         here.with_suffix(".hung").touch()
-                        time.sleep(30)
-            """.format(on_term))
+                        time.sleep({})
+            """.format(on_term, sleep))
 
     def assertEnded(self, *modules):
         """Fails unless every module's process has ended and no temporary folder is left."""
@@ -493,6 +499,374 @@ class RunTest(unittest.TestCase):
         status, out = self.run_suite("-t", ".", start="pkg/tests")
         self.assertEqual(status, 0, out)
         self.assertIn("3 tests run, 3 discovered", out)
+
+    # Tests of the handler's own ending of the children (docs/development.md, "Ending processes"). Each signals
+    # only processes it started itself: a run or driver by its own Popen handle, and in a driver, run.py's kill
+    # is a recorder that forwards only to a child that run started and has neither reaped nor is reaping.
+
+    def own(self, run):
+        """Make sure the run or driver this test started ends: its output is drained, so a run blocked writing it
+        goes on to its own ending, and only if it still has not ended is it killed by its own handle."""
+        def end():
+            if run.poll() is None:
+                try:
+                    run.communicate(timeout=60)
+                except subprocess.TimeoutExpired:
+                    run.kill()
+                    run.wait()
+            if run.stdout and not run.stdout.closed:
+                run.stdout.close()
+        self.addCleanup(end)
+
+    def wait_full(self, pipe):
+        """Wait until the pipe the run writes to and nobody reads is full: at least 16384 bytes waiting (the
+        smallest macOS pipe), unchanged across five reads 50 ms apart."""
+        deadline = time.monotonic() + 20
+        readings = []
+        while True:
+            waiting = struct.unpack("i", fcntl.ioctl(pipe.fileno(), termios.FIONREAD, b"\0\0\0\0"))[0]
+            readings = (readings + [waiting])[-5:]
+            if len(readings) == 5 and readings[0] >= 16384 and len(set(readings)) == 1:
+                return
+            self.assertLess(time.monotonic(), deadline, "the pipe never filled: {}".format(readings))
+            time.sleep(.05)
+
+    def assertEndsWithin(self, seconds, *modules):
+        """Fails unless every module's process has ended (its lock is free) within seconds."""
+        deadline = time.monotonic() + seconds
+        for name in modules:
+            with open(self.suite / (name + ".lock")) as lock:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > deadline:
+                            self.fail("{}'s process still runs {} s after the interrupt".format(name, seconds))
+                        time.sleep(.05)
+
+    def write_waiting(self, name, body, size, *waits):
+        """Write a module, padded to at least size bytes, whose one test first waits (bounded) for the given
+        files in the suite, then runs body."""
+        source = textwrap.dedent("""
+            import time, unittest
+            from pathlib import Path
+            here = Path(__file__)
+            class A(unittest.TestCase):
+                def test_one(self):
+                    deadline = time.monotonic() + 20
+                    for name in {!r}:
+                        while not here.with_name(name).exists():
+                            self.assertLess(time.monotonic(), deadline, name + " never appeared")
+                            time.sleep(.02)
+        """).format(list(waits)) + textwrap.indent(textwrap.dedent(body), " " * 8)
+        (self.suite / (name + ".py")).write_text(source + "\n# " + "p" * max(0, size - len(source)) + "\n")
+
+    BIG = """
+        print("x" * 2000000, flush=True)
+        here.with_suffix(".big-done").touch()
+        self.fail("big")
+    """
+
+    def driver(self, patch, jobs):
+        """Start run.py's main in a driver process (DRIVER, then patch) with -j jobs, its output an unread pipe."""
+        (self.root / "driver.py").write_text(textwrap.dedent(DRIVER) + textwrap.dedent(patch) + textwrap.dedent("""
+            sys.argv = [sys.argv[1], "-s", "suite", "-j", "{}"]
+            sys.exit(run.main())
+        """.format(jobs)))
+        run = subprocess.Popen([sys.executable, "driver.py", str(RUN)], cwd=self.root, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=str(self.tmp)))
+        self.own(run)
+        return run
+
+    def targets(self):
+        path = self.root / "targets"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def test_an_interrupt_while_the_run_is_blocked_printing_ends_every_child(self):
+        # The handler runs inside a write blocked on a full pipe, where the loop's check does not: it must itself
+        # send TERM to each running child. A second TERM changes neither the ending nor the exit status.
+        self.write_hanging("test_a", "test_b")
+        self.write_waiting("test_big", self.BIG, 2000)
+        run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "3"], cwd=self.root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=str(self.tmp)))
+        self.own(run)
+        for name in ("test_a.hung", "test_b.hung", "test_big.big-done"):
+            self.wait_for(name)
+        self.wait_full(run.stdout)
+        run.terminate()  # the run this test started, and nothing else
+        time.sleep(.1)
+        run.terminate()
+        self.assertEndsWithin(5, "test_a", "test_b")  # without reading: the run is still blocked
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        self.assertEnded("test_a", "test_b")
+
+    def test_an_interrupt_while_blocked_printing_spares_a_child_reaped_and_not_yet_printed(self):
+        # Two children are found ended in one sweep; the first one's output blocks the run. The second has been
+        # reaped, so its pid may belong to another process by now: the handler must send it nothing.
+        if not hasattr(os, "waitid"):
+            self.skipTest("os.waitid is missing on this platform and Python")
+        self.write_hanging("test_a", "test_b")
+        self.write_waiting("test_big", self.BIG, 3000, "test_a.hung", "test_b.hung")
+        self.write_waiting("test_fast", "pass", 2000, "test_a.hung", "test_b.hung", "test_big.big-done")
+        run = self.driver("""
+            held = []
+            poll = subprocess.Popen.poll
+            def held_poll(self):
+                # The first sweep after both hang waits, without reaping, until both test_big and test_fast exited.
+                if not held and name_of(self) == "test_big" and all(
+                        (suite / n).exists() for n in ("test_a.hung", "test_b.hung")):
+                    held.append(True)
+                    for popen in list(started.values()):
+                        if name_of(popen) in ("test_big", "test_fast"):
+                            os.waitid(os.P_PID, popen.pid, os.WEXITED | os.WNOWAIT)
+                return poll(self)
+            subprocess.Popen.poll = held_poll
+            finish = run.Unit.finish
+            def recorded_finish(self):
+                if self.name == "test_big":
+                    fast = [p for p in started.values() if name_of(p) == "test_fast"]
+                    Path("one-sweep").write_text(str(bool(fast) and fast[0].returncode is not None))
+                finish(self)
+            run.Unit.finish = recorded_finish
+        """, 4)
+        for name in ("test_a.hung", "test_b.hung", "test_big.big-done"):
+            self.wait_for(name)
+        self.wait_full(run.stdout)
+        run.terminate()  # the driver this test started, and nothing else
+        self.assertEndsWithin(5, "test_a", "test_b")
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual((self.root / "one-sweep").read_text(), "True", "not ended in one sweep")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        self.assertEqual(sorted(self.targets()), ["test_a", "test_b"])
+        self.assertEnded("test_a", "test_b")
+
+    def test_an_interrupt_between_a_reap_and_its_status_spares_that_child(self):
+        # CPython's poll reaps the child, then sets returncode: a handler in between sees a running child whose
+        # pid is already free. The driver signals at exactly that point, for a test child, once the other hangs.
+        self.write_hanging("test_hang")
+        self.write_waiting("test_fast", "pass", 0, "test_hang.hung")
+        run = self.driver("""
+            handle = getattr(subprocess.Popen, "_handle_exitstatus", None)
+            if handle is None:
+                sys.exit(97)
+            def signalled_handle(self, *args, **kwargs):
+                if not Path("fired").exists() and name_of(self) == "test_fast" and (suite / "test_hang.hung").exists():
+                    Path("fired").touch()
+                    signal.raise_signal(signal.SIGTERM)
+                return handle(self, *args, **kwargs)
+            subprocess.Popen._handle_exitstatus = signalled_handle
+        """, 2)
+        out = run.communicate(timeout=40)[0].decode(errors="replace")
+        if run.returncode == 97:
+            self.skipTest("Popen._handle_exitstatus is missing on this Python")
+        self.assertTrue((self.root / "fired").exists(), out)
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out)
+        self.assertEqual(self.targets(), ["test_hang"], out)
+        self.assertEnded("test_hang")
+
+    def test_an_interrupt_inside_a_poll_after_a_child_ended_prints_no_result(self):
+        # In one sweep test_fast's poll returns its status, then the signal arrives inside test_hang's poll: the
+        # handler must skip test_hang, being polled, and the run must stop before test_fast's result line, so no
+        # write stands between that skip and a check.
+        self.write_hanging("test_hang")
+        self.write_waiting("test_fast", "pass", 2000, "test_hang.hung")
+        run = self.driver("""
+            handle = subprocess.Popen._handle_exitstatus
+            fast_ended = []
+            def recorded_handle(self, *args, **kwargs):
+                result = handle(self, *args, **kwargs)
+                if name_of(self) == "test_fast":
+                    fast_ended.append(True)
+                return result
+            subprocess.Popen._handle_exitstatus = recorded_handle
+            class Tripping:
+                def __init__(self, lock, popen): self.lock, self.popen = lock, popen
+                def acquire(self, *args):
+                    got = self.lock.acquire(*args)
+                    if got and fast_ended and not Path("fired").exists() and name_of(self.popen) == "test_hang":
+                        Path("fired").touch()
+                        signal.raise_signal(signal.SIGTERM)
+                    return got
+                def release(self): self.lock.release()
+                def __enter__(self): self.acquire(); return self
+                def __exit__(self, *exc): self.release()
+            tripped_init = subprocess.Popen.__init__
+            def tripping_init(self, *args, **kwargs):
+                tripped_init(self, *args, **kwargs)
+                self._waitpid_lock = Tripping(self._waitpid_lock, self)
+            subprocess.Popen.__init__ = tripping_init
+        """, 2)
+        out = run.communicate(timeout=40)[0].decode(errors="replace")
+        self.assertTrue((self.root / "fired").exists(), out)
+        self.assertEqual(re.findall(r"(?m)^start +(test_\w+)$", out), ["test_fast", "test_hang"], out)
+        self.assertNotRegex(out, r"(?m)^(ok|FAIL) .*test_fast$")
+        self.assertNotIn("test_hang", self.targets())
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out)
+        self.assertEnded("test_hang")
+
+    def test_an_interrupted_run_kills_a_child_ignoring_term_before_printing_any_output(self):
+        # The interrupted run's own printing may block on a full pipe: every child is told to end, and killed
+        # after ten seconds, before any output is printed. test_a, the larger file, starts and is printed first.
+        self.write_hanging("test_a", on_term="print('x' * 2000000, flush=True)  # " + "p" * 300, sleep=120)
+        self.write_hanging("test_b", on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)", sleep=120)
+        run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "2"], cwd=self.root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=str(self.tmp)))
+        self.own(run)
+        self.wait_for("test_a.hung")
+        self.wait_for("test_b.hung")
+        run.terminate()  # the run this test started, and nothing else
+        self.assertEndsWithin(20, "test_b")
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(re.findall(r"(?m)^start +(test_[ab])$", out), ["test_a", "test_b"])
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM)
+        self.assertEnded("test_a", "test_b")
+
+    def test_a_run_started_with_sigchld_ignored_still_reads_each_exit_status(self):
+        # An ignored SIGCHLD makes the kernel reap each child as it exits, so its status is lost (poll reads 0)
+        # and its pid is freed. Linux keeps it ignored across exec; macOS drops the auto-reaping at exec, so the
+        # driver ignores it in run.py's own process instead. It sends no signal.
+        self.write("test_a.py", """
+            import atexit, os, unittest
+            class A(unittest.TestCase):
+                def test_one(self): atexit.register(os._exit, 3)
+        """)
+        status, out = self.drive("""
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        """)
+        self.assertEqual(status, 1, out)
+        self.assertIn("exit status 3", out)
+
+    def load_run(self):
+        spec = importlib.util.spec_from_file_location("run_under_test", RUN)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_the_handler_sends_no_pid_outside_its_bounds_and_survives_a_failing_kill(self):
+        # In this process, with no child: os.kill itself is replaced before run.py is loaded, so no pid here can
+        # reach the kernel, and run.py's kill is a recorder.
+        with mock.patch.object(os, "kill", side_effect=AssertionError("a real kill")) as real:
+            run = self.load_run()
+            calls = []
+
+            def recorder(pid, number):
+                calls.append((pid, number))
+                if pid == 4243:
+                    raise ProcessLookupError(pid)
+                if pid == 4244:
+                    raise OverflowError(pid)
+
+            run.kill = recorder
+
+            def unit(pid, reaped=False):
+                return types.SimpleNamespace(process=types.SimpleNamespace(pid=pid), reaped=reaped)
+
+            run.RUNNING = [unit(pid) for pid in (0, 1, -1, 2 ** 31, 2 ** 32 + 1, True, "5", 5.0)] + [
+                unit(4242, reaped=True), types.SimpleNamespace(process=None, reaped=False)]
+            run.interrupted(signal.SIGTERM, None)
+            self.assertEqual(calls, [])
+            run.RUNNING = [unit(4243), unit(4244), unit(4245)]
+            run.interrupted(signal.SIGHUP, None)
+            self.assertEqual(calls, [(4243, signal.SIGTERM), (4244, signal.SIGTERM), (4245, signal.SIGTERM)])
+            self.assertEqual(run.INTERRUPTED, [signal.SIGTERM])
+
+            # From the finally's terminate on, a unit is never the handler's, whatever its poll said.
+            ended = run.Unit("test_x", "test_x.py")
+            ended.process = mock.Mock(pid=4246)
+            ended.process.poll.return_value = None
+            ended.terminate()
+            self.assertTrue(ended.reaped)
+            ended.process.terminate.assert_called_once_with()
+            calls.clear()
+            run.RUNNING = [ended]
+            run.interrupted(signal.SIGTERM, None)
+            self.assertEqual(calls, [])
+            real.assert_not_called()
+
+    def test_run_py_has_one_kill_call_site_and_it_is_the_handler(self):
+        class Calls(ast.NodeVisitor):
+            def __init__(self):
+                self.where, self.kills, self.os_kill, self.forbidden, self.ends = [], [], 0, [], []
+
+            def visit_FunctionDef(self, node):
+                self.where.append(node.name)
+                self.generic_visit(node)
+                self.where.pop()
+
+            visit_ClassDef = visit_FunctionDef
+
+            def visit_Call(self, node):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id == "kill":
+                    self.kills.append(".".join(self.where))
+                if isinstance(func, ast.Attribute) and func.attr in ("terminate", "kill") and not (
+                        isinstance(func.value, ast.Name) and func.value.id == "unit"):
+                    self.ends.append(".".join(self.where + [func.attr]))
+                self.generic_visit(node)
+
+            def visit_Attribute(self, node):
+                on_os = isinstance(node.value, ast.Name) and node.value.id == "os"
+                if on_os and node.attr == "kill":
+                    self.os_kill += 1
+                if node.attr in ("killpg", "pthread_kill", "send_signal", "wait3", "wait4", "waitid") or (
+                        on_os and node.attr in ("wait", "waitpid")):
+                    self.forbidden.append(node.attr)
+                self.generic_visit(node)
+
+            def visit_ImportFrom(self, node):
+                if node.module in ("os", "signal", "posix"):
+                    self.forbidden.append("from {} import".format(node.module))
+
+        calls = Calls()
+        calls.visit(ast.parse(RUN.read_text()))
+        self.assertEqual(calls.kills, ["interrupted"])
+        self.assertEqual(calls.os_kill, 1)
+        self.assertEqual(calls.forbidden, [])
+        self.assertLessEqual(set(calls.ends), {"Unit.terminate.terminate", "Unit.stop.kill"}, calls.ends)
+
+
+DRIVER = """
+    import importlib.util, json, os, signal, subprocess, sys
+    from pathlib import Path
+    suite = Path("suite")
+    spec = importlib.util.spec_from_file_location("run", sys.argv[1])
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    # Every child this run starts, by pid; the pids being polled or waited for; and every pid run.py's kill was
+    # given, by module name. The recorder forwards a TERM only to a child started here whose status is not read
+    # and that is not being reaped right now.
+    started, busy, sent = {}, set(), []
+    def name_of(popen):
+        args = list(popen.args)
+        return None if "--list" in args else args[args.index("--pattern") + 1][:-len(".py")]
+    init = subprocess.Popen.__init__
+    def recorded_init(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        started[self.pid] = self
+    subprocess.Popen.__init__ = recorded_init
+    def flagged(method):
+        def call(self, *args, **kwargs):
+            busy.add(self.pid)
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                if self.returncode is None:
+                    busy.discard(self.pid)
+        return call
+    subprocess.Popen.poll = flagged(subprocess.Popen.poll)
+    subprocess.Popen.wait = flagged(subprocess.Popen.wait)
+    real_kill = os.kill
+    def recorder(pid, number):
+        popen = started.get(pid)
+        sent.append(name_of(popen) if popen is not None else repr(pid))
+        Path("targets").write_text(json.dumps(sent))
+        if popen is not None and type(pid) is int and pid > 1 and pid not in busy and popen.returncode is None:
+            real_kill(pid, number)
+    run.kill = recorder
+"""
 
 
 if __name__ == "__main__":
