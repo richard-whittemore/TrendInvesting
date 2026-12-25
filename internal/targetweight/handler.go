@@ -22,8 +22,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/boost"
 )
 
-// RulesVersion is Boost's rules version and the last version shared by
-// both strategies. Momentum now uses MomentumRulesVersion (ADR 0016).
+// RulesVersion is Boost's rules version; 1.47.0 was the last version shared
+// by both strategies. Momentum now uses MomentumRulesVersion (ADR 0016).
 //
 //   - 1.1.0 reads configuration schema version 2 and refuses version 1
 //     (ADR 0015), so a journal written under 1.0.0 does not replay.
