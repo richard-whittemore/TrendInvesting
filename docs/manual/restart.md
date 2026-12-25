@@ -720,8 +720,13 @@ IBKR cannot tell you the latch.
   incident: the engine lists quarantine/'s entries, never their contents.
   What the code enforces is that a recorded Boost approval names the current
   rules (or a listed version), and that no Boost start goes on while
-  quarantine/ holds a log ([A log set aside in quarantine](#a-log-set-aside-in-quarantine);
-  ADR 0016, note of 2026-12-25).
+  quarantine/ holds any entry ([A log set aside in quarantine](#a-log-set-aside-in-quarantine)).
+  That guard is not the clearance ADR 0016's note of 2026-12-25 asks for:
+  it records nothing, so moving the files out of quarantine/ admits the
+  next start with no record of who cleared them or why, and it never sees a
+  log moved straight from the state directory to an evidence folder. Only
+  the owner's procedure below, not the code, establishes that a set-aside
+  log's latch, incident and spent sales were dealt with.
 - If no run remains, `operator approve -first-run` requires the checked
   starting book, Boost unlatched and no incident.
 
@@ -757,7 +762,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs; it lists `quarantine`'s entries to refuse a Boost start, never reading their contents. For Boost, a log left in `quarantine/` refuses every start: follow [A log set aside in quarantine](#a-log-set-aside-in-quarantine) before the start. | Durable log runbook, "An unrecoverable log". |
+| `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs; it lists `quarantine`'s entries to refuse a Boost start, never reading their contents. For Boost, a log left in `quarantine/` refuses every start, so moving it there and starting again is refused a second time: the message says so. | Durable log runbook, "An unrecoverable log". For Boost, then move the log on to an evidence folder outside the state directory as [A log set aside in quarantine](#a-log-set-aside-in-quarantine) says, before the start. |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
 | `... could not be read, a fault in reading it, ...; if it persists, ..., a log holding a record, was modified after it` | Refuses every start: an older log cannot be read, and a newer one holding a record exists. | Fix the disk if you can; if not, check the service journal as the runbook says ("A log that cannot be read") before moving the file, unchanged, into `quarantine`. |
@@ -796,11 +801,12 @@ would lose, and the engine never reads it to find out. The refusal reads:
 
 | Message | What it means |
 |---|---|
-| `<prog>: <dir>/quarantine holds "a.log", "sub", set aside, so no Boost start goes on: stop for a person and follow docs/manual/restart.md "A log set aside in quarantine"` | Each named entry is a name ending `.log`, or anything that is not a regular file (a folder, a link, a pipe). A regular file not ending `.log` is not named. |
+| `<prog>: <dir>/quarantine holds "a.log", "sub", set aside, so no Boost start goes on: stop for a person and follow docs/manual/restart.md "A log set aside in quarantine"` | Every entry of the folder is named, whatever its name or type (`run-7.log`, `run-7.log.gz`, `run-7.LOG`, `notes.txt`, a folder, a link, a pipe): the folder must be empty or absent for a Boost start. |
 | `<prog>: <dir>/quarantine is a symbolic link` (or `regular file`, `special file`) `, not a plain folder, ...` | `quarantine` itself is not a real folder. |
 | `<prog>: cannot read <dir>/quarantine: ...; no Boost start goes on: ...` | The folder could not be inspected or listed. |
 | `operator: cannot name the engine's state directory: ...; give the full path as the manual's commands do` | The operator's `-log` or `-state-dir` is relative or unclean, has a component named `quarantine` in any case, has a symbolic link anywhere in it, or a part of it cannot be inspected. Nothing is followed or normalised. |
-| `operator: -state-dir is required for a Boost first run` | A Boost first run's approval names the state directory in full. IRA first runs leave `-state-dir` out. |
+| `operator: -state-dir is required for a Boost first run` | A Boost first run's command names the state directory in full. IRA first runs leave `-state-dir` out. |
+| `operator: -out ... is not written in -state-dir ...` | A Boost first run's `-out` must be an absolute, clean name directly in `-state-dir`, as the manual's command writes it, so a mistyped or other instance's `-state-dir` cannot pass the check for another folder. The approval itself does not record `-state-dir`. |
 
 The check runs once, at admission, after every other refusal (an existing
 `-log` or `-out` keeps its own refusal). It does not see a change made after
@@ -832,7 +838,7 @@ history, inbox re-delivery) still met:
    each move against the inventory: the source is gone and the destination
    exists with the same size (`mv -n` silently skips an existing name). A
    skipped or failed move: stop for a person.
-4. Check `quarantine/` holds no `.log` and no other entry the refusal named,
+4. Check `quarantine/` is empty (any entry left, whatever its name, refuses),
    then follow the existing give-up or first-run procedure.
 
 The same steps 1 to 3 apply to a log moved straight from the state directory

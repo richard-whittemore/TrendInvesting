@@ -44,15 +44,12 @@ func mustSymlink(t *testing.T, target, link string) {
 	}
 }
 
-func TestAQuarantineFolderAbsentEmptyOrHoldingOnlyPlainFilesBlocksNothing(t *testing.T) {
+func TestAQuarantineFolderAbsentOrEmptyBlocksNothing(t *testing.T) {
 	absent := realTempDir(t)
 	empty := realTempDir(t)
 	mustMkdir(t, filepath.Join(empty, "quarantine"))
-	plain := realTempDir(t)
-	mustMkdir(t, filepath.Join(plain, "quarantine"))
-	writeFile(t, filepath.Join(plain, "quarantine", "notes.txt"))
-	writeFile(t, filepath.Join(plain, "a.log")) // the root's logs are not the guard's
-	for name, dir := range map[string]string{"absent": absent, "empty": empty, "plain": plain} {
+	writeFile(t, filepath.Join(empty, "a.log")) // the root's logs are not the guard's
+	for name, dir := range map[string]string{"absent": absent, "empty": empty} {
 		got, err := QuarantineBlockers(dir)
 		if err != nil || len(got) != 0 {
 			t.Errorf("%s: QuarantineBlockers = %v, %v; want none", name, got, err)
@@ -60,7 +57,7 @@ func TestAQuarantineFolderAbsentEmptyOrHoldingOnlyPlainFilesBlocksNothing(t *tes
 	}
 }
 
-func TestEveryLogAndEveryAmbiguousEntryInQuarantineBlocksOnceInNameOrder(t *testing.T) {
+func TestEveryEntryInQuarantineBlocksOnceInNameOrder(t *testing.T) {
 	cases := map[string]struct {
 		build func(t *testing.T, q string)
 		want  []string
@@ -82,7 +79,12 @@ func TestEveryLogAndEveryAmbiguousEntryInQuarantineBlocksOnceInNameOrder(t *test
 			writeFile(t, filepath.Join(q, "q.log"))
 			writeFile(t, filepath.Join(q, "b.log"))
 			writeFile(t, filepath.Join(q, "readme.txt"))
-		}, []string{"b.log", "q.log", "x.log"}},
+		}, []string{"b.log", "q.log", "readme.txt", "x.log"}},
+		"a log under any other spelling": {func(t *testing.T, q string) {
+			writeFile(t, filepath.Join(q, "run-7.log.gz"))
+			writeFile(t, filepath.Join(q, "run-7.LOG"))
+			writeFile(t, filepath.Join(q, "notes.txt"))
+		}, []string{"notes.txt", "run-7.LOG", "run-7.log.gz"}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

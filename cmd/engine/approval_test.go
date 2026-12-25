@@ -627,6 +627,52 @@ func TestAnUnrecoverableLogIsSetAsideInTheQuarantineFolder(t *testing.T) {
 	}
 }
 
+// TestAResumeIsRefusedWhileALogSitsInQuarantine: a crash's resume is a
+// Boost start like any other, so it refuses while quarantine/ holds a log
+// and resumes once the log is moved out (docs/manual/restart.md "A log set
+// aside in quarantine"; fail closed, AGENTS.md).
+func TestAResumeIsRefusedWhileALogSitsInQuarantine(t *testing.T) {
+	dir := t.TempDir()
+	first := nextRun(t, dir, "1")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	resumed := nextRun(t, dir, "2")
+	resumed.resumePath = asCrashed(t, first.logPath)
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quarantine", "run-0.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, "a resume while a log sits in quarantine", resumed, `quarantine holds "run-0.log", set aside, so no Boost start goes on`)
+	if err := os.Rename(filepath.Join(dir, "quarantine", "run-0.log"), filepath.Join(t.TempDir(), "run-0.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := startEngine(t, resumed)(); err != nil {
+		t.Fatalf("the resume once the set-aside log is moved out: %v", err)
+	}
+}
+
+// TestAMomentumStartIgnoresTheQuarantineFolder: the guard is Boost's; an
+// IRA's start goes on with a log in quarantine/ (a stated limit).
+func TestAMomentumStartIgnoresTheQuarantineFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quarantine", "run-0.log"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := startEngine(t, momentumOptions(t, dir))(); err != nil {
+		t.Fatalf("an IRA start with a log in quarantine: %v", err)
+	}
+}
+
 // TestAQuarantineThatIsNotAPlainFolderRefusesABoostStart: a quarantine entry
 // that is a file or a symbolic link is a layout no one can read safely, so
 // the start stops for a person with its own text, never "holds quarantine".

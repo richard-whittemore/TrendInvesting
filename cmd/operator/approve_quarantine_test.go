@@ -76,7 +76,7 @@ func TestAFreshRunsApprovalRefusesWhileALogIsSetAsideInQuarantine(t *testing.T) 
 	}
 	setAside(t, dir, "q.log", "b.log", "notes.txt")
 	refusedWith(t, "with logs in quarantine", approveLog(t, logPath, filepath.Join(dir, "held.json")), filepath.Join(dir, "held.json"),
-		dir+`/quarantine holds "b.log", "q.log", `+guardText)
+		dir+`/quarantine holds "b.log", "notes.txt", "q.log", `+guardText)
 
 	odd := t.TempDir()
 	oddLog := filepath.Join(odd, "run-1.log")
@@ -212,11 +212,18 @@ func TestABoostFirstRunNamesTheStateDirectory(t *testing.T) {
 	}
 
 	clean := t.TempDir()
-	if err := firstRun(t, filepath.Join(base, "ok.json"), "-state-dir", clean); err != nil {
+	if err := firstRun(t, filepath.Join(clean, "ok.json"), "-state-dir", clean); err != nil {
 		t.Fatalf("a clean state directory: %v", err)
 	}
+	// -out must be written straight into -state-dir, so a mistyped or
+	// other instance's -state-dir cannot vouch for Boost's quarantine/.
+	notIn := "is not written in -state-dir " + clean
+	for _, o := range []string{out, filepath.Join(clean, "sub", "x.json"), "x.json", clean + "/../" + filepath.Base(clean) + "/x.json"} {
+		refusedWith(t, "-out "+o, firstRun(t, o, "-state-dir", clean), o, notIn)
+	}
 	setAside(t, clean, "q.log")
-	refusedWith(t, "a log set aside", firstRun(t, out, "-state-dir", clean), out, clean+`/quarantine holds "q.log", `+guardText)
+	inClean := filepath.Join(clean, "first.json")
+	refusedWith(t, "a log set aside", firstRun(t, inClean, "-state-dir", clean), inClean, clean+`/quarantine holds "q.log", `+guardText)
 
 	momentum := []string{"approve", "-first-run", "-strategy", "momentum", "-account", "DUIRA", "-by", "owner", "-positions", "", "-cash", "1", "-currency", "USD", "-out", out, "-at", at}
 	_, err := invoke(t, append(momentum, "-state-dir", clean)...)

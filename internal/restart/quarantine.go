@@ -27,9 +27,10 @@ func (e *QuarantineLayoutError) Error() string {
 }
 
 // QuarantineBlockers lists, in name order, every entry of stateDir's
-// quarantine folder that stops a Boost start: a name ending .log, or an
-// entry that is not a regular file. A log set aside in quarantine may hold
-// state the next start would lose, so its presence alone refuses; stop for
+// quarantine folder, each of which stops a Boost start: a log set aside
+// under any spelling (run-7.log, run-7.log.gz, run-7.LOG) or any other
+// entry, which is ambiguous. A log set aside in quarantine may hold state
+// the next start would lose, so its presence alone refuses; stop for
 // a person (docs/manual/restart.md "A log set aside in quarantine"; fail
 // closed, AGENTS.md). The path is stateDir as spelled plus "quarantine",
 // never cleaned, so link/.. climbs from the link's target as the log's own
@@ -58,9 +59,7 @@ func QuarantineBlockers(stateDir string) ([]string, error) {
 	}
 	var blockers []string
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".log") || !entry.Type().IsRegular() {
-			blockers = append(blockers, entry.Name())
-		}
+		blockers = append(blockers, entry.Name())
 	}
 	sort.Strings(blockers)
 	return blockers, nil

@@ -648,7 +648,7 @@ func existingApprovalError(path string) error {
 // admitBoostFreshRun is the last admission check of a Boost fresh run's
 // approval, after every other: an -out already there keeps its own refusal,
 // then the state directory, the folder of -log, must be named without doubt
-// (stateDirOf) and its quarantine/ must hold no log or ambiguous entry
+// (stateDirOf) and its quarantine/ must hold no entry
 // (restart.QuarantineBlockers; docs/manual/restart.md "A log set aside in
 // quarantine"; fail closed, AGENTS.md). It reads, never writes.
 func admitBoostFreshRun(outPath, logPath string) error {
@@ -663,7 +663,9 @@ func admitBoostFreshRun(outPath, logPath string) error {
 
 // admitBoostFirstRun is admitBoostFreshRun for a Boost first run, whose
 // state directory is -state-dir, required: the operator refuses when it
-// cannot name the state directory.
+// cannot name the state directory, or when -out, absolute and clean, is not
+// a name directly in it, so a mistyped or other instance's -state-dir cannot
+// vouch for the quarantine/ of the folder the approval is written to.
 func admitBoostFirstRun(outPath, stateDir string) error {
 	if _, err := os.Lstat(outPath); err == nil {
 		return existingApprovalError(outPath)
@@ -673,6 +675,9 @@ func admitBoostFirstRun(outPath, stateDir string) error {
 	}
 	if err := stateDirOf("-state-dir", stateDir); err != nil {
 		return err
+	}
+	if !filepath.IsAbs(outPath) || filepath.Clean(outPath) != outPath || filepath.Dir(outPath) != stateDir {
+		return fmt.Errorf("operator: -out %s is not written in -state-dir %s: a Boost first run's approval goes straight into the state directory whose quarantine/ is checked, as the manual's command writes it (docs/manual/operator.md, \"An account's first run\")", outPath, stateDir)
 	}
 	return restart.QuarantineRefusal("operator", stateDir)
 }
