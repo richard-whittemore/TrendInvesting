@@ -1410,7 +1410,8 @@ such as the unit and clock checks, does not use it up), and when GitHub
 cannot list the alert issues, runs out of that time, limits the rate, answers with a server error (5xx), or cannot be
 reached or stops answering half-way, it is not asked again in that firing:
 the firing's other alerts fail on it at once and are all sent again at the
-next firing.
+next firing. If GitHub sends `null` in place of a list of issues or comments,
+the reporter says it could not understand the answer.
 
 **What an issue holds.** The reporter redacts the title and body, using
 the public body whenever the alert has one. Under "Last journal records

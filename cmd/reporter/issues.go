@@ -902,7 +902,7 @@ func (g *githubTracker) callURL(ctx context.Context, method, target string, limi
 			// An answer that stops on the way is a timeout like any other.
 			return nil, fmt.Errorf("GitHub's answer did not arrive whole (%w)", errUnavailable)
 		case isDecodeFault(err):
-			return nil, errors.New("GitHub's answer was not understood")
+			return nil, errAnswerNotUnderstood
 		default:
 			return nil, fmt.Errorf("GitHub's answer did not arrive whole (%w)", errUnavailable)
 		}
@@ -918,6 +918,10 @@ func isDecodeFault(err error) bool {
 	var kind *json.UnmarshalTypeError
 	return errors.Is(err, io.EOF) || errors.Is(err, errTrailingData) || errors.As(err, &syntax) || errors.As(err, &kind)
 }
+
+// errAnswerNotUnderstood marks an answer the reporter cannot read, including
+// a null in place of a list (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
+var errAnswerNotUnderstood = errors.New("GitHub's answer was not understood")
 
 // errTrailingData is an answer with more after its JSON value.
 var errTrailingData = errors.New("data after the JSON value")
@@ -948,6 +952,9 @@ func (g *githubTracker) load(ctx context.Context) error {
 		h, err := g.call(ctx, http.MethodGet, fmt.Sprintf("/issues?labels=%s&state=all&sort=created&direction=desc&per_page=%d&page=%d", alertLabel, listingPageSize, page), maxListingAnswerBytes, nil, &issues)
 		if err != nil {
 			return err
+		}
+		if issues == nil {
+			return errAnswerNotUnderstood
 		}
 		for _, i := range issues {
 			if len(i.PullRequest) > 0 {
@@ -1019,6 +1026,9 @@ func (g *githubTracker) Closed(ctx context.Context, number int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if issue.State != "open" && issue.State != "closed" {
+		return false, errAnswerNotUnderstood
+	}
 	return issue.State == "closed", nil
 }
 
@@ -1074,6 +1084,9 @@ func (g *githubTracker) OwnComments(ctx context.Context, number int) ([]string, 
 		h, err := g.call(ctx, http.MethodGet, fmt.Sprintf("/issues/%d/comments?per_page=%d&page=%d", number, commentsPageSize, page), maxCommentsAnswerBytes, nil, &comments)
 		if err != nil {
 			return nil, err
+		}
+		if comments == nil {
+			return nil, errAnswerNotUnderstood
 		}
 		seen += len(comments)
 		if seen > maxComments {
