@@ -1819,26 +1819,33 @@ restore_kept() {
 # removes one with no checksum that is byte-identical to the installed starter,
 # since it stands for nothing the installed one does not. A copy or checksum
 # that is left with its pair, or a checksum left alone, is refused by
-# left_kept at the next install (fail closed, docs/manual/server.md, "If a
-# release fails part way"). The call fails once every copy has been tried if
-# any copy or checksum was left.
+# left_kept at the next install, but only when that install finds no
+# unfinished-run mark (fail closed, docs/manual/server.md, "If a release fails
+# part way"). Only put_back raises an ALERT naming each copy left with its
+# checksum while the mark stays too; the settle step keeps the mark and tries
+# drop_kept again at the next run, and --rollback says only that a copy was
+# left, as do the WARNING and ALERT here.
+# Engine-class copies, which an older ti-release could keep, are never put
+# back or looked for by left_kept, so are not removed here either. The call
+# fails once every copy has been tried if any copy or checksum was left.
 drop_kept() {
   local p k left=0
   require_publish "the copies kept with $1"
   for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! rm -f "$k"; then
       left=1
       if rm -f "$k.sha256"; then
         log "WARNING: could not remove the kept copy $k; its checksum was removed, so it will not be put back and the next install is refused until it is removed by hand"
       else
-        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; the next install is refused until both are removed by hand"
+        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; remove both by hand before the next install, which is refused while they are there only if the unfinished-run mark is gone"
       fi
       continue
     fi
     if test -e "$k.sha256" && ! rm -f "$k.sha256"; then
       left=1
-      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; the next install is refused until it is removed by hand"
+      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; remove it by hand before the next install, which is refused while it is there only if the unfinished-run mark is gone"
     fi
   done
   test "$left" = 0
@@ -1864,6 +1871,23 @@ left_kept() {
     fi
   done
   return 1
+}
+
+# paired_kept NAME: prints every copy kept with NAME that is there with its
+# checksum, comma-separated on one line, and fails if there is none. Only such
+# a copy passes check_kept, so only these could be put back while the
+# unfinished-run mark skips left_kept, and each must be removed by hand.
+paired_kept() {
+  local p k found=''
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$1/$(kept_name "$p")
+    if test -f "$k" && test -f "$k.sha256"; then
+      found+="${found:+, }$k"
+    fi
+  done
+  test -n "$found" || return 1
+  printf '%s\n' "$found"
 }
 
 # restored_kept NAME: every program the unfinished run's mark names that NAME
@@ -1964,15 +1988,27 @@ put_back() {
     put_back_unfinished+="${put_back_unfinished:+, }the programs could not be forced to disk"
     log "WARNING: the programs put back could not be forced to disk, so the copies kept with $1 were left and $releases/installing is kept, and the next --rollback will be refused; check the disk, then run $remedy"
   else
-    drop_kept "$1" || put_back_unfinished+="${put_back_unfinished:+, }a copy kept with $1 could not be removed"
+    local dropped=1 marked=0
+    drop_kept "$1" || { dropped=0; put_back_unfinished+="${put_back_unfinished:+, }a copy kept with $1 could not be removed"; }
     if flush "$releases/$1"; then
       if ! rm -f "$releases/installing"; then
+        marked=1
         put_back_unfinished+="${put_back_unfinished:+, }$releases/installing could not be removed"
         log "WARNING: could not remove $releases/installing, so the next --rollback will be refused; run $remedy"
       fi
     else
+      marked=1
       put_back_unfinished+="${put_back_unfinished:+, }the build folder could not be forced to disk"
       log "WARNING: the folder $releases/$1 could not be forced to disk after its kept copies were removed, so $releases/installing is kept and the next --rollback will be refused; check the disk, then run $remedy"
+    fi
+    # The next install skips left_kept while the mark is there, so no copy
+    # left with its checksum is refused then, and the ALERT names every one.
+    # A copy left without one is still refused by check_kept, and a checksum
+    # left alone has nothing to put back (docs/manual/server.md, "If a
+    # release fails part way").
+    local paired
+    if test "$dropped" = 0 && test "$marked" = 1 && paired=$(paired_kept "$1"); then
+      log "ALERT: these copies kept with $1 could not be removed, nor their checksums: $paired; $releases/installing is kept, so the next install is NOT refused for them and a later failed install could put them back: once the programs installed now are known good, remove each of these copies and its .sha256 by hand before running $remedy"
     fi
   fi
   if ! restart_dashboard_verified; then

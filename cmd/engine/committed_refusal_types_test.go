@@ -92,10 +92,11 @@ func TestAnAmbiguousReportOfAReleasedOrderIsCommittedAndStopsTheRun(t *testing.T
 			}
 			// The refused report spent its sequence, so the later input is
 			// sent at the next one: a refusal of it as out of order would
-			// prove nothing. The stopped run answers it only as unavailable;
-			// whether the connection closes before or after the request is
-			// read is a race, so the cause after that prefix (a read EOF or
-			// an abandoned decision) is not pinned.
+			// prove nothing. The stopped run ends the connection after the
+			// reply stating its stop, before it reads another request, so it
+			// answers this one only as unavailable; whether the write or the
+			// read of it fails first is the socket's, so the cause after
+			// that prefix is not pinned.
 			const stopped = "transport: decision engine unavailable: "
 			feed.sequence++
 			if err := feed.trySend(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "report:later", at.Add(time.Minute),

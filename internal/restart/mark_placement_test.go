@@ -64,9 +64,10 @@ type boostMarkCase struct {
 	tail       []journal.Entry
 }
 
-// boostMarkCases are the Boost logs that hold a refusal mark recorded as an
-// input and record a retirement, fill or order status, whatever input ID
-// the mark states, wherever it stands and whichever version it is.
+// boostMarkCases are Boost logs that hold a refusal mark recorded as an
+// input beside a retirement, fill or order status, whatever input ID the
+// mark states, wherever it stands and whichever version it is; a log with
+// none of those records refuses too (boostBoundaryCases).
 func boostMarkCases(t *testing.T) []boostMarkCase {
 	const sale = "joint-sale-1"
 	retired := retiredEntry(t, sale)
@@ -110,10 +111,10 @@ func boostMarkCases(t *testing.T) []boostMarkCase {
 // TestBoostMarkAsInputRefusesWhateverItNames: a refusal mark is a decision
 // of its input's group (ADR 0027, note of 2026-12-17, "a refused venue
 // report is marked in the log"); one recorded as an input marks nothing, so
-// in a Boost log that records a retirement, fill or order status, whatever
-// input ID it states, the incident's one sale could read as freed (ADR
-// 0019, amended 2026-10-15). ReadEndState refuses, naming the mark (fail
-// closed, AGENTS.md).
+// beside a retirement, fill or order status, whatever input ID it states,
+// the incident's one sale could read as freed (ADR 0019, amended
+// 2026-10-15). ReadEndState refuses, naming the mark (fail closed,
+// AGENTS.md).
 func TestBoostMarkAsInputRefusesWhateverItNames(t *testing.T) {
 	for _, c := range boostMarkCases(t) {
 		t.Run(c.name, func(t *testing.T) {
@@ -158,13 +159,13 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 }
 
 // TestMarkAsInputRefusesWhenTheStrategyIsUnknown: a log whose strategy is
-// missing or unknown gets Momentum's strict check, so a refusal mark
-// recorded as an input beside a retirement, fill or order status refuses
-// every approval
-// reader (sale attempt, latch, incident, pending cash), naming the mark and
-// saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
-// closed, AGENTS.md; docs/manual/restart.md, "A refusal mark recorded as an
-// input"). RebalanceAtEnd refuses any such mark in such a log.
+// missing or unknown is read by the same check as every other log, so a
+// refusal mark recorded as an input beside a retirement, fill or order
+// status refuses every approval reader (sale attempt, latch, incident,
+// pending cash), naming the mark and saying the log cannot be read back (ADR
+// 0019, amended 2026-10-15; fail closed, AGENTS.md; docs/manual/restart.md,
+// "A refusal mark recorded as an input"). RebalanceAtEnd refuses any such
+// mark in such a log.
 func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 	retired := retiredEntry(t, "joint-sale-1")
 	base := started(append(endedWithAnUnsentSale(t), retired, asInputMark(t, "mark:1", retired))...)
@@ -187,8 +188,8 @@ func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 }
 
 // TestMarkAsInputAloneRefusesWhenTheStrategyIsUnknown: a log whose strategy
-// is missing or unknown is read by Momentum's strict check, never Boost's
-// looser one, so a refusal mark recorded as an input refuses every approval
+// is missing or unknown is read by the same check as Boost's and Momentum's,
+// so a refusal mark recorded as an input refuses every approval
 // reader (sale attempt, latch, incident, pending cash) even with no
 // retirement, fill or order status in the log, naming the mark and saying
 // the log cannot be read back (ADR 0026, point 5; fail closed, AGENTS.md;
@@ -214,39 +215,156 @@ func TestMarkAsInputAloneRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 
 // boostBoundaryCases are Boost logs holding a refusal mark recorded as an
 // input and no retirement, fill or order status record: base without the
-// mark, mark the mark.
+// mark, mark the mark. Whatever input ID the mark states, whichever version
+// it is and whatever its payload, it refuses every reading of the log.
 func boostBoundaryCases(t *testing.T) map[string][2][]journal.Entry {
 	session := sessionInput(t, "session:2")
-	noID := rawMark(journal.KindInput, "mark:no-id", session.Envelope.ID,
-		`{"input_type":"`+session.Envelope.Type+`","reason":"refused by the gate"}`)
+	sid, stype := session.Envelope.ID, session.Envelope.Type
+	tailed := func(payload string) string {
+		return `{` + payload + `"input_type":"` + stype + `","reason":"refused by the gate"}`
+	}
+	failed := failedRetirementMark(t, session)
+	failed.Kind, failed.Envelope.ID = journal.KindInput, "mark:failed"
 	return map[string][2][]journal.Entry{
 		"names_the_session_input": {{session}, {asInputMark(t, "mark:1", session)}},
-		"no_input_id":             {{session}, {noID}},
+		"no_input_id":             {{session}, {rawMark(journal.KindInput, "mark:no-id", sid, tailed(``))}},
+		"payload_not_json":        {{session}, {rawMark(journal.KindInput, "mark:not-json", sid, `not json`)}},
+		"repeated_id":             {{session}, {rawMark(journal.KindInput, "mark:repeated", sid, tailed(`"input_id":"`+sid+`","input_id":"session:1",`))}},
+		"cased_id":                {{session}, {rawMark(journal.KindInput, "mark:cased", sid, tailed(`"Input_ID":"`+sid+`",`))}},
+		"version_2_mark":          {{session}, {failed}},
 	}
 }
 
-// TestBoostMarkAsInputReadsAsWithoutTheMarkWhenNoRetirementFillOrStatus: a Boost
-// log holding a refusal mark recorded as an input but no retirement, fill
-// or order status record reads as it does without the mark: no record of
-// the log can free the sale. The engine's start check still refuses such
-// a log (docs/manual/restart.md, "A refusal mark recorded as an input").
-func TestBoostMarkAsInputReadsAsWithoutTheMarkWhenNoRetirementFillOrStatus(t *testing.T) {
+// markOf is the ID of the one refusal mark entries records as an input.
+func markOf(entries []journal.Entry) string {
+	return entries[slices.IndexFunc(entries, func(e journal.Entry) bool {
+		return e.Kind == journal.KindInput && e.Envelope.Type == event.InputRefusedEventType
+	})].Envelope.ID
+}
+
+// wantEveryBoostReaderRefuses fails unless ReadEndState and every approval
+// reader (sale attempt, latch, incident, pending cash, a starting book
+// stated or not) refuse entries, naming its mark recorded as an input.
+// approval states the latch, so each refusal is the mark's.
+func wantEveryBoostReaderRefuses(t *testing.T, entries []journal.Entry, approval event.OperatorRunApprovedPayload) {
+	t.Helper()
+	mark := markOf(entries)
+	_, err := restart.ReadEndState(slices.Clone(entries), "joint", "run-1.log")
+	wantNamed(t, "ReadEndState", err, mark)
+	booked := approval
+	booked.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for _, c := range []struct {
+		name     string
+		check    func([]journal.Entry, event.OperatorRunApprovedPayload, string) error
+		approval event.OperatorRunApprovedPayload
+	}{
+		{"CheckSaleAttempt", restart.CheckSaleAttempt, approval},
+		{"CheckApprovedLatch", restart.CheckApprovedLatch, approval},
+		{"CheckIncidentInForce", restart.CheckIncidentInForce, approval},
+		{"CheckPendingCash", restart.CheckPendingCash, approval},
+		{"CheckPendingCash book stated", restart.CheckPendingCash, booked},
+	} {
+		wantReadBack(t, c.name, c.check(slices.Clone(entries), c.approval, "run-1.log"), mark)
+	}
+}
+
+// TestBoostMarkAsInputRefusesWithNoRetirementFillOrStatus: a refusal mark
+// is a decision of its input's group (ADR 0027, note of 2026-12-17, "a
+// refused venue report is marked in the log"); one recorded as an input
+// marks nothing, so the log cannot be read back whatever else it records.
+// In a Boost log ending in an incident with no retirement, fill or order
+// status, every reading refuses, naming the mark, whatever input ID it
+// states, whatever its payload and version, and wherever it stands, right
+// after the approval included (ADR 0019, amended 2026-10-15; ADR 0026,
+// point 5; fail closed, AGENTS.md; docs/manual/restart.md, "A refusal mark
+// recorded as an input").
+func TestBoostMarkAsInputRefusesWithNoRetirementFillOrStatus(t *testing.T) {
+	latched := saleApproval(true, 0)
+	latched.Boost.Latched = new(false)
 	for name, c := range boostBoundaryCases(t) {
 		t.Run(name, func(t *testing.T) {
-			base := started(append(endedWithAnUnsentSale(t), c[0]...)...)
-			marked := append(slices.Clone(base), c[1]...)
-			want, wantErr := restart.ReadEndState(slices.Clone(base), "joint", "run-1.log")
+			wantEveryBoostReaderRefuses(t, started(append(append(endedWithAnUnsentSale(t), c[0]...), c[1]...)...), latched)
+		})
+	}
+	t.Run("first_after_the_approval", func(t *testing.T) {
+		approval := boostApproval(t, "operator-run-approved:x", false, true)
+		entries := started(append([]journal.Entry{approval, asInputMark(t, "mark:1", approval)}, endedWithAnUnsentSale(t)...)...)
+		wantEveryBoostReaderRefuses(t, entries, latched)
+	})
+	// A mark recorded as an input before the approval moves the approval
+	// off its place as the second input; the refusal names the mark, the
+	// more specific cause, not the approval's place. Unlike the cases
+	// above, this log ends Normal: the mark alone refuses it.
+	t.Run("before_the_approval", func(t *testing.T) {
+		config := configurationEntry()
+		entries := started(asInputMark(t, "mark:1", config), boostApproval(t, "operator-run-approved:x", false, true))
+		wantEveryBoostReaderRefuses(t, entries, latched)
+	})
+}
+
+// normalBoostApproval states a latch and no incident, so a Normal Boost
+// log's readers accept it and any refusal is the log's.
+func normalBoostApproval() event.OperatorRunApprovedPayload {
+	return event.OperatorRunApprovedPayload{AccountID: "joint", Boost: event.BoostStateInForce{Latched: new(false)}}
+}
+
+// TestBoostMarkAsInputRefusesANormalLog: a Boost run that ended Normal,
+// with no settlement, holding a refusal mark recorded as an input, is
+// refused by every reading, naming the mark, whether or not the log records
+// a retirement: the Normal reading never bypasses the check (ADR 0027,
+// note of 2026-12-17, "a refused venue report is marked in the log"; fail
+// closed, AGENTS.md).
+func TestBoostMarkAsInputRefusesANormalLog(t *testing.T) {
+	session := sessionInput(t, "session:1")
+	released := saleReleased(t, "joint-sale-1")
+	retired := retiredEntry(t, "joint-sale-1")
+	for name, c := range map[string]struct {
+		base []journal.Entry
+		mark journal.Entry
+	}{
+		"no_venue_record": {[]journal.Entry{session}, asInputMark(t, "mark:1", session)},
+		"with_retirement": {[]journal.Entry{session, released, retired}, asInputMark(t, "mark:1", retired)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := started(c.base...)
+			if end, err := restart.ReadEndState(slices.Clone(base), "joint", "run-1.log"); err != nil || end.IncidentID != "" {
+				t.Fatalf("setup: ReadEndState without the mark = %+v, %v; want Normal", end, err)
+			}
+			wantEveryBoostReaderRefuses(t, append(slices.Clone(base), c.mark), normalBoostApproval())
+		})
+	}
+}
+
+// TestBoostPlacedMarkWithNoVenueRecordReadsAsBefore: a refusal mark placed
+// among its own input's decisions is not recorded as an input, so a Boost
+// log holding one and no retirement, fill or order status reads, Normal or
+// in an incident, exactly as the same log does without the mark: only a
+// mark recorded as an input refuses the whole log
+// (journal.Refusals; ADR 0027, note of 2026-12-17).
+func TestBoostPlacedMarkWithNoVenueRecordReadsAsBefore(t *testing.T) {
+	session := sessionInput(t, "session:2")
+	placed := caused(refusalMark(t, session), session)
+	incident := saleApproval(true, 0)
+	incident.Boost.Latched = new(false)
+	for name, c := range map[string]struct {
+		base     []journal.Entry
+		approval event.OperatorRunApprovedPayload
+	}{
+		"normal":   {started(sessionInput(t, "session:1"), session), normalBoostApproval()},
+		"incident": {started(append(endedWithAnUnsentSale(t), session)...), incident},
+	} {
+		t.Run(name, func(t *testing.T) {
+			marked := append(slices.Clone(c.base), placed)
+			want, wantErr := restart.ReadEndState(slices.Clone(c.base), "joint", "run-1.log")
 			got, err := restart.ReadEndState(slices.Clone(marked), "joint", "run-1.log")
 			if wantErr != nil || err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("ReadEndState = %+v, %v; want %+v, %v as without the mark", got, err, want, wantErr)
 			}
-			approval := saleApproval(want.SaleAttempted, want.SaleRetiredAttempts)
-			approval.Boost.Latched = new(false)
 			for name, check := range map[string]func([]journal.Entry, event.OperatorRunApprovedPayload, string) error{
 				"CheckSaleAttempt": restart.CheckSaleAttempt, "CheckApprovedLatch": restart.CheckApprovedLatch,
 				"CheckIncidentInForce": restart.CheckIncidentInForce, "CheckPendingCash": restart.CheckPendingCash,
 			} {
-				if got, want := check(marked, approval, "run-1.log"), check(base, approval, "run-1.log"); fmt.Sprint(got) != fmt.Sprint(want) {
+				if got, want := check(slices.Clone(marked), c.approval, "run-1.log"), check(slices.Clone(c.base), c.approval, "run-1.log"); fmt.Sprint(got) != fmt.Sprint(want) {
 					t.Errorf("%s = %v, want %v as without the mark", name, got, want)
 				}
 			}
@@ -270,9 +388,7 @@ func TestRebalanceAtEndRefusesMarkAsInputForAnyStrategy(t *testing.T) {
 	logs["strategy_unknown"] = withConfiguration(logs["boost_with_retirement"], `{"strategy_id":"other","account_id":"joint"}`)
 	for name, entries := range logs {
 		t.Run(name, func(t *testing.T) {
-			mark := entries[slices.IndexFunc(entries, func(e journal.Entry) bool {
-				return e.Kind == journal.KindInput && e.Envelope.Type == event.InputRefusedEventType
-			})].Envelope.ID
+			mark := markOf(entries)
 			_, err := restart.RebalanceAtEnd(entries, "run-1.log")
 			wantNamed(t, "RebalanceAtEnd", err, mark)
 		})
@@ -347,9 +463,9 @@ func TestIRAMarkRecordedAsAnInputRefusesTheReading(t *testing.T) {
 // TestIRAMarkAsInputRefusesWithNoVenueRecord: in a Momentum log any refusal
 // mark recorded as an input refuses every reading of the log, wherever it
 // stands, so one naming a session input refuses even where the log records
-// no retirement, fill or order status, which a Boost log would read as
-// without the mark (docs/manual/restart.md, "A refusal mark recorded as an
-// input"; ADR 0026, point 5; fail closed, AGENTS.md).
+// no retirement, fill or order status, as in a Boost log
+// (docs/manual/restart.md, "A refusal mark recorded as an input"; ADR 0026,
+// point 5; fail closed, AGENTS.md).
 func TestIRAMarkAsInputRefusesWithNoVenueRecord(t *testing.T) {
 	run, _ := newHandlerRun(t)
 	run.approve("approval", run.hash, december())
