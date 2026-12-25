@@ -756,8 +756,12 @@ session):
   command left running ends on a go-ahead file, never on a signal.
 - `scripts/parallel-tests/run.py` signals only the test processes it started
   and has not reaped, each through its own `Popen` handle, and only when it is
-  itself interrupted: TERM, then KILL after ten seconds. Its test sends TERM
-  to one run it started, the same way.
+  itself interrupted: TERM, then KILL after ten seconds. Its signal handler
+  only records the signal, and the run ends at its own check between one
+  `Popen` call and the next: an exception raised from inside the handler can
+  land just after a poll has taken a handle's waitpid lock, and the later wait
+  on that child then never returns. Its test sends TERM to one run it
+  started, the same way, and delivers one at exactly that point.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
