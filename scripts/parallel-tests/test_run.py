@@ -385,6 +385,7 @@ class RunTest(unittest.TestCase):
             run.parent, run.check_interrupted = parent_then_done, signalled_after_the_final_check
         """)
         self.assertEqual(status, -signal.SIGTERM, out)
+        self.assertIn("parallel-tests: ok", out)  # output is flushed before a default-action ending can drop it
 
     def test_an_interrupt_during_the_last_poll_prints_no_success_summary(self):
         # A signal recorded as the last child is read, after the start loop's last check, must fail the run before

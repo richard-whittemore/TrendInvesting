@@ -761,11 +761,12 @@ session):
   `Popen` call and the next: an exception raised from inside the handler can
   land just after a poll has taken a handle's waitpid lock, and the later wait
   on that child then never returns. It checks again just before each
-  child's `Popen`, so a signal recorded since the start loop's check, before
-  that `Popen` call begins, launches no child, and before its summary, so a signal recorded as the last child is
-  read prints no success summary. Before its last check it puts back each
-  signal's default action, so a signal after that check ends the run as that
-  signal rather than letting it return success. Its tests send TERM to one
+  child's `Popen`, so a signal recorded since the start loop's check, up to
+  that check, launches no child, and before its summary, so a signal
+  recorded as the last child is read prints no success summary. Before its
+  last check it flushes its output and puts back each signal's default
+  action, so a signal after that check ends the run as that signal rather
+  than letting it return success. Its tests send TERM to one
   run they started, the same way, or raise it inside a driver process they
   started: at exactly that point, during the start loop, as a start line is
   printed, as the last child is read, after the last child ends and just
@@ -777,8 +778,11 @@ session):
   factory's `mc.sh` logs; a closed reader fails the write and the run ends
   its children). A signal that arrives while the summary itself is being
   printed still lets that line show before the run fails. A signal that
-  arrives during the `Popen` call itself is only recorded, so that child
-  still starts; the next check ends it. Ending the children from the handler
+  arrives after the check before a child's `Popen` (while its arguments are
+  built or during the call) is only recorded, so that child still starts;
+  the next check ends it. A signal that arrives while the default actions
+  are being put back, between the handler's swap and the last check, can
+  be dropped by Python, and the run then returns its own status. Ending the children from the handler
   by their pids is not done: once a child has been reaped its pid may belong
   to another process.
 - No other source names `kill`, `pkill` or `killall` as a command, and none

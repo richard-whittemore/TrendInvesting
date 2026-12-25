@@ -282,7 +282,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="p") as work:
         status = parent(args, work)
     # Nothing reads a record after the check below, so each signal's default action comes back first: a signal
-    # from here on ends the run as that signal, and one recorded before is failed by the check.
+    # from here on ends the run as that signal, and one recorded before is failed by the check. Output is
+    # flushed first, because a default-action ending discards buffered output and its summary.
+    sys.stdout.flush()
     for number in SIGNALS:
         signal.signal(number, signal.SIG_DFL)
     check_interrupted()  # a signal after the last child ended still fails the run
