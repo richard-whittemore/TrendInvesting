@@ -221,12 +221,17 @@ func TestFollowChainRefusesAnApprovalCarryingTheOtherStrategysState(t *testing.T
 			})
 			return e
 		})
-		checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, "Boost's latch instead of an IRA's momentum state", func(t *testing.T, e []journal.Entry) []journal.Entry {
-			rePayload(t, &e[1], func(p *event.OperatorRunApprovedPayload) {
-				p.Boost, p.Momentum = event.BoostStateInForce{Latched: new(false)}, nil
+		// Refused for its contents, though its run accepted none: the
+		// quarantine remedy is only for an otherwise well-formed approval
+		// (docs/manual/restart.md), so this keeps the stop for a person.
+		for _, want := range []string{"Boost's latch instead of an IRA's momentum state", "keep the log unchanged and stop for a person"} {
+			checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, want, func(t *testing.T, e []journal.Entry) []journal.Entry {
+				rePayload(t, &e[1], func(p *event.OperatorRunApprovedPayload) {
+					p.Boost, p.Momentum = event.BoostStateInForce{Latched: new(false)}, nil
+				})
+				return e[:2]
 			})
-			return e[:2]
-		})
+		}
 	}
 }
 
