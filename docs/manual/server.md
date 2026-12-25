@@ -1005,6 +1005,16 @@ unit left failed for 20 minutes also takes the check down. Another open
 capital-safety alert, such as a Halted account, does not by itself stop the
 ping yet.
 
+The ping also needs a fresh, passing clock check: the firing reads the host's
+clock record (`host-clock.json`) under its lock, waiting up to 50 seconds for
+another reporter's check to finish, and sends no ping when the last check
+failed, is 150 seconds old or more, is dated ahead of now, counts failures, or
+the record is missing, unreadable or not in the reporter's layout. Such a
+firing logs `reporter: heartbeat withheld: <reason> (the next firing tries
+again)` and still succeeds; a fault that persists takes the check down
+([alerts and dashboard](alerts-and-dashboard.md), "The clock at the ping",
+under "The outside heartbeat", has the reasons and the known limits).
+
 Only `ti-reporter@boost` pings this check. The reporter reads
 `TI_HEARTBEAT_URL` from the private credential file (`%d/secrets`), never
 prints it, and needs no Boost drop-in. Provisioning writes both

@@ -759,6 +759,36 @@ broader rule, no ping while any capital-safety incident is open on any
 account, is not built yet: today another open capital-safety alert (a Halted
 account, say) does not by itself stop the ping.
 
+**The clock at the ping.** The ping also waits on the host's clock
+evidence, judged before the hold above, so the hold is taken with the clock
+after the wait. The firing takes the host clock lock (the one the clock check
+takes), trying again every 50 milliseconds for up to 50 seconds while another
+reporter holds it (one check of at most 45 seconds and its write), and then
+reads `host-clock.json` without blocking, at most 64 KiB, in the exact layout
+the reporter writes. It pings only when the last check passed, no failure is
+counted, and the check is less than 150 seconds old and not dated after the
+time read once the record is in hand. Otherwise the firing logs one fixed line,
+`reporter: heartbeat withheld: <reason> (the next firing tries again)`, and
+succeeds without a ping. The reasons are: no clock check is configured; the
+host clock lock could not be taken; the host clock lock stayed busy past 50s;
+no clock check is recorded; the clock record cannot be read; the clock record
+is not one the reporter writes; the last clock check failed; the clock record
+counts failures; the last clock check is stale; the last clock check is dated
+in the future. None carries the check's output, the path or the address. A
+single failed check withholds the ping, although the clock alert waits for two
+in a row; Healthchecks pages only after its grace, so one withheld firing pages
+nothing, but evidence that stays bad (failing, missing, unreadable) or a lock
+held past 50 seconds at every firing takes the check down. The judgement holds
+when it is made, not at the moment of the request: the hold check and the
+address check run after it. Known limits: the delivery bookkeeping in the
+record (`keys`, `sent`, `repeats`, `baselines`) is accepted by name and not
+checked; a passing check whose resolve failed still pings; and a fresh record
+in a layout the reporter does not write, but which the clock check's lenient
+reader accepts and rewrites cleanly without running a check (when it drops an
+expired receipt or resolves the clock alert), would ping although no passing
+check ran. Only the reporter writes `host-clock.json` today, so that last case
+needs another writer.
+
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends
 the daily summary as usual. It records and holds only operational unit

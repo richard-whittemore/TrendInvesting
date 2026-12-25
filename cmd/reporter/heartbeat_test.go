@@ -72,6 +72,7 @@ func heartbeatRun(t *testing.T, server *httptest.Server, dir string, extra map[s
 		environment[k] = v
 	}
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy"}
+	args = withPassingClock(t, args)
 	return run(args, env(environment), func() time.Time { return t0.Add(time.Hour) }, out, server.Client())
 }
 
@@ -265,6 +266,7 @@ func TestAFiringThatFindsATradingUnitFailedSendsNoPing(t *testing.T) {
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy",
 		"-units", "ti-engine@boost.service,ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args = withPassingClock(t, args)
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +328,7 @@ func TestHeartbeatEnvironmentSelectsOnePinger(t *testing.T) {
 			environment["TI_HEARTBEAT"] = "off"
 		}
 		args := []string{"-journal", filepath.Join(dir, "waiting.log"), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-secrets-file", secrets, "-account", account, "-run-env", filepath.Join(dir, "run.env")}
+		args = withPassingClock(t, args)
 		if err := run(args, env(environment), func() time.Time { return t0 }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)
 		}

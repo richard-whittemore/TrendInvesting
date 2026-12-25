@@ -279,6 +279,14 @@ pages at once and stops the outside heartbeat, even inside a window
 A wider rule, no heartbeat ping while any capital-safety incident is open, is
 not built yet.
 
+**The heartbeat ping needs fresh clock evidence (built, not yet installed on
+the server).** The Boost reporter pings Healthchecks only after reading a
+passing clock check under 150 seconds old from the host clock record, under
+its lock (waiting up to 50 seconds for another reporter); otherwise it logs
+one "heartbeat withheld" line and sends no ping
+([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows),
+"The clock at the ping").
+
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.

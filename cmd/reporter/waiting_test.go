@@ -25,6 +25,7 @@ func waitingRun(t *testing.T, runEnv string, extra []string, out *bytes.Buffer) 
 	dir := t.TempDir()
 	args := []string{"-journal", filepath.Join(dir, ".log"), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-account", "boost", "-run-env", runEnv}
 	args = append(args, extra...)
+	args = withPassingClock(t, args)
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
 	err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, out, server.Client())
 	return e, err
@@ -144,6 +145,7 @@ func TestWithARunEnvPresentAndTheLogReadableTheFiringAlertsAndPingsAsBefore(t *t
 	runEnv := filepath.Join(dir, "run.env")
 	writeFileT(t, runEnv, "TI_RUN=r1\n")
 	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-account", "boost", "-run-env", runEnv}
+	args = withPassingClock(t, args)
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath})
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client()); err != nil {
 		t.Fatal(err)
@@ -318,6 +320,7 @@ func newFiring(t *testing.T) *runFiring {
 func (f *runFiring) fire(t *testing.T, out *bytes.Buffer) error {
 	t.Helper()
 	args := []string{"-journal", f.journal, "-state", filepath.Join(f.reports, "boost.reporter.json"), "-channel", "ntfy", "-account", "boost", "-run-env", filepath.Join(f.engine, "run.env")}
+	args = withPassingClock(t, args)
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": f.server.URL, "TI_HEARTBEAT_URL": f.server.URL + heartbeatPath})
 	return run(args, environment, func() time.Time { return t0.Add(time.Hour) }, out, f.server.Client())
 }
