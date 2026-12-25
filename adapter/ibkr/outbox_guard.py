@@ -76,11 +76,13 @@ def _net_field(kind, version, payload):
     return "net_liquidation"
 
 
-def margin_pair(item, where):
+def margin_pair(item, where, zero_rule=True):
     """The floats the alarm would divide, or None for another kind or an incomplete reading.
 
     Use the read-time balance on a close valuation (BrokerSnapshotPayload.AlarmNetLiquidation,
     ADR 0019). Only an explicitly unreadable component can carry a placeholder zero.
+    With zero_rule False (the running check) a readable zero beside an
+    unreadable component passes; every other check is the same.
     """
     if "envelope" in item and where != "pending" and not isinstance(item["envelope"], dict):
         # Fail closed (AGENTS.md): an envelope that is not an object states no kind to pass.
@@ -126,23 +128,23 @@ def margin_pair(item, where):
     excess = None if EXCESS in unreadable else _amount(payload, "excess_liquidity")
     nl = None if NET in unreadable else _amount(payload, net_field)
     if excess is None or nl is None:
-        if zero_problems(excess, nl):
+        if zero_rule and zero_problems(excess, nl):
             field = net_field if excess is None else "excess_liquidity"
             raise CannotJudge(f"zero rule: readable {field} is {payload[field]}")
         return None
     return excess, nl
 
 
-def _problem(item, where):
+def _problem(item, where, zero_rule=True):
     try:
-        pair = margin_pair(item, where)
+        pair = margin_pair(item, where, zero_rule)
     except CannotJudge as err:
         return f"cannot be judged: {err}"
     if pair is None:
         return None
     excess, nl = pair
     net_field = _net_field(*_content(item, where))
-    zeros = zero_problems(excess, nl, net_field)
+    zeros = zero_problems(excess, nl, net_field) if zero_rule else []
     problems = margin_pair_problems(excess, nl)
     if zeros:
         why = "zero rule: " + ", ".join(zeros)
@@ -195,6 +197,44 @@ def start_refusals(pending, outbox, delivery):
         pending.handovers()
         pending.decisions()
     return refusals, locations
+
+
+def check_while_running(pending, outbox):
+    """Judge pending and every outbox entry at the top of a turn, before any cleanup (ADR 0019, ADR 0027).
+
+    The start scan's ratio rule and "cannot be judged" checks, without the
+    zero rule: a genuine fresh zero must still reach the engine (ADR 0019,
+    2026-10-18 amendment; ADR 0026 point 6). It never refuses what the next
+    start would pass. A refusal raises relay.OutboxInvalid with every file
+    untouched, a stop for a person (docs/manual/ibkr-adapter.md, "The margin
+    ratio"). A loader's own error propagates with its type.
+    """
+    refusals = []
+    stop = f"developer intervention required; do not edit the files: {pending.path}, {outbox.path}"
+
+    def judge(item, source, where):
+        why = _problem(item, source, zero_rule=False)
+        if why:
+            ident = item.get("id")
+            refusals.append(f"{where}: {ident if relay._is_text(ident) else 'no usable ID'}: {why}")
+
+    try:
+        waiting = pending.load()
+    except UnicodeDecodeError as err:
+        # As at start (start_refusals): not UTF-8 is a refusal.
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{stop}") from None
+    if not isinstance(waiting, dict) and (waiting is not None or os.path.lexists(pending.path)):
+        # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
+        refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
+                        f"holds {json.dumps(waiting)[:40]}, not an input object")
+    elif waiting is not None:
+        judge(waiting, "pending", f"pending {pending.path}")
+    for index, entry in enumerate(outbox.load(), 1):
+        judge(entry, "outbox", f"outbox {outbox.path} element {index}")
+    if refusals:
+        raise relay.OutboxInvalid("\n".join(
+            ["Saved margin readings refused while running:", *refusals,
+             stop]))
 
 
 def _log_view(refusal, committed):

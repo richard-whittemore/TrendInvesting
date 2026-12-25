@@ -204,7 +204,7 @@ from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, Incomplete
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
-from outbox_guard import check_at_start
+from outbox_guard import check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -1515,6 +1515,11 @@ class AdapterLoop:
 
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
+        # Before any cleanup: judge pending and every outbox entry with the
+        # start scan's rules but the zero rule, and stop for a person with
+        # every file untouched on a refusal (ADR 0019, ADR 0027 sections 4
+        # and 6; docs/manual/ibkr-adapter.md, "The margin ratio").
+        check_while_running(self.pending, self.outbox)
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
