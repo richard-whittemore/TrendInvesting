@@ -772,13 +772,15 @@ should not reach this check through either command:
 
 - **Boost:** whatever input ID the mark states, and wherever it stands in the
   log, once the log records a retirement, fill or order status, every reading
-  of the log's sale attempt, latch, incident and pending cash refuses. The
-  same holds for a log whose strategy is missing or unknown. A Boost log
-  with such a mark and none of those records reads as it would without the
-  mark, because none of its records can free the sale.
+  of the log's sale attempt, latch, incident and pending cash refuses. A Boost
+  log with such a mark and none of those records reads as it would without
+  the mark, because none of its records can free the sale. This applies only
+  to a log whose configuration reads cleanly as Boost's.
 - **Traditional IRA (Momentum):** any such mark refuses every reading of the
-  log, wherever it stands. The rebalance reading refuses any such mark in a
-  log of any strategy.
+  log, wherever it stands. A log whose strategy is missing, unreadable or
+  unknown is refused the same way, so a strategy that cannot be read never
+  loosens the check. The rebalance reading refuses any such mark in a log of
+  any strategy.
 
 Their message says `<log> cannot be read back` and names the mark's type
 and ID.

@@ -30,8 +30,9 @@ func describeMarkAsInput(mark event.Envelope) error {
 		mark.Type, mark.ID)
 }
 
-// checkBoostMarkAsInput refuses a reading of entries that holds a refusal
-// mark recorded as an input and records a retirement, fill or order status
+// checkBoostMarkAsInput refuses a reading of entries, a log whose
+// configuration reads cleanly as Boost's, that holds a refusal mark
+// recorded as an input and records a retirement, fill or order status
 // record of any kind, whatever input ID the mark states and wherever it
 // stands: read unmarked, that record could retire the incident's one sale
 // back to 98% and free its attempt, so the sale could be attempted twice
@@ -60,8 +61,9 @@ func checkBoostMarkAsInput(entries []journal.Entry, logName string) error {
 // mark recorded as an input, wherever it stands and whatever input ID it
 // states. It is the rebalance reading's check for a log of any strategy, as
 // that reading refuses every damaged mark, and every approval reader's
-// (sale attempt, latch, incident, pending cash) for a Momentum log
-// (approvalIndex): the report the mark was meant to refuse would read as
+// (sale attempt, latch, incident, pending cash) for any log but one that
+// reads cleanly as Boost's, a log whose strategy is missing, unreadable or
+// unknown included (approvalIndex): the report the mark was meant to refuse would read as
 // counted, so a sell the run held working could read as ended and the
 // rebalance as none in progress (ADR 0026, point 5; ADR 0027, note of
 // 2026-12-17, "a refused venue report is marked in the log"; fail closed,

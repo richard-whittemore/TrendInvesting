@@ -158,8 +158,9 @@ func withConfiguration(entries []journal.Entry, payload string) []journal.Entry 
 }
 
 // TestMarkAsInputRefusesWhenTheStrategyIsUnknown: a log whose strategy is
-// missing or unknown gets Boost's check, so a refusal mark recorded as an
-// input beside a retirement, fill or order status refuses every approval
+// missing or unknown gets Momentum's strict check, so a refusal mark
+// recorded as an input beside a retirement, fill or order status refuses
+// every approval
 // reader (sale attempt, latch, incident, pending cash), naming the mark and
 // saying the log cannot be read back (ADR 0019, amended 2026-10-15; fail
 // closed, AGENTS.md; docs/manual/restart.md, "A refusal mark recorded as an
@@ -175,6 +176,32 @@ func TestMarkAsInputRefusesWhenTheStrategyIsUnknown(t *testing.T) {
 			entries := withConfiguration(base, payload)
 			_, err := restart.ReadEndState(entries, "joint", "run-1.log")
 			wantNamed(t, "ReadEndState", err, "mark:1")
+			wantReadBack(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), "mark:1")
+			latched := saleApproval(true, 0)
+			latched.Boost.Latched = new(false)
+			wantReadBack(t, "CheckApprovedLatch", restart.CheckApprovedLatch(entries, latched, "run-1.log"), "mark:1")
+			wantReadBack(t, "CheckIncidentInForce", restart.CheckIncidentInForce(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
+			wantReadBack(t, "CheckPendingCash", restart.CheckPendingCash(entries, saleApproval(true, 0), "run-1.log"), "mark:1")
+		})
+	}
+}
+
+// TestMarkAsInputAloneRefusesWhenTheStrategyIsUnknown: a log whose strategy
+// is missing or unknown is read by Momentum's strict check, never Boost's
+// looser one, so a refusal mark recorded as an input refuses every approval
+// reader (sale attempt, latch, incident, pending cash) even with no
+// retirement, fill or order status in the log, naming the mark and saying
+// the log cannot be read back (ADR 0026, point 5; fail closed, AGENTS.md;
+// docs/manual/restart.md, "A refusal mark recorded as an input").
+func TestMarkAsInputAloneRefusesWhenTheStrategyIsUnknown(t *testing.T) {
+	session := sessionInput(t, "session:2")
+	base := started(append(endedWithAnUnsentSale(t), session, asInputMark(t, "mark:1", session))...)
+	for name, payload := range map[string]string{
+		"strategy_missing": `{"account_id":"joint"}`,
+		"strategy_unknown": `{"strategy_id":"other","account_id":"joint"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries := withConfiguration(base, payload)
 			wantReadBack(t, "CheckSaleAttempt", restart.CheckSaleAttempt(entries, saleApproval(false, 1), "run-1.log"), "mark:1")
 			latched := saleApproval(true, 0)
 			latched.Boost.Latched = new(false)
