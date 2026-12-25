@@ -106,9 +106,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   or sends the figure as `null`, the engine uses the rest of the record.
   It refuses a snapshot that leaves net liquidation out but states IBKR's
   figure at the read. It also refuses a record of either kind that repeats
-  a top-level field. A field repeated inside a nested row, such as a
-  position, is not yet refused
-  (`docs/manual/reconciliation.md`).
+  a top-level field. From Momentum 1.48.0, the engine also refuses a
+  broker snapshot if an open-order row repeats a field or lists a `tw-`
+  ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
+  check IBKR and cancel working `tw-` orders or let them finish first.
+  Other nested rows, such as positions, still lack this duplicate-field
+  check (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate.

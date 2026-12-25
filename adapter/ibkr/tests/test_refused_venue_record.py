@@ -460,6 +460,69 @@ class RefusedVenueRecordTests(RefusedRecords):
 class RefusedIraRecordTests(RefusedRecords):
     """The Traditional IRA: the same stop for an order of a month's rebalance (docs/manual/momentum.md)."""
 
+    def test_pending_snapshot_after_crash(self):
+        """ADR 0027 sections 4 and 6. Only an unchanged cursor lets the pending snapshot reach Momentum."""
+        from test_delivery import _envelope
+
+        for advanced in (False, True):
+            with self.subTest(flex_committed=advanced):
+                day = date(2025, 1, 31)
+                s = RestartableIra(scenario_harness.ny(day, 8, 0))
+                self.addCleanup(s.close)
+                s.start_engine(day)
+                s.executions_proof()
+                log = relay.read_engine_log(s.engine_log)
+                at = scenario_harness.stamp(s.clock.now())
+                snapshot = _envelope(scenario_harness.BROKER_SNAPSHOT, 1, "ibkr:account.broker.snapshot:pending", at,
+                                     dict(account_id=scenario_harness.ACCOUNT, as_of=at, market_open=False,
+                                          net_liquidation=10000, excess_liquidity=10000, positions=[],
+                                          open_orders=[dict(broker_order_id="broker", client_order_id="tw-old",
+                                                            instrument_id="AAA", side="buy", status="working",
+                                                            remaining_quantity=1)]),
+                                     log.next_sequence, s.run, log.configuration_hash, log.strategy_version)
+                snapshot.update(source="ibkr", recorded_at=at)
+                pending = relay.PendingInput(str(s.pending))
+                pending.record_run(snapshot["id"], relay.run_identity(s.engine_log), str(s.engine_log))
+                pending.save(snapshot)
+                saved = (s.pending.read_bytes(), Path(pending.run_path).read_bytes())
+                if advanced:
+                    self.commit_flex_before_snapshot(s, snapshot)
+                s.crash_and_resume_engine("run-retry")
+                (s.streams / s.INSTANCE / s.run).mkdir(parents=True)
+                before = s.engine_log.read_bytes()
+                self.assertNotEqual(s.adapter(lambda: pending.load() is None), 0, s.log_tail())
+                self.assertEqual((s.pending.read_bytes(), Path(pending.run_path).read_bytes()), saved)
+                if advanced:
+                    self.assertIn("non-contiguous sequence", s.log_tail())
+                    self.assertEqual(s.engine_log.read_bytes(), before)
+                    self.assertIsNone(s.engine_process.poll())
+                else:
+                    self.assertIn("this run has no release for tw-old", s.log_tail())
+                    self.assertEqual([d["type"] for d in s.decisions(snapshot["id"])], ["strategy.input.refused"])
+
+    def commit_flex_before_snapshot(self, s, snapshot):
+        """Build the crash image from the real engine's committed prefix through the intervening Flex input."""
+        original = s.engine_log
+        s.engine_ends(crashed=True)
+        Path(str(s.ledger) + ".status.json").write_text(json.dumps(
+            dict(checked_at="2025-01-31T12:00:00Z", covered_to="20250130", state="read", written=0)))
+        s.start_again("run-flex", "-resume", str(original), "-cash-ledger", str(s.ledger))
+        with contextlib.closing(engine_client.EngineClient(s.socket, scenario_harness.ENGINE_TIMEOUT)) as client:
+            try:
+                client.decide(snapshot)
+            except engine_client.EngineRejected as err:
+                self.assertIn("this run has no release for tw-old", str(err))
+        groups = scenario_harness.log_groups(s.engine_log)
+        self.assertEqual(groups[-2][0]["sequence"], snapshot["sequence"])
+        self.assertEqual(groups[-2][0]["type"], "account.flex-status")
+        self.assertEqual(groups[-1][0]["id"], snapshot["id"])
+        # Keep the full synthetic run separately. Only its prefix was durable at the simulated crash.
+        if s.engine_process.poll() is None:
+            s.engine_ends(crashed=True)
+        full = s.engine_log.rename(s.work / "full.log")
+        lines = full.read_bytes().splitlines(keepends=True)
+        s.engine_log.write_bytes(b"".join(lines[:-(2 + len(groups[-1][1]))]))
+
     def refused(self, report, **versions):
         """A rebalance's buys are sent on Monday morning, IBKR's first word on any is report on one, and the engine
         refuses that record; the order and the refused input's ID."""
