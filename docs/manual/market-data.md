@@ -87,11 +87,16 @@ for how diagnostics display them.
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
 name unchanged. Earlier files from the same run stay in place.
-After the link the whole file is visible. For both recordings and streams,
-the job syncs the file's directory, then the parent of each directory it
-created to reach it, innermost first. On a first warm-up this includes
-the parent of the new run folder. Momentum also covers directories it
-created earlier for the instance lock.
+After the link the whole file is visible. For a recording, the job syncs
+the file's directory, then the parent of each directory it created to
+reach it, innermost first. The standalone `marketdata encode` command
+syncs only the stream's existing destination directory.
+
+Every time `ti-data` installs or reuses a stream, it syncs the run folder,
+then the instance folder (`boost` or the Momentum instance), then the
+streams root and finally the root's parent (ADR 0018). This includes
+folders left by a refused or interrupted firing, even if Momentum wrote
+only the lock file and an empty manifest.
 
 If any of these directory syncs fails, the command reports `NotDurable`
 and exits 1. The file is already installed but its name may not survive

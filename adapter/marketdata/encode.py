@@ -1336,11 +1336,27 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
                     max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
 
 
-def write_stream(path, envelopes, check=None, *, created_dirs=()):
+def sync_stream(path, *, streams=None, removal=None):
+    """Sync the stream's directory and, for a job stream under
+    <streams>/<instance>/<run>, each parent through the parent of
+    <streams> (ADR 0018). An earlier firing may have left any of these
+    names unsynced. A sync failure takes precedence over a cleanup error."""
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        record._sync_dir(directory)
+        if streams is not None:
+            root = os.path.abspath(streams)
+            record._sync_dir(os.path.dirname(directory))
+            record._sync_dir(root)
+            record._sync_dir(os.path.dirname(root))
+    except OSError as e:
+        raise record.NotDurable(path, e) from removal
+
+
+def write_stream(path, envelopes, check=None, *, streams=None):
     """Writes the envelopes one per line to a new file, never overwritten,
-    in full or not at all (see above). Pass directories created to reach
-    ``path`` in ``created_dirs``, innermost first, to sync their parents
-    after the stream's own directory (ADR 0018). Raises FileExistsError if
+    in full or not at all (see above). Pass the job's streams root to
+    sync the full directory chain (sync_stream, ADR 0018). Raises FileExistsError if
     ``path`` exists and record.NotDurable if any directory sync fails after
     installation. A failed temporary file removal raises record.NotCleanedUp
     only after all syncs succeed, naming the installed stream
@@ -1363,12 +1379,7 @@ def write_stream(path, envelopes, check=None, *, created_dirs=()):
         record.remove_temporary(tmp, failure)
         raise
     removal = record.remove_temporary(tmp)
-    try:
-        record._sync_dir(directory)
-        for created in created_dirs:
-            record._sync_dir(os.path.dirname(created))
-    except OSError as e:
-        raise record.NotDurable(path, e) from removal
+    sync_stream(path, streams=streams, removal=removal)
     if removal is not None:
         raise record.NotCleanedUp(path, tmp, removal) from removal
     return path

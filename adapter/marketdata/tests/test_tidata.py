@@ -563,6 +563,27 @@ class EngineLogTest(unittest.TestCase):
 
 
 class WarmUpTest(unittest.TestCase):
+    def test_warm_up_syncs_the_chain_left_by_a_failed_write_on_install_and_reuse(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            args = after_settle(WARM), "--backfill-from", BASE.isoformat()
+            with mock.patch.object(encode, "write_stream", side_effect=OSError("write failed")):
+                status, _, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertIn("write failed", err)
+            self.assertTrue(directory.is_dir())
+            self.assertFalse(stream.exists())
+
+            for firing in ("install", "reuse"):
+                with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
+                    status, out, err = job.main(*args)
+                    self.assertEqual(status, 0, err)
+                    self.assertEqual(out.strip(), str(stream))
+                    self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
+                                     [directory, directory.parent, job.streams, job.data])
+
     def test_first_warm_up_syncs_new_stream_directories_innermost_first_after_the_link(self):
         with tempfile.TemporaryDirectory() as root:
             job = Job(root)

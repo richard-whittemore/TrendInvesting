@@ -227,6 +227,23 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.job.write_log([snapshot("C01")])
         return err
 
+    def test_warm_up_syncs_the_chain_left_by_a_refused_check_on_install_and_reuse(self):
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=tidata.Refused("check failed")):
+            status, _, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertIn("check failed", err)
+        self.assertTrue((directory.parent / tidata.LOCK).is_file())
+        self.assertEqual(json.loads((directory / tidata.MANIFEST).read_text())["files"], [])
+        self.assertFalse(stream.exists())
+
+        for firing in ("install", "reuse"):
+            with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
+                self.warm_up()
+                self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
+                                 [directory, directory.parent, self.job.streams, self.job.root, directory])
+
     def test_first_warm_up_syncs_parents_created_for_the_run_and_its_lock_after_the_link(self):
         directory = self.job.stream_dir()
         stream = self.job.path(self.previous)
