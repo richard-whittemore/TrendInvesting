@@ -616,9 +616,13 @@ operator_source() {
 }
 operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
 
-# build_stamp FILE prints the one distinct linker identity or fails with
-# a reason (docs/manual/server.md, "Installing a build"). Check the status
-# before using the output. Keep provision.sh and release.sh in step.
+# build_stamp FILE prints the one distinct linker identity and returns 0.
+# On failure it returns 1 and prints the reason (none, malformed, or more
+# than one distinct stamp) only when the file was readable and its stamps
+# were judged; an unreadable file or a failed tr, grep, sed or sort step
+# returns 1 with no output (docs/manual/server.md, "Installing a build").
+# Check the status before using the output. Keep provision.sh and release.sh
+# in step.
 build_stamp() {
   local -x LC_ALL=C
   local stamps malformed values

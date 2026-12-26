@@ -32,28 +32,36 @@ PASSING = """
 """
 
 
+# The only calls of send run.py may make: TERM from the interrupt handler, KILL from the SIGALRM handler.
+ALLOWED_SENDS = {("interrupted", "signal.SIGTERM"), ("on_alarm", "signal.SIGKILL")}
+
+
 def unexpected(calls):
-    """Whether a sample signals anywhere run.py's single handler site does not."""
-    return (set(calls.kills) - {"interrupted"} or calls.values or calls.os_kill > 1 or calls.forbidden or calls.ends
-            or calls.rebound)
+    """Whether a sample signals anywhere run.py's single send site, called only as ALLOWED_SENDS, does not."""
+    return (set(calls.kills) - {"send"} or calls.values or calls.os_kill > 1 or calls.forbidden or calls.ends
+            or calls.rebound or set(calls.sends) - ALLOWED_SENDS)
 
 
 def signal_sites(source):
-    """Where source can signal a process: calls of the module-level kill name (kills), the name used any other way
-    or as a string (values), os.kill mentions (os_kill), any other signalling or reaping API (forbidden), and
-    terminate or kill on any object but the two Popen sites run.py's ending owns (ends)."""
+    """Where source can signal a process: calls of the module-level kill name (kills), calls of the module-level
+    send function, with their one argument (sends), either name used any other way or as a string (values), os.kill
+    mentions (os_kill), any other signalling or reaping API (forbidden), and terminate or kill on any object but the
+    two Popen sites run.py's ending owns (ends)."""
     allowed_ends = {("run_units", "terminate", "unit"), ("Unit.terminate", "terminate", "self.process"),
                     ("Unit.stop", "kill", "self.process")}
-    names = ("kill", "terminate", "killpg", "pthread_kill", "send_signal", "pidfd_send_signal", "pidfd_open")
+    guarded = ("kill", "send")
+    names = ("kill", "send", "terminate", "killpg", "pthread_kill", "send_signal", "pidfd_send_signal", "pidfd_open")
 
     class Calls(ast.NodeVisitor):
         def __init__(self):
-            self.where, self.kills, self.values = [], [], []
-            self.os_kill, self.forbidden, self.ends, self.bound, self.rebound = 0, [], [], 0, []
+            self.where, self.kills, self.sends, self.values = [], [], [], []
+            self.os_kill, self.forbidden, self.ends, self.bound, self.rebound, self.send_defs = 0, [], [], 0, [], 0
 
         def visit_FunctionDef(self, node):
-            if node.name == "kill":
-                self.rebound.append("def kill")
+            if node.name == "kill" or (node.name == "send" and self.where):
+                self.rebound.append("def " + node.name)
+            elif node.name == "send":
+                self.send_defs += 1
             self.where.append(node.name)
             self.generic_visit(node)
             self.where.pop()
@@ -71,33 +79,33 @@ def signal_sites(source):
                 self.generic_visit(node)
 
         def visit_arg(self, node):
-            if node.arg == "kill":
-                self.rebound.append("argument kill")
+            if node.arg in guarded:
+                self.rebound.append("argument " + node.arg)
 
         def visit_alias(self, node):
-            if (node.asname or node.name) == "kill":
-                self.rebound.append("import as kill")
+            if (node.asname or node.name) in guarded:
+                self.rebound.append("import as " + (node.asname or node.name))
 
         def visit_ExceptHandler(self, node):
-            if node.name == "kill":
-                self.rebound.append("except as kill")
+            if node.name in guarded:
+                self.rebound.append("except as " + node.name)
             self.generic_visit(node)
 
         def visit_MatchAs(self, node):
-            if node.name == "kill":
-                self.rebound.append("match capture kill")
+            if node.name in guarded:
+                self.rebound.append("match capture " + node.name)
             self.generic_visit(node)
 
         visit_MatchStar = visit_MatchAs
 
         def visit_MatchMapping(self, node):
-            if node.rest == "kill":
-                self.rebound.append("match capture kill")
+            if node.rest in guarded:
+                self.rebound.append("match capture " + node.rest)
             self.generic_visit(node)
 
         def visit_Global(self, node):
-            if "kill" in node.names:
-                self.rebound.append("global kill")
+            for name in set(node.names) & set(guarded):
+                self.rebound.append("global " + name)
 
         visit_Nonlocal = visit_Global
 
@@ -106,14 +114,19 @@ def signal_sites(source):
                 self.kills.append(".".join(self.where))
                 for child in node.args + node.keywords:
                     self.visit(child)
+            elif isinstance(node.func, ast.Name) and node.func.id == "send":
+                shape = ast.unparse(node.args[0]) if len(node.args) == 1 and not node.keywords else ast.unparse(node)
+                self.sends.append((".".join(self.where), shape))
+                for child in node.args + node.keywords:
+                    self.visit(child)
             else:
                 self.generic_visit(node)
 
         def visit_Name(self, node):
-            if node.id == "kill" and isinstance(node.ctx, ast.Load):
+            if node.id in guarded and isinstance(node.ctx, ast.Load):
                 self.values.append(".".join(self.where))
-            elif node.id == "kill":
-                self.rebound.append("bound kill")
+            elif node.id in guarded:
+                self.rebound.append("bound " + node.id)
 
         def visit_Expr(self, node):
             if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
@@ -148,6 +161,8 @@ def signal_sites(source):
     # The one os.kill mention must be the module-level assignment of the name kill; any other mention is an alias.
     if calls.os_kill != calls.bound:
         calls.rebound.append("os.kill used other than as `kill = os.kill`")
+    if calls.send_defs > 1:
+        calls.rebound.append("send defined more than once")
     return calls
 
 
@@ -648,7 +663,8 @@ class RunTest(unittest.TestCase):
 
     # Tests of the handler's own ending of the children (docs/development.md, "Ending processes"). Each signals
     # only processes it started itself: a run or driver by its own Popen handle, and in a driver, run.py's kill
-    # is a recorder that forwards only to a child that run started and has neither reaped nor is reaping.
+    # is a recorder that forwards a TERM or KILL only to a child that run started and has neither reaped nor is
+    # reaping. In this process, run.py's kill, arm and clock are replaced, so no signal or timer is real.
 
     def own(self, run):
         """Make sure the run or driver this test started ends: its output is drained, so a run blocked writing it
@@ -676,6 +692,11 @@ class RunTest(unittest.TestCase):
                 return
             self.assertLess(time.monotonic(), deadline, "the pipe never filled: {}".format(readings))
             time.sleep(.05)
+
+    @staticmethod
+    def unread(pipe):
+        """The bytes waiting in a pipe, unread."""
+        return struct.unpack("i", fcntl.ioctl(pipe.fileno(), termios.FIONREAD, b"\0\0\0\0"))[0]
 
     def assertEndsWithin(self, seconds, *modules):
         """Fails unless every module's process has ended (its lock is free) within seconds."""
@@ -715,8 +736,11 @@ class RunTest(unittest.TestCase):
         self.fail("big")
     """
 
-    def driver(self, patch, jobs):
-        """Start run.py's main in a driver process (DRIVER, then patch) with -j jobs, its output an unread pipe."""
+    def driver(self, patch, jobs, grace=None):
+        """Start run.py's main in a driver process (DRIVER, then patch) with -j jobs, its output an unread pipe.
+        Only when grace is given is run.py's GRACE set to it; every other driver keeps the run's own figure."""
+        if grace is not None:
+            patch = "run.GRACE = {!r}\n".format(grace) + textwrap.dedent(patch)
         (self.root / "driver.py").write_text(textwrap.dedent(DRIVER) + textwrap.dedent(patch) + textwrap.dedent("""
             sys.argv = [sys.argv[1], "-s", "suite", "-j", "{}"]
             sys.exit(run.main())
@@ -726,9 +750,21 @@ class RunTest(unittest.TestCase):
         self.own(run)
         return run
 
-    def targets(self):
+    def sent(self, number):
         path = self.root / "targets"
-        return json.loads(path.read_text()) if path.exists() else []
+        return [name for name, sent in (json.loads(path.read_text()) if path.exists() else []) if sent == number]
+
+    def targets(self):
+        """The names the driver's recorder was given a TERM for."""
+        return self.sent(signal.SIGTERM)
+
+    def kills(self):
+        """The names the driver's recorder was given a KILL for."""
+        return self.sent(signal.SIGKILL)
+
+    def itimer(self):
+        """The driver's interval timer as it exited, recorded by DRIVER's atexit hook."""
+        return json.loads((self.root / "itimer").read_text())
 
     def test_an_interrupt_while_the_run_is_blocked_printing_ends_every_child(self):
         # The handler runs inside a write blocked on a full pipe, where the loop's check does not: it must itself
@@ -855,7 +891,8 @@ class RunTest(unittest.TestCase):
 
     def test_an_interrupted_run_kills_a_child_ignoring_term_before_printing_any_output(self):
         # The interrupted run's own printing may block on a full pipe: every child is told to end, and killed
-        # after ten seconds, before any output is printed. test_a, the larger file, starts and is printed first.
+        # GRACE seconds after the interrupt, before any output is printed. test_a, the larger file, starts and is
+        # printed first.
         self.write_hanging("test_a", on_term="print('x' * 2000000, flush=True)  # " + "p" * 300, sleep=120)
         self.write_hanging("test_b", on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)", sleep=120)
         run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "2"], cwd=self.root,
@@ -886,9 +923,12 @@ class RunTest(unittest.TestCase):
         self.assertIn("exit status 3", out)
 
     def load_run(self):
+        """run.py loaded in this process, its arm a recorder (self.arms), so no real timer is ever set here."""
         spec = importlib.util.spec_from_file_location("run_under_test", RUN)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        self.arms = []
+        module.arm = lambda which, seconds: self.arms.append((which, seconds))
         return module
 
     def test_the_handler_sends_no_pid_outside_its_bounds_and_survives_a_failing_kill(self):
@@ -930,11 +970,284 @@ class RunTest(unittest.TestCase):
             run.RUNNING = [ended]
             run.interrupted(signal.SIGTERM, None)
             self.assertEqual(calls, [])
+            self.assertEqual(self.arms, [(signal.ITIMER_REAL, run.GRACE)])
             real.assert_not_called()
 
-    def test_run_py_has_one_kill_call_site_and_it_is_the_handler(self):
+    def fake_clock(self, run, start=0.0):
+        """Replace run.py's clock with one that moves only when a test or a fake wait moves it."""
+        now = [start]
+        run.clock = lambda: now[0]
+        return now
+
+    def recording_kill(self, run):
+        calls = []
+        run.kill = lambda pid, number: calls.append((pid, number))
+        return calls
+
+    @staticmethod
+    def unit(pid, reaped=False):
+        return types.SimpleNamespace(process=types.SimpleNamespace(pid=pid), reaped=reaped)
+
+    def test_on_alarm_kills_only_after_an_interrupt_and_with_the_same_guards(self):
+        # The SIGALRM handler sends KILL, by exact pid, only once the run was interrupted, and never to a unit that
+        # may have been reaped, a pid out of bounds, or a process it never started.
+        with mock.patch.object(os, "kill", side_effect=AssertionError("a real kill")) as real:
+            run = self.load_run()
+            calls = []
+
+            def recorder(pid, number):
+                calls.append((pid, number))
+                if pid == 4243:
+                    raise ProcessLookupError(pid)
+
+            run.kill = recorder
+            run.RUNNING = [self.unit(4242), self.unit(4243), self.unit(4244)]
+            run.on_alarm(signal.SIGALRM, None)  # a stray SIGALRM, no interrupt yet
+            self.assertEqual(calls, [])
+            run.INTERRUPTED.append(signal.SIGHUP)
+            run.RUNNING = [self.unit(pid) for pid in (0, 1, -1, 2 ** 31, 2 ** 32 + 1, True, "5", 5.0)] + [
+                self.unit(4242, reaped=True), types.SimpleNamespace(process=None, reaped=False)]
+            run.on_alarm(signal.SIGALRM, None)
+            self.assertEqual(calls, [])
+            run.RUNNING = []
+            run.on_alarm(signal.SIGALRM, None)
+            self.assertEqual(calls, [])
+            run.RUNNING = [self.unit(4243), self.unit(4244)]
+            run.on_alarm(signal.SIGALRM, None)
+            self.assertEqual(calls, [(4243, signal.SIGKILL), (4244, signal.SIGKILL)])
+            self.assertEqual(run.INTERRUPTED, [signal.SIGHUP])  # the alarm never changes the run's status
+            self.assertEqual(self.arms, [])
+            real.assert_not_called()
+
+    def test_send_sends_only_term_or_kill(self):
+        run = self.load_run()
+        calls = self.recording_kill(run)
+        run.RUNNING = [self.unit(4242)]
+        for number in (0, signal.SIGHUP, signal.SIGINT, signal.SIGALRM, -1):
+            run.send(number)
+        self.assertEqual(calls, [])
+
+    def test_the_first_interrupt_arms_the_timer_once_and_fixes_the_deadline(self):
+        run = self.load_run()
+        calls = self.recording_kill(run)
+        now = self.fake_clock(run, 1.0)
+        run.RUNNING = [self.unit(4242)]
+        run.interrupted(signal.SIGTERM, None)
+        now[0] = 4.0
+        run.interrupted(signal.SIGINT, None)
+        self.assertEqual(calls, [(4242, signal.SIGTERM), (4242, signal.SIGTERM)])
+        self.assertEqual(self.arms, [(signal.ITIMER_REAL, run.GRACE)])
+        self.assertEqual(run.FIRST_AT, 1.0)
+        self.assertEqual(run.INTERRUPTED, [signal.SIGTERM])
+
+    def test_a_failing_timer_or_clock_stops_no_term(self):
+        for broken in ("arm", "clock"):
+            with self.subTest(broken):
+                run = self.load_run()
+                calls = self.recording_kill(run)
+
+                def raiser(*args):
+                    raise OSError("broken " + broken)
+
+                setattr(run, broken, raiser)
+                run.RUNNING = [self.unit(4242), self.unit(4243)]
+                run.interrupted(signal.SIGTERM, None)  # raises nothing
+                self.assertEqual(calls, [(4242, signal.SIGTERM), (4243, signal.SIGTERM)])
+                if broken == "clock":
+                    self.assertIsNone(run.FIRST_AT)
+                    self.assertEqual(self.arms, [(signal.ITIMER_REAL, run.GRACE)])
+
+    def test_the_deadline_is_grace_after_the_first_signal_or_after_now(self):
+        run = self.load_run()
+        now = self.fake_clock(run, 5.0)
+        self.assertEqual(run.deadline(), 5.0 + run.GRACE)  # not interrupted (a closed reader): from now
+        run.INTERRUPTED.append(signal.SIGTERM)
+        run.FIRST_AT = 0.0
+        now[0] = 0.6 * run.GRACE  # the reader resumed mid-grace
+        self.assertEqual(run.deadline(), run.GRACE)
+        run.FIRST_AT = None  # the clock failed in the handler
+        self.assertEqual(run.deadline(), 0.6 * run.GRACE + run.GRACE)
+
+    def test_stop_waits_only_the_remainder_of_one_shared_deadline(self):
+        run = self.load_run()
+        now = self.fake_clock(run)
+        waits = []
+
+        class Process:
+            def __init__(self):
+                self.killed = False
+
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    waits.append(timeout)
+                    now[0] += timeout
+                    raise subprocess.TimeoutExpired("child", timeout)
+
+            def kill(self):
+                self.killed = True
+
+        units = [run.Unit("test_{}".format(n), "test_{}.py".format(n)) for n in "ab"]
+        for unit in units:
+            unit.process = Process()
+        until = 0.0 + run.GRACE
+        for unit in units:
+            unit.stop(until)
+        self.assertEqual(waits, [run.GRACE, 0])
+        self.assertTrue(all(unit.process.killed for unit in units))
+
+    def test_the_ending_computes_the_deadline_once_before_its_term_round(self):
+        # One deadline for every child, fixed before the first terminate: a deadline taken per child would let k
+        # children ignoring TERM add up to k graces.
+        tree = ast.parse(RUN.read_text())
+        run_units = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_units")
+        ending = next(node for node in ast.walk(run_units) if isinstance(node, ast.Try) and node.finalbody)
+        final = ast.Module(body=ending.finalbody, type_ignores=[])
+        calls = [node for node in ast.walk(final) if isinstance(node, ast.Call)]
+        deadlines = [node.lineno for node in calls if isinstance(node.func, ast.Name) and node.func.id == "deadline"]
+        terminates = [node.lineno for node in calls if isinstance(node.func, ast.Attribute)
+                      and node.func.attr == "terminate"]
+        self.assertEqual(len(deadlines), 1)
+        self.assertTrue(terminates and deadlines[0] < min(terminates))
+
+    def test_run_units_cancels_the_timer_even_with_nothing_running(self):
+        run = self.load_run()
+        self.recording_kill(run)
+        run.INTERRUPTED.append(signal.SIGTERM)
+        run.run_units([], 1, None, None)
+        self.assertEqual(self.arms, [(signal.ITIMER_REAL, 0)])
+
+    def test_a_run_never_interrupted_arms_no_timer(self):
+        self.write("test_a.py", PASSING)
+        run = self.load_run()
+        self.recording_kill(run)
+        run.print = lambda *args, **kwargs: None
+        unit = run.Unit("test_a", "test_a.py")
+        with tempfile.TemporaryDirectory() as work:
+            run.run_units([unit], 1, types.SimpleNamespace(start=str(self.suite), top=None), work)
+        self.assertIsNone(unit.problem, unit.output)
+        self.assertEqual([seconds for _, seconds in self.arms if seconds], [])
+
+    def test_grace_is_positive(self):
+        # setitimer with 0 cancels instead of arming.
+        self.assertGreater(self.load_run().GRACE, 0)
+
+    def test_a_child_ignoring_term_is_killed_while_the_run_is_blocked_printing(self):
+        # The run is blocked writing to a pipe nobody reads, so no check runs: only the timer the handler armed can
+        # KILL a child that ignores TERM. The run must still be blocked, its pipe unread, when that child ends.
+        self.write_hanging("test_a", on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+        self.write_waiting("test_big", self.BIG, 2000, "test_a.hung")
+        run = self.driver("", 2, grace=1.0)
+        for name in ("test_a.hung", "test_big.big-done"):
+            self.wait_for(name)
+        self.wait_full(run.stdout)
+        full = self.unread(run.stdout)
+        run.terminate()  # the driver this test started, and nothing else
+        self.assertEndsWithin(15, "test_a")
+        self.assertIsNone(run.poll())
+        self.assertEqual(self.unread(run.stdout), full)
+        self.assertEqual(self.kills(), ["test_a"])
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        self.assertNotIn("parallel-tests: ok", out)
+        self.assertEqual(self.itimer(), [0.0, 0.0])  # consistency only: the one-shot timer has fired
+        self.assertEnded("test_a")
+
+    def test_the_timer_kills_only_children_the_run_started(self):
+        self.write_hanging("test_a", on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+        self.write_hanging("test_b")
+        self.write_waiting("test_big", self.BIG, 3000, "test_a.hung", "test_b.hung")
+        run = self.driver("", 3, grace=1.0)
+        for name in ("test_a.hung", "test_b.hung", "test_big.big-done"):
+            self.wait_for(name)
+        self.wait_full(run.stdout)
+        run.terminate()  # the driver this test started, and nothing else
+        self.assertEndsWithin(15, "test_a", "test_b")
+        self.assertIsNone(run.poll())
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        # The driver has exited, so it is no longer rewriting its targets file.
+        self.assertEqual(sorted(self.targets()), ["test_a", "test_b"])
+        self.assertIn("test_a", self.kills())
+        self.assertLessEqual(set(self.kills()), {"test_a", "test_b"})
+        self.assertEnded("test_a", "test_b")
+
+    def test_eight_children_ignoring_term_are_all_killed_in_one_grace(self):
+        # A sanity check of the wiring, upper bound only: one shared deadline, not one grace per child.
+        names = ["test_{}".format(n) for n in "abcdefgh"]
+        self.write_hanging(*names, on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+        run = self.driver("", 8, grace=1.0)
+        for name in names:
+            self.wait_for(name + ".hung")
+        began = time.monotonic()
+        run.terminate()  # the driver this test started, and nothing else
+        out = run.communicate(timeout=60)[0].decode(errors="replace")
+        self.assertLess(time.monotonic() - began, 5, out[-2000:])
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        self.assertEnded(*names)
+
+    def test_a_stray_sigalrm_before_any_interrupt_kills_nothing(self):
+        self.write_waiting("test_a", "pass", 0, "release")
+        self.write_waiting("test_started", "here.with_name('started').touch()", 0)
+        run = self.driver("", 2)
+        self.wait_for("started")
+        run.send_signal(signal.SIGALRM)  # the driver this test started, by its own handle
+        (self.suite / "release").touch()
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(run.returncode, 0, out)
+        self.assertEqual(self.kills(), [])
+
+    def stray_timer_run(self, trigger):
+        """Run a suite in a driver that raises TERM where trigger(text) is true of a printed line, and return the
+        status, the output and the driver's interval timer as it exited."""
+        status, out = self.drive("""
+            import atexit, builtins, json
+            atexit.register(lambda: Path("itimer").write_text(json.dumps(signal.getitimer(signal.ITIMER_REAL))))
+            def signalled_print(*args, **kwargs):
+                builtins.print(*args, **kwargs)
+                if args and ({})(str(args[0])):
+                    signal.raise_signal(signal.SIGTERM)
+            run.print = signalled_print
+        """.format(trigger))
+        return status, out, json.loads((self.root / "itimer").read_text())
+
+    def test_an_interrupt_while_parent_prints_its_findings_leaves_no_timer(self):
+        self.write("test_a.py", PASSING)
+        (self.suite / "sub").mkdir()
+        self.write("sub/__init__.py", "")
+        self.write("sub/test_c.py", PASSING)
+        status, out, itimer = self.stray_timer_run("lambda text: text.startswith('discovered but not run')")
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertEqual(itimer, [0.0, 0.0], out)
+
+    def test_an_interrupt_during_the_summary_leaves_no_timer(self):
+        self.write("test_a.py", PASSING)
+        status, out, itimer = self.stray_timer_run("lambda text: text.startswith('parallel-tests: ')")
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertEqual(itimer, [0.0, 0.0], out)
+
+    def test_an_interrupt_as_the_default_actions_come_back_leaves_no_timer(self):
+        # A first signal during main's flush or the loop that puts the default actions back still reaches the
+        # handler and arms a timer; the cancel after that loop clears it.
+        self.write("test_a.py", PASSING)
+        status, out = self.drive("""
+            import atexit, json
+            atexit.register(lambda: Path("itimer").write_text(json.dumps(signal.getitimer(signal.ITIMER_REAL))))
+            real, fired = signal.signal, []
+            def tripping(number, handler):
+                if number == signal.SIGTERM and handler is signal.SIG_DFL and not fired:
+                    fired.append(True)
+                    signal.raise_signal(signal.SIGTERM)
+                return real(number, handler)
+            signal.signal = tripping
+        """)
+        self.assertEqual(status, 128 + signal.SIGTERM, out)
+        self.assertEqual(json.loads((self.root / "itimer").read_text()), [0.0, 0.0], out)
+
+    def test_run_py_has_one_kill_call_site_and_it_is_send(self):
         calls = signal_sites(RUN.read_text())
-        self.assertEqual(calls.kills, ["interrupted"])
+        self.assertEqual(calls.kills, ["send"])
+        self.assertEqual(calls.sends, [("interrupted", "signal.SIGTERM"), ("on_alarm", "signal.SIGKILL")])
+        self.assertEqual(calls.send_defs, 1)
         self.assertEqual(calls.values, [])
         self.assertEqual((calls.os_kill, calls.bound, calls.rebound), (1, 1, []))
         self.assertEqual(calls.forbidden, [])
@@ -968,6 +1281,20 @@ class RunTest(unittest.TestCase):
             "kill bound by a match as": "import os\nkill = os.kill\nmatch 1:\n    case 1 as kill:\n        pass\n",
             "pkill shell-out": "import subprocess\ndef f(): subprocess.run(['pkill', 'x'])\n",
             "killall in a shell string": "import os\ndef f(): os.system('killall x')\n",
+            "kill called outside send": SEND_SHAPE + "def f(p): kill(p, 15)\n",
+            "send of 0": SEND_SHAPE + "def interrupted(s, f): send(0)\n",
+            "send of a variable": SEND_SHAPE + "def interrupted(s, f): send(s)\n",
+            "send of HUP": SEND_SHAPE + "def interrupted(s, f): send(signal.SIGHUP)\n",
+            "send of KILL from the interrupt handler": SEND_SHAPE + "def interrupted(s, f): send(signal.SIGKILL)\n",
+            "send as a value": SEND_SHAPE + "def f():\n    g = send\n    g(0)\n",
+            "send in a partial": SEND_SHAPE + "import functools\ndef f(): functools.partial(send, 0)()\n",
+            "send by getattr": SEND_SHAPE + "import sys\ndef f(): getattr(sys.modules[__name__], 'send')(0)\n",
+            "send defined twice": SEND_SHAPE + "def send(signum): pass\n",
+            "send defined in a function": (SEND_SHAPE.replace("def send", "def g")
+                                           + "def f():\n    def send(n): kill(1, n)\n"),
+            "send imported": SEND_SHAPE + "from x import y as send\n",
+            "send rebound by global": SEND_SHAPE + "def f():\n    global send\n    send = print\n",
+            "send as an argument": SEND_SHAPE + "def f(send): pass\n",
         }
         for name, source in planted.items():
             with self.subTest(name):
@@ -975,12 +1302,16 @@ class RunTest(unittest.TestCase):
                 self.assertTrue(unexpected(calls), name)
 
     def test_the_call_site_test_passes_the_one_legitimate_shape(self):
-        calls = signal_sites("import os\nkill = os.kill\ndef interrupted(s, f): kill(1234, 15)\n")
+        calls = signal_sites(SEND_SHAPE + "def interrupted(s, f): send(signal.SIGTERM)\n"
+                             "def on_alarm(s, f): send(signal.SIGKILL)\n")
         self.assertEqual((calls.kills, calls.values, calls.os_kill, calls.forbidden, calls.ends, calls.rebound),
-                         (["interrupted"], [], 1, [], [], []))
+                         (["send"], [], 1, [], [], []))
+        self.assertEqual(calls.sends, [("interrupted", "signal.SIGTERM"), ("on_alarm", "signal.SIGKILL")])
         self.assertFalse(unexpected(calls))
 
 
+# The one legitimate send: the only kill(pid, signum) call, at module level.
+SEND_SHAPE = "import os, signal\nkill = os.kill\ndef send(signum):\n    kill(1234, signum)\n"
 
 DRIVER = """
     import importlib.util, json, os, signal, subprocess, sys
@@ -990,8 +1321,8 @@ DRIVER = """
     run = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(run)
     # Every child this run starts, by pid; the pids being polled or waited for; and every pid run.py's kill was
-    # given, by module name. The recorder forwards a TERM only to a child started here whose status is not read
-    # and that is not being reaped right now.
+    # given, as [module name, signal number]. The recorder forwards a TERM or a KILL only to a child started here
+    # whose status is not read and that is not being reaped right now.
     started, busy, sent = {}, set(), []
     def name_of(popen):
         args = list(popen.args)
@@ -1015,11 +1346,15 @@ DRIVER = """
     real_kill = os.kill
     def recorder(pid, number):
         popen = started.get(pid)
-        sent.append(name_of(popen) if popen is not None else repr(pid))
+        sent.append([name_of(popen) if popen is not None else repr(pid), number])
         Path("targets").write_text(json.dumps(sent))
-        if popen is not None and type(pid) is int and pid > 1 and pid not in busy and popen.returncode is None:
+        if (popen is not None and type(pid) is int and pid > 1 and pid not in busy and popen.returncode is None
+                and number in (signal.SIGTERM, signal.SIGKILL)):
             real_kill(pid, number)
     run.kill = recorder
+    # The run's interval timer as the driver exits: (0.0, 0.0) once nothing is left pending.
+    import atexit
+    atexit.register(lambda: Path("itimer").write_text(json.dumps(signal.getitimer(signal.ITIMER_REAL))))
 """
 
 
