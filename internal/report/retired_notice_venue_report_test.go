@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -450,4 +451,224 @@ func TestAMomentumRetiredNoticeKeepsTheRecordedDetail(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestARetiredOrderKeepsItsPlainNoticeWhenNoReportCanBeAboutIt: a venue's
+// report counts against a retired order's notice only when it names that
+// order, or names none readably and was recorded after the order's release
+// (ADR 0026, point 2, "Boost", clarified 2026-12-16; event.VenueReportNames).
+// A report naming another released order, or recorded before the order was
+// released, cannot be about it, so the order keeps its plain notice under
+// the plain key, while an order released before an unnamed report takes the
+// cautious one (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestARetiredOrderKeepsItsPlainNoticeWhenNoReportCanBeAboutIt(t *testing.T) {
+	unnamed := func(r *logRun, at time.Time) {
+		r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "unnamed:"+at.Format(time.RFC3339), at,
+			event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: "tw-9", OrderID: "9", InstrumentID: "SPY", Side: event.OrderSideBuy,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})
+	}
+	retire := func(r *logRun, o event.OrderReleasedPayload, at time.Time) {
+		r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:"+o.ClientOrderID, at,
+			event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: o.ClientOrderID, InstrumentID: "SPY", Side: o.Side, Quantity: o.Quantity, LimitPrice: o.LimitPrice,
+				Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at})
+	}
+	for name, c := range map[string]struct {
+		build func(r *logRun)
+		// cautious and plain are the retired orders whose notices must
+		// take the cautious and the plain wording.
+		cautious, plain []string
+	}{
+		"a report naming another released order": {func(r *logRun) {
+			r.session(0)
+			r.release(0, releasedOrder("tw-1", event.TradingModePaper))
+			r.release(0, releasedOrder("tw-2", event.TradingModePaper))
+			r.session(1)
+			retire(r, releasedOrder("tw-1", event.TradingModePaper), day(1).Add(time.Minute))
+			r.acknowledge(releasedOrder("tw-2", event.TradingModePaper), day(1).Add(2*time.Minute))
+		}, nil, []string{"tw-1"}},
+		"an unnamed report before the release": {func(r *logRun) {
+			r.session(0)
+			unnamed(r, day(0).Add(time.Minute))
+			r.release(0, releasedOrder("tw-1", event.TradingModePaper))
+			r.session(1)
+			retire(r, releasedOrder("tw-1", event.TradingModePaper), day(1).Add(time.Minute))
+		}, nil, []string{"tw-1"}},
+		"two orders, released before and after an unnamed report": {func(r *logRun) {
+			r.session(0)
+			r.release(0, releasedOrder("tw-1", event.TradingModePaper))
+			r.session(1)
+			retire(r, releasedOrder("tw-1", event.TradingModePaper), day(1).Add(time.Minute))
+			unnamed(r, day(1).Add(2*time.Minute))
+			r.release(1, releasedOrder("tw-2", event.TradingModePaper))
+			r.session(2)
+			retire(r, releasedOrder("tw-2", event.TradingModePaper), day(2).Add(time.Minute))
+		}, []string{"tw-1"}, []string{"tw-2"}},
+	} {
+		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
+			t.Run(strategy+"/"+name, func(t *testing.T) {
+				r := &logRun{t: t}
+				if strategy == event.TargetWeightStrategyBoost {
+					boostDecisionOf(r, "targets")
+				}
+				c.build(r)
+				orders, _, err := report.OrderLifecycles(r.out, strategy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]report.Alert{}
+				for _, a := range report.UnacknowledgedAlertsFor(strategy, orders, day(3), 10*time.Minute, func(string) bool { return false }) {
+					if a.Kind == report.KindRetired {
+						got[strings.TrimSuffix(strings.SplitN(a.Key, ":", 2)[1], "@joint")] = a
+					}
+				}
+				if len(got) != len(c.cautious)+len(c.plain) {
+					t.Fatalf("retirement notices %+v, want one each for %v and %v", got, c.cautious, c.plain)
+				}
+				for _, id := range c.cautious {
+					a := got[id]
+					if a.Key != "order-retired-reported:"+id+"@joint" || strings.Contains(a.Body, "No venue received it") || !strings.Contains(a.Body, "IBKR reported on it") {
+						t.Errorf("notice for %s %+v, want the cautious notice under its own key", id, a)
+					}
+				}
+				for _, id := range c.plain {
+					a := got[id]
+					if a.Key != "order-retired:"+id+"@joint" || strings.Contains(a.Body, "IBKR reported on it") {
+						t.Errorf("notice for %s %+v, want the plain notice under the plain key", id, a)
+					}
+					if strategy == event.TargetWeightStrategyBoost {
+						checkQualifiedRetirement(t, a.Body, id, event.OrderRetiredSessionOver)
+					} else if !strings.Contains(a.Body, "No venue received it") {
+						t.Errorf("notice for %s %q, want Momentum's plain wording", id, a.Body)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestARetiredNoticeSaysTheReportIsPagedOnlyWhenItIs: a venue's report that
+// can be read and names no order released before it raises no page of its
+// own (OrderLifecycles), so the cautious notice it causes must not promise
+// one: it says no page may follow and to check IBKR. A report that is
+// unread, as one on the retired order is, or any report in a Boost dry-run
+// log (ADR 0026, point 3, "Mode"), is paged, and the notice says so (fail
+// closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestARetiredNoticeSaysTheReportIsPagedOnlyWhenItIs(t *testing.T) {
+	const boostLive = "boost-live"
+	for name, c := range map[string]struct {
+		clientID string
+		fill     bool
+		paged    bool // outside a Boost dry run, which pages every report
+	}{
+		"a readable lifecycle report naming no released order": {"tw-9", false, false},
+		"a readable fill naming no released order":             {"tw-9", true, false},
+		"a lifecycle report on the retired order":              {"tw-1", false, true},
+		"a fill on the retired order":                          {"tw-1", true, true},
+	} {
+		for _, run := range []string{event.TargetWeightStrategyBoost, boostLive, event.TargetWeightStrategyMomentum} {
+			t.Run(run+"/"+name, func(t *testing.T) {
+				strategy := run
+				if run == boostLive {
+					strategy = event.TargetWeightStrategyBoost
+				}
+				r, order, retiredAt := retiredLog(t, strategy)
+				if run == boostLive {
+					asLiveRun(r)
+				}
+				at := retiredAt.Add(time.Hour)
+				if c.fill {
+					r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "late", at,
+						event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: c.clientID, FillID: "f9", InstrumentID: "SPY", Side: order.Side,
+							Quantity: order.Quantity, Price: order.LimitPrice, FilledAt: at})
+				} else {
+					r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "late", at,
+						event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: c.clientID, OrderID: "9", InstrumentID: "SPY", Side: order.Side,
+							Status: event.OrderLifecycleStatusSubmitted, Quantity: order.Quantity, LimitPrice: order.LimitPrice, OccurredAt: at})
+				}
+				orders, unread, err := report.OrderLifecycles(r.out, strategy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				paged := c.paged || run == event.TargetWeightStrategyBoost
+				if (len(unread) > 0) != paged {
+					t.Fatalf("unread %+v, want paged %v", unread, paged)
+				}
+				checkPagedLine(t, strategy, orders, paged)
+			})
+		}
+	}
+}
+
+// TestARetiredNoticeCountsARepeatOfAPagedFillAsPaged: the Boost engine pages
+// an execution it refuses once, so the same execution delivered again raises
+// no page of its own; its first copy was paged ("venue report ... not
+// read"), so the notice still says the report is paged separately (fail
+// closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestARetiredNoticeCountsARepeatOfAPagedFillAsPaged(t *testing.T) {
+	for _, run := range []string{"dry-run", "live"} {
+		t.Run(run, func(t *testing.T) {
+			r, order, retiredAt := retiredLog(t, event.TargetWeightStrategyBoost)
+			if run == "live" {
+				asLiveRun(r)
+			}
+			for i, id := range []string{"late", "late:again"} {
+				at := retiredAt.Add(time.Duration(i+1) * time.Hour)
+				r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, id, at,
+					event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "tw-1", FillID: "f1", InstrumentID: "SPY", Side: order.Side,
+						Quantity: order.Quantity, Price: order.LimitPrice, FilledAt: retiredAt.Add(time.Hour)})
+			}
+			orders, unread, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(unread) != 1 || unread[0].InputID != "late" {
+				t.Fatalf("unread %+v, want the first copy only", unread)
+			}
+			checkPagedLine(t, event.TargetWeightStrategyBoost, orders, true)
+		})
+	}
+}
+
+// checkPagedLine checks that tw-1's cautious retirement notice says the
+// venue's report is paged separately when paged, and otherwise that it may
+// be the only word of it.
+func checkPagedLine(t *testing.T, strategy string, orders []report.Order, paged bool) {
+	t.Helper()
+	got := report.UnacknowledgedAlertsFor(strategy, orders, day(2), 10*time.Minute, func(string) bool { return false })
+	if len(got) != 1 || got[0].Key != "order-retired-reported:tw-1@joint" {
+		t.Fatalf("alerts %+v, want the cautious retirement notice", got)
+	}
+	const pagedLine = "The venue's report is paged separately."
+	const unpagedLine = "The venue's report that may be about it raises no page of its own, so this notice may be the only word of it: check IBKR before acting."
+	body := got[0].Body
+	if paged && (!strings.Contains(body, pagedLine) || strings.Contains(body, unpagedLine)) {
+		t.Errorf("body %q, want %q", body, pagedLine)
+	}
+	if !paged && (strings.Contains(body, pagedLine) || !strings.Contains(body, unpagedLine)) {
+		t.Errorf("body %q, want %q and no promise of a page", body, unpagedLine)
+	}
+}
+
+// asLiveRun makes r's Boost configuration a live run's (its account, joint,
+// is no IBKR paper account), so a report naming no released order is
+// reconciliation's to explain, not a dry-run's stray, as in a paper run.
+func asLiveRun(r *logRun) {
+	r.t.Helper()
+	for i, e := range r.out {
+		if e.Envelope.Type != event.TargetWeightConfigurationEventType {
+			continue
+		}
+		var p event.TargetWeightConfigurationPayload
+		if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+			r.t.Fatal(err)
+		}
+		p.Mode = event.TradingModeLive
+		raw, err := json.Marshal(p)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.out[i].Envelope.Payload, r.out[i].Envelope.PayloadHash = raw, event.HashPayload(raw)
+		return
+	}
+	r.t.Fatal("no configuration in the log")
 }
