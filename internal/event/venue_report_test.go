@@ -170,6 +170,38 @@ func TestWalkKeys(t *testing.T) {
 	}
 }
 
+// TestWalkKeysAcrossValues: the durable log reader's walk goes on past a
+// line's first value, while WalkKeys, the live engine's, ends with it; a
+// walk error after the first value is neither a finding nor an error, and
+// one in the first value is the error WalkKeys gives (ADR 0027, "How it is
+// read", note of 2026-12-25, second).
+func TestWalkKeysAcrossValues(t *testing.T) {
+	for name, c := range map[string]struct {
+		raw              string
+		live, across     bool
+		liveErr, acrossE bool
+	}{
+		"a repeat in a second value":  {raw: `{}{"a":1,"a":2}`, across: true},
+		"a repeat in a third value":   {raw: `{} [1] {"a":{"b":1,"b":2}}`, across: true},
+		"a key outside ASCII later":   {raw: `7 {"ſ":1}`, across: true},
+		"a malformed second value":    {raw: `{"a":1}x{"a":1,"a":2}`},
+		"a second value cut short":    {raw: `{"a":1}{"b":`},
+		"a first value cut short":     {raw: `{"a":`, liveErr: true, acrossE: true},
+		"a repeat in the first value": {raw: `{"a":1,"a":2}{}`, live: true, across: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, err := event.WalkKeys([]byte(c.raw), 3)
+			if (f != nil) != c.live || (err != nil) != c.liveErr {
+				t.Errorf("WalkKeys: finding %+v, error %v; want finding %v, error %v", f, err, c.live, c.liveErr)
+			}
+			f, err = event.WalkKeysAcrossValues([]byte(c.raw), 3)
+			if (f != nil) != c.across || (err != nil) != c.acrossE {
+				t.Errorf("WalkKeysAcrossValues: finding %+v, error %v; want finding %v, error %v", f, err, c.across, c.acrossE)
+			}
+		})
+	}
+}
+
 // TestRefuseAmbiguousPayload: the live refusal's text names the key only
 // when it is a plain lower-case name, never a value, and a walk error's
 // text is fixed (ADR 0027, "How it is read").

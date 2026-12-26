@@ -199,34 +199,6 @@ func TestReadKeepsAReadFailureOverARepeat(t *testing.T) {
 	}
 }
 
-// Bytes the reader never decodes keep today's outcome: an incomplete header
-// and an oversized line are refused as before, a torn final fragment is
-// reported torn. Their repeats are not inspected.
-func TestUninspectedBytesKeepTheirOutcome(t *testing.T) {
-	plain := logHolding(t, `{"n":3}`)
-	header, _, _ := bytes.Cut(plain, []byte("\n"))
-	incomplete := bytes.Replace(header, []byte(`"log_version":1`), []byte(`"log_version":1,"log_version":1`), 1)
-	_, err := journal.RecoverLog(bytes.NewReader(incomplete))
-	var repeated *journal.RepeatedKeyError
-	if err == nil || errors.As(err, &repeated) || !strings.Contains(err.Error(), "incomplete") {
-		t.Errorf("incomplete header: %v, want it refused as incomplete", err)
-	}
-
-	committed := bytes.SplitAfter(plain, []byte("\n"))
-	oversized := append(bytes.Join(committed[:4], nil), []byte(`{"a":1,"a":2,"pad":"`+strings.Repeat("x", 9<<20)+`"}`+"\n")...)
-	_, err = journal.RecoverLog(bytes.NewReader(oversized))
-	var damage *journal.LogDamageError
-	if !errors.As(err, &damage) || errors.As(err, &repeated) {
-		t.Errorf("oversized line: %v, want damage", err)
-	}
-
-	torn := append(bytes.Join(committed[:4], nil), []byte(`{"record":{"a":1,"a":2`)...)
-	recovery, err := journal.RecoverLog(bytes.NewReader(torn))
-	if err != nil || recovery.Torn == nil || len(recovery.Entries) != 2 {
-		t.Errorf("torn fragment: %+v, %v; want the first group and a torn tail", recovery, err)
-	}
-}
-
 // The same key in two sibling objects is no repeat.
 func TestSiblingRowsAreNotRepeats(t *testing.T) {
 	payload := `{"positions":[{"symbol":"AAA","quantity":1},{"symbol":"BBB","quantity":2}],"o":{"a":{"q":1},"b":{"q":1}}}`

@@ -143,25 +143,49 @@ type keyFrame struct {
 // stack, without recursion. The durable log reader walks each line to
 // 10000 levels; the live engine walks a payload to LivePayloadKeyDepth.
 func WalkKeys(raw []byte, maxDepth int) (*KeyFinding, error) {
+	return walkKeys(raw, maxDepth, false)
+}
+
+// WalkKeysAcrossValues is WalkKeys that goes on across the values after
+// the first, so a repeat or a key outside ASCII in any of them is found:
+// the durable log reader's walk of a line, or of bytes it keeps but does
+// not decode in full. A walk error in the first value is returned, as by
+// WalkKeys; one after the first value ends the walk with no finding and
+// no error, leaving the strict decoder to refuse those bytes as trailing
+// data (ADR 0027, "How it is read", note of 2026-12-25, second). The live
+// engine's walk of a payload is WalkKeys, unchanged.
+func WalkKeysAcrossValues(raw []byte, maxDepth int) (*KeyFinding, error) {
+	return walkKeys(raw, maxDepth, true)
+}
+
+// walkKeys is WalkKeys, or WalkKeysAcrossValues when across is set.
+func walkKeys(raw []byte, maxDepth int, across bool) (*KeyFinding, error) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	var stack []keyFrame
+	first := true
 	for {
 		tok, err := d.Token()
-		if err == io.EOF {
-			if len(stack) != 0 {
-				return nil, errors.New("the line ends inside a value")
-			}
+		switch {
+		case err == io.EOF && len(stack) == 0:
 			return nil, nil
-		}
-		if err != nil {
+		case err != nil && !first:
+			// Bytes after the first value are trailing data the strict
+			// decoder refuses with its own reason.
+			return nil, nil
+		case err == io.EOF:
+			return nil, errors.New("the line ends inside a value")
+		case err != nil:
 			return nil, err
 		}
 		if n := len(stack); n > 0 && stack[n-1].object && stack[n-1].expectKey {
 			top := &stack[n-1]
 			if tok == json.Delim('}') {
 				if stack = closeFrame(stack); len(stack) == 0 {
-					return nil, nil
+					if !across {
+						return nil, nil
+					}
+					first = false
 				}
 				continue
 			}
@@ -196,9 +220,13 @@ func WalkKeys(raw []byte, maxDepth int) (*KeyFinding, error) {
 			valueDone(stack)
 		}
 		if len(stack) == 0 {
-			// One value is walked; whatever follows it is the strict
-			// decoder's to refuse, as trailing data.
-			return nil, nil
+			if !across {
+				// One value is walked; whatever follows it is the strict
+				// decoder's to refuse, as trailing data.
+				return nil, nil
+			}
+			// One value is walked; the walk goes on to any value after it.
+			first = false
 		}
 	}
 }

@@ -635,6 +635,49 @@ seconds (10) after the first interrupting signal. The runner itself stays
 blocked until the reader drains or closes, and its temporary folders linger
 until then. `make parallel-tests-test` runs its tests.
 
+### Sharded Go tests
+
+`make test` runs the Go tests through `scripts/go-test-shards/run.py`.
+`cmd/engine`'s tests, one package, took most of `go test`'s 20-minute
+per-package timeout on CI's amd64 runner, all in one process. So the runner
+lists that package's top-level tests (`go test -list .`), splits them
+round-robin in name order into `ENGINE_TEST_SHARDS` groups (4 by default;
+set it on make's command line), and runs each group as its own
+`go test -run '^(...)$'` process, at the same time as one `go test` of every
+other package. Each shard is a process of its own, so a test that swaps a
+package-level hook shares it with no test of another shard; within a shard
+the tests run one at a time as before. Every invocation keeps the race
+detector, `-covermode=atomic` and the 20-minute timeout.
+
+The other-packages `go test` gets `-p` set to the processors the shards
+leave (`os.cpu_count()` minus the shard count, at least 2), rather than
+go's default of one package per processor: with the shards beside it, that
+default would run about twice as many race-built test binaries as there are
+processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
+2 s) that such contention can break. `-p` bounds go's build actions as well
+as its test binaries, so the floor is 2, not 1: at 1, as on CI's 4
+processors with 4 shards, every other package would compile and test one at
+a time.
+
+The run fails closed: it stops before any test starts unless every line
+`go test -list` printed is a test, example, fuzz or benchmark name or the
+package's summary line (so a name run into other output is not silently
+dropped), every listed test is in exactly one shard, and no shard is empty
+or names a test the listing does not hold; and it fails if any invocation
+fails, cannot start, or writes no coverage profile. A failing `go list`
+shows go's own error. Each invocation's output, stderr included, is
+printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
+it ends the `go test` processes it started ("Ending processes", below) and
+exits non-zero. A test binary that a `go test` was running can outlive the
+interrupted run until its own `-timeout`: neither a TERM nor an INT sent to
+`go test` alone makes go end its test binary. Ending that binary as well
+would take a signal to a process group; this runner signals only through
+its own Popen handles and makes no kill call of its own ("Ending
+processes", below), so it does not. The coverage profiles are merged into
+`coverage.out`, each block's counters summed, so `make coverage` reads it
+as one run's. Standard library only; `make go-test-shards-test` runs its
+tests.
+
 ## The uncovered-branch audit
 
 A coverage percentage cannot detect a branch that has become unreachable: dead code raises the denominator and moves the score by a fraction of a point, so a defect that makes a path impossible to execute — and any second defect sitting on that path — passes a coverage floor unremarked. That has happened here twice.
@@ -847,10 +890,20 @@ session):
   pending handler and before the system's action is swapped, can be dropped
   by Python, and the run then returns its own status. Grandchildren are
   never signalled.
+- `scripts/go-test-shards/run.py` (`make test`) ends only the `go test`
+  processes it started and still holds, and only when it is itself
+  interrupted by a TERM, HUP or INT. Its handler only records the signal; the
+  run, at its next check, sends TERM to each through its own `Popen` handle,
+  then KILL through the same handle to any still running `GRACE` seconds
+  (10) later, prints what each had written, and exits non-zero. It makes no
+  `os.kill` call, and never signals a group, grandchildren or a pid it holds
+  no handle for. Its test signals only the runner it started, through that
+  runner's handle, and checks from files each stand-in `go` writes on TERM
+  that every stand-in still running was ended.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
-  test and the parallel runner's, signals nothing itself (it
+  test and the two runners', signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate

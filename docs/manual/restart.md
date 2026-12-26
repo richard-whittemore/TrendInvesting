@@ -129,9 +129,23 @@ stopped, the stop message, the adapter's pending input and any such journal
 are the evidence; at 10000 levels or more the engine gives no stop message,
 so the adapter's stop, the `invalid_frame` reply in the adapter's log and
 its pending input are.
-Bytes the reader never decodes (an incomplete header,
-an oversized line, a torn final fragment) keep their outcome below.
-A line with anything after its object is refused as damage.
+The durable log reader's repeated-key check also covers the bytes the reader keeps but
+does not decode in full: an incomplete or oversized header or line, the
+partial line at the end of a log, and anything after a clean stop's mark.
+A repeat found there stops for a person in the same way, ahead of a torn
+tail, a clean stop and damage, so a partial line shaped like the mark that
+repeats a key is never resumed as a crash. The check stops at the first
+bytes that are not JSON; bytes past that point, or past the prefix the reader
+keeps of an oversized line (its first 8 MiB, and one byte more for a partial
+line at the end of a log), keep their outcome below. A line with anything else after
+its object is refused as damage.
+A partial line at the end longer than 8 MiB is damage too, even one that
+begins with a clean stop's mark, but when the log's committed records hold a refusal that stops both starts, that refusal
+answers: the engine says `<log> refuses a start: the run stopped for a person
+at ...` and stops, whichever log that is. Every start reads every log in the
+folder first, so the message ends `...; every log in the directory is read to
+find the latest run, so no start goes on`. An older log behind a newer run
+stops every start the same way, and is never set aside.
 
 #### The stop sentence
 
@@ -906,6 +920,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: an older log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
 | `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs to find the latest run; it lists `quarantine`'s entries to refuse a Boost start, and a `-resume` reads the start of each entry only to refuse ([A log set aside in quarantine](#a-log-set-aside-in-quarantine)). For Boost, a log left in `quarantine/` refuses every start, and for both strategies a later `-resume` refuses while it sits there, so moving it there and starting again is refused a second time: the message says so. The message also says which older log is never resumed after this: by name when the damaged log's start reads and another log in the folder shares it (a resume of that log), else in general words (if it continued or followed an older log, or you cannot tell). | Durable log runbook, "An unrecoverable log". Never resume a log the message names. Then move the log on to an evidence folder outside the state directory as [A log set aside in quarantine](#a-log-set-aside-in-quarantine) says, before the start. |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
@@ -1061,7 +1076,12 @@ run.
 
 If anything is added after the mark, the engine treats the log as damaged and
 refuses every start until you set it aside (durable log runbook, "An
-unrecoverable log"), rather than take it for a crash.
+unrecoverable log"), rather than take it for a crash. The one exception: when
+what follows the mark repeats a key or states one outside ASCII, the message
+says the log "repeats a key" (or "states a key outside ASCII"), and that
+instruction wins: stop for a person, keep the log unchanged where it is, and
+do not set it aside (durable log runbook, "A log that repeats a key"). Set a
+log aside only when the message itself says to move it.
 
 The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:

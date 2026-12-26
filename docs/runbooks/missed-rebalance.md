@@ -181,9 +181,23 @@ decide.
 If you followed the still-working page and cancelled the order at IBKR
 yourself, this page is that cancellation arriving: carry on below.
 
+If the card says `Start no run from this log, step (4) below included, until
+the cause is found`, the engine counted a report from IBKR or the adapter and
+then stopped, or a report carries more than one mark. Start no fresh run from
+that log (step 5) until the cause is found: follow
+[A report counted before the engine failed](../manual/engine.md#a-report-counted-before-the-engine-failed)
+or [A report marked more than once](../manual/engine.md#a-report-marked-more-than-once)
+first, as the card names.
+
 1. **Decide.** Leaving the shares is safe: the next month-end decides
    afresh from IBKR's holdings and sells them then if the rule no longer
-   targets them. To sell them now, go on.
+   targets them. To sell them now, go on. Under a title that ends `a later
+   rebalance has since been decided`, a later month-end has been decided;
+   under one that ends `a later decision's session cannot be told`, one may
+   have been. Under either, leave any shares
+   that remain to a later rebalance, or, to sell shares you do not want, go
+   on (ADR 0026, point 5, amended 2026-10-22: once the rebalance's orders
+   are all terminal the next decision decides afresh).
 2. **Stop the account's adapter, then its engine**, as the page says
    (`sudo systemctl stop ti-adapter@<instance>`, then
    `sudo systemctl stop ti-engine@<instance>`). A trade by hand while the
@@ -195,6 +209,12 @@ yourself, this page is that cancellation arriving: carry on below.
    [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely),
    step 5. Check IBKR's executions against the holding now. The page can
    miss a fill. The IRA rule there gives the quantity.
+   Under a title that ends `a later decision's session cannot be told` or
+   `a later rebalance has since been decided`, the page states no hand-sale
+   size and the sell's own rebalance no longer sets one, since a later
+   rebalance may have decided to keep or re-buy the shares: sell only shares
+   you do not want, counted from the actual position at IBKR, never from the
+   number in the title (ADR 0026, point 5, amended 2026-10-22).
    Wait until your order has filled or been cancelled.
 5. **Record it with a fresh run**, as "A restart mid-rebalance" below says:
    `operator approve -log <the latest log>` with the post-sale book, then

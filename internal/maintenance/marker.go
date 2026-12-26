@@ -36,7 +36,7 @@ type Marker struct {
 // The one layout ti-maintenance start writes, byte for byte: lower-case keys
 // in this order, no spaces, UTC times to the second ending in Z, the same
 // times again as seconds since the epoch (no leading zeros), one object and
-// one newline. Both
+// at most one newline (see Judge for the newline policy). Both
 // readers (this one and deploy/maintenance.sh) accept only this layout and
 // read anything else as no window, so a hand-edited or damaged file can never
 // be open to one and closed to the other.
@@ -64,7 +64,10 @@ func Judge(raw []byte, now time.Time) (Marker, Verdict) {
 	if len(raw) == 0 {
 		return Marker{}, Closed
 	}
-	// One object and one newline: a second line, even blank, is not the layout.
+	// Newline policy (the same in deploy/maintenance.sh, docs/manual/alerts-and-dashboard.md,
+	// "Maintenance windows"): one object, then at most one newline; the final newline
+	// may be missing. A second line, even blank, is not the layout, and a NUL byte
+	// anywhere fails the layout match.
 	f := layout.FindStringSubmatch(strings.TrimSuffix(string(raw), "\n"))
 	if f == nil {
 		return Marker{}, Invalid

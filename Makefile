@@ -38,8 +38,14 @@ fmt-check:
 
 # The per-package timeout is set here, not left at go test's default of 10
 # minutes, so a package that slows down fails at a stated bound.
+# cmd/engine's tests run in ENGINE_TEST_SHARDS processes at once beside the
+# other packages, each listed test in exactly one, and the coverage profiles
+# merged (docs/development.md, "Sharded Go tests"); one process took most of
+# the timeout on CI's amd64 runner.
+ENGINE_TEST_SHARDS ?= 4
 test:
-	go test -race -timeout 20m -covermode=atomic -coverprofile=$(COVERAGE_PROFILE) ./...
+	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine \
+		--profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic
 
 coverage: test
 	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
@@ -192,6 +198,7 @@ deploy-test-1: deploy-shards-check
 	./deploy/rehearsal/test-provision-arch.sh
 	./deploy/rehearsal/test-installer-override.sh
 	./deploy/rehearsal/test-provision-programs.sh
+	./deploy/rehearsal/test-rehearse-cleanup.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
 	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_network_watchdog test_ira_drills test_paper_diagnostic test_gate test_gateway_login test_unit_secrets test_auto_install test_massive_standin
@@ -249,6 +256,11 @@ isolated-tmp-test:
 parallel-tests-test:
 	cd scripts/parallel-tests && python3 -m unittest test_run
 
+# The sharded Go test runner's own tests (scripts/go-test-shards).
+.PHONY: go-test-shards-test
+go-test-shards-test:
+	cd scripts/go-test-shards && python3 -m unittest test_run
+
 # CI's gating jobs together run every check of check-run
 # (docs/development.md, "What CI runs").
 .PHONY: ci-jobs-test
@@ -278,5 +290,5 @@ check:
 # check-run is everything; CI runs its three parts in parallel
 # (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test rule-surface-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
+check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test rule-surface-test shadow-replay-test isolated-tmp-test parallel-tests-test go-test-shards-test ci-jobs-test
 check-run: check-main marketdata-full-test deploy-test

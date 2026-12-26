@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -230,29 +231,7 @@ func handSaleProblems(table []whatToDoEntry, textOf func(w whatToDoEntry, value 
 // value, so a page added later is held to the guard too.
 func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	problems, held := handSaleProblems(whatToDo, func(w whatToDoEntry, value string) string {
-		n, verbs := 0, 0
-		for _, v := range titleVerb.FindAllString(w.format, -1) {
-			if v != "%%" {
-				verbs++
-			}
-		}
-		title := titleVerb.ReplaceAllStringFunc(w.format, func(v string) string {
-			if v == "%%" {
-				return "%"
-			}
-			n++
-			if n == 1 {
-				return "joint"
-			}
-			if n == verbs {
-				return value
-			}
-			return "SPY"
-		})
-		if f := matchFormat(title); f != w.format {
-			t.Fatalf("%q (from %q) selects %q", title, w.format, f)
-		}
-		return WhatToDo(title)
+		return WhatToDo(phoneTitle(t, w.format, value))
 	})
 	for _, p := range problems {
 		t.Error(p)
@@ -270,6 +249,36 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (broker-values-unreadable)"); !strings.Contains(got, "broker-values-unreadable: no retry; ") {
 		t.Errorf("broker-values-unreadable does not say the program will not retry: %q", got)
 	}
+}
+
+// phoneTitle renders a title of format with "joint" for the account, value
+// for the last value and "SPY" for any other, and fails the test unless the
+// title selects format.
+func phoneTitle(t *testing.T, format, value string) string {
+	t.Helper()
+	n, verbs := 0, 0
+	for _, v := range titleVerb.FindAllString(format, -1) {
+		if v != "%%" {
+			verbs++
+		}
+	}
+	title := titleVerb.ReplaceAllStringFunc(format, func(v string) string {
+		if v == "%%" {
+			return "%"
+		}
+		n++
+		if n == 1 {
+			return "joint"
+		}
+		if n == verbs {
+			return value
+		}
+		return "SPY"
+	})
+	if f := matchFormat(title); f != format {
+		t.Fatalf("%q (from %q) selects %q", title, format, f)
+	}
+	return title
 }
 
 // TestAHandSalePageNeedsItsMarkItsGuardOrAReasonedExemption: the check of the
@@ -590,17 +599,18 @@ func TestARetiredOrdersPhoneInstructionChecksIBKRFirst(t *testing.T) {
 // The phone texts of a blocked history, restated so a change to them is seen
 // here (docs/manual/states-and-kill-switch.md, "Selling by hand safely").
 const (
-	wantOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
-	wantFallback        = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says; until then read the full alert on the reporter's other channels, place no order, start no fresh run and never resume a stopped run."
-	wantBlockedWithheld = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
-	wantNoResume        = "never resume the stopped run; the full alert says how to start again"
-	blockedRefusedTitle = "joint: sale back to 98% refused, check IBKR by orderRef first (SPY)"
+	wantOpener           = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
+	wantEveryAlertOpener = "Read this alert and every other alert first: if any says approval from this history is blocked or \"check IBKR by orderRef first\", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it"
+	wantFallback         = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says; until then read the full alert on the reporter's other channels, place no order, start no fresh run and never resume a stopped run."
+	wantBlockedWithheld  = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+	wantNoResume         = "never resume the stopped run; the full alert says how to start again"
+	blockedRefusedTitle  = "joint: sale back to 98% refused, check IBKR by orderRef first (SPY)"
 )
 
-// checkedPart is a phone line with the Opener and the fallback cut out: what
-// it says once the owner has read the full alert and it is not blocked.
+// checkedPart is a phone line with either opener and the fallback cut out:
+// what it says once the owner has read the alerts and none is blocked.
 func checkedPart(line string) string {
-	return strings.NewReplacer(wantOpener, "", wantFallback, "").Replace(line)
+	return strings.NewReplacer(wantOpener, "", wantEveryAlertOpener, "", wantFallback, "").Replace(line)
 }
 
 // TestABlockedTitleTakesItsOwnFormat: a blocked history's sale titles take
@@ -704,5 +714,430 @@ func TestABlockedWithheldTitlesUnknownReasonKeepsTheFallback(t *testing.T) {
 	got := WhatToDo("joint: sale of SPY withheld, check IBKR by orderRef first (a-new-reason)")
 	if got != wantBlockedWithheld+" "+wantFallback || strings.Contains(got, handSaleGuard) {
 		t.Errorf("%q", got)
+	}
+}
+
+// phoneActWords finds the words of an act a blocked history forbids, or of a
+// place that leads to one: a fresh run or approval, a cancel, an engine or
+// adapter start (by name or by command), a resume, a runbook, a clearance, a
+// restart, a settle, an order placed or named, a buy, and a deferral to a manual row, chapter or table, whose
+// steps the phone cannot show (alerts-and-dashboard.md, "Pushover details").
+var phoneActWords = regexp.MustCompile(`(?i)\bfresh run\b|\bapprov|\bcancel|\bstart(?:ing)? (?:the|its) (?:engine|adapter)|\bstart(?:s|ed|ing)?\b|\bbuy(?:s|ing)?\b|\bbought\b|\border(?:s|ed)?\b|\bresum|runbook|\bclearance\b|\brestart|\bsettle\b|\bplac(?:e|ing)\b|\brow\b|\bchapter\b|\btable\b`)
+
+// phoneLineWords is the sorted set of distinct act and sale words in a
+// phone line, lowercased, with only the fallback and the cited hand-sale
+// section's name blanked: no exemption phrase is ever blanked.
+func phoneLineWords(line string) string {
+	text := masked(line, []string{wantFallback}, nil)
+	seen := map[string]bool{}
+	for _, re := range []*regexp.Regexp{handSaleWords, phoneActWords} {
+		for _, m := range re.FindAllString(text, -1) {
+			seen[strings.ToLower(m)] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for m := range seen {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// phoneLines renders every phone line of the table through WhatToDo, keyed by
+// format, or by format and value for an entry with clauses ("synthetic" for a
+// value the table does not know).
+func phoneLines(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, w := range whatToDo {
+		if w.by == nil {
+			out[w.format] = WhatToDo(phoneTitle(t, w.format, "x"))
+			continue
+		}
+		for _, v := range append(WhatToDoValues(w.format), "synthetic") {
+			out[w.format+"|"+v] = WhatToDo(phoneTitle(t, w.format, v))
+		}
+	}
+	return out
+}
+
+// everyAlertOpenerLines are the lines whose page cannot say approval from
+// this history is blocked (its body is not built from the history's advice)
+// and which name an order, a cancel, a fresh run, a resume, an engine or
+// adapter start, a hand sale, or a runbook, manual row or table that leads to
+// one: each opens with the every-alert opener, since only another alert can
+// tell the owner the history is blocked (ADR 0019, amended 2026-10-17,
+// reading 4; fail closed, AGENTS.md).
+var everyAlertOpenerLines = []string{
+	"%s: reconciliation %s (%s)",
+	"%s: order refused (%s)",
+	"%s: no recorded mark for %s",
+	"%s: engine %s (%s)",
+	"%s: decision withheld (%s)",
+	"%s: the run's settings file is missing",
+	"%s: a restored log looks newer than the current run",
+	"%s: rebalance withheld (%s)",
+	"%s: IB Gateway is logged out",
+	"%s: broker snapshot record could not be read",
+	"%s: sale back to 98%% released, not sent (%s)",
+	"%s: sell of %s ended %s, %s shares still held",
+	"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
+	"%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told",
+	"%s: sell of %s held back, %s of its %s shares counted as already being sold",
+	"%s: %s failed",
+	"%s: %s still failing",
+	"%s: waiting for a complete IBKR reading since %s",
+	"%s: delivery %s waits for a complete IBKR reading",
+	"%s: %d deliveries wait for a complete IBKR reading",
+	"%s: the history of earlier runs is unavailable",
+}
+
+// fullAlertOpenerLines are the lines whose page's body is built from the
+// history's advice, so it says itself when approval is blocked: each opens
+// with the full-alert opener (ADR 0019, amended 2026-10-17, reading 4).
+var fullAlertOpenerLines = []string{
+	"%s: sale of %s withheld (%s)",
+	"%s: order %s rejected, two orders in a row; Boost buys stopped",
+	"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
+	"%s: the orders in the journal cannot be read",
+	"%s: venue report %s not read",
+	"%s: sale back to 98%% failed (%s, %s)",
+	"%s: sale back to 98%% refused, sell by hand (%s)",
+	"%s: sale of %s withheld, sell by hand (%s)|broker-values-unreadable",
+	"%s: sale of %s withheld, sell by hand (%s)|non-positive-broker-values",
+	"%s: sale of %s withheld, sell by hand (%s)|synthetic",
+	"%s: sale of %s withheld, check IBKR before any sale (%s)|unknown-working-sell",
+	"%s: sale of %s withheld, check IBKR before any sale (%s)|synthetic",
+}
+
+// urgentOpenerLines open "Urgent: " and the full-alert opener, its first
+// letter lowercased (states-and-kill-switch.md, the margin cushion row).
+var urgentOpenerLines = []string{"%s: margin cushion %s|urgent"}
+
+// blockedLines are the blocked pages' own lines, which open by saying approval
+// from this history is blocked (docs/manual/restart.md).
+var blockedLines = []string{
+	"%s: sale back to 98%% refused, check IBKR by orderRef first (%s)",
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|broker-values-unreadable",
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|unknown-working-sell",
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|non-positive-broker-values",
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|synthetic",
+}
+
+// fallbackLines are the lines that are the fallback alone, which places no
+// order, starts no fresh run and resumes nothing.
+var fallbackLines = []string{"%s: margin cushion %s|synthetic"}
+
+// namedActLine is a line that names an act or a deferral and keeps no
+// opener: words is the exact set phoneLineWords finds in it, so a line that
+// gains a word fails until its reason is read again.
+type namedActLine struct{ words, reason string }
+
+var namedActLines = map[string]namedActLine{
+	"%s: order %s retired (%s)": {"approv,fresh run,order,orders",
+		"it opens with the IBKR check by orderRef and names the fresh run only to forbid it"},
+	"%s: order %s not acknowledged": {"by hand,order,placing",
+		"it opens with the look in IBKR by orderRef before anything is placed by hand"},
+	"%s: the server's clock failed its check": {"by hand",
+		"a clock check run by hand, not an order"},
+	"%s: operator clearance %s refused": {"clearance,order",
+		"it opens with reading the order IDs the clearance names and checking at IBKR which were never received, before any corrected clearance"},
+	"%s: operator clearance %s not read": {"clearance,order",
+		"it opens with reading the order IDs the clearance names and checking at IBKR which were never received, before any corrected clearance"},
+	"%s: sale back to 98%% complete after IBKR reported %s (%s)": {"order,place",
+		"it forbids another order"},
+	"%s: IB Gateway is logged in but IBKR's servers are unreachable": {"restart,row,start the adapter",
+		"it forbids the restart and the adapter start, and the row is the healer's, given to the developer"},
+	"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)": {"restart,row,start its adapter",
+		"it forbids the restart and the adapter start, and the row is the healer's, given to the developer"},
+	"%s: a log in the engine's folder repeats a key": {"resum,runbook",
+		"it forbids a resume and stops for a person; its runbook section keeps the log and stops"},
+	"%s: margin cushion %s|clear": {"runbook",
+		"the cushion is back, so there is nothing to do; the runbook is cited for the level"},
+	"%s: sale back to 98%% filled %s of %s (%s)": {"order",
+		"it names the order only to check it and its executions at IBKR"},
+	"%s: sale back to 98%% released for sending (%s)": {"order",
+		"it names the order only to find its ID and check IBKR for it"},
+}
+
+// noActLines are the lines that name no act and no deferral, with why they
+// need no opener.
+var noActLines = map[string]string{
+	"%s: order %s acknowledged":                                                             "nothing to do",
+	"%s: account changed":                                                                   "nothing to do",
+	"%s: no engine heartbeat":                                                               "read-only status and journal checks",
+	"%s: the reporter cannot read the journal":                                              "a read-only check of the file; never edit it",
+	"%s: the reporter cannot read the adapter's incomplete-read record":                     "a read-only journal check; never edit the record",
+	"%s: the reporter cannot check the heartbeat":                                           "a build to install, no order and no start",
+	"%s: the reporter cannot deliver to %s":                                                 "a channel to fix",
+	"%s: the reporter's -channel names %s more than once":                                   "a channel to fix",
+	"%s: the daily summary has no channel: name your own ntfy server":                       "a channel to set up",
+	"%s: %s session used by another login":                                                  "a login to stop using",
+	"%s: IB Gateway reset wait":                                                             "a wait",
+	"%s: Flex token expiry date %s":                                                         "the Flex token, never an order",
+	"%s: Flex token %s on %s":                                                               "the Flex token, never an order",
+	"%s: %s withheld this month (missing mark: %s — %s)":                                    "acknowledge only",
+	"%s: reading after the close could not stand for the close":                             "read the reason and fix its cause; the page is momentum only and orders nothing",
+	"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)":         "a stop only, on a momentum page, where a stop strands no protective sale",
+	"%s: sell of %s released for sending, state unverified (latest session read ending %s)": "a stop only, on a momentum page, where a stop strands no protective sale",
+	"%s: broker snapshot could not read %s":                                                 "IBKR and journal checks only",
+	"%s: margin cushion %s|warning":                                                         "a look at the account the same day",
+	"%s: state at reporter start: %s":                                                       "it defers to each listed alert's own line, which this test holds, and each re-sent alert keeps its own line, opener included, so it is not a deferral to a row the phone cannot see",
+	"WhatToDoAbout: reconciliation for information":                                         "nothing now, or a look at IBKR's activity",
+	"WhatToDoAbout: Flex token expired":                                                     "a new Flex token, never an order",
+}
+
+// TestPhoneActWordsFindAStartABuyAndAnOrder: a line reworded to start a
+// unit by command, to buy, or to name an order yields act words, so it cannot
+// pass as naming no act (alerts-and-dashboard.md, "Pushover details"; fail
+// closed, AGENTS.md).
+func TestPhoneActWordsFindAStartABuyAndAnOrder(t *testing.T) {
+	for _, line := range []string{
+		"Check the journal, then run sudo systemctl start ti-engine@boost.",
+		"Check the journal, then sudo systemctl start ti-adapter-boost.",
+		"Buy the shares back at IBKR.",
+		"The order is acknowledged; confirm it at IBKR.",
+		"Once it starts, check the journal.",
+		"After the engine started, check the journal.",
+		"Before starting anything, check the journal.",
+		"Stop buying at IBKR.",
+		"If it buys again, check the journal.",
+		"The shares were bought at IBKR.",
+		"Check what was ordered at IBKR.",
+		"Check the orders at IBKR.",
+	} {
+		if got := phoneLineWords(line); got == "" {
+			t.Errorf("phoneLineWords(%q) found no act word", line)
+		}
+	}
+}
+
+// TestEveryPhoneLineNamingAnActOpensWithAnOpenerOrIsClassified: every phone
+// line the reporter can send is exactly one of: a line opening with one of
+// the openers, each opener's lines pinned by name; the fallback alone; a line
+// listed with its reason and the exact act words it names; or a line listed
+// with its reason that names no act word. So a new or reworded line that
+// names an order, a cancel, a fresh run, a resume, a start, a hand sale, a
+// runbook or a manual row fails until it takes the every-alert opener or a
+// reasoned place (alerts-and-dashboard.md, "Pushover details"; fail closed,
+// AGENTS.md). Lines with an opener pass by their opening, never by their
+// words.
+func TestEveryPhoneLineNamingAnActOpensWithAnOpenerOrIsClassified(t *testing.T) {
+	lines := phoneLines(t)
+	lines["WhatToDoAbout: reconciliation for information"] = WhatToDoAbout(Alert{Kind: KindReconciliation, NoAction: true, Title: "joint: reconciliation pending-cash-read (close:reconciliation:1)"})
+	lines["WhatToDoAbout: Flex token expired"] = WhatToDoAbout(Alert{Kind: KindUnitFailed, Key: "unit-failed:ti-flex@joint.service:run", Title: "host: ti-flex@joint.service failed",
+		Body: "ti-flex@joint.service failed." + unitFailedReasonLabel + "flex: error 1012: token expired: generate a new one with that account's paper login\n"})
+	if strings.HasPrefix(lines["WhatToDoAbout: reconciliation for information"], "Follow") || !strings.HasPrefix(lines["WhatToDoAbout: Flex token expired"], "Flex error 1012") {
+		t.Fatalf("the WhatToDoAbout lines were not rendered: %q", lines)
+	}
+	urgent := "Urgent: " + strings.ToLower(wantOpener[:1]) + wantOpener[1:]
+	openers := []struct {
+		name, text string
+		want       []string
+	}{
+		{"the every-alert opener", wantEveryAlertOpener, everyAlertOpenerLines},
+		{"the full-alert opener", wantOpener, fullAlertOpenerLines},
+		{"the urgent full-alert opener", urgent, urgentOpenerLines},
+		{"the blocked opening", "Approval from this history is blocked: ", blockedLines},
+	}
+	for _, o := range openers {
+		var got []string
+		for key, line := range lines {
+			if strings.HasPrefix(line, o.text) {
+				got = append(got, key)
+			}
+		}
+		sort.Strings(got)
+		want := append([]string{}, o.want...)
+		sort.Strings(want)
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("the lines opening with %s are\n%s\nwant\n%s", o.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	opens := func(line string) bool {
+		for _, o := range openers {
+			if strings.HasPrefix(line, o.text) {
+				return true
+			}
+		}
+		return false
+	}
+	isFallback := map[string]bool{}
+	for _, key := range fallbackLines {
+		isFallback[key] = true
+	}
+	for key, line := range lines {
+		named, inB := namedActLines[key]
+		reason, inC := noActLines[key]
+		words := phoneLineWords(line)
+		switch {
+		case opens(line):
+			if inB || inC || isFallback[key] {
+				t.Errorf("%q opens with an opener but is also listed", key)
+			}
+		case line == wantFallback:
+			if !isFallback[key] {
+				t.Errorf("%q is the fallback alone but is not listed as such", key)
+			}
+		case inB:
+			if strings.TrimSpace(named.reason) == "" {
+				t.Errorf("%q names an act with no reason given", key)
+			}
+			if words != named.words {
+				t.Errorf("%q names %q, its listing names %q: give it the every-alert opener or list its words with a reason: %q", key, words, named.words, line)
+			}
+		case inC:
+			if strings.TrimSpace(reason) == "" {
+				t.Errorf("%q is listed as naming no act with no reason given", key)
+			}
+			if words != "" {
+				t.Errorf("%q is listed as naming no act but names %q: %q", key, words, line)
+			}
+		default:
+			t.Errorf("%q opens with no opener and is in no list (it names %q): %q", key, words, line)
+		}
+	}
+	for _, list := range []map[string]bool{keysOf(namedActLines), keysOf(noActLines), isFallback} {
+		for key := range list {
+			if _, ok := lines[key]; !ok {
+				t.Errorf("%q is listed but is no phone line", key)
+			}
+		}
+	}
+}
+
+func keysOf[V any](m map[string]V) map[string]bool {
+	out := map[string]bool{}
+	for k := range m {
+		out[k] = true
+	}
+	return out
+}
+
+// lowerFirst is s with its first letter lowercased, as a line reads after
+// "; otherwise ".
+func lowerFirst(s string) string { return strings.ToLower(s[:1]) + s[1:] }
+
+// TestAPhoneLineThatCannotSeeABlockedHistoryOpensWithTheEveryAlertOpener:
+// each page whose body cannot say approval from this history is blocked, and
+// whose line names an act or a place that leads to one, sends first to every
+// alert, then today's line after "; otherwise ", the same behind
+// StateAtStartTitle (ADR 0019, amended 2026-10-17, reading 4;
+// alerts-and-dashboard.md, "Pushover details").
+func TestAPhoneLineThatCannotSeeABlockedHistoryOpensWithTheEveryAlertOpener(t *testing.T) {
+	const ack = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
+	const gatewayRunbook = "Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); "
+	const sellEndedGuard = "first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says."
+	for title, today := range map[string]string{
+		"trad-ira: sell of AAA held back, 2 of its 10 shares counted as already being sold":                            "If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.",
+		"joint: broker snapshot record could not be read":                                                              "Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".",
+		"joint: sale back to 98% released, not sent (dry-run)":                                                         "If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.",
+		"trad-ira: sell of AAA ended cancelled, 3 shares still held":                                                   "Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, " + sellEndedGuard,
+		"trad-ira: sell of AAA ended cancelled, 3 shares unsold at its end; a later rebalance has since been decided":  "Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, " + sellEndedGuard,
+		"trad-ira: sell of AAA ended cancelled, 3 shares unsold at its end; a later decision's session cannot be told": "Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, " + sellEndedGuard,
+		"joint: engine halted (risk-limit-breached)":                                                                   ack + ", then follow the halted-account runbook.",
+		"trad-ira: reconciliation unexplained (morning:r)":                                                             "Follow docs/runbooks/reconciliation.md, \"First, in every case\".",
+		"host: ti-engine@boost.service failed":                                                                         "Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.",
+		"host: ti-engine@boost.service still failing":                                                                  "Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.",
+		"joint: no recorded mark for SPY":                                                                              "Check the adapter is receiving prices (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); then the runbook.",
+		"joint: order refused (sale-attempted)":                                                                        "Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do.",
+		"joint: decision withheld (missing-bars)":                                                                      "Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.",
+		"trad-ira: rebalance withheld (missing-bars)":                                                                  "Read the reason in the title and the row of that reason in the chapter that explains it.",
+		"joint: the run's settings file is missing":                                                                    "Write run.env back as docs/runbooks/durable-log.md, \"Restarting an engine\", says; the next firing follows the log.",
+		"joint: a restored log looks newer than the current run":                                                       "Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").",
+		"host: IB Gateway is logged out":                                                                               "Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").",
+		"boost: waiting for a complete IBKR reading since 2026-12-26T14:30Z":                                           gatewayRunbook + "the adapter reads again on its own and sends nothing that waits for it until a reading is complete.",
+		"boost: delivery d-1 waits for a complete IBKR reading":                                                        gatewayRunbook + "the delivery goes to the engine on its own once a reading is complete.",
+		"boost: 2 deliveries wait for a complete IBKR reading":                                                         gatewayRunbook + "the delivery goes to the engine on its own once a reading is complete.",
+		"trad-ira: the history of earlier runs is unavailable":                                                         "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the full text says otherwise; otherwise restore the earlier log as the full text says, before any restart.",
+	} {
+		if matchFormat(title) == "" {
+			t.Fatalf("%q selects no format", title)
+		}
+		want := wantEveryAlertOpener + "; otherwise " + lowerFirst(today)
+		for _, sent := range []string{title, StateAtStartTitle + title} {
+			if got := WhatToDo(sent); got != want {
+				t.Errorf("%q:\n got %q\nwant %q", sent, got, want)
+			}
+		}
+	}
+}
+
+// TestTheHistoryUnavailableLineNamesNoRestartBeforeTheOrderRefCheck: the
+// history-unavailable line cannot see whether the history is blocked, so
+// before the opener's IBKR check by orderRef it names an act only inside one
+// of the opener's own conditions or prohibitions, and its restore and its
+// restart come only after that check; the line is one sentence, so the
+// manual's first sentence carries it whole (ADR 0019, amended 2026-10-17,
+// reading 4; alerts-and-dashboard.md, "The history across restarts"; fail
+// closed, AGENTS.md).
+func TestTheHistoryUnavailableLineNamesNoRestartBeforeTheOrderRefCheck(t *testing.T) {
+	line := WhatToDo("trad-ira: the history of earlier runs is unavailable")
+	at := strings.Index(line, "check IBKR by orderRef as that alert says")
+	if at < 0 {
+		t.Fatalf("the line has no IBKR check by orderRef: %q", line)
+	}
+	for _, act := range []string{"restart", "restore the earlier log"} {
+		if i := strings.Index(line, act); i < at {
+			t.Errorf("%q first comes at %d, before the orderRef check at %d: %q", act, i, at, line)
+		}
+	}
+	before := line[:at]
+	var spans [][2]int
+	for _, phrase := range []string{
+		"approval from this history is blocked",
+		"check IBKR by orderRef first",
+		"place no order",
+		"cancel nothing",
+		"start no fresh run",
+		"never resume a stopped run or start the engine or the adapter",
+	} {
+		i := strings.Index(before, phrase)
+		if i < 0 {
+			t.Errorf("the line before the orderRef check lacks %q: %q", phrase, before)
+			continue
+		}
+		spans = append(spans, [2]int{i, i + len(phrase)})
+	}
+	for _, re := range []*regexp.Regexp{phoneActWords, handSaleWords} {
+		for _, m := range re.FindAllStringIndex(before, -1) {
+			inside := false
+			for _, s := range spans {
+				if m[0] >= s[0] && m[1] <= s[1] {
+					inside = true
+				}
+			}
+			if !inside {
+				t.Errorf("%q at %d comes before the orderRef check outside the opener's prohibitions: %q", before[m[0]:m[1]], m[0], line)
+			}
+		}
+	}
+	if strings.Contains(line, ". ") {
+		t.Errorf("the line is more than one sentence: %q", line)
+	}
+}
+
+// TestTheEveryAlertOpenerIsOneSentenceWithNoSaleAndFailsClosed: the opener
+// is one sentence, so the manual's first sentence carries it whole; it names
+// no sale, so no hand-sale guard is owed before it; and it holds the owner
+// from every act a blocked history forbids, also when not every alert can
+// be read, until the IBKR check by orderRef (ADR 0019, amended 2026-10-17,
+// reading 4; fail closed, AGENTS.md).
+func TestTheEveryAlertOpenerIsOneSentenceWithNoSaleAndFailsClosed(t *testing.T) {
+	got := WhatToDo("joint: engine halted (risk-limit-breached)")
+	opener, _, found := strings.Cut(got, "; otherwise ")
+	if !found || opener != wantEveryAlertOpener {
+		t.Fatalf("the engine page opens %q, want %q then \"; otherwise \"", opener, wantEveryAlertOpener)
+	}
+	if strings.Contains(opener, ". ") {
+		t.Errorf("the opener is more than one sentence: %q", opener)
+	}
+	if m := handSaleWords.FindString(opener); m != "" {
+		t.Errorf("the opener names a sale (%q): %q", m, opener)
+	}
+	for _, want := range []string{"or you cannot read them all", "place no order", "cancel nothing", "start no fresh run", "never resume a stopped run", "or start the engine or the adapter", "by orderRef", "\"check IBKR by orderRef first\""} {
+		if !strings.Contains(opener, want) {
+			t.Errorf("the opener lacks %q: %q", want, opener)
+		}
 	}
 }

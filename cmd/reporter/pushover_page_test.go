@@ -10,6 +10,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // carriedIncidentReconciliation is the journal of a fresh run whose approval,
@@ -57,9 +58,13 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 	if strategy == event.TargetWeightStrategyMomentum {
 		// A momentum run records that it accepted the approval, the only
 		// evidence it did (ADR 0027, note of 2026-10-28).
-		log = append(log, envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
+		accepted := envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
 			AccountID: account, ApprovalID: "operator-run-approved:x", ApprovalSequence: 2,
-		}))
+		})
+		// The recorder stamps the acceptance with the approval it decided on
+		// (docs/manual/restart.md, "The IRA records which approval it accepted").
+		accepted.CausationID = "operator-run-approved:x"
+		log = append(log, accepted)
 	}
 	res := envelope(t, uint64(len(log)+2), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
 	res.CausationID = "r"
@@ -312,5 +317,56 @@ func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
 		if spare := pushoverMessageLimit - utf8.RuneCountInString(msg); spare < keyMargin {
 			t.Errorf("%s: %d characters spare on the page, want at least %d (line %d)", a.Title, spare, keyMargin, utf8.RuneCountInString(report.WhatToDoAbout(a)))
 		}
+	}
+}
+
+// TestTheHistoryUnavailablePageKeepsItsTitleAndKeyWhole: the
+// history-unavailable line opens with the every-alert opener, and the page
+// still keeps its title, its whole what-to-do line and its whole key, which
+// the owner needs for operator acknowledge, for every cause of a broken chain
+// and the repeated-key marker (docs/manual/alerts-and-dashboard.md, "Pushover
+// details"). The account is the longest the engines run ("trad-ira",
+// deploy/etc/engines) and both log names are 24 characters; the key stays
+// whole up to 31, the limit the manual states. Each page keeps keyMargin
+// characters spare, so a word added to the line, or a longer cause, fails
+// here before it cuts a key.
+func TestTheHistoryUnavailablePageKeepsItsTitleAndKeyWhole(t *testing.T) {
+	const account = "trad-ira"
+	const keyMargin = 10
+	run, previous := "run-"+strings.Repeat("r", 16)+".log", "run-"+strings.Repeat("p", 16)+".log"
+	if len(run) != 24 || len(previous) != 24 {
+		t.Fatalf("the log names are %d and %d characters, want 24", len(run), len(previous))
+	}
+	marked := false
+	for _, cause := range []string{restart.CauseUnreadable, restart.CauseHashMismatch, restart.CauseIdentity, restart.CauseUnapproved, restart.CauseApproval, restart.CauseLoop} {
+		reasons := []string{"a synthetic reason"}
+		if cause == restart.CauseUnreadable {
+			reasons = append(reasons, restart.RepeatedKeyReason+" (line 2, at envelope.id)")
+		}
+		for _, reason := range reasons {
+			broken := &restart.ChainError{Run: run, Previous: previous, Cause: cause, Reason: reason}
+			a := report.HistoryUnavailableAlert(account, report.History{Broken: broken}, time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+			marked = marked || restart.RepeatsKey(broken) && strings.HasSuffix(a.Key, ":repeats-key")
+			do := report.WhatToDoAbout(a)
+			if !strings.HasPrefix(do, "Read this alert and every other alert first") {
+				t.Fatalf("%s: the line does not open with the every-alert opener: %q", a.Key, do)
+			}
+			msg := pushoverMessage(a)
+			if !strings.HasPrefix(msg, a.Title+"\n\n") {
+				t.Errorf("%s: the title is cut:\n%s", a.Key, msg)
+			}
+			if !strings.Contains(msg, "\n\n"+do+"\n\n") {
+				t.Errorf("%s: the what-to-do line is cut:\n%s", a.Key, msg)
+			}
+			if want := "\n\nAlert: " + a.Key + " (" + account + ")"; !strings.HasSuffix(msg, want) {
+				t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", a.Key, utf8.RuneCountInString(msg), utf8.RuneCountInString(do), msg)
+			}
+			if spare := pushoverMessageLimit - utf8.RuneCountInString(msg); spare < keyMargin {
+				t.Errorf("%s: %d characters spare on the page, want at least %d (line %d)", a.Key, spare, keyMargin, utf8.RuneCountInString(do))
+			}
+		}
+	}
+	if !marked {
+		t.Error("no page carried the repeated-key marker, so its longest key went unchecked")
 	}
 }

@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
           "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
           "research-test", "deploy-test", "deploy-shards-check", "mutation-test", "release-tag-test",
-          "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
+          "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test",
+          "go-test-shards-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
 
