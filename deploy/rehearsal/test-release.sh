@@ -4437,11 +4437,18 @@ done
 # checksum is left, the next install is refused until both are removed by
 # hand: a program installed meanwhile would otherwise be replaced by that old
 # copy at a later failed install (fail closed, docs/manual/server.md, "If a
-# release fails part way").
+# release fails part way"). A copy left with its checksum is refused as one a
+# run could not remove; a checksum left alone fails the kept copies' check
+# first, as the copy it records is missing, so the run cannot tell it from a
+# lost copy.
 for how in both checksum; do
   case $how in
-    both) left="$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256)" said="ALERT: could not remove the kept copy" ;;
-    checksum) left="$TI_PREFIX/releases/v1.1.0/.*-installed.sha256" said="WARNING: removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum $TI_PREFIX/releases/v1.1.0/.starter-installed.sha256" ;;
+    both)
+      left="$TI_PREFIX/releases/v1.1.0/.starter-installed?(.sha256)" said="ALERT: could not remove the kept copy"
+      refused="was left by a run that could not remove it" ;;
+    checksum)
+      left="$TI_PREFIX/releases/v1.1.0/.*-installed.sha256" said="WARNING: removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum $TI_PREFIX/releases/v1.1.0/.starter-installed.sha256"
+      refused="the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed is missing, though its checksum $TI_PREFIX/releases/v1.1.0/.starter-installed.sha256 was recorded" ;;
   esac
   what="a failed install that leaves kept files ($how)"
   fresh_server
@@ -4454,7 +4461,7 @@ for how in both checksum; do
   test -n "$(kept_v110_left)" || fail "$what: nothing was left"
   for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p newer"; done
   expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
-  says "$what: the next install" "was left by a run that could not remove it"
+  says "$what: the next install" "$refused"
   says "$what: the next install" "nothing installed"
   for p in $weekend; do expect "$what: $p left as it is" "echo $p newer" "$(installed "$p")"; done
   what="a rollback that leaves kept files ($how)"
@@ -4468,7 +4475,8 @@ for how in both checksum; do
   test -n "$(kept_v110_left)" || fail "$what: nothing was left"
   for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p newer"; done
   expect "$what: the next install" nonzero "$(nonzero "$(run v1.3.0)")"
-  says "$what: the next install" "was left by a run that could not remove it"
+  says "$what: the next install" "$refused"
+  says "$what: the next install" "nothing installed"
   for p in $weekend; do expect "$what: $p left as it is" "echo $p newer" "$(installed "$p")"; done
   # The run after a rollback that died as it recorded its build: the build is
   # not recorded and the mark stays, so the run after it settles it again and
@@ -4492,9 +4500,24 @@ for how in both checksum; do
     says "$what: the next run" "Stop and ask the owner to decide which ti-gateway-start should be installed"
     expect "$what: ti-gateway-start left as it is" "echo ti-gateway-start newer" "$(installed ti-gateway-start)"
   else
+    # Each checksum left records a copy now gone, so the next run stops at the
+    # first, though the installed program has the bytes it records: only a
+    # person can tell that from a lost copy, and nothing changes (fail closed,
+    # docs/manual/server.md, "After an install or rollback that died").
+    left_before=$(kept_v110_left)
     expect "$what: the next run" 1 "$(run --rollback)"
-    says "$what: the next run" "now recorded as the current build"
-    test -z "$(kept_v110_left)" || fail "$what: the next run left $(kept_v110_left)"
+    says "$what: the next run" "has the bytes recorded for the copy kept with v1.1.0"
+    says "$what: the next run" "nothing changed"
+    expect "$what: current after the next run" v1.3.0 "$(state current)"
+    expect "$what: the mark after the next run" marked "$(marked)"
+    expect "$what: what the next run left" "$left_before" "$(kept_v110_left)"
+    # Once each checksum it names is removed by hand, as it says, the run
+    # after it records the build.
+    rm -f "$TI_PREFIX"/releases/v1.1.0/.*-installed.sha256
+    expect "$what: the run after the checksums are removed" 1 "$(run --rollback)"
+    says "$what: the run after the checksums are removed" "now recorded as the current build"
+    expect "$what: current after the checksums are removed" v1.1.0 "$(state current)"
+    test -z "$(kept_v110_left)" || fail "$what: the run after the checksums are removed left $(kept_v110_left)"
   fi
 done
 # A starter copy left without its checksum, byte-identical to the installed
