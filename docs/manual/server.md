@@ -782,8 +782,12 @@ refuses while one is still there, so no copy under an old passphrase
 outlives a change. A command killed while it was writing the unlocked copies
 can also leave a plain-text file in memory beside one, named `.<name>.new.` and
 six characters (for example `/run/trend-investing/secrets/units/.data.env.new.Ab12Cd`):
-the next `ti-secrets` or `ti-unlock` removes that too and names it, without
-printing what it held. Only one `ti-secrets` or `ti-unlock` runs
+or a work folder named `.work.` and six characters (for example
+`/run/trend-investing/secrets/.work.Ab12Cd`, which can hold the decrypted text
+of every secret, or the file being edited): the next `ti-secrets` or
+`ti-unlock` removes those too and names each, without printing what it held.
+If the secrets folder, or its `accounts` or `units` folder, is a link, it
+sweeps nothing through that link and says so. Only one `ti-secrets` or `ti-unlock` runs
 at a time; a second says "another ti-secrets or ti-unlock is running" and
 changes nothing (an edit holds that lock until you quit the editor).
 

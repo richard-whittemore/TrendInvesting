@@ -166,8 +166,8 @@ fi
 # Folders made in the tmpfs for one run (the staging of decrypted files, gpg's
 # home, an edit), and temporary encrypted files beside the real ones: all
 # removed when the script ends, unless it is killed (then the next command
-# removes the encrypted ones and the plain-text files stage_file and
-# stage_views make: sweep_stale_temps).
+# removes the encrypted ones, the plain-text files stage_file and
+# stage_views make, and the work folders: sweep_stale_temps).
 # A passphrase change that stops before its first rename has changed no
 # file, so its journal goes too (drop_journal=1); from the first rename on,
 # the journal stays for --resume.
@@ -247,18 +247,46 @@ stale_temps() {
 
 # stale_stagings: the plain-text files staged in the tmpfs before publish, by
 # their fixed names (stage_file beside the unlocked copy, stage_views in
-# units/), one per line. With no tmpfs, none.
+# units/), one per line. With no tmpfs, none. Fail closed: nothing under a
+# folder that is a link (ensure_tmpfs has not checked $run yet), each one
+# skipped named in a warning.
 stale_stagings() {
-  local f
-  for f in "$run"/.*.new.* "$run"/accounts/.*.new.* "$run"/units/.*.env.new.*; do
+  local f patterns=()
+  if test -L "$run"; then
+    warn "$run is a link: skipped the sweep of plain-text files left in it, so nothing outside the tmpfs is removed"
+    return 0
+  fi
+  patterns+=("$run"/.*.new.*)
+  if test -L "$run/accounts"; then
+    warn "$run/accounts is a link: skipped the sweep of plain-text files left in it, so nothing outside the tmpfs is removed"
+  else
+    patterns+=("$run"/accounts/.*.new.*)
+  fi
+  if test -L "$run/units"; then
+    warn "$run/units is a link: skipped the sweep of plain-text files left in it, so nothing outside the tmpfs is removed"
+  else
+    patterns+=("$run"/units/.*.env.new.*)
+  fi
+  for f in "${patterns[@]}"; do
     if test -e "$f" || test -L "$f"; then printf '%s\n' "$f"; fi
   done
 }
 
-# sweep_stale_temps: every encrypted temporary file, and every plain-text
-# staged file, left by a command killed before its cleanup removed, and
-# named (never its contents). Each path is removed itself, a link never
-# followed. Run under the lock, so none is another running command's.
+# stale_works: the folders new_work makes in the tmpfs, by their fixed name,
+# one per line; with $run a link, none (stale_stagings has warned).
+stale_works() {
+  local f
+  test ! -L "$run" || return 0
+  for f in "$run"/.work.*; do
+    if test -e "$f" || test -L "$f"; then printf '%s\n' "$f"; fi
+  done
+}
+
+# sweep_stale_temps: every encrypted temporary file, every plain-text
+# staged file, and every work folder (new_work) left by a command killed
+# before its cleanup removed, and named (never its contents). Each path is
+# removed itself, a link never followed. Run under the lock before the
+# command makes a work folder, so none is another running command's.
 sweep_stale_temps() {
   local f
   while IFS= read -r f; do
@@ -275,6 +303,14 @@ sweep_stale_temps() {
       warn "could not remove $f, a plain-text file staged by a ti-secrets command that was cut short: remove it (sudo rm -r $f)"
     fi
   done < <(stale_stagings)
+  while IFS= read -r f; do
+    if test -d "$f" && ! test -L "$f"; then rm -rf -- "$f" 2>/dev/null; else rm -f -- "$f" 2>/dev/null; fi
+    if ! test -e "$f" && ! test -L "$f"; then
+      warn "removed $f, a work folder (it can hold decrypted text) left by a ti-secrets command that was cut short"
+    else
+      warn "could not remove $f, a work folder (it can hold decrypted text) left by a ti-secrets command that was cut short: remove it (sudo rm -r $f)"
+    fi
+  done < <(stale_works)
 }
 
 # refuse_stale_temps: a passphrase change refuses while any remains, since

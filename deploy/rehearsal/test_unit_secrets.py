@@ -381,6 +381,62 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.assertEqual(outside.read_text(), "kept\n")
         self.assertEqual(self.unlocked_state(), before)
 
+    def test_the_sweep_removes_a_work_folder_left_by_a_killed_command(self):
+        # A killed unlock or edit leaves its new_work folder in the tmpfs,
+        # holding decrypted text (docs/manual/server.md, "Where the secrets
+        # live"): the sweep removes it, naming it and never what it held.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        before = self.unlocked_state()
+        work = self.run / ".work.KILLED"
+        (work / "inner").mkdir(parents=True)
+        (work / "inner" / "secrets.env").write_text("SYNTHETIC_LEFTOVER=synthetic-value\n")
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("kept\n")
+        (self.run / ".work.LINK").symlink_to(outside)
+        result = self.ok(self.command("sweep_stale_temps"))
+        self.assertFalse(work.exists())
+        self.assertIn(str(work), result.stderr)
+        self.assertNotIn("synthetic-value", result.stderr + result.stdout)
+        # A link of that name is removed itself, never followed.
+        self.assertFalse((self.run / ".work.LINK").is_symlink())
+        self.assertEqual((outside / "kept").read_text(), "kept\n")
+        self.assertEqual(self.unlocked_state(), before)
+
+    def test_the_sweep_skips_a_tmpfs_folder_that_is_a_link(self):
+        # Fail closed: a units/ that is a link is not swept through, so
+        # nothing outside the tmpfs is removed.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / ".data.env.new.X").write_text("kept\n")
+        units = self.run / "units"
+        for p in units.iterdir():
+            p.unlink()
+        units.rmdir()
+        units.symlink_to(outside)
+        (self.run / ".secrets.env.new.KILLED").write_text("x\n")
+        result = self.ok(self.command("sweep_stale_temps"))
+        self.assertEqual((outside / ".data.env.new.X").read_text(), "kept\n")
+        self.assertIn(str(units) + " is a link", result.stderr)
+        # The rest of the tmpfs is still swept.
+        self.assertFalse((self.run / ".secrets.env.new.KILLED").exists())
+
+    def test_the_sweep_skips_everything_when_the_tmpfs_is_a_link(self):
+        outside = self.folder / "outside"
+        (outside / "units").mkdir(parents=True)
+        (outside / ".work.X").mkdir()
+        (outside / ".work.X" / "kept").write_text("kept\n")
+        (outside / ".secrets.env.new.X").write_text("kept\n")
+        (outside / "units" / ".data.env.new.X").write_text("kept\n")
+        self.assertEqual(list(self.run.iterdir()), [])
+        self.run.rmdir()
+        self.run.symlink_to(outside)
+        result = self.ok(self.command("sweep_stale_temps"))
+        for name in (".work.X/kept", ".secrets.env.new.X", "units/.data.env.new.X"):
+            self.assertEqual((outside / name).read_text(), "kept\n", name)
+        self.assertIn(str(self.run) + " is a link", result.stderr)
+
     def test_views_name_every_key_their_programs_read(self):
         keys = {}
         for view in ("data", "flex", "reporter"):
