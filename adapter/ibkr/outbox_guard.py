@@ -372,14 +372,9 @@ class WhileRunningRefused(relay.OutboxInvalid):
     its own type, and every relay.OutboxInvalid, the pending loader's own
     included, stops as this class.
 
-    Invariant: it is never read as an order due or as none. Raised inside a
-    read that judges whether an order is due, it propagates out of
-    AdapterLoop._order_due, and its callers add no handler
-    (docs/manual/ibkr-adapter.md, "What can go wrong"); run() then ends an
-    open incomplete-read episode, as at every stop for a person. A loader's
-    own relay.OutboxInvalid met there stays that class and counts as an
-    order due. It is an exception class only: no record is written for it
-    and nothing recovers from it.
+    Invariant: it is never read as an order due or as none; the rule is
+    stated at AdapterLoop._order_due. It is an exception class only: no
+    record is written for it and nothing recovers from it.
     """
 
 

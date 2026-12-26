@@ -130,7 +130,7 @@ class OrderDueRefusalTests(unittest.TestCase):
     def test_a_guard_refusal_reading_an_engine_log_stops_and_is_never_an_order_due(self):
         self.assert_refusal_stops(lambda loop: loop_module, "read_engine_log")
 
-    def test_a_guard_refusal_met_by_a_step_with_an_episode_open_stops_run_with_nothing_written(self):
+    def test_a_guard_refusal_met_by_a_step_with_an_episode_open_stops_run_with_the_files_kept(self):
         # The real path: step() reconciles, the read is incomplete again, and
         # the refusal comes out of _order_due, through every caller and run().
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
@@ -184,7 +184,7 @@ class OrderDueRefusalTests(unittest.TestCase):
         self.assertIsNone(self.episode(), "no owed cut-off is recorded")
         self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), (0, 0), "nothing is counted")
 
-    def test_a_guard_refusal_met_by_the_reconciliation_owed_stops_run_with_nothing_written(self):
+    def test_a_guard_refusal_met_by_the_reconciliation_owed_stops_run_with_the_files_kept(self):
         # The owed path: step() sends the reconciliation owed, its read leaves
         # cash unread, and _account_read_incomplete(owed=True) judges whether
         # an order is due. The first read finds none and opens an episode;
@@ -205,7 +205,7 @@ class OrderDueRefusalTests(unittest.TestCase):
             if steps["calls"] == 2:
                 steps["files"] = self.saved(loop)
                 steps["counts"] = (loop._incomplete_due_reads, loop._owed_due_reads)
-                self.assertIsNotNone(self.episode(), "the first owed read opened an episode")
+                steps["episode_open"] = self.episode() is not None
                 raise refuse
             raise StopIteration  # a swallowed refusal: counted as an order due, so the test ends
 
@@ -222,6 +222,7 @@ class OrderDueRefusalTests(unittest.TestCase):
                 self.assertRaises(WhileRunningRefused) as caught:
             loop.run(should_stop)
         self.assertIs(caught.exception, refuse)
+        self.assertTrue(steps.get("episode_open"), "the first owed read opened an episode")
         self.assertEqual(self.saved(loop), steps["files"], "the files are kept byte for byte")
         self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), steps["counts"], "no try is counted")
         self.assertIsNone(self.episode(), "the stop for a person ends the open episode")

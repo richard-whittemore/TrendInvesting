@@ -1049,11 +1049,11 @@ class AdapterLoop:
         Invariant: the running check's refusal (WhileRunningRefused) raised
         inside any of these reads is never counted as an order due or as
         none. It propagates out of _order_due, and its callers add no
-        handler, so it stops for a person with nothing written; a loader's
-        own error, relay.OutboxInvalid included, still counts as due
-        (docs/manual/ibkr-adapter.md, "What can go wrong"). Today only the
-        top of step() calls check_while_running and no read here raises the
-        refusal: the clauses guard against a future read that does.
+        handler, so it stops the adapter for a person with no try counted
+        and every file kept as it was, except that run() ends the open
+        incomplete-read episode record, as at every stop for a person. A
+        loader's own error, relay.OutboxInvalid included, still counts as
+        due (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
             if self.pending.load() is not None:
@@ -1167,10 +1167,9 @@ class AdapterLoop:
         with the link ready (a reconciliation owed), it is sent at once.
         Anything unreadable is named as waiting (fail toward a page).
 
-        A known gap: its broad excepts also name the running check's refusal
-        (outbox_guard.WhileRunningRefused) as a delivery waiting, where
-        _order_due lets it stop the adapter (docs/manual/ibkr-adapter.md,
-        "What can go wrong").
+        Its broad excepts name the running check's refusal
+        (outbox_guard.WhileRunningRefused) as a delivery waiting; the rule
+        that a refusal propagates is _order_due's.
         """
         names = []
         if self.delivery is not None:
