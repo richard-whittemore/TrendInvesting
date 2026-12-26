@@ -552,8 +552,8 @@ func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
 }
 
 // TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh: only a later
-// decided month-end rebalance of the same account, under a rebalance ID other
-// than the sell's own, makes an ended sell history; anything else may leave
+// decided month-end rebalance of the same account, of a decision session
+// later than the sell's own, makes an ended sell history; anything else may leave
 // the shares still held, so the sell stays current (fail closed). The
 // owner's clearance supersedes nothing (docs/manual/alerts-and-dashboard.md,
 // the sell-ended row), nor does the sell's own decision recorded again, a
@@ -611,6 +611,62 @@ func TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh(t *testing.T) {
 	}
 }
 
+// TestAnEndedSellStaysCurrentThroughItsOwnRebalancesWithheldPicksRecord: the
+// buy phase of the sell's own rebalance records a copy of its decision under
+// "<decision ID>:withheld-picks" when a buy has no mark, after the sells have
+// ended. That copy is of the same decision session, so nothing has decided
+// afresh and the shares may still be held: the sell stays current. Only a
+// decision of a later session ends the card (docs/manual/alerts-and-dashboard.md,
+// the sell-ended row).
+func TestAnEndedSellStaysCurrentThroughItsOwnRebalancesWithheldPicksRecord(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.momentumDecision(sell.Tag+":withheld-picks", 1, event.TargetsOutcomeDecided)
+	if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+		t.Fatalf("after its own rebalance's withheld-picks record pages = %+v, want the ended sell still current", got)
+	}
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	if got := sellEnded(t, run); len(got) != 1 || !got[0].History {
+		t.Fatalf("after a later decided rebalance pages = %+v, want the ended sell marked history", got)
+	}
+}
+
+// TestAnEndedSellStaysCurrentWhenItsOwnDecisionSessionCannotBeTold: a sell
+// whose own decision the reporter cannot read, or finds recorded with two
+// sessions, has no session to compare a later decision with, so no decision can be shown to be later and the sell
+// stays current (fail closed; docs/manual/alerts-and-dashboard.md, the
+// sell-ended row).
+func TestAnEndedSellStaysCurrentWhenItsOwnDecisionSessionCannotBeTold(t *testing.T) {
+	cases := map[string]func(r *logRun, tag string){
+		"own decision unreadable": func(r *logRun, tag string) {
+			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion+99, tag, monthEnd(1), iraDecision(1))
+		},
+		"own decision absent": func(*logRun, string) {},
+		"own decision recorded with two sessions": func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
+		},
+	}
+	for name, own := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			own(run, sell.Tag)
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+			run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want the ended sell still current", got)
+			}
+		})
+	}
+}
+
 // TestEverySellOfARebalanceThatEndedBecomesHistoryTogether: with several
 // sells of one rebalance ended unsold, each pages once and each stays current
 // until the account's next decided rebalance, which makes them all history.
@@ -659,6 +715,7 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run := &logRun{t: t}
 			sell := iraSell("tw-sell-a")
+			run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
 			run.session(0)
 			run.release(0, sell)
 			c.end(run, sell)
