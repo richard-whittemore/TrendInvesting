@@ -69,27 +69,41 @@ def load_key(env=None, secrets_file=None, keychain=keychain_key):
 
 def key_from_file(path):
     """The key in ``path``, in one of two layouts (manual, Market data,
-    "Running it"): the key alone on one line, or KEY=VALUE lines, as the server's
-    secrets.env (deploy/etc/secrets.env.example), of which only the one
-    ``MASSIVE_API_KEY=`` line is read. "" for a file with nothing in it.
-    Anything else is refused, fail closed: more than one bare line, a
-    KEY=VALUE file without exactly one nonblank ``MASSIVE_API_KEY=`` line.
-    A refusal names the file, never anything in it."""
+    "Running it"): the key alone on one line, or NAME=VALUE lines, as the
+    server's secrets.env (deploy/etc/secrets.env.example), of which only the
+    one ``MASSIVE_API_KEY=`` line is read. Blank lines and ``#`` comment lines
+    are ignored, a UTF-8 byte-order mark is dropped, and "" is returned for a
+    file with nothing else in it. Anything else is refused, fail closed: more
+    than one bare line, a NAME=VALUE file with a line that is not NAME=VALUE
+    or without exactly one nonblank ``MASSIVE_API_KEY=`` line, or a key that
+    is not one printable ASCII token. A refusal names the file, never
+    anything in it."""
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8-sig") as f:
             lines = [line.strip() for line in f.read().splitlines()]
     except OSError as e:
         raise MarketDataError("cannot read secrets file {}: {}".format(path, e.strerror)) from None
+    except UnicodeDecodeError:
+        raise MarketDataError("secrets file {} is not readable text".format(path)) from None
     entries = [line for line in lines if line and not line.startswith("#")]
+    if not entries:
+        return ""
     if not any("=" in line for line in entries):
         if len(entries) > 1:
             raise MarketDataError("secrets file {} has more than one line and no MASSIVE_API_KEY= line".format(path))
-        return entries[0] if entries else ""
-    values = [value.strip() for name, _, value in (line.partition("=") for line in entries)
-              if name.strip() == "MASSIVE_API_KEY"]
-    if len(values) != 1 or not values[0]:
-        raise MarketDataError("secrets file {} needs exactly one nonblank MASSIVE_API_KEY= line".format(path))
-    return values[0]
+        key = entries[0]
+    else:
+        if not all("=" in line for line in entries):
+            raise MarketDataError("secrets file {} has a line that is not NAME=VALUE".format(path))
+        values = [value.strip() for name, _, value in (line.partition("=") for line in entries)
+                  if name.strip() == "MASSIVE_API_KEY"]
+        if len(values) != 1 or not values[0]:
+            raise MarketDataError("secrets file {} needs exactly one nonblank MASSIVE_API_KEY= line".format(path))
+        key = values[0]
+    if (not key.isascii() or not key.isprintable() or any(c in key for c in " \"'#")
+            or key == "MASSIVE_API_KEY"):
+        raise MarketDataError("secrets file {} holds a key that is not one printable token".format(path))
+    return key
 
 
 def https_on(*hosts):

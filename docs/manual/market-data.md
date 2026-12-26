@@ -67,12 +67,18 @@ only to `https://api.massive.com`. It is never printed, logged or written.
 The secrets file may be laid out one of two ways. It may hold the key alone,
 on one line. Or it may hold `NAME=VALUE` lines, like the server's
 `secrets.env`: then only the one `MASSIVE_API_KEY=` line is read, and every
-other entry and `#` comment is ignored. Anything else is refused, and nothing
-is fetched: a file of more than one line with no `=` in it, or a `NAME=VALUE`
-file with no `MASSIVE_API_KEY=` line, an empty one, or two of them. A key that
-itself contains `=` must be given in the `MASSIVE_API_KEY=` form. The refusal
-names the file but never shows anything in it. A file with nothing in it
-counts as no key, so the Keychain is tried next. (The daily data job,
+other entry is ignored. Blank lines and `#` comment lines are ignored in both
+layouts, spaces around a line and Windows line endings are dropped, and so is
+a UTF-8 byte-order mark. Anything else is refused, and nothing is fetched: a
+file that is not UTF-8 text; a file of more than one line with no `=` in it; a
+`NAME=VALUE` file with a line that has no `=` (a value wrapped onto a second
+line, say), or with no `MASSIVE_API_KEY=` line, an empty one, or two of them;
+or a key that is not one run of printable ASCII characters with no space,
+quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
+contains `=` must be given in the `MASSIVE_API_KEY=` form, which keeps
+everything after the first `=`. The refusal names the file but never shows
+anything in it. A file with nothing but blank and comment lines counts as no
+key, so the Keychain is tried next. (The daily data job,
 `ti-data`, always reads the `MASSIVE_API_KEY=` line; see "The daily data
 job".)
 
@@ -2875,9 +2881,11 @@ including a file whose directory sync failed after the hard link.
   hop is read outside those limits; only the final answer is read.
 - **The secrets file given to `python3 -m marketdata` is not a bare key or
   has no single `MASSIVE_API_KEY=` line.** Refused before any request, naming
-  the file and never its contents ("has more than one line and no
-  MASSIVE_API_KEY= line" or "needs exactly one nonblank MASSIVE_API_KEY=
-  line"). Put the key alone on one line, or on one `MASSIVE_API_KEY=` line.
+  the file and never its contents ("is not readable text", "has more than
+  one line and no MASSIVE_API_KEY= line", "has a line that is not
+  NAME=VALUE", "needs exactly one nonblank MASSIVE_API_KEY= line" or "holds a
+  key that is not one printable token"). Put the key alone on one line, or on
+  one `MASSIVE_API_KEY=` line, with no quotes or spaces.
 - **A Massive, ECB or sector-source download is cut short.** A body that ends
   before the length its response stated (the connection closed part-way) is
   refused ("download ended before its stated length"), not read as whole: a

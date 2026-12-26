@@ -169,14 +169,18 @@ class UnboundedBody:
     it records any read with no size, and whether the body was closed."""
 
     def __init__(self):
-        self.unbounded_reads, self.closed = 0, False
+        self.unbounded_reads, self.closed, self.unbounded_before_close = 0, False, None
+        self.sized_reads = []
 
     def read(self, amt=None):
         if amt is None or amt < 0:
             self.unbounded_reads += 1
-        return b""
+            return b""
+        self.sized_reads.append(amt)
+        return b"x" * amt
 
     def close(self):
+        self.unbounded_before_close = self.unbounded_reads
         self.closed = True
 
 
@@ -200,12 +204,12 @@ class RedirectBodiesAreNotDrained(unittest.TestCase):
                (sectors._is_source, "https://www.ishares.com/x.csv", "https://www.ishares.com/y.csv"),
                (fx._source, fx.URL, "https://www.ecb.europa.eu/y.zip"))
 
-    def hop(self, allowed, url, location, code):
+    def hop(self, allowed, url, location, code, body=None):
         handler = massive.HostOnlyRedirect(allowed, "refused")
         handler.parent = Parent()
         req = urllib.request.Request(url)
         req.timeout = 60
-        body = UnboundedBody()
+        body = UnboundedBody() if body is None else body
         result = getattr(handler, "http_error_{}".format(code))(req, body, code, "Moved", {"location": location})
         return handler.parent, body, result
 
@@ -223,11 +227,20 @@ class RedirectBodiesAreNotDrained(unittest.TestCase):
         for allowed, url, _ in self.CLIENTS:
             for code in (301, 302, 303, 307, 308):
                 with self.subTest(url=url, code=code):
+                    body = UnboundedBody()
                     with self.assertRaises(urllib.error.HTTPError) as caught:
-                        self.hop(allowed, url, "https://evil.example/x", code)
+                        self.hop(allowed, url, "https://evil.example/x", code, body)
+                    self.assertFalse(body.closed)
                     caught.exception.close()
+                    self.assertEqual(body.unbounded_before_close, 0)
+                    self.assertTrue(body.closed)
                     self.assertEqual(caught.exception.code, code)
                     self.assertEqual(caught.exception.reason, "refused")
+
+    def test_a_sized_read_of_a_hop_reaches_the_real_body(self):
+        body = UnboundedBody()
+        self.assertEqual(massive._Undrained(body).read(3), b"xxx")
+        self.assertEqual(body.sized_reads, [3])
 
 
 if __name__ == "__main__":
