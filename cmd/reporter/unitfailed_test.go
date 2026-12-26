@@ -54,7 +54,7 @@ func newStandInSystemd(t *testing.T) standInSystemd {
 		"if grep -qx \"$unit\" " + d + "/broken 2>/dev/null; then exit 1; fi\n" +
 		"if grep -qx \"$unit\" " + d + "/failed; then echo ActiveState=failed; elif grep -q \"^$unit=\" " + d + "/states; then grep \"^$unit=\" " + d + "/states | sed 's/^[^=]*=/ActiveState=/'; else echo ActiveState=active; fi\n" +
 		"echo ExecMainStartTimestamp=@946684800\necho NRestarts=0\n" +
-		"if grep -q \"^$unit=\" " + d + "/substates 2>/dev/null; then grep \"^$unit=\" " + d + "/substates | sed 's/^[^=]*=/SubState=/'; else echo SubState=running; fi\n" +
+		"if grep -qx \"$unit\" " + d + "/nosubstate 2>/dev/null; then :; elif grep -q \"^$unit=\" " + d + "/substates 2>/dev/null; then grep \"^$unit=\" " + d + "/substates | sed 's/^[^=]*=/SubState=/'; else echo SubState=running; fi\n" +
 		"echo InvocationID=$(cat " + d + "/invocation)\n"
 	journalctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
 		"for a; do case $a in -q) q=1 ;; _SYSTEMD_INVOCATION_ID=*) f=own-${a#*=} ;; INVOCATION_ID=*) f=systemd-${a#*=} ;; esac; done\n" +
@@ -111,6 +111,11 @@ func (s standInSystemd) state(unit, state string) {
 // oneshot that loaded and remains after exit.
 func (s standInSystemd) subState(unit, sub string) {
 	_ = os.WriteFile(filepath.Join(s.dir, "substates"), []byte(unit+"="+sub+"\n"), 0o600)
+}
+
+// noSubState makes `systemctl show` answer no SubState line at all for unit.
+func (s standInSystemd) noSubState(unit string) {
+	_ = os.WriteFile(filepath.Join(s.dir, "nosubstate"), []byte(unit+"\n"), 0o600)
 }
 
 // breaks makes `systemctl show` fail for unit, as a timeout would.
@@ -1647,6 +1652,125 @@ func TestTheGatewayGuardsIncidentIsResolvedOnlyOnceItIsActiveAndExited(t *testin
 	fire(t0.Add(4 * time.Hour))
 	if n := resolves(); n != 1 {
 		t.Errorf("a guard seen active (exited) resolved its incident %d times, want 1", n)
+	}
+}
+
+// An active guard whose SubState is missing or empty is not known loaded: its
+// incident is kept open, failing closed, and the firing says why in one line
+// (docs/manual/server.md, "A failed unit").
+func TestAnActiveGuardWithNoSubStateKeepsItsIncidentOpen(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	for _, missing := range []bool{true, false} {
+		r := &relay{sent: map[string][]string{}}
+		systemd := newStandInSystemd(t)
+		systemd.fail(guard)
+		dir := t.TempDir()
+		fire := func(at time.Time) string {
+			t.Helper()
+			var out bytes.Buffer
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+				"-units", "ti-adapter-boost.service", "-resolve-units", guard, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+			args = withPassingClock(t, args)
+			if err := run(args, twoChannels(), func() time.Time { return at }, &out, &http.Client{Transport: r}); err != nil {
+				t.Fatalf("firing at %s: %v\n%s", at, err, out.String())
+			}
+			return out.String()
+		}
+		fire(t0.Add(time.Hour))
+		systemd.fail()
+		systemd.state(guard, "active")
+		if missing {
+			systemd.noSubState(guard)
+		} else {
+			systemd.subState(guard, "")
+		}
+		out := fire(t0.Add(2 * time.Hour))
+		if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 0 {
+			t.Errorf("an active guard with SubState missing=%v (else empty) resolved its incident %d times, want it kept open", missing, n)
+		}
+		if !strings.Contains(out, guard+" is active () and not active (exited): its incident is kept open") {
+			t.Errorf("the firing does not say why the guard's incident is kept open: %q", out)
+		}
+	}
+}
+
+// The guard's incident ends only when it is active (exited) on the monitored
+// path too: listing it in -units is no looser than -resolve-units
+// (docs/manual/server.md, "A failed unit").
+func TestTheGatewayGuardMonitoredResolvesOnlyWhenActiveAndExited(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tuesday(20, 0)
+	step := func(sample unitSample, when time.Time) {
+		t.Helper()
+		if _, err := unitStep(path, []string{guard}, nil, map[string]unitSample{guard: sample}, when, systemd.journalctl(), nil, senders, setAside, when, nil, sessionNear(when), time.Hour, nil, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(unitSample{failed: true, state: "failed", invocation: firstRun}, at)
+	if n := pagesFor(r, ntfyHost, guard); n != 1 {
+		t.Fatalf("the guard's failure paged %d times, want 1", n)
+	}
+	resolves := func() int { return count(r.to(pdHost), `"event_action":"resolve"`) }
+	for i, s := range []unitSample{{state: "inactive", subState: "dead"}, {state: "active", subState: "running"}, {state: "active"}, {state: "activating", subState: "start"}} {
+		step(s, at.Add(time.Duration(i+1)*time.Minute))
+		if n := resolves(); n != 0 {
+			t.Errorf("a monitored guard seen %s (%s) resolved its incident %d times, want it kept open", s.state, s.subState, n)
+		}
+	}
+	step(unitSample{state: "active", subState: "exited"}, at.Add(10*time.Minute))
+	if n := resolves(); n != 1 {
+		t.Errorf("a monitored guard seen active (exited) resolved its incident %d times, want 1", n)
+	}
+}
+
+// A guard failure held by a maintenance window, the guard then stopped, is
+// paged at the first firing after the window closes: a page is never withheld
+// because the guard is not active (exited) (ADR 0019, "Alerting";
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestAHeldGuardFailureIsPagedAfterTheWindowThoughTheGuardIsInactive(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	for _, monitored := range []bool{false, true} {
+		r := &relay{sent: map[string][]string{}}
+		systemd := newStandInSystemd(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "unit-failures.json")
+		senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := tuesday(20, 0)
+		open := func() time.Time { return at.Add(30 * time.Minute) }
+		step := func(sample unitSample, when time.Time, window func() time.Time) {
+			t.Helper()
+			units, resolveOnly := []string(nil), []string{guard}
+			if monitored {
+				units, resolveOnly = []string{guard}, nil
+			}
+			if _, hard := unitStep(path, units, resolveOnly, map[string]unitSample{guard: sample}, when, systemd.journalctl(), nil, senders, setAside, when, nil, sessionNear(when), time.Hour, window, currentIs(sample), nil, nil); hard != nil {
+				t.Fatal(hard)
+			}
+		}
+		step(unitSample{failed: true, state: "failed", invocation: firstRun}, at, open)
+		if !strings.Contains(recordText(t, dir, "unit-failures.json"), "\"held:") {
+			t.Fatal("the guard's failure was not held inside the window")
+		}
+		if n := pagesFor(r, ntfyHost, guard); n != 0 {
+			t.Fatalf("a held guard failure paged %d times inside the window", n)
+		}
+		inactive := unitSample{state: "inactive", subState: "dead", invocation: "fedcba9876543210fedcba9876543210"}
+		step(inactive, at.Add(5*time.Minute), open)
+		step(inactive, at.Add(40*time.Minute), nil)
+		if n := pagesFor(r, ntfyHost, guard); n != 1 {
+			t.Errorf("monitored=%v: a held guard failure, the guard then inactive, paged %d times after the window closed, want 1", monitored, n)
+		}
 	}
 }
 

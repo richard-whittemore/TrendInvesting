@@ -950,8 +950,9 @@ func splitUnits(list string) []string {
 // once (failedRun), and not again while it is among the newest resolved runs
 // (the bounded handled record, written in the same save as the removal), and an inactive or active
 // unit under any run resolves its episode (ADR 0019, "Alerting": each
-// incident once), except the Gateway port guard, which resolves only when
-// active with SubState=exited (guardLoaded). The returned errors split by cause: a failure to deliver or
+// incident once). The Gateway port guard, monitored or resolve-only,
+// resolves only when active with SubState=exited (guardLoaded), and a failure
+// of it a window held pages once the window has closed while it is not. The returned errors split by cause: a failure to deliver or
 // sample for a resolve-only unit is soft (logged by the caller and retried at
 // the next firing), and every other error, including any failure to persist
 // the record, is hard and fails the firing (ADR 0019: delivery state is
@@ -1005,26 +1006,46 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					// A retry in flight (activating): the failure is not over.
 					continue
 				}
-				if !sample.failed && unit == gatewayGuardUnit && !guardLoaded(sample) {
-					// The guard's incident ends only once its rules are known
-					// loaded; stopped or never loaded keeps it open, failing
-					// closed (docs/manual/server.md, "A failed unit").
-					continue
+			}
+			// The firing's classification only ever adds near: the step's
+			// start and the clock read at this unit's decision, under the
+			// lock as the window is, count too (alerts-and-dashboard.md,
+			// "Maintenance windows": a capital-safety unit failure is never
+			// held).
+			decided := func() bool {
+				return near || sessionNear(at) || (clock != nil && sessionNear(clock()))
+			}
+			// The page's sample time: none for a resolve-only unit, which is
+			// asked under the lock (failedRun).
+			pageSampledAt := sampledAt
+			if resolves {
+				pageSampledAt = time.Time{}
+			}
+			if !sample.failed && unit == gatewayGuardUnit && !guardLoaded(sample) {
+				// The guard's incident ends only once its rules are known
+				// loaded, whichever list names it; stopped, never loaded or a
+				// missing SubState keeps it open, failing closed. A failure a
+				// window held is not over either: once the window has closed
+				// it pages as a failed run, never left silent (ADR 0019,
+				// "Alerting"; docs/manual/server.md, "A failed unit";
+				// alerts-and-dashboard.md, "Maintenance windows").
+				if window == nil || window().IsZero() {
+					prefix := report.UnitFailedKeyPrefix(unit)
+					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
+						changed = true
+						fail("page", failedRun(u, unit, strings.TrimPrefix(h.alertKey, prefix), journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
+					}
 				}
+				if note != nil && len(unitRecords(u, unit)) > 0 {
+					note(fmt.Sprintf("%s is %s (%s) and not active (exited): its incident is kept open", unit, sample.state, sample.subState))
+				}
+				continue
 			}
 			if sample.failed {
 				if sample.invocation == "" {
 					sample.invocation = unnamedRun
 				}
-				// The firing's classification only ever adds near: the step's
-				// start and the clock read at this unit's decision, under the
-				// lock as the window is, count too (alerts-and-dashboard.md,
-				// "Maintenance windows": a capital-safety unit failure is never
-				// held).
-				decided := near || sessionNear(at)
-				if clock != nil {
-					decided = decided || sessionNear(clock())
-				}
+				decided := decided()
 				if hold := holdFor(unitFailure(unit), decided, window); !hold.IsZero() {
 					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
@@ -1046,10 +1067,8 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				routed := policy.classified(decided)
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
-				case resolves:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
 				default:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
 				}
 				continue
 			}
