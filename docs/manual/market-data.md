@@ -1846,7 +1846,9 @@ adapter was stopped for some days), it takes them all, oldest first.
      came, the failure pages only if the next reading fails too, and not at
      all if the next one stands. A failed reading never sends both pages, and a
      run of failures that began with a withheld rebalance sends no second
-     one. A fresh run's first failed reading pages again. The page is the
+     one. Such a run ends at a later reading that stands for the close even
+     if the log marks that reading as refused, so the next failed reading on
+     a day with no decision pages again. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
 
    The daily summary of the session whose reading failed says "Cash drift:
