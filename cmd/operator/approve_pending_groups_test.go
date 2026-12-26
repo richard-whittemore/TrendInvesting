@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -76,10 +77,25 @@ func TestApproveWritesNothingPastABrokenReconciliationGroup(t *testing.T) {
 	}
 }
 
+// readLater is the reconciliation reading env read d later: risklimit
+// settles a pending difference only from a reading after the one that found
+// it.
+func readLater(t *testing.T, env event.Envelope, d time.Duration) event.Envelope {
+	t.Helper()
+	var p event.ReconciliationPayload
+	if err := json.Unmarshal(env.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.AsOf = p.AsOf.Add(d)
+	env.Payload = encoded(t, p)
+	env.PayloadHash = event.HashPayload(env.Payload)
+	return env
+}
+
 // A pending difference settled explained in a later reconciliation's group
 // is no bar to the approval (ADR 0019, note of 2026-12-25).
 func TestApproveWritesTheApprovalAfterAValidSettlement(t *testing.T) {
-	a, b := approvalReading(t, "a", true), approvalReading(t, "b", true)
+	a, b := approvalReading(t, "a", true), readLater(t, approvalReading(t, "b", true), time.Hour)
 	pending := groupResult(t, a, "reconciliation-result:joint:"+a.ID, a.ID, event.ReconciliationPendingCashRead)
 	settled := groupResult(t, b, "reconciliation-result:joint:"+b.ID+":pending-cash:"+a.ID, a.ID, event.ReconciliationExplained)
 	dir := t.TempDir()

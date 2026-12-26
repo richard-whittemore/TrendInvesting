@@ -1066,8 +1066,10 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // A result that cannot be read at its schema version refuses, naming it in
 // logName (readDecision), and so does a settlement of a pending difference
 // classified other than explained or unexplained, or naming no pending
-// difference still open earlier in the log, and so does a reconciliation
-// input with no result of its own (ADR 0019, note of 2026-12-25).
+// difference still open earlier in the log, or standing out of order
+// (settlementInOrder), or breaking its repeat family (familyInOrder,
+// opensInFamily), and so does a reconciliation input with no result of its
+// own (ADR 0019, note of 2026-12-25).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	// A committed reconciliation input has its own result after it, not only
 	// settlements; checked before any settlement applies (ADR 0019, note of
@@ -1095,7 +1097,20 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		}
 		return nil, brokenGroup(logName, env.ID, "the reconciliation input has no result of its own")
 	}
+	inputs := map[string]event.Envelope{}
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			inputs[entry.Envelope.ID] = entry.Envelope
+		}
+	}
 	var pending []PendingCashRead
+	// open holds, by pending input, the group each open pending difference
+	// stands in and its family original's reading time; ownSeen the groups
+	// whose own result has been read.
+	open, ownSeen := map[string]openPending{}, map[string]bool{}
+	// expect holds the settlements of a family's repeats still owed, at once
+	// and in the same group, after its original's settlement.
+	var expect []repeatSettlement
 	for _, entry := range entries {
 		env := entry.Envelope
 		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType {
@@ -1105,16 +1120,48 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if err != nil {
 			return nil, err
 		}
+		settles := strings.Contains(env.ID, pendingCashSettlementMark)
 		if strings.Contains(env.ID, pendingCashSettlementMark) && p.Classification != event.ReconciliationExplained && p.Classification != event.ReconciliationUnexplained {
 			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles a pending cash difference only explained or unexplained, and it is %s", p.Classification))
 		}
 		if strings.Contains(env.ID, pendingCashSettlementMark) && !slices.ContainsFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID }) {
 			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles no open pending cash difference earlier in this log (input %s)", p.InputID))
 		}
+		if settles && env.CausationID != "" {
+			if err := settlementInOrder(env, open[p.InputID], ownSeen, inputs, logName); err != nil {
+				return nil, err
+			}
+		}
+		if expect, err = familyInOrder(env, p, settles, expect, open, pending, logName); err != nil {
+			return nil, err
+		}
+		if !settles && env.CausationID != "" {
+			ownSeen[env.CausationID] = true
+		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })
+			delete(open, p.InputID)
 			continue
 		}
+		if err := opensInFamily(env, p, open, logName); err != nil {
+			return nil, err
+		}
+		o := openPending{group: env.CausationID}
+		if in, ok := inputs[env.CausationID]; ok {
+			if o.asOf, err = inputAsOf(in, logName); err != nil {
+				return nil, err
+			}
+			o.known = true
+		}
+		// A repeat leaves its family original's reading time as it is
+		// (risklimit's gate compares a settlement with the original's).
+		for _, orig := range open {
+			if p.RepeatOf != "" && orig.reconciliationID == p.RepeatOf && orig.repeatOf == "" {
+				o.asOf, o.known = orig.asOf, orig.known
+			}
+		}
+		o.reconciliationID, o.repeatOf = p.ReconciliationID, p.RepeatOf
+		open[p.InputID] = o
 		pc := PendingCashRead{InputID: p.InputID, ReconciliationID: p.ReconciliationID, Currency: p.Currency}
 		for _, c := range p.Components {
 			if c.Component == event.ReconciliationComponentCash {
@@ -1123,7 +1170,129 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		}
 		pending = append(pending, pc)
 	}
+	if len(expect) > 0 {
+		return nil, brokenGroup(logName, expect[0].original, fmt.Sprintf("repeat %s of its family is not settled with its original", expect[0].inputID))
+	}
 	return pending, nil
+}
+
+// repeatSettlement is a settlement a family's original settlement owes next:
+// of the repeat inputID, in group, classified as the original's settlement,
+// naming the original's reconciliation ID as repeat_of.
+type repeatSettlement struct {
+	original, group, inputID, classification, repeatOf string
+}
+
+// familyInOrder checks the result env (payload p) against the repeat
+// settlements still owed, expect, and returns those owed after it: a family
+// is settled as one, the original's settlement (with no repeat_of) followed
+// at once, in its group, by one settlement of each repeat in pending order,
+// classified the same and naming the original (risklimit settles the
+// repeats with their original; ADR 0019, note of 2026-12-25).
+func familyInOrder(env event.Envelope, p event.ReconciliationResultPayload, settles bool, expect []repeatSettlement, open map[string]openPending, pending []PendingCashRead, logName string) ([]repeatSettlement, error) {
+	if len(expect) > 0 {
+		e := expect[0]
+		if !settles || env.CausationID != e.group || p.InputID != e.inputID || p.Classification != e.classification || p.RepeatOf != e.repeatOf {
+			return nil, brokenGroup(logName, e.original, fmt.Sprintf("repeat %s of its family is not settled with its original", e.inputID))
+		}
+		return expect[1:], nil
+	}
+	if !settles {
+		return nil, nil
+	}
+	o := open[p.InputID]
+	if o.repeatOf != "" {
+		return nil, brokenGroup(logName, env.ID, "it settles a repeat apart from its original")
+	}
+	if p.RepeatOf != "" {
+		return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles an original pending difference and names a repeat_of (%s)", p.RepeatOf))
+	}
+	var owed []repeatSettlement
+	for _, pc := range pending {
+		if r := open[pc.InputID]; r.repeatOf != "" && r.repeatOf == o.reconciliationID {
+			owed = append(owed, repeatSettlement{original: env.ID, group: env.CausationID, inputID: pc.InputID, classification: p.Classification, repeatOf: o.reconciliationID})
+		}
+	}
+	return owed, nil
+}
+
+// opensInFamily refuses a pending difference env (payload p) whose
+// repeat_of names no open original pending difference earlier in the log
+// (a pending with no repeat_of: risklimit records repeats one deep), or
+// whose reconciliation ID an open pending difference already holds, which
+// would make its family ambiguous (ADR 0019, note of 2026-12-25).
+func opensInFamily(env event.Envelope, p event.ReconciliationResultPayload, open map[string]openPending, logName string) error {
+	if p.RepeatOf != "" && !slices.ContainsFunc(slices.Collect(maps.Values(open)), func(o openPending) bool { return o.repeatOf == "" && o.reconciliationID == p.RepeatOf }) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its repeat_of %s names no open original pending difference earlier in this log", p.RepeatOf))
+	}
+	if slices.ContainsFunc(slices.Collect(maps.Values(open)), func(o openPending) bool { return o.reconciliationID == p.ReconciliationID }) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("an open pending difference already holds reconciliation ID %s", p.ReconciliationID))
+	}
+	return nil
+}
+
+// openPending is what a fresh run's reading keeps of an open pending cash
+// difference to check a settlement's order: the group (causing input) it
+// stands in, its reconciliation ID and repeat_of, and its family original's
+// reading time, known when that group's input is in the log.
+type openPending struct {
+	group, reconciliationID, repeatOf string
+	asOf                              time.Time
+	known                             bool
+}
+
+// settlementInOrder refuses a settlement env of the pending difference o
+// that stands in o's own group, after its group's own result, or in a group
+// whose input is not in the log or, read at its recorded version, is not
+// read after the family original's pending reading (ADR 0019, note of 2026-12-25; ADR 0015).
+func settlementInOrder(env event.Envelope, o openPending, ownSeen map[string]bool, inputs map[string]event.Envelope, logName string) error {
+	if env.CausationID == o.group {
+		return brokenGroup(logName, env.ID, "it stands in the group of the pending difference it settles")
+	}
+	if ownSeen[env.CausationID] {
+		return brokenGroup(logName, env.ID, "it stands after its group's own result")
+	}
+	in, ok := inputs[env.CausationID]
+	if !ok {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input %s is not in this log", env.CausationID))
+	}
+	asOf, err := inputAsOf(in, logName)
+	if err != nil {
+		return err
+	}
+	if o.known && !asOf.After(o.asOf) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input is not read after the pending reading (%s, pending %s)", asOf.Format(time.RFC3339), o.asOf.Format(time.RFC3339)))
+	}
+	return nil
+}
+
+// inputAsOf reads the reading time of a reconciliation group's causing input,
+// an account.reconciliation or an account.snapshot, at its recorded
+// version (ADR 0015); any other input type has none and refuses.
+func inputAsOf(in event.Envelope, logName string) (time.Time, error) {
+	switch in.Type {
+	case event.ReconciliationEventType:
+		if err := checkVersion(in, event.ReconciliationVersions(), logName); err != nil {
+			return time.Time{}, err
+		}
+		var r event.ReconciliationPayload
+		if err := json.Unmarshal(in.Payload, &r); err != nil {
+			return time.Time{}, fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+		}
+		return r.AsOf, nil
+	case event.AccountSnapshotEventType:
+		// A Momentum settled-cash snapshot with no settled cash is
+		// reconciled as a reading (targetweight's snapshot-cash: result).
+		if err := checkVersion(in, event.AccountCashSnapshotVersions(), logName); err != nil {
+			return time.Time{}, err
+		}
+		var r event.AccountCashSnapshotPayload
+		if err := json.Unmarshal(in.Payload, &r); err != nil {
+			return time.Time{}, fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+		}
+		return r.AsOf, nil
+	}
+	return time.Time{}, brokenGroup(logName, in.ID, fmt.Sprintf("a reconciliation result stands in the group of a %s input", in.Type))
 }
 
 // pendingCashSettlementMark is the part of a reconciliation result's ID that

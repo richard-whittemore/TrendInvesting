@@ -16,8 +16,9 @@ import (
 )
 
 // TestTheEngineRefusesAFreshStartPastABrokenReconciliationGroup: an IRA's
-// log holding a reconciliation with no result of its own, or only a
-// settlement of a pending difference, refuses the fresh start, with or
+// log holding a reconciliation with no result of its own, only a
+// settlement of a pending difference, or a repeat of no open original
+// difference, refuses the fresh start, with or
 // without a starting book stated, and leaves no log behind (ADR 0019, note
 // of 2026-12-25; fail closed, AGENTS.md). A marked reconciliation with no
 // result still gets the refused-observation message first
@@ -55,9 +56,22 @@ func TestTheEngineRefusesAFreshStartPastABrokenReconciliationGroup(t *testing.T)
 		t.Fatal(err)
 	}
 	settlement.Payload, settlement.PayloadHash = raw, event.HashPayload(raw)
+	// A repeat of a pending difference naming no open original (risklimit
+	// records repeats one deep, joined to an open original).
+	orphan := settlement
+	orphan.ID = "reconciliation-result:" + cfg.AccountID + ":" + in.ID
+	raw, err = json.Marshal(event.ReconciliationResultPayload{AccountID: cfg.AccountID, ReconciliationID: "z", InputID: in.ID, RepeatOf: "y",
+		Classification: event.ReconciliationPendingCashRead, Action: event.ReconciliationActionAlert, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}},
+		Detail:     "pending-cash-read: x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan.Payload, orphan.PayloadHash = raw, event.HashPayload(raw)
 	for name, group := range map[string][]journal.Entry{
 		"no result of its own":                {{Kind: journal.KindInput, Envelope: in}},
 		"a settlement without its own result": {{Kind: journal.KindInput, Envelope: in}, {Kind: journal.KindDecision, Envelope: settlement}},
+		"a repeat of no open original":        {{Kind: journal.KindInput, Envelope: in}, {Kind: journal.KindDecision, Envelope: orphan}},
 	} {
 		for _, book := range []bool{false, true} {
 			t.Run(name, func(t *testing.T) {
