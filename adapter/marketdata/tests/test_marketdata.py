@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1006,6 +1007,35 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(TypeError):
                 record.write(d, bad)
             self.assertEqual(os.listdir(d), [])
+
+    def test_an_unencodable_record_creates_no_directory_on_the_way(self):
+        bad = self.rec()
+        bad["bars"] = [bar("A"), object()]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(TypeError):
+                record.write(os.path.join(d, "a", "b"), bad)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_record_nested_past_the_recursion_limit_creates_nothing(self):
+        bad = self.rec()
+        deep = []
+        for _ in range(sys.getrecursionlimit() + 100):
+            deep = [deep]
+        bad["bars"] = [bar("A"), deep]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RecursionError):
+                record.write(os.path.join(d, "a", "b"), bad)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_the_file_is_the_sorted_document_of_the_record_and_the_digest_of_its_canonical_text(self):
+        rec = self.rec()
+        rec["bars"] = [bar("A"), {"T": "\u00e9\u4e2d\U0001f600", "c": -0.0, "x": float("nan"), "y": [1, {"b": 2, "a": None}]}]
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, rec)
+            with open(path, "rb") as f:
+                written = f.read()
+        digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+        self.assertEqual(written, json.dumps({"sha256": digest, "record": rec}, sort_keys=True).encode())
 
 
 class ResponseTest(unittest.TestCase):
