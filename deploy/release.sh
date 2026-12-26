@@ -163,7 +163,13 @@ lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
 lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
-log() { printf 'ti-release: %s\n' "$*"; }
+# A log that cannot be written (stdout closed, or a pipe with no reader once
+# SIGPIPE is ignored on the put-back path) returns 0, so it neither stops the
+# run nor turns a step's result into a failure (docs/manual/server.md, "If a
+# release fails part way"). Stdout then goes to /dev/null, and the next write
+# drains what bash 3.2 keeps buffered after a failed write, which every later
+# subshell would otherwise flush into its own output.
+log() { printf 'ti-release: %s\n' "$*" || { exec >/dev/null; printf '\n' || true; }; }
 usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs [DIR] | --install" >&2; exit 1; }
 
 sha() {
@@ -1242,11 +1248,17 @@ cleanup_release() {
 
 # Check before touching scratch and again before unlinking the pid. A
 # manual takeover can happen during cleanup (server.md, Installing a build).
-# The pid reaches cmp by a here-string, not a pipe from printf: on bash 3.2 a
-# failed stdout write stays in the shell's buffer and would be flushed into
-# cmp's input, failing the check of a lock this run does own.
+# The pid file is read with the read builtin, in this shell: a pipe from
+# printf, a command substitution or a here-string would fail the check of a
+# lock this run does own, since on bash 3.2 a failed stdout write stays in the
+# shell's buffer and is flushed into a subshell's output, and a here-string
+# needs a temporary file, which a full disk refuses. The file must be exactly
+# the pid and one newline.
 require_install_lock() {
-  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" || ! cmp -s - "$lock/pid" <<<"$$"; then
+  local owner='' extra=''
+  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" \
+    || ! { { IFS= read -r owner && ! IFS= read -r extra && test -z "$extra"; } <"$lock/pid"; } 2>/dev/null \
+    || test "$owner" != "$$"; then
     log "ALERT: cannot confirm ownership of $lock; leaving it in place. Check both installers with sudo ti-release --status"
     return 1
   fi
@@ -2130,10 +2142,13 @@ die_after_put_back() {
   fi
   # The window is closed and the lock removed before the final line, which
   # names what failed. From here to die every command is an assignment or the
-  # left side of ||, and no builtin writes to a file or pipe, so a closed or
-  # readerless stdout or stderr cannot stop the cleanup. SIGPIPE stays ignored
-  # to the exit, in timeout, ti-maintenance, rm and cmp too.
-  trap '' PIPE
+  # left side of ||, so a log that fails to write on a closed or readerless
+  # stdout or stderr cannot stop the cleanup. SIGPIPE is ignored from the
+  # caller's 'putting ... back' line to the exit, in timeout, ti-maintenance
+  # and rm too. HUP, INT and TERM are ignored for the close (bounded by
+  # close_wait) and the cleanup, so a signal cannot leave the lock behind or
+  # lose the final line.
+  trap '' HUP INT TERM
   trap - EXIT
   close_window || message+="; ALERT: the maintenance window could not be closed"
   cleanup_release full || message+="; ALERT: the release lock could not be removed"
@@ -2480,6 +2495,7 @@ if test "$mode" = release; then
   begin_moves "$from" "$tag" "$moving" "$undo"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
+    trap '' PIPE
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
     die_after_put_back "$cur" "release $tag not installed" previous
   fi
@@ -2518,6 +2534,7 @@ if test "$mode" = release; then
     fi
   fi
   if test "$kept" = 0; then
+    trap '' PIPE
     log "$tag was installed but could not be kept under $releases; putting $cur back"
     die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
@@ -2618,6 +2635,7 @@ refuse_if_engine_busy
 begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
+  trap '' PIPE
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   die_after_put_back "$cur" "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard)" current
 fi

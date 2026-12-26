@@ -330,7 +330,8 @@ first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25)
 and removes its lock, then prints one final line that names a close that
 failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
 (`ALERT: the release lock could not be removed`). It exits 1 even when its
-output is closed or has no reader. `ti-release` now needs `timeout`, which the
+output is closed or has no reader, and a hang-up or stop signal during the
+close does not cut the cleanup or the final line. `ti-release` now needs `timeout`, which the
 server has; without it nothing is installed ([server](docs/manual/server.md),
 "If a release fails part way").
 

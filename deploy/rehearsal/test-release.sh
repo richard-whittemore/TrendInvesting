@@ -2573,6 +2573,61 @@ expect "stderr with no reader: outcome attempted once, exit 1" 1 "$(FAKE_MAINT_F
 streamed stderr-nopipe "stderr with no reader"
 grep -Fq "ALERT: the maintenance window could not be closed; it ends" "$work/out.1" || fail "stderr with no reader: no close ALERT on stdout: $(cat "$work/out.1")"
 test -f "$TI_PREFIX/releases/.lock/pid" || fail "stderr with no reader: the stuck pid file is gone"
+# Stdout loses its reader before the 'putting ... back' line: the install's
+# dashboard restart waits until the only reader has closed the pipe, so every
+# later write to stdout has no reader. The build is still put back and the run
+# exits 1 with the outcome last on stderr.
+cat >"$work/stub/systemctl-nopipe" <<STUB
+#!/bin/bash
+if test "\$1" = restart && test ! -e "$work/nopipe.closed"; then
+  echo "STREAM stdout-early" >>"$work/ctl.log"
+  : >"$work/nopipe.flag"
+  for _ in \$(seq 100); do test -e "$work/nopipe.closed" && break; sleep 0.1; done
+fi
+exec "$work/stub/systemctl" "\$@"
+STUB
+chmod +x "$work/stub/systemctl-nopipe"
+fresh_server
+rm -f "$work/nopipe.flag" "$work/nopipe.closed"
+before=$(installed ti-reporter)
+s=0
+TI_SYSTEMCTL=$work/stub/systemctl-nopipe python3 -I -c '
+import os, select, signal, sys, time
+flag, closed = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(w)
+    while not os.path.exists(flag):
+        if select.select([r], [], [], 0.05)[0] and not os.read(r, 65536):
+            break
+    os.close(r)
+    open(closed, "w").close()
+    os._exit(0)
+os.close(r)
+os.dup2(w, 1)
+os.close(w)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.execv(sys.argv[3], sys.argv[3:])
+' "$work/nopipe.flag" "$work/nopipe.closed" "$script" --engine v1.2.0 2>"$work/out.2" || s=$?
+expect "stdout with no reader before the put-back: exit 1" 1 "$s"
+streamed stdout-early "stdout with no reader before the put-back"
+test -e "$work/nopipe.closed" || fail "stdout with no reader before the put-back: the reader never closed"
+last_is "stdout with no reader before the put-back" "$out_line" "$work/out.2"
+expect "stdout with no reader before the put-back: the build put back" "$before" "$(installed ti-reporter)"
+expect "stdout with no reader before the put-back: the lock" removed "$(lockd)"
+# A TERM during a stalled close does not cut the cleanup or the final line;
+# the test signals only the pid of the run it started.
+fresh_server
+TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
+pid=$!
+for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
+test -e "$work/ctl.log.hang" || fail "TERM during a stalled close: the close never stalled"
+kill -TERM "$pid" 2>/dev/null || true
+s=0
+wait "$pid" || s=$?
+expect "TERM during a stalled close: exit 1" 1 "$s"
+last_is "TERM during a stalled close" "$out_line$w_alert" "$work/out"
+expect "TERM during a stalled close: the lock" removed "$(lockd)"
 # The normal exit trap: a failed or stalled close still removes the lock.
 fresh_server
 expect "success with a failed close still removes the lock" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"
