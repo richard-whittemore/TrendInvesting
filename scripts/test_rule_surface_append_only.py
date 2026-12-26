@@ -96,5 +96,13 @@ class RuleSurfaceAppendOnly(unittest.TestCase):
         self.assertIn("has been changed", result.stdout)
 
 
+    def test_a_run_inside_the_git_directory_fails_with_a_stated_refusal(self):
+        self.write("var x = map[string]string{\n" + ROW + "}\n")
+        self.commit("base")
+        self.git("branch", "base")
+        result = self.run_script("base", cwd=os.path.join(self.repo, ".git"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("refusing", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

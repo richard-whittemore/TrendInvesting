@@ -48,7 +48,11 @@ if [ -z "$entry" ]; then
 fi
 
 # FILE is relative to the repository root, wherever this is run from.
-cd "$(git rev-parse --show-toplevel)"
+if ! top="$(git rev-parse --show-toplevel)" || [ -z "$top" ]; then
+	echo "rule-surface-append-only: cannot find the repository's top level; refusing (Git error)." >&2
+	exit 2
+fi
+cd "$top"
 
 before="$(git show "$BASE:$FILE" | rows)"
 after="$(rows < "$FILE")"
