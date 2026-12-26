@@ -1005,6 +1005,47 @@ func TestAnUntoldOrHistoryPageSaysTheEngineStopped(t *testing.T) {
 	}
 }
 
+// TestAnUntoldThenHistoryPageOfAStoppedEngineStatesItsStepsOnce: a sell
+// whose own decision session is told, followed by a later decision ID
+// recorded with two sessions (untold) and then by a decision of a told later
+// session (history), is history, worded as history, and its body joins the
+// stopped-engine sentence to the steps with a single space, however many of
+// the untold and history wordings were built (docs/manual/alerts-and-dashboard.md,
+// the sell-ended rows; docs/manual/engine.md, "A report counted before the
+// engine failed"; ADR 0027, note of 2026-12-17).
+func TestAnUntoldThenHistoryPageOfAStoppedEngineStatesItsStepsOnce(t *testing.T) {
+	run := &logRun{t: t}
+	sell, other := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	other.InstrumentID = "BBB"
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.release(0, other)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:next", 4, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:m5", 5, event.TargetsOutcomeDecided)
+	at := monthEnd(5).Add(time.Hour)
+	run.failedOn("end:"+other.ClientOrderID, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, at, event.LimitOrderLifecyclePayload{AccountID: other.AccountID,
+		ClientOrderID: other.ClientOrderID, OrderID: "8", InstrumentID: other.InstrumentID, Side: other.Side, Status: event.OrderLifecycleStatusCanceled,
+		Quantity: other.Quantity, LimitPrice: other.LimitPrice, OccurredAt: at})
+	got := sellEnded(t, run)
+	if len(got) != 2 || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID || !got[0].History || got[1].History {
+		t.Fatalf("pages = %+v, want tw-sell-a's history, then tw-sell-b's current", got)
+	}
+	a := got[0]
+	if want := iraInstance + ": sell of AAA ended cancelled, 10 shares unsold at its end; a later rebalance has since been decided"; a.Title != want {
+		t.Fatalf("title = %q, want %q", a.Title, want)
+	}
+	want := "the share count is as of the sell's end, not now. The engine counted a report from IBKR or the adapter, then failed and stopped, so it plans no more buys. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report counted before the engine failed', says what to do. The program sends nothing more for this sale."
+	if !strings.Contains(a.Body, want) {
+		t.Fatalf("body = %q, want it to contain %q", a.Body, want)
+	}
+	if strings.Contains(a.Body, "  ") {
+		t.Fatalf("body = %q, want no double space", a.Body)
+	}
+}
+
 // TestARetirementAfterAReportTheEngineRefusedEndsNoOrder: a venue's report the
 // momentum run refuses still names its order, so the run refuses the order's
 // retirement as never sent (event.OrderReports' Refused; ADR 0026, point 2,
