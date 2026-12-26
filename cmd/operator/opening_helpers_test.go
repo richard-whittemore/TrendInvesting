@@ -15,7 +15,10 @@ import (
 // is live: these tests' logs are of runs that send orders, so their reports
 // and sales are read as a sending run's, never refused as a dry-run's (ADR
 // 0026, point 3, "Mode"); paper would name a DU account, and live accepts
-// the synthetic accounts these tests name.
+// the synthetic accounts these tests name. A live momentum configuration
+// names its account type (ADR 0026, amendment of 2026-12-25, "Live
+// refusals"); the fixture's settled-cash rule pairs only with margin, and a
+// live cash-account configuration is refused.
 func validOpening(t *testing.T, strategy, account string) event.TargetWeightConfigurationPayload {
 	t.Helper()
 	path := "../engine/testdata/boost-dry-run.json"
@@ -31,6 +34,9 @@ func validOpening(t *testing.T, strategy, account string) event.TargetWeightConf
 		t.Fatal(err)
 	}
 	cfg.AccountID, cfg.Mode = account, event.TradingModeLive
+	if strategy == event.TargetWeightStrategyMomentum {
+		cfg.Execution.AccountType = event.AccountTypeMargin
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

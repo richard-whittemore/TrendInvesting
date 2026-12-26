@@ -915,7 +915,10 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 			map[string]string{"account_id": account})
 	}
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
+	// Its own result: a reconciliation with none refuses (ADR 0019, note of
+	// 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for _, tc := range []struct {
 		name    string
 		entries []journal.Entry
@@ -924,9 +927,9 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"none", nil, false},
 		{"other account", []journal.Entry{snapshot("a:account.snapshot", "other")}, true},
 		{"unpaired", []journal.Entry{snapshot("a:account.snapshot", "joint")}, true},
-		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading}, true},
-		{"paired before snapshot", []journal.Entry{reading, snapshot("a:account.snapshot", "joint")}, false},
-		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, snapshot("b:account.snapshot", "other")}, true},
+		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading, own}, true},
+		{"paired before snapshot", []journal.Entry{reading, own, snapshot("a:account.snapshot", "joint")}, false},
+		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, own, snapshot("b:account.snapshot", "other")}, true},
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -945,17 +948,58 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
 	brokenReading := reading
 	brokenReading.Envelope.Payload = json.RawMessage(`not json`)
+	// With its own result and without: a reconciliation with none refuses
+	// once it is read (ADR 0019, note of 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for name, entries := range map[string][]journal.Entry{
-		"reconciliation": {snapshot, brokenReading},
+		"reconciliation":                 {snapshot, brokenReading},
+		"reconciliation with its result": {snapshot, brokenReading, own},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := restart.ReadEndState(started(entries...), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
 				t.Errorf("ReadEndState = %v, want the undecodable %s refused", err, name)
 			}
+			// The engine's start refuses it too (docs/manual/restart.md).
+			if err := restart.CheckPendingCash(started(entries...), event.OperatorRunApprovedPayload{AccountID: "joint"}, "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
+				t.Errorf("CheckPendingCash = %v, want the undecodable %s refused", err, name)
+			}
 		})
+	}
+}
+
+// TestAPairedInputOfAnotherTypeIsRefused: the latest snapshot's paired
+// reading is found by its ID (docs/manual/reconciliation.md), so an input of
+// another type under that ID is a log whose IDs and types disagree: it is
+// refused as a broken group whatever its version or payload, never taken as
+// cash evidence (ADR 0015; ADR 0019, note of 2026-12-25). The engine's start
+// check (CheckPendingCash) refuses it too, with or without a starting book.
+func TestAPairedInputOfAnotherTypeIsRefused(t *testing.T) {
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	other := func(version uint32, payload any) journal.Entry {
+		return recorded(t, journal.KindInput, "a:account.reconciliation", "synthetic.other", version, payload)
+	}
+	readable := event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}
+	undecodable := other(event.ReconciliationSchemaVersion, readable)
+	undecodable.Envelope.Payload = json.RawMessage(`not json`)
+	want := "a:account.reconciliation: the latest snapshot a:account.snapshot pairs with it, and it is a synthetic.other input, not account.reconciliation"
+	for name, entry := range map[string]journal.Entry{
+		"readable":       other(event.ReconciliationSchemaVersion, readable),
+		"unread version": other(event.ReconciliationFractionalVersion+1, readable),
+		"undecodable":    undecodable,
+	} {
+		if _, err := restart.ReadEndState(started(snapshot, entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, want)
+		}
+		booked := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 0, Currency: "USD"}}
+		for label, approval := range map[string]event.OperatorRunApprovedPayload{"no book": {AccountID: "joint"}, "book stated": booked} {
+			if err := restart.CheckPendingCash(started(snapshot, entry), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+				t.Errorf("%s, %s: CheckPendingCash = %v, want a refusal saying %q", name, label, err, want)
+			}
+		}
 	}
 }
 
@@ -1030,7 +1074,11 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 	read := func(version uint32) error {
 		_, err := restart.ReadEndState(started(
 			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
-			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
+			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}),
+			// Its own result: a reconciliation with none refuses (ADR 0019,
+			// note of 2026-12-25).
+			caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained),
+				journal.Entry{Envelope: event.Envelope{ID: "a:account.reconciliation"}}),
 		), "joint", "run-1.log")
 		return err
 	}

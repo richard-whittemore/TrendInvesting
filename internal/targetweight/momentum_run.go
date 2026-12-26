@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strings"
@@ -154,6 +155,10 @@ type momentumRun struct {
 	// time and withholds every decision as rebalance-in-progress until the
 	// owner clears it (ADR 0026, point 5); nil when none is.
 	carried *event.RebalanceInProgress
+	// sellFills is every sell fill this run has journalled, in order: the
+	// cash-account rule's U is read from them (ADR 0026, amendment of
+	// 2026-12-25), so a resume rebuilds it from the journal.
+	sellFills []event.TargetWeightFillPayload
 }
 
 // rebalance is the decision time in progress: what its buy phase needs.
@@ -179,6 +184,10 @@ type rebalance struct {
 	// prices and cash after a session that sold nothing it planned (ADR
 	// 0026, point 5, amended 2026-10-22).
 	sellRetired bool
+	// noBuyPhase is set when the cash-account rule skipped every planned
+	// buy at the decision: the rebalance then ends with its sells (ADR 0026,
+	// amendment of 2026-12-25).
+	noBuyPhase bool
 }
 
 func newMomentum(strategyVersion string, cfg event.TargetWeightConfigurationPayload, opts Options) (*Handler, error) {
@@ -738,11 +747,15 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 		return b.result()
 	}
 	r.skipped(b, plan.Skipped)
+	noBuys := r.cashAccountSkips(b, plan, working)
 	reb := &rebalance{
 		decisionID: id, decision: p, session: end, snapshot: *r.snapshot, prices: maps.Clone(r.raw),
 		buys: plan.Buys, sold: map[string]int64{}, working: working, sellsPlanned: len(plan.Sells),
 		budget:   orderplan.NewBudget(r.cash(*r.snapshot)),
-		withheld: map[string]bool{},
+		withheld: map[string]bool{}, noBuyPhase: noBuys,
+	}
+	if noBuys {
+		reb.buys = nil
 	}
 	for _, pick := range p.WithheldPicks {
 		reb.withheld[pick.InstrumentID] = true
@@ -761,7 +774,7 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 		reb.sells = append(reb.sells, o.ClientOrderID)
 	}
 	next.endUnsent(b, reb.sells)
-	if next.sellsTerminal(reb) {
+	if !reb.noBuyPhase && next.sellsTerminal(reb) {
 		next.planBuys(b)
 	}
 	if b.err == nil {
@@ -1070,10 +1083,68 @@ func (r *momentumRun) applyApproval(in event.Envelope) ([]event.Envelope, error)
 // cash is the cash the D5 rule funds buys from (ADR 0026, point 2, "Budget").
 // applySnapshot admits no absent settled cash under the settled-cash rule.
 func (r *momentumRun) cash(s event.AccountCashSnapshotPayload) float64 {
-	if r.exec.CashRule == event.CashRuleTotal {
+	switch r.exec.CashRule {
+	case event.CashRuleTotal:
 		return s.TotalCash
+	case event.CashRuleCashAccount:
+		// ADR 0026, amendment of 2026-12-25, "Budget": total cash less U,
+		// capped by settled cash when the snapshot reads it.
+		cash := s.TotalCash - event.UnsettledSaleProceeds(r.sellFills, s.AsOf)
+		if s.SettledCash != nil {
+			cash = min(cash, *s.SettledCash)
+		}
+		return cash
 	}
 	return *s.SettledCash
+}
+
+// cashAccountSkips applies the cash-account rule at a decision (ADR 0026,
+// amendment of 2026-12-25): a snapshot reading negative total or settled
+// cash plans no buy (negative-cash), and a rebalance that sells, or meets
+// sells still working or skipped as held by working sells, plans no buy
+// phase (cash-account-sold). Each planned buy is recorded skipped, so none
+// disappears silently; sells are never held back. It reports whether the buy
+// phase was skipped.
+func (r *momentumRun) cashAccountSkips(b *emissions, plan orderplan.IRAPlan, working map[string]int64) bool {
+	if r.exec.CashRule != event.CashRuleCashAccount || len(plan.Buys) == 0 {
+		return false
+	}
+	s := r.snapshot
+	var reason string
+	switch {
+	case s.TotalCash < 0 || (s.SettledCash != nil && *s.SettledCash < 0):
+		reason = event.OrderSkippedNegativeCash
+	case len(plan.Sells) > 0 || len(working) > 0 || slices.ContainsFunc(plan.Skipped, func(p event.OrderSkippedPayload) bool {
+		return p.Side == event.OrderSideSell && p.Reason == event.OrderSkippedHeldByWorkingSells
+	}):
+		reason = event.OrderSkippedCashAccountSold
+	default:
+		return false
+	}
+	skipped := make([]event.OrderSkippedPayload, 0, len(plan.Buys))
+	for _, o := range plan.Buys {
+		skipped = append(skipped, wholeBuySkip(o, reason))
+	}
+	r.skipped(b, skipped)
+	return true
+}
+
+// wholeBuySkip records a whole planned buy as skipped: its shares under
+// D7-L, its exact requested value under D7-F (ADR 0026, D7-F).
+func wholeBuySkip(o event.OrderPlannedPayload, reason string) event.OrderSkippedPayload {
+	p := event.OrderSkippedPayload{
+		AccountID: o.AccountID, Tag: o.Tag, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+		Side: o.Side, Phase: o.Phase, Reason: reason, TargetWeight: o.TargetWeight,
+		NetLiquidation: o.NetLiquidation, HeldQuantity: o.HeldQuantity, ReferencePrice: o.ReferencePrice,
+	}
+	if o.QuantityScale == 0 {
+		p.Shares = float64(o.Quantity)
+		return p
+	}
+	value := new(big.Rat).Mul(event.DecimalRat(o.ReferencePrice), big.NewRat(o.Quantity, event.QuantityUnits(o.QuantityScale)))
+	p.QuantityScale, p.FractionalIncrement = o.QuantityScale, o.FractionalIncrement
+	p.RequestedValue = orderplan.FiniteDecimal(value)
+	return p
 }
 
 // planBuys plans the rebalance's buy phase: the buys scaled to the budget,
@@ -1399,6 +1470,7 @@ func (r *momentumRun) applyFill(in event.Envelope) ([]event.Envelope, error) {
 	o, _, _ := r.orders.Fill(p) // checked above
 	reb := r.rebalance
 	if p.Side == event.OrderSideSell {
+		r.sellFills = append(r.sellFills, p)
 		reb.sold[p.InstrumentID] += p.Quantity
 		if r.exec.CashRule == event.CashRuleTotal {
 			reb.budget.AddProceeds(event.SaleProceeds(p.Quantity, p.QuantityScale, p.Price, p.Commission))
@@ -1430,7 +1502,7 @@ func (r *momentumRun) terminal(in event.Envelope, o *event.ReportedOrder, at tim
 		reb.budget.Close(o.Released.ClientOrderID)
 		return nil, nil
 	}
-	if reb.sellRetired || !r.sellsTerminal(reb) {
+	if reb.sellRetired || reb.noBuyPhase || !r.sellsTerminal(reb) {
 		return nil, nil
 	}
 	b := &emissions{h: r.h, in: in, at: at}

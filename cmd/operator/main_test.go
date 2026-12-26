@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -319,8 +320,24 @@ func snapshotInput(t *testing.T, env event.Envelope, account string) event.Envel
 }
 
 // approvalOnlyLog records a configuration, first-run approval and any
-// readings as inputs without decisions (docs/manual/reconciliation.md).
+// readings as inputs, each reconciliation with the result of its own the
+// engine records (docs/manual/reconciliation.md).
 func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Envelope) {
+	t.Helper()
+	groups := make([][]journal.Entry, 0, len(readings))
+	for _, env := range readings {
+		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
+		if env.Type == event.ReconciliationEventType {
+			group = append(group, ownReconciliationResult(t, env))
+		}
+		groups = append(groups, group)
+	}
+	approvalOnlyGroups(t, path, strategy, groups...)
+}
+
+// approvalOnlyGroups records a configuration, first-run approval and groups
+// as given, each an input and the decisions after it.
+func approvalOnlyGroups(t *testing.T, path, strategy string, groups ...[]journal.Entry) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -369,13 +386,35 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 			t.Fatal(err)
 		}
 	}
-	for i, env := range readings {
-		env.Sequence = uint64(i + 3)
-		env.StrategyVersion, env.ConfigurationHash = version, open.hash
-		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+	for i, group := range groups {
+		group = slices.Clone(group)
+		for j := range group {
+			group[j].Envelope.Sequence = uint64(i + 3)
+			group[j].Envelope.StrategyVersion, group[j].Envelope.ConfigurationHash = version, open.hash
+		}
+		if err := log.Append(group); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// ownReconciliationResult is the result the engine records of reading,
+// explained: a reconciliation with none of its own refuses the approval
+// (ADR 0019, note of 2026-12-25).
+func ownReconciliationResult(t *testing.T, reading event.Envelope) journal.Entry {
+	t.Helper()
+	var r event.ReconciliationPayload
+	if err := json.Unmarshal(reading.Payload, &r); err != nil {
+		t.Fatal(err)
+	}
+	raw := encoded(t, event.ReconciliationResultPayload{AccountID: r.AccountID, ReconciliationID: r.ReconciliationID, InputID: reading.ID,
+		Classification: event.ReconciliationExplained, Action: event.ReconciliationActionContinue, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Explained: true, Explanations: []string{"cash-movement:x"}}},
+		Detail:     "explained: x"})
+	result := reading
+	result.ID, result.Type, result.SchemaVersion, result.CausationID = "reconciliation-result:"+r.AccountID+":"+reading.ID, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, reading.ID
+	result.Payload, result.PayloadHash = raw, event.HashPayload(raw)
+	return journal.Entry{Kind: journal.KindDecision, Envelope: result}
 }
 
 func approvalReading(t *testing.T, reading string, reconciliation bool, unreadable ...string) event.Envelope {
@@ -1235,7 +1274,7 @@ func momentumLog(t *testing.T, path string) []string {
 		Type: event.ReconciliationEventType, SchemaVersion: event.ReconciliationSchemaVersion, EnvelopeVersion: event.CurrentEnvelopeVersion,
 		EventTime: lastSnapshot.AsOf, RecordedAt: lastSnapshot.AsOf, Sequence: sequence + 1, Source: "test", StrategyVersion: version,
 		ConfigurationHash: h.ConfigurationHash(), PayloadHash: event.HashPayload(rawReading), Payload: rawReading}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}, ownReconciliationResult(t, env)}); err != nil {
 		t.Fatal(err)
 	}
 	var orders []string

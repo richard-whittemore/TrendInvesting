@@ -438,6 +438,8 @@ func TestAMomentumRunInLiveModeIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	cfg := boostConfiguration(t, momentumConfigPath)
 	cfg.Mode, cfg.AccountID = modeLive, "U7654321"
+	// ADR 0026, amendment of 2026-12-25: a live IRA states its account type.
+	cfg.Execution.AccountType = event.AccountTypeMargin
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

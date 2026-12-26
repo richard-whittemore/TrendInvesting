@@ -7,11 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // A paper IRA's account.broker.snapshot that repeats a key below its top
@@ -243,5 +246,150 @@ func assertCommittedRefusal(t *testing.T, path, id, payload, later string) {
 	}
 	if err := json.Unmarshal([]byte(commit), &c); err != nil || c.Commit == nil || c.Commit.Sequence != m.Record.Sequence || c.Commit.RecordHash != m.Record.RecordHash {
 		t.Fatalf("the last line is %.300s (%v), want the commit of the mark at sequence %d", commit, err, m.Record.Sequence)
+	}
+}
+
+// A paper IRA's account.broker.snapshot that repeats a key, caught while its
+// group is still being written to the durable log, overlaps three stops: the
+// decision passes its deadline and the wire abandons it, and the next frame
+// on the same connection repeats a top-level key while that decision still
+// runs. The run reads no later input, the abandoned decision still commits
+// the snapshot with its one version 1 mark, the end-of-run journal keeps
+// both, and the run's stop cause names the frame refused while a decision
+// ran. The next start, a resume or a fresh run, refuses the log for a person
+// and keeps it in place, never starting on it (ADR 0014; ADR 0025, point 3;
+// ADR 0027, "How it is read"; docs/manual/restart.md, "The stop sentence").
+func TestAnAmbiguousBrokerSnapshotOverlappingAStopStopsForAPerson(t *testing.T) {
+	sink := holdingSink{hold: &atomic.Bool{}, entered: make(chan struct{}), release: make(chan struct{})}
+	original := durableLogSink
+	durableLogSink = func(file *os.File) journal.SyncWriter { sink.SyncWriter = file; return sink }
+	t.Cleanup(func() { durableLogSink = original })
+	var once sync.Once
+	release := func() { once.Do(func() { close(sink.release) }) }
+	t.Cleanup(release)
+
+	dir := t.TempDir()
+	opts, cfg := paperMomentumOptions(t, dir)
+	// Long enough for every input of the month on a loaded machine; only the
+	// held snapshot is meant to pass it.
+	opts.decisionTimeout = 3 * time.Second
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", approvalSequence+1)
+	for _, in := range readMonth(t, momentumMonthPath) {
+		feed.send(in)
+	}
+	_ = feed.client.Close()
+	conn, replies := dialAfterClose(t, opts.socketPath)
+	exchange := func(what string, frame []byte) transport.Response {
+		t.Helper()
+		if _, err := conn.Write(frame); err != nil {
+			t.Fatalf("write %s: %v", what, err)
+		}
+		line, err := replies.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read the reply to %s: %v", what, err)
+		}
+		var reply transport.Response
+		if err := json.Unmarshal(line, &reply); err != nil || reply.Error == nil {
+			t.Fatalf("the reply to %s is %.300s (%v), want an error", what, line, err)
+		}
+		return reply
+	}
+
+	at := time.Date(2025, time.February, 3, 15, 0, 0, 0, time.UTC)
+	ambiguous := json.RawMessage(`{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:01:00Z","market_open":true,"unreadable":[],` +
+		`"net_liquidation":10000,"excess_liquidity":10000,"positions":[{"instrument_id":"SPY","quantity":1,"quantity":2}],"open_orders":[]}`)
+	held := rawFrame(t, feed, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:ambiguous", at.Add(time.Minute), ambiguous)
+	sink.hold.Store(true)
+	timedOut := make(chan transport.Response, 1)
+	go func() {
+		// Only this goroutine touches the connection until its reply arrives.
+		_, _ = conn.Write(held)
+		line, err := replies.ReadBytes('\n')
+		var reply transport.Response
+		if err != nil || json.Unmarshal(line, &reply) != nil {
+			reply = transport.Response{}
+		}
+		timedOut <- reply
+	}()
+	select {
+	case <-sink.entered:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the ambiguous snapshot never reached the durable log")
+	}
+	// The wire gives the decision up at its deadline while its group is still
+	// being written.
+	select {
+	case reply := <-timedOut:
+		if reply.Error == nil || reply.Error.Code != transport.CodeTimeout || reply.Error.CausationID != "broker:ambiguous" {
+			t.Fatalf("the reply to the held snapshot is %+v, want its timeout", reply.Error)
+		}
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the held snapshot was never given up")
+	}
+	// The next frame on that connection repeats a top-level key while the
+	// abandoned decision still holds the guard.
+	if reply := exchange("the duplicate frame", []byte(`{"id":"a","id":"b"}`+"\n")); reply.Error.Code != transport.CodeInvalidFrame || reply.Error.Message != "duplicate top-level JSON key" {
+		t.Fatalf("the duplicate frame was answered %+v, want the duplicate-key refusal", reply.Error)
+	}
+	later := json.RawMessage(`{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:02:00Z","market_open":true,"unreadable":[],` +
+		`"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[]}`)
+	feed.sequence++
+	// The write may fail once the connection has ended; only a reply would
+	// prove the stopped run read the input.
+	_, _ = conn.Write(rawFrame(t, feed, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later))
+	if line, err := replies.ReadBytes('\n'); err == nil || len(line) != 0 {
+		t.Fatalf("the input after the duplicate frame was answered %.300s (%v), want the connection ended unread", line, err)
+	}
+	_ = conn.Close()
+
+	// Released, the abandoned decision finishes recording the snapshot and
+	// its refusal before the run ends.
+	release()
+	err := stop()
+	if !errors.Is(err, errRefusedDuringDecision) || !strings.Contains(err.Error(), "duplicate top-level JSON key") {
+		t.Fatalf("run = %v, want it stopped by the frame refused while the snapshot's decision ran", err)
+	}
+	assertCommittedRefusal(t, opts.logPath, "broker:ambiguous", `"quantity":1,"quantity":2`, "broker:later")
+	// The end-of-run journal is written and keeps the snapshot's bytes and its
+	// mark, and its reader refuses it for the same repeated key.
+	written, err := os.ReadFile(opts.outPath)
+	if err != nil {
+		t.Fatalf("read the end-of-run journal: %v", err)
+	}
+	if _, _, err := journal.Read(bytes.NewReader(written)); !errors.As(err, new(*journal.RepeatedKeyError)) {
+		t.Errorf("the end-of-run journal reads back as %v, want the repeated key refused", err)
+	}
+	if !bytes.Contains(written, ambiguous) || !bytes.Contains(written, []byte(`"type":"`+event.InputRefusedEventType+`"`)) {
+		t.Errorf("the end-of-run journal lacks the snapshot's bytes or its refusal mark, want both kept")
+	}
+	stopped, err := os.ReadFile(opts.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The committed snapshot repeats its key, so the reader refuses the log
+	// whole: stop for a person, keep it in place, and neither start may begin.
+	_, err = recoverLogFile(opts.logPath)
+	var repeated *journal.RepeatedKeyError
+	if !errors.As(err, &repeated) || repeated.Key != "quantity" {
+		t.Fatalf("the log reads back as %v, want the repeated key refused", err)
+	}
+	for name, start := range map[string]options{"resume": momentumOptions(t, dir), "fresh run": momentumOptions(t, dir)} {
+		start.mode, start.configPath = modePaper, opts.configPath
+		start.outPath, start.logPath = filepath.Join(dir, "next.journal"), filepath.Join(dir, "next.log")
+		if name == "resume" {
+			start.resumePath = opts.logPath
+		} else {
+			start.asOf = "2025-02-03T21:00:00Z"
+			start.approvalPath = writeJSON(t, "fresh-approval.json", event.OperatorRunApprovedPayload{
+				AccountID: cfg.AccountID, PreviousLog: filepath.Base(opts.logPath), PreviousLogFinalHash: strings.Repeat("0", 64),
+				ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
+			})
+		}
+		refuse(t, name, start, "stop for a person, keep the log unchanged")
+	}
+	if now, err := os.ReadFile(opts.logPath); err != nil || !bytes.Equal(now, stopped) {
+		t.Errorf("a start changed the stopped log (%v), want it byte-identical", err)
 	}
 }
