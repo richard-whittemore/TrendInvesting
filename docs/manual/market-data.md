@@ -135,7 +135,9 @@ before making any folder: create that folder, then run it again.
 If any of these directory syncs fails, the command reports `NotDurable`
 and exits 1. The file is already installed but its name may not survive
 a power cut. Check that it reads, keep it in place and resolve the disk
-fault. A second write to that name will be refused.
+fault. A second write to that name will be refused. A Momentum stream left
+this way is not in the run's manifest yet; the next firing takes it in and
+lists it before it links another stream ("A job for the IRAs", step 4).
 
 If all syncs succeed but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
@@ -1381,8 +1383,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    changed or gone (the newest included) stops the job; it is never written
    again from today's recordings and holdings. The files must form one
    unbroken chain from the warm-up. A newest file that the manifest does not
-   list yet (the job stopped between the two writes) is taken in only if it
-   encodes again byte for byte. One run of the instance's job at a time
+   list yet (the job stopped between the two writes, or a directory sync
+   after its link failed with `NotDurable`) is taken in only if it
+   encodes again byte for byte. Its folders are then synced and its entry
+   written to the manifest before the firing links any other file, so a
+   second sync failure still leaves only one file unlisted. If that sync or
+   write fails, the firing stops with nothing more linked and the next one
+   takes the file in again. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
    held writes nothing. It succeeds quietly until 08:00 New York on the
    trading day after the latest settled session, even if you asked for an

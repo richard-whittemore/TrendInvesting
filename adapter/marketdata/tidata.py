@@ -1443,7 +1443,7 @@ def _manifest_span(directory, instance, entry, remedy):
 
 
 def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
-               rebuild=False):
+               rebuild=False, streams=None):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
     the engine may have read is never rewritten): every listed file is there with the length and digest the
     manifest gives, named for its last session and holding exactly the first and last sessions it lists
@@ -1452,8 +1452,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     manifest was updated (the first file included: the manifest is written before it), which is taken in
     only if it encodes again byte for byte and the adapter would not refuse it (_refuse_as_adapter). With
     ``rebuild`` (by hand, --rebuild-manifest) every file is
-    taken in by that rule, in chain order, into a new manifest. Returns (manifest, [(first, last, path)]);
-    refuses anything else, so a published file truncated, changed or gone, the newest included, is never
+    taken in by that rule, in chain order, into a new manifest. Without it the newest file taken in has its
+    folder chain under ``streams`` synced and its entry written to the manifest before anything else is linked
+    (ADR 0018), so a second sync failure on the firing still leaves only one file unlisted. Returns
+    (manifest, [(first, last, path)]); refuses anything else, so a published file truncated, changed or gone, the newest included, is never
     written again from today's recordings and holdings."""
     try:
         manifest = _read_manifest(directory)
@@ -1521,6 +1523,9 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                          without_universe=without)
         _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
+        if not rebuild:
+            encode.sync_stream(path, streams=streams)
+            _write_manifest(directory, manifest)
         spans.append((first, last, path))
         newest = last
     if rebuild:
@@ -1768,7 +1773,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     except massive.MarketDataError as e:
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
-                                 retracted, rebuild=rebuild_manifest)
+                                 retracted, rebuild=rebuild_manifest, streams=streams)
     previous = spans[-1][1] if spans else None
     after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
     # The cancelled days this firing steps over: those after the last file, up to the session asked for.
