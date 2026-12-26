@@ -707,11 +707,11 @@ def _stated_once(pairs):
 
 
 class _ReadsAsZero(ValueError):
-    """A number token states a nonzero digit but reads as zero; token is the text, cut to 40 characters."""
+    """A number token states a nonzero digit but reads as zero; token is the text, cut to 40 characters and marked with its full length when longer."""
 
     def __init__(self, token):
         super().__init__(token)
-        self.token = token[:40]
+        self.token = token if len(token) <= 40 else "{}\u2026 ({} characters)".format(token[:40], len(token))
 
 
 def _stated_float(text):
@@ -831,7 +831,11 @@ class Outbox:
             if not all(_is_outbox_entry(e) for e in merged):
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
-            _refuse_folded_envelopes(self.path, merged)
+            for entry in entries:
+                fault = _envelope_fault(entry)
+                if fault is not None:
+                    raise OutboxInvalid("an input for {} has an envelope that {}; nothing was recorded".format(
+                        self.path, fault))
             if len({e["id"] for e in merged}) != len(merged):
                 raise OutboxInvalid("an input for {} names an input the outbox or the same write already names; "
                                     "nothing was recorded".format(self.path))

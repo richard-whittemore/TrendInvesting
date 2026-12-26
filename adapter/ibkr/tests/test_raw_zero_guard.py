@@ -56,9 +56,19 @@ class NumberRule(unittest.TestCase):
                 before = Path(outbox.path).read_bytes()
                 for act in (outbox.load, outbox.load_texts, lambda: outbox.extend([entry("e-2")]),
                             lambda: outbox.append_once(entry("e-2")), lambda: outbox.strike_all(["e-1"])):
-                    with self.assertRaisesRegex(OutboxInvalid, r"outbox states the number [^ ]+, which reads as zero"):
+                    with self.assertRaisesRegex(OutboxInvalid, r"outbox states the number [^,]+, which reads as zero"):
                         act()
                     self.assertEqual(Path(outbox.path).read_bytes(), before)
+
+    def test_a_long_token_is_cut_with_a_mark_and_its_full_length(self):
+        outbox = Outbox(self.path + ".outbox")
+        token = "0." + "0" * 60 + "1e-400"
+        Path(outbox.path).write_text("[" + raw(token, entry()) + "]")
+        with self.assertRaises(OutboxInvalid) as ctx:
+            outbox.load()
+        message = str(ctx.exception)
+        self.assertNotIn("1e-400", message)
+        self.assertIn("\u2026 ({} characters)".format(len(token)), message)
 
     def test_outbox_names_the_token_in_the_refusal(self):
         outbox = Outbox(self.path + ".outbox")
@@ -71,7 +81,7 @@ class NumberRule(unittest.TestCase):
         for token in UNDERFLOWS:
             with self.subTest(token=token):
                 Path(self.path).write_text(raw(token, {"type": "account.snapshot", "payload": {"settled_cash": 5.0}}))
-                with self.assertRaisesRegex(OutboxInvalid, r"pending\.json states the number [^ ]+, which reads as "
+                with self.assertRaisesRegex(OutboxInvalid, r"pending\.json states the number [^,]+, which reads as "
                                             "zero"):
                     pending.load()
 
@@ -123,6 +133,21 @@ class EnvelopeNames(unittest.TestCase):
             with self.assertRaises(ValueError):
                 act()
             self.assertFalse(Path(self.path).exists())
+
+    def test_extend_words_a_folded_new_entry_as_a_refused_input_naming_the_field(self):
+        outbox = Outbox(self.path)
+        Path(self.path).write_text("[" + json.dumps(entry("e-0"), separators=(",", ":")) + "]")
+        before = Path(self.path).read_bytes()
+        bad = entry(envelope=True, run="r-1")
+        bad["envelope"]["Type"] = "broker.snapshot"
+        with self.assertRaises(OutboxInvalid) as ctx:
+            outbox.extend([entry("e-2"), bad])
+        message = str(ctx.exception)
+        self.assertRegex(message, r"^an input for .*outbox")
+        self.assertIn("states \"type\" more than once", message.lower())
+        self.assertTrue(message.endswith("nothing was recorded"), message)
+        self.assertNotIn("element", message)
+        self.assertEqual(Path(self.path).read_bytes(), before)
 
 
 class StagedScan(unittest.TestCase):
