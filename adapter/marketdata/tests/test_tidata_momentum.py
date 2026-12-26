@@ -1620,6 +1620,28 @@ class UnlistedAfterSyncFailureTest(unittest.TestCase):
         self.assertEqual(status, 0, err)
         self.assertEqual(self.listed()[-2:], [first.name, second.name])
 
+    def test_a_failed_manifest_write_of_the_recovered_entry_links_nothing_and_a_later_firing_recovers_it(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        self.assertEqual(self.fire(D(2026, 12, 1), fail_when=first)[0], 1)
+        before, on_disk = self.listed(), self.manifest.read_bytes()
+        replace = os.replace
+
+        def replace_or_fail(src, dst, *args, **kw):
+            if os.path.basename(dst) == self.manifest.name:
+                raise OSError("manifest write failed")
+            return replace(src, dst, *args, **kw)
+        with mock.patch.object(os, "replace", side_effect=replace_or_fail):
+            status, out, err = self.job.main(after_settle(D(2026, 12, 2)))
+        self.assertEqual(status, 1, err)
+        self.assertIn("manifest write failed", err)
+        self.assertEqual(out.strip(), "")
+        self.assertFalse(second.exists())
+        self.assertEqual(self.manifest.read_bytes(), on_disk)
+        self.assertEqual(self.listed(), before)
+        status, _, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-2:], [first.name, second.name])
+
 
 class ManifestRecoveryTest(unittest.TestCase):
     """The manifest is written before the run's first file, so a stop between the two leaves a file the next

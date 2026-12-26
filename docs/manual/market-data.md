@@ -1387,9 +1387,14 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    after its link failed with `NotDurable`) is taken in only if it
    encodes again byte for byte. Its folders are then synced and its entry
    written to the manifest before the firing links any other file, so a
-   second sync failure still leaves only one file unlisted. If that sync or
-   write fails, the firing stops with nothing more linked and the next one
-   takes the file in again. One run of the instance's job at a time
+   second sync failure still leaves only one file unlisted. If the sync of
+   the file's folders fails, the firing stops with `NotDurable`. If the
+   manifest write fails, it stops with the operating system's own error
+   (not `NotDurable`). Either way nothing more is linked. If the write
+   failed before the manifest was replaced, the next firing takes the file
+   in again. If the manifest was replaced and only the sync of its folder
+   failed, the file is already listed and the next firing reads it as
+   listed. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
    held writes nothing. It succeeds quietly until 08:00 New York on the
    trading day after the latest settled session, even if you asked for an
