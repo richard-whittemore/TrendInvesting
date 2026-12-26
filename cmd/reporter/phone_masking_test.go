@@ -965,3 +965,31 @@ func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
 		}
 	}
 }
+
+// A configured account written in lower case is still an IBKR account
+// number, so it is masked inside words and as a whole token: the shape
+// check reads it upper-cased (alerts-and-dashboard.md, "Account numbers on
+// the phone").
+func TestPhoneMasksLowerCaseConfiguredAccount(t *testing.T) {
+	a := report.IncompleteReadUnreadableAlert("u0000001", "unreadable for u0000001 and xu0000001y", t0)
+	got := phoneCopy(a, "u0000001")
+	for _, field := range []string{got.AccountID, got.Key, got.Title, got.Body} {
+		if strings.Contains(field, "u0000001") {
+			t.Errorf("want the lower-case account masked, got %q", field)
+		}
+	}
+}
+
+// The literal matcher reports every occurrence, overlapping ones included, so
+// a self-overlapping account is masked whole (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestMatchAccountLiteralFindsOverlappingOccurrences(t *testing.T) {
+	var got [][2]int
+	matchAccountLiteral("121212121", "1212121", func(start, end int) {
+		got = append(got, [2]int{start, end})
+	})
+	want := [][2]int{{0, 7}, {2, 9}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("want %v, got %v", want, got)
+	}
+}

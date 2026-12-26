@@ -709,7 +709,9 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		// dry-run alias with digits would redact unrelated hosts, instances
 		// and figures holding the same digits
 		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-		if len(id) <= len(text) && accountid.Is(id) {
+		// The shape is read upper-cased, so an account configured in lower
+		// case is still masked (fail closed).
+		if len(id) <= len(text) && accountid.Is(strings.ToUpper(id)) {
 			matchAccountLiteral(text, id, record)
 		}
 	}

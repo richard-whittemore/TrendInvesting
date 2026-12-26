@@ -246,12 +246,12 @@ explained sends nothing. The alert says what differs, the state the account
 is now in, what it still does and what it has stopped doing.
 The state is the account's whole state, not just this
 reconciliation's: an account already Halted is told it is still Halted, and a
-Degraded account's scope includes what was already frozen. An alert that needs action repeats
+Degraded account's scope includes what was already frozen. The alert repeats
 (every 30 minutes by default) until you acknowledge it with
-`operator acknowledge` ([operator](operator.md)). The one exception is a
-pending cash increase on a Normal account, which withholds and stops nothing:
-it is for information and is sent once ([alerts-and-dashboard](alerts-and-dashboard.md),
-"Action needed or for information").
+`operator acknowledge` ([operator](operator.md)), with one exception: a
+pending cash increase is sent once, for information, when the account is
+Normal, the kill switch is off and no earlier decrease is undecided
+([alerts-and-dashboard](alerts-and-dashboard.md), "Action needed or for information").
 
 Read the full alert on your own ntfy server or the dashboard for the figures
 and the reasons a comparison failed. For an **unverifiable** result, the
