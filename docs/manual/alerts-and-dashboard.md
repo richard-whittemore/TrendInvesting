@@ -842,7 +842,7 @@ any other; a failure hook that pages drops the unit's holds the same way. A
 hook with no working channel keeps them for the next check. A drop the hook
 cannot save never stops its page: the page says the unit-failure record could
 not be saved, and the hook then fails. Neither does the record's lock. The
-Pushover title of such a page starts "Reporter state not saved." (with the
+Pushover title of a page sent after a failed save of the record starts "Reporter state not saved." (with the
 unit's instruction kept), and a reminder sent later in the same firing says
 so too. The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
