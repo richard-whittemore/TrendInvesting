@@ -398,6 +398,9 @@ class UrgentSnapshots:
         """Put reading's reconciliation and broker snapshot in the outbox in one write; why not, "" once they are."""
         if reading.as_of < owed.alarm_at:
             return "IBKR dated it before the alarm's reading"
+        # IBKR's stamp, taken after the read, is judged again: the step's own clock check came before it.
+        if _new_york_day(reading.as_of) != _new_york_day(owed.alarm_at):
+            return "IBKR dated it on a later New York date than the alarm's reading"
         if not market_open(reading.as_of):
             return "it was read outside the session"
         snapshot_id = self._new_id(BROKER_SNAPSHOT_TYPE) + ID_SUFFIX
