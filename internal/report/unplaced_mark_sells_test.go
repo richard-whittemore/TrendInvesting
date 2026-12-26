@@ -222,7 +222,21 @@ func TestEveryPlacementProblemWithholdsTheMomentumSellVerdicts(t *testing.T) {
 		}
 	}
 	refusal := event.InputRefusedPayload{InputID: "X", InputType: typ, Reason: markedReason}
+	closeID := "session:" + unplacedFilled.Format(time.RFC3339)
+	besideAClose := func(version uint32, payload any) func(*logRun) {
+		return func(r *logRun) {
+			r.closeAt(unplacedFilled)
+			r.add(journal.KindDecision, event.InputRefusedEventType, version, "input-refused:"+closeID, unplacedFilled, payload)
+			r.out[len(r.out)-1].Envelope.CausationID = closeID
+		}
+	}
 	cases := map[string]func(*logRun){
+		"a version 1 mark beside a session close": besideAClose(event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: closeID, InputType: event.SessionClosedEventType, Reason: markedReason}),
+		"a version 2 mark beside a session close": besideAClose(event.InputProcessingFailedVersion,
+			event.InputProcessingFailedPayload{InputID: closeID, InputType: event.SessionClosedEventType, Outcome: event.OutcomeProcessingFailed, Reason: "r"}),
+		"an unknown version beside a session close": besideAClose(99,
+			event.InputRefusedPayload{InputID: closeID, InputType: event.SessionClosedEventType, Reason: markedReason}),
 		"an absent input beside a cased ID":               marked(`{"input_id":"ghost","INPUT_ID":"X","input_type":"` + typ + `","reason":"r"}`),
 		"a cased ID":                                      marked(`{"INPUT_ID":"X","input_type":"` + typ + `","reason":"r"}`),
 		"a cased alias before the ID":                     marked(`{"INPUT_ID":"first","input_id":"X","input_type":"` + typ + `","reason":"r"}`),
