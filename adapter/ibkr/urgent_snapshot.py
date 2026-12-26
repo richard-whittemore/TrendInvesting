@@ -68,7 +68,7 @@ from collections import namedtuple
 from delivery import market_open, nyse_calendar
 from flex import _write_whole
 from margin_reading import MARGIN_READING_TYPE, _time
-from relay import LOG_INPUT, _committed_groups
+from relay import LOG_INPUT, RETIRED_ID, RETIRED_TYPE, _committed_groups
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, broker_snapshot_record, reconciliation_record
 
 log = logging.getLogger("ibkr")
@@ -171,10 +171,15 @@ class UrgentSnapshots:
         """Strike an extra snapshot an earlier turn or start left in the outbox, but an input awaiting its reply.
 
         That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4).
+        input is (ADR 0027 section 4). A retirement named after an extra
+        snapshot's input ends as its ID does, but is never struck here: it is
+        checked at IBKR before it is sent, as any other (Relay.check_queued_retirement;
+        ADR 0026, amended 2026-10-22, "The adapter", and its note of
+        2026-12-26), and struck unsent the engine would hold a never-sent
+        order as working (fail closed, AGENTS.md).
         """
         left = [e["id"] for e in self._outbox.load()
-                if e["id"].endswith(SENT_IDS)]
+                if e["id"].endswith(SENT_IDS) and e["event_type"] != RETIRED_TYPE and not e["id"].startswith(RETIRED_ID)]
         if not left:
             return
         waiting = self._pending.load()

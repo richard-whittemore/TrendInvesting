@@ -3086,8 +3086,13 @@ class LoopTests(unittest.TestCase):
     # awaiting its reply is checked at IBKR again just before it is sent
     # (ADR 0026, amended 2026-10-22, "The adapter", and its note of
     # 2026-12-26; ADR 0025 point 5).
-    def queue_cleared_retirement(self, input_id="session:0", form="plain"):
-        """Queue a retirement of tw-paper-1 as retire_order does, with no input awaiting its reply; the outbox's bytes."""
+    def queue_cleared_retirement(self, input_id="session:0", form="plain", mark=None):
+        """Queue a retirement of tw-paper-1 as retire_order does, with no input awaiting its reply; the outbox's bytes.
+
+        The state the adapter is in once the releasing input is settled:
+        PendingInput.clear has removed the hand-over record with the input, so
+        the order has no mark, unless mark is given.
+        """
         pending = PendingInput(self.pending)
         order = json.loads((TESTDATA / "paper_released.json").read_text())
         at = datetime(2026, 10, 16, 20, 30, tzinfo=timezone.utc)
@@ -3099,6 +3104,11 @@ class LoopTests(unittest.TestCase):
             [queued] = outbox.load()
             outbox.append(dict(queued, id=named))
         self.assertIsNone(pending.load())
+        if mark is None:
+            os.remove(pending.handover_path)
+            self.assertEqual(pending.handovers(), {})
+        else:
+            self.assertEqual(pending.handovers(), {"tw-paper-1": mark})
         return Path(self.pending + OUTBOX_SUFFIX).read_bytes()
 
     def delivered_retirements(self, engine=None):
@@ -3177,7 +3187,7 @@ class LoopTests(unittest.TestCase):
                 loop.step()
                 self.assertEqual(self.delivered_retirements(), [], "held: nothing is judged on that read")
                 self.assertEqual(len(self.queued_retirements()), 1)
-                self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "never-sent"})
+                self.assertEqual(PendingInput(self.pending).handovers(), {}, "a hold writes no mark")
                 self.settle(loop, steps=10)
                 loop.close()
                 self.assertEqual(self.delivered_retirements(), ["order-retired:tw-paper-1"],
@@ -3406,7 +3416,16 @@ class LoopTests(unittest.TestCase):
                     loop.close()
                     self.assertEqual(self.delivered_retirements(), ["order-retired:tw-paper-1"])
                 else:
+                    # Stopped after the decision, the order has no mark (the
+                    # hand-over record went with its input): the record still
+                    # wins, and the check writes the mark --sent then reads.
+                    self.assertEqual(PendingInput(self.pending).handovers(),
+                                     {} if write == "after_decision" else {"tw-paper-1": "at-broker"})
                     self.assert_stops_at_it(self.gateway(), outbox, "session:0")
+                    self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
+                                                 "IBKR shows it working"]), 0)
+                    self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "sent"})
+                    self.assertEqual(self.queued_retirements(), [])
 
     def test_a_queued_retirement_found_at_ibkr_stops_at_every_start_until_sent(self):
         outbox = self.queue_cleared_retirement()
@@ -3505,6 +3524,48 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), queued[0], "kept, unsent")
         self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "at-broker"})
         self.assertEqual([d.get("input_id") for d in self.at_broker_decisions()], [input_id])
+
+    def test_an_urgent_named_retirement_left_queued_outlives_the_extra_snapshots_clean_up(self):
+        # The extra snapshot's clean-up (UrgentSnapshots.drop_unsent) strikes
+        # its own inputs left queued, but never a retirement named after one:
+        # struck, the engine would hold a never-sent order as working. It is
+        # checked at IBKR as any other: held, it waits; shown, every start
+        # stops at it (ADR 0026, amended 2026-10-22, "The adapter", and its
+        # note of 2026-12-26; fail closed, AGENTS.md).
+        input_id = "alarm:1" + ID_SUFFIX
+        named = "order-retired:tw-paper-1:" + input_id
+        with self.subTest(case="nothing_shown"):
+            self.setUp()
+            self.queue_cleared_retirement(input_id, "input_named")
+            loop = self.loop()
+            loop.start()
+            self.settle(loop, steps=5)
+            loop.close()
+            self.assertEqual(self.delivered_retirements(), [named])
+            self.assertEqual(self.queued_retirements(), [])
+        with self.subTest(case="held"):
+            self.setUp()
+            outbox = self.queue_cleared_retirement(input_id, "input_named")
+            fake = DropsOnTheRelaysOrderRead()
+            fake.summary = list(SUMMARY)
+            loop = self.loop(fake=fake)
+            loop.start()
+            loop.step()
+            self.assertEqual(self.delivered_retirements(), [])
+            self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), outbox, "held, not struck")
+            self.settle(loop, steps=10)
+            loop.close()
+            self.assertEqual(self.delivered_retirements(), [named], "checked again once reconciled, then sent once")
+        with self.subTest(case="shown"):
+            self.setUp()
+            outbox = self.queue_cleared_retirement(input_id, "input_named")
+            for _ in range(2):
+                fake = ShowsOnTheRelaysRead("tw-paper-1")
+                fake.summary = list(SUMMARY)
+                self.assert_stops_at_it(fake, outbox, input_id)
+            self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
+                                         "IBKR shows it working"]), 0)
+            self.assertEqual(self.queued_retirements(), [])
 
     def test_a_report_on_an_order_whose_retirement_was_delivered_reaches_the_engine_and_stops_the_adapter(self):
         # The adapter's side of the backstop when the check passed and the

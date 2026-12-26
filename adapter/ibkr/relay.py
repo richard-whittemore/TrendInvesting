@@ -486,13 +486,23 @@ class NeverSentAtBroker(HandoverUnconfirmed):
     rather than pass over an order the broker has.
     """
 
-    def __init__(self, client_order_id):
-        Exception.__init__(
-            self,
-            "order {0} was settled as never sent, but IBKR shows an open order or execution whose orderRef is {0}; "
-            "nothing else is sent: check the order at IBKR, then, with the adapter stopped, mark it sent with "
-            "python3 adapter/ibkr/relay.py resolve PENDING_FILE {0} --sent --reason \"what IBKR shows\" "
-            "(docs/manual/redelivery.md)".format(client_order_id))
+    def __init__(self, client_order_id, on_record=False):
+        """on_record: raised on the relay's record alone, with nothing read at IBKR (Relay.check_queued_retirement)."""
+        if on_record:
+            message = (
+                "order {0} was settled as never sent, but the adapter's record says IBKR showed an open order or "
+                "execution whose orderRef is {0}; its retirement is kept unsent and nothing else is sent, whatever "
+                "IBKR shows now: with the adapter stopped, mark it sent with python3 adapter/ibkr/relay.py resolve "
+                "PENDING_FILE {0} --sent --reason \"what IBKR showed\", or run that again to finish one a stop "
+                "left part way (docs/manual/ibkr-adapter.md, \"A queued retirement is checked at IBKR before it is "
+                "sent\")")
+        else:
+            message = (
+                "order {0} was settled as never sent, but IBKR shows an open order or execution whose orderRef is "
+                "{0}; nothing else is sent: check the order at IBKR, then, with the adapter stopped, mark it sent "
+                "with python3 adapter/ibkr/relay.py resolve PENDING_FILE {0} --sent --reason \"what IBKR shows\" "
+                "(docs/manual/redelivery.md)")
+        Exception.__init__(self, message.format(client_order_id))
         self.client_order_id = client_order_id
 
 
@@ -1624,7 +1634,7 @@ class Relay:
             if found == "at-broker":
                 _record_found_at_broker(self._pending, cid, retiring, self._now(), self._today())
         if found != "read":
-            raise NeverSentAtBroker(cid)
+            raise NeverSentAtBroker(cid, on_record=True)
         if cid in _tags(self._broker_orders()):
             with self._step:
                 self._require_held()

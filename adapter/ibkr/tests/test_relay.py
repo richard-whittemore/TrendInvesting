@@ -3048,10 +3048,17 @@ class RetireTests(unittest.TestCase):
                     relay.check_queued_retirement(entry)
                     self.assertEqual(reads, [1])
                 elif outcome == "stop":
-                    with self.assertRaises(relay_module.NeverSentAtBroker):
+                    with self.assertRaises(relay_module.NeverSentAtBroker) as caught:
                         relay.check_queued_retirement(entry)
                     self.assertEqual(reads, [], "the record wins: no read")
                     self.assertEqual(self.pending.handovers(), {"tw-1": "at-broker"})
+                    # Nothing was read, so the stop names the record, not
+                    # what IBKR shows now, and the chapter the stop is in.
+                    message = str(caught.exception)
+                    self.assertIn("the adapter's record says IBKR showed an open order or execution", message)
+                    self.assertNotIn("but IBKR shows", message)
+                    self.assertIn("--sent", message)
+                    self.assertIn("docs/manual/ibkr-adapter.md", message)
                 else:
                     with self.assertRaises(HandoverRecordInvalid) as caught:
                         relay.check_queued_retirement(entry)
