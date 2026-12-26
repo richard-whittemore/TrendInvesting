@@ -185,8 +185,9 @@ def run_units(units, workers, args, work):
             # The handler skips a unit being polled; this check stops the run before any write after such a skip.
             check_interrupted()
             for unit in ended:
-                running.remove(unit)
                 unit.finish()
+                check_interrupted()  # after the read, before any print: a signal recorded meanwhile prints no result
+                running.remove(unit)
                 if unit.listing and not unit.problem:
                     continue
                 skipped = " ({} skipped)".format(unit.skipped) if unit.skipped else ""
