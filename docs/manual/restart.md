@@ -971,6 +971,25 @@ presence refusal above. The engine cannot see a log moved out of the state
 directory (a stated limit): once you move a continuation out, it is your
 record, not the engine, that says X is never resumed.
 
+The check is made only on a `-resume`, so it never blocks the recovery a
+refusal names: once every entry is moved out (the procedure below), the fresh
+run F with `-approval` naming X, written by `operator approve -log X`, starts
+for both strategies, and a later `-resume F` of that run after a crash goes on.
+An IRA fresh start is not checked against the folder, so F also starts with
+an entry left in `quarantine/`, but `-resume F` is then refused while it sits
+there: an entry of X's start is another start than F's, never shown to hold
+nothing beyond F. The refusal's way on holds here too: stop for a person and
+keep every log unchanged. A fresh run approved from F, or a resume of F that
+cannot be read from its first record, gets the same refusal (a readable resume
+of F gets the continuation refusal above instead), so never move an entry out
+on the message alone. Only once a person has established,
+from its records, that no run after F released an order or recorded a
+decision (for example, that every entry is of X's start, X's history and not
+F's), move every entry out by the procedure below and resume F. If an entry
+may be such a run, or you cannot tell, never resume F: start a fresh run from
+a reconciled baseline. Dry-run and paper runs apply the same rule; a live
+`-resume` is refused by the sending gate before the folder is read.
+
 **The procedure**, done by the owner with the engine and adapter stopped and
 every prerequisite of "An unrecoverable log"
 ([durable log runbook](../runbooks/durable-log.md#an-unrecoverable-log),
