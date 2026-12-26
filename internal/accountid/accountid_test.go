@@ -181,6 +181,19 @@ func TestBoundedAgreesWithIs(t *testing.T) {
 		{"DUX12345DUY", []int{0, 8}, "DUX12345"},
 		{"aDU0000003", []int{2, 10}, "U0000003"},
 		{"U1234567890123", []int{0, 14}, "U1234567890123"},
+		// At and just past the nine-digit maximum of one or two capitals and
+		// digits; U and DU take any number of four or more digits.
+		{"AB123456789", []int{0, 11}, "AB123456789"},
+		{"AB1234567890", []int{0, 12}, ""},
+		{"Q123456789", []int{0, 10}, "Q123456789"},
+		{"Q1234567890", []int{0, 11}, ""},
+		{"xAB1234567890", []int{1, 3, 13}, ""},
+		{"xAB123456789", []int{1, 3, 12}, "AB123456789"},
+		{"ZZU12345678901", []int{0, 2, 14}, "U12345678901"},
+		{"DU123456789012", []int{0, 14}, "DU123456789012"},
+		{"DFXXXXX1", []int{0, 8}, "DFXXXXX1"},
+		{"DFXXXX1", []int{0, 7}, "DFXXXX1"},
+		{"DFXXX1", []int{0, 6}, ""},
 	} {
 		boundary := make([]bool, len(tc.s)+1)
 		for _, c := range tc.cuts {

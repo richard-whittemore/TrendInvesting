@@ -1546,8 +1546,9 @@ overlap, the two are replaced by a single `[redacted]`. If two copies of the
 key overlap, the same redaction also covers the letters and digits touching
 either end, since they may be part of an account number. The start and end
 of every place the key appears are word edges on their own, whatever the
-other places are, so an account number that starts inside one copy of the
-key and ends where the next begins is read whole: with the key
+other places are, and so is every letter or digit inside a copy of the key.
+An account number that starts anywhere inside one copy of the key and ends
+where the next begins is read whole: with the key
 `order:AB12345`, `order:AB123456789order:AB12345` goes as
 `[redacted][redacted]`. Letters and digits between two copies of the key stay
 readable only when no account number between word edges covers them:

@@ -604,10 +604,11 @@ const spanFiller byte = 0
 // occurrence also ends a word, as the redaction marker would, and an account
 // written right against it is masked. Every occurrence of each configured
 // account and each extra literal is found in the original text. Each
-// literal occurrence's start and end are also word edges independently of
-// the other occurrences: an account between any two edges, a parsed escape's
-// end or ordinary word boundaries is masked (accountid.Bounded), so one that
-// starts inside one occurrence and ends at the next is read whole. Overlapping
+// literal occurrence's start, end and every offset inside it are also word
+// edges independently of the other occurrences: an account between any two
+// edges, a parsed escape's end or ordinary word boundaries is masked
+// (accountid.Bounded), so one that starts anywhere inside one occurrence and
+// ends at the next is read whole. Overlapping
 // spans merge into one redaction, so none cuts another short.
 // Last, a run with an account-shaped tail beside a span is masked
 // (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
@@ -638,7 +639,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				})
 			}
 		}
-		accountid.Bounded(text, edge, record)
 		bounded := []byte(text)
 		covered := make([]bool, len(text))
 		start, overlap := 0, false
@@ -665,6 +665,13 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				overlap = false
 			}
 		}
+		// Every byte inside an occurrence is masked anyway, so an account may
+		// start or end at any of them, word edge or not, and still not cut
+		// the redaction short ("Account numbers on the phone").
+		for i, inside := range covered {
+			edge[i] = edge[i] || inside
+		}
+		accountid.Bounded(text, edge, record)
 		accountPasses(bounded, record)
 	}
 	for _, id := range accounts {

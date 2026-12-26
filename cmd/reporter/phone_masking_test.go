@@ -772,10 +772,11 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 // starting in the gap and ending inside the next, after any Go escape
 // (alerts-and-dashboard.md, "Account numbers on the phone"; internal/accountid).
 func TestRedactedKeySplitAccountsLeakNoDigit(t *testing.T) {
-	keys := []string{"order:AB12345", "order:DU0000001", "AB12345", "DU12345", "U1234567", "x:U12345"}
+	keys := []string{"order:AB12345", "order:DU0000001", "AB12345", "DU12345", "U1234567", "x:U12345", "xU1234567", "U1234567:xAB12345"}
 	accounts := []string{
 		"AB123456789", "AB12345678", "AB123456", "DU0000003", "DUX12345", "DF1234567",
 		"U1234567", "U12345678", "DU12345", "DU1AB12345", "ZU12345", "U1234567U12345",
+		"AB12345678", "AB123456789",
 	}
 	escapes := []string{"", "see ", `\x1D`, `\x1`, `\u001D`, `\101`, `\n`, `\q`, "x"}
 	checked := 0
@@ -823,6 +824,41 @@ func TestRedactedKeySplitAccountsLeakNoDigit(t *testing.T) {
 		}
 	}
 	if checked < 1000 {
+		t.Fatalf("checked only %d bodies", checked)
+	}
+}
+
+// An account can start at any byte inside a redacted key occurrence, word
+// edge or not, and run into the gap before the next occurrence; no digit of it
+// reaches the phone (alerts-and-dashboard.md, "Account numbers on the phone";
+// internal/accountid).
+func TestRedactedKeyAccountStartingMidOccurrenceLeaksNoDigit(t *testing.T) {
+	for _, tc := range []struct{ key, body, want string }{
+		{"xU1234567", "xU123456789xU1234567", "[redacted][redacted]"},
+		{"U1234567:xAB12345", "U1234567:xAB12345678U1234567:xAB12345", "[redacted][redacted]"},
+	} {
+		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
+			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
+		}
+	}
+	keys := []string{"xU1234567", "U1234567:xAB12345", "order:AB12345", "order:DU0000001", "AB12345", "x:U12345", "qDUX1234"}
+	gaps := []string{"1", "9", "89", "789", "6789", "56789", "12", "123456", "A1", "X12"}
+	checked := 0
+	for _, key := range keys {
+		for start := range key {
+			for _, gap := range gaps {
+				if !accountid.Is(key[start:] + gap) {
+					continue
+				}
+				checked++
+				body := key + gap + key
+				if got := phoneCopy(report.Alert{Key: key, Body: body}).Body; strings.ContainsAny(got, "0123456789") {
+					t.Errorf("key %q, body %q (account from offset %d): a digit reached the phone: %q", key, body, start, got)
+				}
+			}
+		}
+	}
+	if checked < 20 {
 		t.Fatalf("checked only %d bodies", checked)
 	}
 }
