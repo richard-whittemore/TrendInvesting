@@ -160,3 +160,36 @@ func TestFlexReadingPagesWhenThePagingPolicyCannotLoad(t *testing.T) {
 		t.Errorf("want the reader's page despite the configuration fault, got %v", got)
 	}
 }
+
+// The reader stamps checked_at as it begins and its timer fires on the
+// reporter's five-minute marks, so a reading can begin after the firing's
+// clock is taken and before the status file is read: that is a reading
+// begun, not a stamp ahead of the clock, and pages nothing. A stamp ahead of
+// the clock as the file is read still pages (docs/manual/reconciliation.md,
+// "When no reading ran").
+func TestFlexReadingBegunDuringTheFiringIsNotAheadOfTheClock(t *testing.T) {
+	at := nyAt(2026, 10, 23, 9, 5)
+	read := func() time.Time { return at.Add(time.Minute) }
+	for name, tc := range map[string]struct {
+		begun time.Time
+		pages int
+	}{
+		"begun during the firing": {at.Add(30 * time.Second), 0},
+		"ahead of the clock":      {at.Add(time.Hour), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir() + "/flex/boost"
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ledger := dir + "/cash-movements.jsonl"
+			writeFileT(t, ledger+".status.json", `{"state":"running","checked_at":"`+tc.begun.UTC().Format(time.RFC3339)+`"}`+"\n")
+			r := &policyRecorder{channel: "ntfy"}
+			p := &pagingPolicy{bypass: true}
+			errs := p.flexReadingStep("boost", ledger, []sender{r}, nil, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, read, func() error { return nil })
+			if len(errs) != 0 || len(r.alerts) != tc.pages {
+				t.Errorf("want %d alert(s), got %v %v", tc.pages, r.alerts, errs)
+			}
+		})
+	}
+}

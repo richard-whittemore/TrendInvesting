@@ -33,12 +33,16 @@ func FlexReadingMissingKey(instance string) string {
 // and reports an urgent alert when the latest trading morning past its
 // deadline has no reading begun: the status file's checked_at is before that
 // day in New York. A reading that began, whatever its end, is not this
-// alert: a set-aside reading fails its unit, which pages. No status file,
-// one that cannot be read as the reader writes it, one stamped after now (a
-// clock that stepped back, or a file restored or edited), a ledger outside
-// the flex/<instance> folder (as LoadCashLedgerFor refuses), or a day the
-// calendar cannot place is no proof of a reading (AGENTS.md: fail closed).
-func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, error), now time.Time) (Alert, bool) {
+// alert: a set-aside reading fails its unit, which pages. now is the
+// firing's clock, which places the due morning and stamps the alert; clock
+// is read after the status file, because the reader stamps checked_at as it
+// begins, so a reading begun since now is a reading, not a future stamp. No
+// status file, one that cannot be read as the reader writes it, one stamped
+// after clock (a clock that stepped back, or a file restored or edited), a
+// ledger outside the flex/<instance> folder (as LoadCashLedgerFor refuses),
+// or a day the calendar cannot place is no proof of a reading (AGENTS.md:
+// fail closed).
+func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, error), now time.Time, clock func() time.Time) (Alert, bool) {
 	day, err := dueMorning(now)
 	why := ""
 	switch {
@@ -54,11 +58,12 @@ func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, 
 		case rerr != nil:
 			why = fmt.Sprintf("its status file cannot be read: %v", withoutPath(rerr))
 		default:
+			read := clock()
 			status, derr := event.DecodeFlexStatus(raw, instance)
 			if derr != nil {
 				why = "its status file is not as the reader writes it"
-			} else if checked := status.CheckedAt.In(nysecalendar.NewYork); checked.After(now) {
-				why = "its last reading began " + checked.Format("2006-01-02 15:04") + " New York, after this firing's clock, so it proves no reading"
+			} else if checked := status.CheckedAt.In(nysecalendar.NewYork); checked.After(read) {
+				why = "its last reading began " + checked.Format("2006-01-02 15:04") + " New York, after the reporter's clock as it read the file, so it proves no reading"
 			} else if checked.Before(day) {
 				why = "its last reading began " + checked.Format("2006-01-02 15:04") + " New York, none since"
 			}

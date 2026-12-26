@@ -1462,7 +1462,10 @@ readers whose [token expiry](#flex-token-expiry) it tracks, even when it
 cannot load `reporter.env`. At every firing it looks at the last trading day
 whose 09:00 New York has passed (after every reader's last firing and the
 adapter's wait for the executions proof): a status file whose `checked_at` is
-before that day, or after the reporter's own clock, sends one urgent page,
+before that day, or after the reporter's own clock as it reads the file (a
+clock that stepped back, or a file restored or edited: a reading that begins
+while the reporter is firing is stamped before that clock, so it counts as
+begun), sends one urgent page,
 `<account>: no Flex reading began on the last trading morning
 (ti-flex@<account>.service)`, its text naming that day. So does a status file
 that is missing, cannot be read or is not as the reader writes it, and a

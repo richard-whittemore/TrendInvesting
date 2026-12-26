@@ -16,12 +16,14 @@ import (
 // before it wrote its status file also fails its unit, so this page may come
 // with that failed-unit page. The readers enabled are the fixed flexReaders,
 // checked even when reporter.env cannot be loaded (ADR 0019: a configuration
-// fault cannot hide capital-safety alerts).
-func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
+// fault cannot hide capital-safety alerts). at is the firing's clock, for
+// the due morning and delivery; now is read again after the status file, as
+// the clock its checked_at must not be ahead of.
+func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, now func() time.Time, record func() error) []error {
 	if !slices.Contains(flexReaders, instance) || ledger == "" {
 		return nil
 	}
-	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at); missing {
+	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at, now); missing {
 		// Observed when first sent, so the clock marks it open until resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
 			sent[observed] = at

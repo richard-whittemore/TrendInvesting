@@ -11,7 +11,9 @@ import (
 
 // flexReaders are the two paper logins with enabled Flex readers
 // (reconciliation.md, "Flex token expiry"): a fixed list, not read from
-// reporter.env, so a fault in that file cannot switch a reader's checks off.
+// reporter.env, so a fault in that file cannot switch off the no-reading
+// check (flexReadingStep); the token-expiry check still needs the file's
+// dates (flexTokenStep).
 var flexReaders = []string{"boost", "trad-ira"}
 
 // flexExpiryDates reads only the non-secret reporter settings for the
