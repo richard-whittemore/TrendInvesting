@@ -121,27 +121,40 @@ func (n name) price(cal []string, i int, janFall bool) float64 {
 // fills at the next session's open, at that session's close capped by its
 // limit, with a commission of 0.5. A sale's proceeds settle a session later.
 // Holdings are in the run's quantity units at scale (ADR 0026, D7-F): whole
-// shares at scale zero, ten-thousandths at 10000.
+// shares at scale zero, ten-thousandths at 10000. With wholeShareReports
+// its snapshots and reconciliations report whole shares at scale zero
+// whatever the run's scale; its holdings must then be whole shares.
 type ira struct {
 	account            string
 	scale              int64
+	wholeShareReports  bool
 	settled, unsettled float64
 	held               map[string]int64
 	pending            []event.OrderReleasedPayload
 }
 
+// reported is the scale the account's reports carry and a holding in it.
+func (a *ira) reported(q int64) (scale, quantity int64) {
+	if a.wholeShareReports {
+		return 0, q / event.QuantityUnits(a.scale)
+	}
+	return a.scale, q
+}
+
 func (a *ira) snapshot(at time.Time, prices map[string]float64) event.AccountCashSnapshotPayload {
 	net := float64(a.settled + a.unsettled)
 	var positions []event.AccountPosition
+	scale, _ := a.reported(0)
 	for _, id := range slices.Sorted(mapsKeys(a.held)) {
 		if a.held[id] != 0 {
-			positions = append(positions, event.AccountPosition{InstrumentID: id, Quantity: a.held[id]})
+			_, q := a.reported(a.held[id])
+			positions = append(positions, event.AccountPosition{InstrumentID: id, Quantity: q})
 			net += float64(float64(a.held[id]) / float64(event.QuantityUnits(a.scale)) * prices[id])
 		}
 	}
 	return event.AccountCashSnapshotPayload{
 		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
-			QuantityScale: a.scale, AccountID: a.account, AsOf: at, NetLiquidation: net, Currency: "USD", Positions: positions,
+			QuantityScale: scale, AccountID: a.account, AsOf: at, NetLiquidation: net, Currency: "USD", Positions: positions,
 		},
 		SettledCash: new(float64(a.settled)), TotalCash: float64(a.settled + a.unsettled),
 	}
@@ -151,13 +164,15 @@ func (a *ira) snapshot(at time.Time, prices map[string]float64) event.AccountCas
 // total cash.
 func (a *ira) reconciliation(id string, at time.Time) event.ReconciliationPayload {
 	positions := []event.AccountPosition{}
+	scale, _ := a.reported(0)
 	for _, id := range slices.Sorted(mapsKeys(a.held)) {
 		if a.held[id] != 0 {
-			positions = append(positions, event.AccountPosition{InstrumentID: id, Quantity: a.held[id]})
+			_, q := a.reported(a.held[id])
+			positions = append(positions, event.AccountPosition{InstrumentID: id, Quantity: q})
 		}
 	}
 	return event.ReconciliationPayload{
-		QuantityScale: a.scale, AccountID: a.account, ReconciliationID: id, Trigger: event.ReconciliationTriggerMorning, AsOf: at,
+		QuantityScale: scale, AccountID: a.account, ReconciliationID: id, Trigger: event.ReconciliationTriggerMorning, AsOf: at,
 		Unreadable: []string{}, Positions: positions, TotalCash: float64(a.settled + a.unsettled), Currency: "USD",
 	}
 }
@@ -268,6 +283,9 @@ type momentumOptions struct {
 	// sessions; the last session stays unfed, so a session before it can
 	// close a month early.
 	extraSessions []string
+	// wholeShareReports has the IRA report whole shares at scale zero, as
+	// before the venue reported in ten-thousandths, under either share rule.
+	wholeShareReports bool
 }
 
 type momentumResult struct {
@@ -300,7 +318,7 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 	rec := journal.NewRecorder(handler)
 	s := &stream{hash: event.TargetWeightConfigurationHash(cfg)}
 	res := momentumResult{run: run{recorder: rec, hash: s.hash}, stream: s, handler: handler}
-	acct := &ira{account: cfg.AccountID, scale: cfg.Execution.QuantityScale(), settled: 10000, held: map[string]int64{}}
+	acct := &ira{account: cfg.AccountID, scale: cfg.Execution.QuantityScale(), wholeShareReports: opts.wholeShareReports, settled: 10000, held: map[string]int64{}}
 	units := event.QuantityUnits(acct.scale)
 	for id, q := range opts.held {
 		acct.held[id] = q * units

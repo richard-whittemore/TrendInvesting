@@ -13,6 +13,9 @@ import (
 // ADR 0026, Budget: total-cash decisions do not depend on settled cash.
 func TestUnavailableSettledCashPreservesTotalCashDecisions(t *testing.T) {
 	opts := dryRun(event.TradingModeDryRun)
+	// The original run reads whole-share snapshots; the v6 pass restates
+	// them in ten-thousandths and must decide the same (ADR 0026, D7-F).
+	opts.wholeShareReports = true
 	opts.mutate = func(c *event.TargetWeightConfigurationPayload) {
 		c.Mode = event.TradingModeDryRun
 		c.Execution.ShareQuantity = event.ShareQuantityFractional
@@ -22,6 +25,7 @@ func TestUnavailableSettledCashPreservesTotalCashDecisions(t *testing.T) {
 	if len(released(t, original.decisions)) == 0 {
 		t.Fatal("no buys exercised")
 	}
+	restated := 0
 	cfg := momentumConfiguration()
 	opts.mutate(&cfg)
 	for _, version := range []uint32{6, 7} {
@@ -34,10 +38,10 @@ func TestUnavailableSettledCashPreservesTotalCashDecisions(t *testing.T) {
 			if in.Type == event.AccountSnapshotEventType {
 				var p event.AccountCashSnapshotPayload
 				decode(t, in, &p)
-				// The harness reports a D7-F run in ten-thousandths already;
-				// a whole-share snapshot is restated in them.
+				// A whole-share snapshot is restated in ten-thousandths.
 				if p.QuantityScale == 0 {
-					p.QuantityScale = 10000
+					restated++
+					p.QuantityScale = event.FractionalQuantityScale
 					for i := range p.Positions {
 						p.Positions[i].Quantity *= 10000
 					}
@@ -61,6 +65,9 @@ func TestUnavailableSettledCashPreservesTotalCashDecisions(t *testing.T) {
 		if !reflect.DeepEqual(decisions, original.decisions) {
 			t.Fatalf("v%d changed total-cash decisions", version)
 		}
+	}
+	if restated == 0 {
+		t.Fatal("no whole-share snapshot was restated")
 	}
 }
 

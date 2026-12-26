@@ -244,12 +244,23 @@ func grossCeilCents(f event.TargetWeightFillPayload) float64 {
 // total cash less only February's sale proceeds, which filled the day before
 // and sit inside the settlement window. January's, which filled on 2025-02-03,
 // are older than the window and count as cash (ADR 0026, amendment of
-// 2026-12-25, "Budget" and "Settlement window"). Holdings and prices are
-// synthetic.
+// 2026-12-25, "Budget" and "Settlement window"). The window is the ADR's 7
+// calendar days, written here rather than read from the engine, so a wrong
+// window length fails the test. It runs under each share rule. Holdings and
+// prices are synthetic.
 func TestCashAccountBudgetAcrossSellingMonths(t *testing.T) {
+	for _, rule := range cashAccountRules {
+		t.Run(rule.name, func(t *testing.T) { budgetAcrossSellingMonths(t, rule.mutate, rule.scale) })
+	}
+}
+
+func budgetAcrossSellingMonths(t *testing.T, mutate func(*event.TargetWeightConfigurationPayload), scale int64) {
 	const march = "2025-03-04"
+	// The settlement window of ADR 0026, amendment of 2026-12-25,
+	// "Settlement window": 7 calendar days.
+	const window = 7 * 24 * time.Hour
 	r := simulateMomentum(t, momentumOptions{
-		mutate: cashAccount, held: map[string]int64{"AAA": 60, "FFF": 50},
+		mutate: mutate, held: map[string]int64{"AAA": 60, "FFF": 50},
 		// April's first session follows 2025-03-04, so March closes there.
 		extraSessions: []string{"2025-04-01"},
 	})
@@ -262,15 +273,30 @@ func TestCashAccountBudgetAcrossSellingMonths(t *testing.T) {
 		if f.Side != event.OrderSideSell {
 			continue
 		}
+		if f.QuantityScale != scale {
+			t.Fatalf("%s sell fill at scale %d, want %d", f.InstrumentID, f.QuantityScale, scale)
+		}
 		sold = append(sold, f.FilledAt.Format(time.DateOnly)+" "+f.InstrumentID)
-		if f.FilledAt.Before(asOf.Add(-event.CashAccountSettlementWindow)) {
+		// January's fill is older than the window at the decision,
+		// February's inside it.
+		switch age := asOf.Sub(f.FilledAt); f.FilledAt.Format(time.DateOnly) {
+		case "2025-02-03":
+			if age <= window {
+				t.Fatalf("January's fill is %v before the decision, want more than %v", age, window)
+			}
 			outside += grossCeilCents(f)
-		} else {
+		case "2025-03-03":
+			if age >= window {
+				t.Fatalf("February's fill is %v before the decision, want less than %v", age, window)
+			}
 			inside += grossCeilCents(f)
 		}
 	}
 	if want := []string{"2025-02-03 FFF", "2025-03-03 AAA"}; !equalStrings(sold, want) {
 		t.Fatalf("sell fills %v, want %v", sold, want)
+	}
+	if inside <= 0 || outside <= 0 {
+		t.Fatalf("proceeds inside the window %.4f, outside %.4f; want both positive", inside, outside)
 	}
 	var total float64
 	for _, e := range r.inputs {
