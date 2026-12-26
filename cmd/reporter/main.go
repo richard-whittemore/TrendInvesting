@@ -358,9 +358,10 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	// The records set-aside pages still holding a Pushover receipt, under
-	// every label, have their emergency's cancel retried after this firing's
-	// pages (cancelAsideReceipts).
+	// Every records set-aside key in seen or sent, under every label: a
+	// firing with no refused tracker count ends them, and each one's
+	// requested Pushover cancel is retried after this firing's pages
+	// (cancelAsideReceipts).
 	asideKeys := recordsAsideKeys(seen, sent, recordsErr)
 	if !trackerRefused && len(asideKeys) > 0 {
 		// A firing that loads no refused tracker count ends the records
@@ -372,8 +373,10 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		// dropped here, before any page of the firing, whether or not its
 		// channel works; only the Pushover receipt and its cancel request
 		// are kept (forgetAlert), so the emergency is cancelled after the
-		// pages. The end is saved at once; if that save fails or the firing
-		// stops, the next firing finds the kept receipt and ends it again.
+		// pages. The end is saved at once. If that save fails, the state file
+		// still holds the delivery records and the next firing ends the
+		// incident again from them; if the firing stops after the save, the
+		// next firing finds the kept receipt and its cancel request.
 		for _, key := range asideKeys {
 			queueReceiptCancellations(seen, key, "", false)
 			forgetAlert(key, map[string]bool{issuesChannel: true}, seen, sent, repeats)

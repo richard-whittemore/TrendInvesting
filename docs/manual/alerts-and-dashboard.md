@@ -1474,7 +1474,7 @@ after Pushover accepted the message (the connection dropped, or a run stopped
 between the send and the save): the next firing then sends it once more.
 An emergency's answer carries a receipt, which the reporter keeps in its state
 file (never printed or logged). When an incident ends (the clock check passing again, a Gateway logged in
-again, a failed unit seen well, a cleared notice), the reporter cancels that alert's emergencies through Pushover's receipt API, so
+again, a failed unit seen well, a cleared notice, a tracker count no longer refused that ends the records set-aside page), the reporter cancels that alert's emergencies through Pushover's receipt API, so
 the phone stops repeating a page whose fault has cleared. A cancel that fails
 is kept and tried again at the next firing until the emergency has run its
 30 minutes (plus 5), when Pushover has stopped it and the record is dropped.
