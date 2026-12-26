@@ -649,12 +649,25 @@ package-level hook shares it with no test of another shard; within a shard
 the tests run one at a time as before. Every invocation keeps the race
 detector, `-covermode=atomic` and the 20-minute timeout.
 
-The run fails closed: it stops before any test starts unless every listed
-test is in exactly one shard and no shard is empty or names a test the
-listing does not hold, and it fails if any invocation fails. The coverage
-profiles are merged into `coverage.out`, each block's counters summed, so
-`make coverage` reads it as one run's. Standard library only;
-`make go-test-shards-test` runs its tests.
+The other-packages `go test` gets `-p` set to the processors the shards
+leave (`os.cpu_count()` minus the shard count, at least 1), rather than
+go's default of one package per processor: with the shards beside it, that
+default would run about twice as many race-built test binaries as there are
+processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
+2 s) that such contention can break.
+
+The run fails closed: it stops before any test starts unless every line
+`go test -list` printed is a test, example, fuzz or benchmark name or the
+package's summary line (so a name run into other output is not silently
+dropped), every listed test is in exactly one shard, and no shard is empty
+or names a test the listing does not hold; and it fails if any invocation
+fails, cannot start, or writes no coverage profile. A failing `go list`
+shows go's own error. Each invocation's output, stderr included, is
+printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
+it ends the `go test` processes it started ("Ending processes", below) and
+exits non-zero. The coverage profiles are merged into `coverage.out`, each
+block's counters summed, so `make coverage` reads it as one run's. Standard
+library only; `make go-test-shards-test` runs its tests.
 
 ## The uncovered-branch audit
 
@@ -868,10 +881,20 @@ session):
   pending handler and before the system's action is swapped, can be dropped
   by Python, and the run then returns its own status. Grandchildren are
   never signalled.
+- `scripts/go-test-shards/run.py` (`make test`) ends only the `go test`
+  processes it started and still holds, and only when it is itself
+  interrupted by a TERM, HUP or INT. Its handler only records the signal; the
+  run, at its next check, sends TERM to each through its own `Popen` handle,
+  then KILL through the same handle to any still running `GRACE` seconds
+  (10) later, prints what each had written, and exits non-zero. It makes no
+  `os.kill` call, and never signals a group, grandchildren or a pid it holds
+  no handle for. Its test signals only the runner it started, through that
+  runner's handle, and checks from files each stand-in `go` writes on TERM
+  that every stand-in still running was ended.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
-  test and the parallel runner's, signals nothing itself (it
+  test and the two runners', signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate
