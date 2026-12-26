@@ -465,6 +465,9 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 		{"kill switch engaged", func(s *stream) { kill(s, true) }, 50000,
 			"the account stays Normal; the kill switch is engaged, so " + boostAll + becomes,
 			"the account stays Normal; the kill switch is engaged, so " + iraAll + becomes},
+		{"kill switch engaged, a decrease", func(s *stream) { kill(s, true) }, -50000,
+			"the account stays Normal; buys are withheld until the reader explains it; the kill switch is engaged, so " + boostAll + becomes,
+			"the account stays Normal; buys are withheld until the reader explains it; the kill switch is engaged, so " + iraAll + becomes},
 		{"kill switch unreadable", unread, 50000,
 			"the account stays Normal; " + mayBe + boostAll + becomes,
 			"the account stays Normal; " + mayBe + iraAll + becomes},
@@ -524,6 +527,11 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 				}
 				if !strings.Contains(a.Body, "Reconciliation close:reconciliation:1: pending-cash-read: total cash: book 1000.00, IBKR 1500.00;") {
 					t.Errorf("body %s\nwant the gate's figures kept", a.Body)
+				}
+				// A Halted account stays Halted whatever the reader finds, so
+				// the gate's closing words on turning Degraded on cash are cut.
+				if strings.Contains(want, staysHalted) && strings.Contains(a.Body, "Degraded on cash once") {
+					t.Errorf("body %s\nwant no word of turning Degraded on cash on a Halted account", a.Body)
 				}
 			})
 		}

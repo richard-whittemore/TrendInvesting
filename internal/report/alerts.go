@@ -1057,6 +1057,12 @@ func pendingCashAlert(account string, boost bool, e event.Envelope, p event.Reco
 		// nothing else refused them, so only its figures are kept.
 		buys, detail = refused, withoutBuyEffect(detail)
 	}
+	if after.state == event.EngineStateHalted {
+		// Halted overrides Degraded (ADR 0019), so the gate's closing words
+		// on turning Degraded on cash do not hold: the detail keeps its
+		// figures and the reader's coverage only.
+		detail, _, _ = strings.Cut(detail, ", or it is Degraded on cash once ")
+	}
 	day := at.In(nysecalendar.NewYork).Format(time.DateOnly)
 	verb := "is"
 	if stays {
@@ -1117,8 +1123,10 @@ const (
 // kill-switch record does not read, the switch may be engaged: the text gives
 // first what is refused for certain (Degraded's refusals, or on a Normal
 // account withholds, the cash read's refusal of buys, "" when it refuses
-// none), then what an engaged switch would refuse. It is "" on a Normal
-// account with the kill switch off, where the cash read alone decides.
+// none), then what an engaged switch would refuse. An engaged switch on an
+// account not Degraded likewise follows withholds when it is not "", as
+// Degraded already refuses every buy. It is "" on a
+// Normal account with the kill switch off, where the cash read alone decides.
 func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withholds string) string {
 	all := "every order is refused: buys, sells and exits"
 	if boost {
@@ -1129,7 +1137,11 @@ func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withho
 	case after.state == event.EngineStateHalted:
 		return "while it is Halted " + all
 	case killed == killEngaged:
-		return "the kill switch is engaged, so " + all
+		engaged := "the kill switch is engaged, so " + all
+		if withholds == "" || after.state == event.EngineStateDegraded {
+			return engaged
+		}
+		return withholds + "; " + engaged
 	case after.state == event.EngineStateDegraded && after.cashOnly():
 		certain = "while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding"
 	case after.state == event.EngineStateDegraded:
@@ -1152,16 +1164,20 @@ func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withho
 // effect on buys it gives after the direction, which holds only on a Normal
 // account with the kill switch off (risklimit.PendingCashDirection). It cuts
 // the gate's own effect texts; a detail carrying neither is cut to its first
-// clause, the figures of the difference, so an effect worded otherwise is
-// never kept (AGENTS.md, fail closed on unknown).
+// clause, the figures of the difference, when it has the gate's
+// "pending-cash-read: " lead-in and a "; " after them, and is otherwise
+// replaced by a fixed text pointing to the journal, so an effect worded
+// otherwise is never kept (AGENTS.md, fail closed on unknown).
 func withoutBuyEffect(detail string) string {
 	for _, effect := range []string{risklimit.PendingCashIncreaseEffect, risklimit.PendingCashDecreaseEffect} {
 		if strings.Contains(detail, ": "+effect) {
 			return strings.Replace(detail, ": "+effect, "", 1)
 		}
 	}
-	first, _, _ := strings.Cut(detail, "; ")
-	return first
+	if first, _, found := strings.Cut(detail, "; "); found && strings.HasPrefix(first, "pending-cash-read: ") {
+		return first
+	}
+	return "pending-cash-read (detail in the journal)"
 }
 
 // cashResidual is the cash p found unexplained, in cents.
