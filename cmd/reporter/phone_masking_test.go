@@ -980,6 +980,27 @@ func TestPhoneMasksLowerCaseConfiguredAccount(t *testing.T) {
 	}
 }
 
+// The alert's own account field is read upper-cased too, so a lower-case
+// account is masked when the journal was not read on this run or names
+// another account (fail closed, alerts-and-dashboard.md, "Account numbers on
+// the phone").
+func TestPhoneMasksLowerCaseAlertAccount(t *testing.T) {
+	for name, configured := range map[string][]string{
+		"no configured account":      nil,
+		"another configured account": {"U0000009"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := report.IncompleteReadUnreadableAlert("u0000001", "unreadable for u0000001 and xu0000001y", t0)
+			got := phoneCopy(a, configured...)
+			for _, field := range []string{got.AccountID, got.Key, got.Title, got.Body} {
+				if strings.Contains(field, "u0000001") {
+					t.Errorf("want the lower-case account masked, got %q", field)
+				}
+			}
+		})
+	}
+}
+
 // The literal matcher reports every occurrence, overlapping ones included, so
 // a self-overlapping account is masked whole (alerts-and-dashboard.md,
 // "Account numbers on the phone").

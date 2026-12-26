@@ -705,9 +705,10 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		accountPasses(bounded, record)
 	}
 	for _, id := range accounts {
-		// Only a real broker account number is matched inside words: a
-		// dry-run alias with digits would redact unrelated hosts, instances
-		// and figures holding the same digits
+		// Only a configured ID with the shape of a broker account number is
+		// searched for; any other (a dry-run alias with digits) is not
+		// searched for at all, since it would redact unrelated hosts,
+		// instances and figures holding the same digits
 		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 		// The shape is read upper-cased, so an account configured in lower
 		// case is still masked (fail closed).
@@ -891,8 +892,10 @@ func redactSpans(text string, ends []int) string {
 func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	// AccountID can also name a host or an instance, even one with digits.
 	// Only add it to the known numbers if internal/accountid recognises it.
+	// The shape is read upper-cased, so an account written in lower case is
+	// still masked (fail closed).
 	accounts := configured
-	if accountid.Is(a.AccountID) {
+	if accountid.Is(strings.ToUpper(a.AccountID)) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
 	mask := func(text string, extra ...string) string {
