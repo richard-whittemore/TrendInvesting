@@ -672,7 +672,10 @@ for nothing; `sudo ti-secrets lock` removes them with the rest. Each of
 these commands first makes every file it will put in the in-memory folder
 (the unlocked copies and every view) in full, as a temporary file of its
 own; if any one cannot be made, it stops, says "nothing changed", and the
-unlocked copies and the views stay exactly as they were. Only then does it
+unlocked copies and the views stay exactly as they were. (`migrate` first
+renames a legacy `ibkr-login.env` to `ibkr-login-joint.env`, so when it
+stops there it says instead that no view was replaced and that rename is
+kept.) Only then does it
 rename them into place, the views first and the unlocked `secrets.env`
 last, so a new unlocked `secrets.env` means its views were already put in
 place from it. Each rename is one step, but the renames happen one after

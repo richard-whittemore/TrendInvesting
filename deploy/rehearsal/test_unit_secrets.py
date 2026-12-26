@@ -263,8 +263,34 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         before = self.unlocked_state()
         result = self.command(self.failing_view + "cmd_migrate")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("nothing changed", result.stderr)
+        # The login rename runs before the views, so migrate claims only
+        # that no view was replaced, not that nothing changed.
+        self.assertIn("no view was replaced", result.stderr)
+        self.assertNotIn("nothing changed", result.stderr)
         self.assertEqual(self.unlocked_state(), before)
+
+    def test_an_edit_cut_short_after_its_commit_leaves_no_old_view(self):
+        # The views are never older than the encrypted file: a changed edit
+        # removes them before the new encrypted file is renamed in, so one
+        # stopped after that rename (here its check that the new file
+        # decrypts to what was written) leaves no view at all.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        failing_check = 'cmp() { case " $* " in *.after*) return 1 ;; esac; command cmp "$@"; }\n'
+        result = self.command(failing_check + "cmd_edit secrets.env", phrases=(self.phrase,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("run sudo ti-unlock", result.stderr)
+        self.assertEqual(self.views(), {})
+        self.assertFalse((self.run / "secrets.env").exists())
+
+    def test_views_are_renamed_in_before_the_unlocked_secrets(self):
+        # publish renames the views first and the unlocked secrets.env last
+        # (docs/manual/server.md, "Where the secrets live"): a rename of
+        # secrets.env that fails leaves every view already new.
+        failing_rename = 'mv() { case "${*: -1}" in */run/secrets.env) return 1 ;; esac; command mv "$@"; }\n'
+        result = self.command(failing_rename + "cmd_unlock", phrases=(self.phrase,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.views(), self.expected)
+        self.assertFalse((self.run / "secrets.env").exists())
 
     def test_migrate_makes_the_views_from_an_unlocked_copy_without_a_passphrase(self):
         # A server unlocked before this ti-secrets was installed has

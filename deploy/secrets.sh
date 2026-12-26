@@ -502,9 +502,10 @@ view_keys() {
   esac
 }
 
-# stage_views SOURCE: each view made from SOURCE (a secrets.env) into a
-# temporary file of this command's own in units/, and staged; one that
-# cannot be made stops the command with nothing replaced. A line is kept,
+# stage_views SOURCE [NOTE]: each view made from SOURCE (a secrets.env) into
+# a temporary file of this command's own in units/, and staged; one that
+# cannot be made stops the command with nothing replaced, saying NOTE (by
+# default that nothing changed). A line is kept,
 # unchanged, when the text
 # before its first "=", stripped of blanks, is one of the view's keys:
 # comments, blank lines and every other key are left out. The reporter's
@@ -516,32 +517,33 @@ view_keys() {
 # programs run as before (docs/manual/alerts-and-dashboard.md, "What can go
 # wrong"). No value is printed.
 stage_views() {
-  local v tmp keys
-  install -d -o root -g root -m 0700 "$run/units" || die "could not make $run/units; nothing changed"
+  local v tmp keys note=${2:-"nothing changed: no unlocked copy and no view was replaced"}
+  install -d -o root -g root -m 0700 "$run/units" || die "could not make $run/units; $note"
   for v in "${unit_views[@]}"; do
     keys=$(view_keys "$v" | tr '\n' ' ')
-    tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX") || die "could not make a temporary file for the units' $v view; nothing changed"
+    tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX") || die "could not make a temporary file for the units' $v view; $note"
     tmps+=("$tmp")
     awk -v keys="$keys" -v view="$v" 'BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
       { e = index($0, "="); key = substr($0, 1, e ? e - 1 : 0); gsub(/^[ \t]+|[ \t]+$/, "", key)
         if (e && (key in want)) { print; next }
         if (view != "reporter") next
         if ($0 ~ /^[ \t\r]*(#.*)?$/ || key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print ""; else print "malformed" }' "$1" >"$tmp" ||
-      die "could not make the units' $v view of secrets.env; nothing changed: no unlocked copy and no view was replaced"
-    chmod 0600 "$tmp" || die "could not make the units' $v view 0600; nothing changed"
+      die "could not make the units' $v view of secrets.env; $note"
+    chmod 0600 "$tmp" || die "could not make the units' $v view 0600; $note"
     staged+=("$tmp" "$run/units/$v.env")
   done
 }
 
-# refresh_views: the views made again from the unlocked secrets.env, all
-# staged before any is renamed in; with no unlocked secrets.env, no view is
+# refresh_views [NOTE]: the views made again from the unlocked secrets.env,
+# all staged before any is renamed in (one that cannot be made stops it,
+# saying NOTE, as stage_views); with no unlocked secrets.env, no view is
 # left.
 refresh_views() {
   if ! test -f "$run/secrets.env"; then
     rm -rf -- "$run/units"
     return 0
   fi
-  stage_views "$run/secrets.env"
+  stage_views "$run/secrets.env" "${1:-}"
   publish
 }
 
@@ -942,8 +944,12 @@ cmd_migrate() {
   migrate_login_name
   # Views made again from an unlocked copy, asking for nothing: provision.sh
   # services runs migrate, so a newly installed ti-secrets hands the units
-  # their views without a new unlock.
-  if test -f "$run/secrets.env"; then refresh_views; fi
+  # their views without a new unlock. The login rename above is already
+  # done by then, so a view that cannot be made says only that no view was
+  # replaced (docs/manual/server.md, "Where the secrets live").
+  if test -f "$run/secrets.env"; then
+    refresh_views "no view was replaced; a legacy ibkr-login.env, if there was one, is already renamed to ibkr-login-joint.env"
+  fi
   mapfile -t plain < <(plain_names)
   if test "${#plain[@]}" = 0; then
     log "every secret file is encrypted; nothing to migrate"
