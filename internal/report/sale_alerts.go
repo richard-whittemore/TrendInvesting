@@ -341,7 +341,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 		count = "This reader could verify " + quantity + " The engine may have counted more."
 	}
 	a := Alert{
-		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
 		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, count),
@@ -364,6 +364,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 	if sl.complete() {
 		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
 		a.Body += " Counting every accepted fill in the log, the sale is complete. Do not place another order. Verify the executions at IBKR."
+		a.Lifecycle = LifecycleNotice
 		return a
 	}
 	a.Body += " After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
@@ -403,7 +404,7 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 		hand = blockedLeadIn
 	}
 	a := Alert{
-		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% refused, sell by hand (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The risk gate refused the %s sale back to 98%% of net liquidation (%s, order %s, sell %s %s) as %s: it is larger than IBKR's holding net of working sells. %s. The refusal spends this incident's one attempt, so the program will not try again: %s. %s",
 			sl.planned.Sale.Kind, sl.planned.Sale.Trigger, p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Reason, p.Detail, hand, handSaleSteps(account, instance, attempt)),
@@ -441,7 +442,7 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 			hand = ". " + salePendingTail(attempt.checkRefs)
 		}
 		a := Alert{
-			Key: "sale-by-hand:" + p.Reason + ":" + p.Tag + ":" + p.InstrumentID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+			Key: "sale-by-hand:" + p.Reason + ":" + p.Tag + ":" + p.InstrumentID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 			Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 			Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: IBKR reported a net liquidation or mark of zero or less, so the shares to keep cannot be worked out. %s. It is not an attempt: the sale is decided again from the next positive IBKR snapshot while what fired it is in force, and until one comes nothing sells. Check the account at IBKR%s",
 				p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Detail, hand),
@@ -464,7 +465,7 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 		hand = blockedLeadIn
 	}
 	a := Alert{
-		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, hand, handSaleSteps(account, instance, attempt)),
@@ -598,6 +599,36 @@ func (i *incidentSale) listed(could []string) {
 		}
 	}
 	slices.Sort(i.blocked)
+}
+
+// KindHistoryBlocked is the page a broker listing raises when it could name
+// an incident's sale released before it without identifying it: the operator
+// tool then refuses approval from the log whatever follows (restart.ReadEndState;
+// ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, "A listing
+// that could name the sale").
+const KindHistoryBlocked Kind = "history-blocked"
+
+// blockedAlert is the page record e raises when it adds to the sales the
+// history holds blocked: it names every one as an orderRef to check, so the
+// latest such page names at least the operator tool's list. Its title carries
+// both cues the phone lines' openers name (readFullAlertFirst,
+// readEveryAlertFirst). It gives no stop: a running engine is unchanged by
+// the block and only a new approval is refused, and a stop would strand the
+// program's own protective sale (docs/manual/restart.md, "A listing that
+// could name the sale"). The key carries the record's place in the log, so a
+// record delivered again is a new page that no earlier acknowledgement
+// covers. It repeats until acknowledged and never ends within the log: only
+// a first run, which begins a new log, ends the block.
+func (i *incidentSale) blockedAlert(e event.Envelope, account string) Alert {
+	key := fmt.Sprintf("%s:%s:%d@%s", KindHistoryBlocked, e.ID, e.Sequence, account)
+	refs := strings.Join(i.blocked, ", ")
+	body := fmt.Sprintf("Broker snapshot record %s, recorded at %s, could list the incident's sale(s) %s, released before it, without identifying them, so the operator tool refuses approval from this log whatever follows: approval from this history is blocked. A running engine is unchanged by it and only a new approval is refused. This page gives no stop, although the tool's refusal says to keep the adapter and engine stopped: a running engine's own sale (Boost's exit, the margin alarm's sale back to 98%%) may still go, and a stop would strand it. Place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run. Check IBKR open orders and executions by orderRef for %s, and raise it (docs/manual/restart.md, \"A listing that could name the sale\").",
+		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), refs, refs)
+	return Alert{
+		Key: key, Kind: KindHistoryBlocked, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Title: fmt.Sprintf("%s: approval from this history is blocked, check IBKR by orderRef first", account),
+		Body:  body + acknowledgeLine(key), blockedRefs: refs,
+	}
 }
 
 // approved takes the incident the run's approval carries in force. An

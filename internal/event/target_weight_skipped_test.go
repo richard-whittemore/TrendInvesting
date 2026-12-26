@@ -38,6 +38,11 @@ func TestOrderSkippedValidate(t *testing.T) {
 	expectInvalid(t, "scaled sell", scaled, func(p *P) { p.Side, p.Phase = event.OrderSideSell, event.OrderSideSell }, "scaled skip")
 	expectInvalid(t, "scale of 1", scaled, func(p *P) { p.Scale = 1 }, "scaled skip")
 	expectInvalid(t, "a whole share", v, func(p *P) { p.Shares = 1 }, "shares")
+	// The error names every reason that may skip a whole order, not only
+	// held-by-working-sells (ADR 0026, amendment of 2026-12-25).
+	for _, reason := range []string{event.OrderSkippedHeldByWorkingSells, event.OrderSkippedCashAccountSold, event.OrderSkippedNegativeCash} {
+		expectInvalid(t, "a whole share names "+reason, v, func(p *P) { p.Shares = 1 }, reason)
+	}
 	expectInvalid(t, "negative shares", v, func(p *P) { p.Shares = -0.5 }, "shares")
 	expectInvalid(t, "target", v, func(p *P) { p.TargetWeight = math.NaN() }, "target weight")
 	expectInvalid(t, "net liquidation", v, func(p *P) { p.NetLiquidation = 0 }, "net liquidation")

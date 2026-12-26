@@ -298,7 +298,7 @@ nothing there.
 | `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
-| `go-arm64` | the race-enabled Go tests and `make adapter-test` |
+| `go-arm64` | the race-enabled Go tests, with `cmd/engine` run in four shards as `make test` runs it (`scripts/go-test-shards/run.py`, inside this one job, so the `go-arm64` result stays a single pass or fail), and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
@@ -637,7 +637,9 @@ until then. `make parallel-tests-test` runs its tests.
 
 ### Sharded Go tests
 
-`make test` runs the Go tests through `scripts/go-test-shards/run.py`.
+`make test` runs the Go tests through `scripts/go-test-shards/run.py`, and so
+does CI's `go-arm64` job (four shards, race detector and 20-minute timeout, the
+profile written to `/dev/null`).
 `cmd/engine`'s tests, one package, took most of `go test`'s 20-minute
 per-package timeout on CI's amd64 runner, all in one process. So the runner
 lists that package's top-level tests (`go test -list .`), splits them

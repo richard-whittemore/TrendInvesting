@@ -58,8 +58,9 @@ const readFullAlertFirst = "Read the full alert first: if it or any later alert 
 // say the history is blocked, so the line holds the owner from all of those
 // until every alert is read, and fails closed when they cannot all be read
 // (ADR 0019, amended 2026-10-17, reading 4; fail closed, AGENTS.md;
-// docs/manual/alerts-and-dashboard.md, "Pushover details"). It cannot warn of
-// a blocked history that no alert has announced yet.
+// docs/manual/alerts-and-dashboard.md, "Pushover details"). A listing that
+// blocks the history raises its own page (KindHistoryBlocked); a refusal of
+// the operator tool's for another reason is not announced.
 const readEveryAlertFirst = "Read this alert and every other alert first: if any says approval from this history is blocked or \"check IBKR by orderRef first\", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it"
 
 // everyAlertFirst puts line behind readEveryAlertFirst: the line's own steps
@@ -223,6 +224,10 @@ var whatToDo = []whatToDoEntry{
 		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
 			"unknown-working-sell": "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
 		}, &byHand{}},
+	{"%s: approval from this history is blocked, check IBKR by orderRef first",
+		"Approval from this history is blocked: " + blockedAdvice, nil, nil},
+	{"%s: state at reporter start (approval from this history is blocked): %s",
+		"Approval from this history is blocked: " + blockedAdvice, nil, nil},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",
 		"Approval from this history is blocked: " + blockedAdvice, map[string]string{
 			"broker-values-unreadable":   "broker-values-unreadable: " + blockedStopFirst,

@@ -3202,21 +3202,26 @@ class RetireTests(unittest.TestCase):
         # record: an order IBKR shows is never retired (ADR 0026, amended
         # 2026-10-22, "The adapter"), so no retirement is queued for the
         # engine, and the stop's remedy, resolve --sent, settles it.
+        # The input may be an extra snapshot's (urgent_snapshot ID_SUFFIX):
+        # its retirement's ID would end as that input's, and IBKR's word
+        # still wins before anything is queued.
         for broker in (holding(open_orders=["tw-1"]), holding(executions=["tw-1"])):
-            with self.subTest(broker=broker):
-                self.pending.clear()
-                for path in (self.pending.decisions_path, self.outbox.path, self.pending.handover_path):
-                    Path(path).unlink(missing_ok=True)
-                self.record_inputless_retirement()
-                relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), broker=broker)
-                with self.assertRaises(NeverSentAtBroker):
-                    relay.exchange(envelope(0))
-                relay.close()
-                self.assertEqual(self.retired_entries(), [], "no retirement is queued for an order IBKR shows")
-                self.assertEqual([d for d in self.pending.decisions() if d.get("input_id") and d["decision"] == "retired"], [])
-                resolve(PendingInput(self.pending.path), "tw-1", "sent", "IBKR shows it", today=date(2026, 10, 17))
-                self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
-                self.assertEqual(self.retired_entries(), [])
+            for ident in ("session:0", "ibkr:account.broker.snapshot:1:urgent-snapshot"):
+                with self.subTest(broker=broker, input_id=ident):
+                    self.pending.clear()
+                    for path in (self.pending.decisions_path, self.outbox.path, self.pending.handover_path):
+                        Path(path).unlink(missing_ok=True)
+                    self.record_inputless_retirement()
+                    relay = self.relay(Restarts({}, {ident: [released("tw-1")]}), broker=broker)
+                    with self.assertRaises(NeverSentAtBroker):
+                        relay.exchange(dict(envelope(0), id=ident))
+                    relay.close()
+                    self.assertEqual(self.retired_entries(), [], "no retirement is queued for an order IBKR shows")
+                    self.assertEqual([d for d in self.pending.decisions()
+                                      if d.get("input_id") and d["decision"] == "retired"], [])
+                    resolve(PendingInput(self.pending.path), "tw-1", "sent", "IBKR shows it", today=date(2026, 10, 17))
+                    self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
+                    self.assertEqual(self.retired_entries(), [])
 
     def test_a_retired_order_ibkr_shows_is_marked_at_broker_and_its_queued_retirement_struck_off(self):
         # Retired (the session over) and then found at IBKR when its input is

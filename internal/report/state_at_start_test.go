@@ -739,3 +739,64 @@ func TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding(t *testing.T) {
 		})
 	}
 }
+
+// TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged: a
+// channel that begins after the owner acknowledged the page a blocking
+// listing raised is still told that approval from this history is blocked,
+// in the title the phone shows and with the latest such page's title, key
+// and every sale it names as an orderRef to check, and the state is in force though nothing else is (ADR 0019,
+// "Alerting" and amended 2026-10-17, reading 4;
+// docs/manual/alerts-and-dashboard.md, the state at reporter start row).
+func TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged(t *testing.T) {
+	plain := newStream(t)
+	if _, ok, err := report.StateAtStartAlert(plain.out, nil); err != nil || ok {
+		t.Fatalf("setup: a plain log is in force = %v (%v)", ok, err)
+	}
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.listing(1, "broker:first", event.BrokerSnapshotSchemaVersion, `not json`)
+	s.retiredUnsent("sale-1", "joint")
+	s.laterSale(1, "sale-2")
+	s.fullSnapshot("joint", 1)
+	s.listing(2, "broker:first", event.BrokerSnapshotSchemaVersion, `not json`)
+	all, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocked []report.Alert
+	for _, a := range all {
+		if a.Kind == kindHistoryBlocked {
+			a.Acknowledged = true
+			blocked = append(blocked, a)
+		}
+	}
+	if len(blocked) != 2 {
+		t.Fatalf("setup: %d blocked pages, want two", len(blocked))
+	}
+	latest := blocked[1]
+	a, ok, err := report.StateAtStartAlert(plain.out, blocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("a blocked history is not in force")
+	}
+	if want := "joint: state at reporter start (approval from this history is blocked): Normal"; a.Title != want {
+		t.Errorf("title %q, want %q", a.Title, want)
+	}
+	for _, part := range []string{"check IBKR by orderRef first", latest.Key, latest.Title, "by orderRef for sale-1, sale-2"} {
+		if !strings.Contains(a.Body, part) {
+			t.Errorf("body lacks %q:\n%s", part, a.Body)
+		}
+	}
+	if strings.Contains(a.Body, blocked[0].Key) {
+		t.Errorf("body names the earlier page's key, want the latest only:\n%s", a.Body)
+	}
+	if strings.Contains(a.PublicBody, latest.Key) || !strings.Contains(a.PublicBody, "by orderRef for sale-1, sale-2") {
+		t.Errorf("public body:\n%s", a.PublicBody)
+	}
+	if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Approval from this history is blocked: place no order and cancel nothing") {
+		t.Errorf("phone line %q", got)
+	}
+}

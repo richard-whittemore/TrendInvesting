@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +170,110 @@ func TestAnUnreadSnapshotRecordPagesOncePerRunAcrossFirings(t *testing.T) {
 	for _, state := range []string{"state.json", "slow.json", "new.json"} {
 		want("a new run", state, "broker:5")
 		want("the same new run", state)
+	}
+}
+
+// TestABlockedHistoryReachesAChannelThatBeginsLater: the page a broker
+// listing raises when it blocks approval from the history repeats on a
+// channel until acknowledged; a channel that begins later is sent it, marked
+// as from before its start, beside the state at reporter start, whose title
+// carries the block; once it is acknowledged, a channel that begins after
+// that is still told by that state page, with the sale to check, and the
+// page itself repeats no more (ADR 0019, "Alerting" and amended 2026-10-17,
+// reading 4; docs/manual/alerts-and-dashboard.md, the state at reporter
+// start row). The fixtures are synthetic.
+func TestABlockedHistoryReachesAChannelThatBeginsLater(t *testing.T) {
+	const page = "joint: approval from this history is blocked, check IBKR by orderRef first"
+	const state = "joint: state at reporter start (approval from this history is blocked): Degraded"
+	withBaseline(t)
+	now := t0.Add(time.Minute)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "joint.journal")
+	entries := haltedEntries(t)[:3]
+	add := func(kind string, eventType string, version uint32, id string, payload any) {
+		entries = append(entries, journal.Entry{Kind: kind, Envelope: envelope(t, uint64(len(entries)+1), eventType, version, id, t0, payload)})
+	}
+	add(journal.KindDecision, event.EngineStateEventType, event.EngineStateScopedVersion, "incident-1", event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "a limit broke", ScopeInstrumentIDs: []string{"SPY"}})
+	add(journal.KindDecision, event.OrderPlannedEventType, event.OrderPlannedSafetyVersion, "plan:sale-1", event.OrderPlannedPayload{
+		AccountID: "joint", Tag: "incident-1", ClientOrderID: "sale-1", InstrumentID: "SPY",
+		Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 20, LimitPrice: 95,
+		TargetWeight: 0.98, NetLiquidation: 4000, HeldQuantity: 60, ReferencePrice: 100, PriceBand: 0.05,
+		Sale: event.SaleFigures{Kind: event.SaleKindUrgent, Trigger: event.SaleTriggerMarginUrgent, SnapshotID: "broker:u",
+			KeepShares: 40, ToTarget: 20, WithinHolding: 60, NeverBelow: 20}})
+	add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSafetyVersion, "release:sale-1", event.OrderReleasedPayload{
+		AccountID: "joint", PlanID: "plan:sale-1", Tag: "incident-1", ClientOrderID: "sale-1",
+		InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95, Mode: event.TradingModePaper, Send: true,
+		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, ExposureBefore: 1.5, ExposureAfter: 0.98,
+			OrderFraction: 0.5, OrdersInDecision: 1, RiskReducing: true, BrokerSet: true, BrokerHolding: 60}})
+	add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:1", event.BrokerSnapshotPayload{
+		AccountID: "joint", AsOf: t0, NetLiquidation: 4000, ExcessLiquidity: 4000, Positions: []event.BrokerPosition{},
+		Unreadable: []string{event.BrokerComponentOpenOrders}})
+	write := func() {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := journal.Write(&buf, journal.NewHeader("h", "v", t0.Add(-time.Hour), entries[len(entries)-1].Envelope.EventTime), entries); err != nil {
+			t.Fatal(err)
+		}
+		writeFileT(t, path, buf.String())
+	}
+	write()
+	r := &relay{sent: map[string][]string{}}
+	fire := func(stateFile string) (titles []string, bodies map[string]string) {
+		t.Helper()
+		before := len(r.to("ntfy.test"))
+		args := []string{"-journal", path, "-account", "boost", "-state", filepath.Join(dir, stateFile), "-channel", "ntfy"}
+		if err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"}),
+			func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+		bodies = map[string]string{}
+		for _, body := range r.to("ntfy.test")[before:] {
+			title, _, _ := strings.Cut(body, "\n")
+			if strings.Contains(title, "approval from this history is blocked") {
+				titles = append(titles, title)
+				bodies[title] = body
+			}
+		}
+		return titles, bodies
+	}
+	has := func(titles []string, want string) bool {
+		return slices.ContainsFunc(titles, func(s string) bool { return strings.Contains(s, want) })
+	}
+	if got, _ := fire("state.json"); !has(got, page) {
+		t.Fatalf("first firing sent %q, want the blocked page", got)
+	}
+	if got, _ := fire("state.json"); !has(got, page) {
+		t.Fatalf("after the repeat interval sent %q, want the blocked page again", got)
+	}
+	got, bodies := fire("new.json")
+	if !has(got, "state at reporter start: "+page) || !has(got, state) {
+		t.Fatalf("a channel that begins later took %q, want the marked page and %q", got, state)
+	}
+	if !strings.Contains(bodies[state], page) {
+		t.Errorf("the state page does not name the blocked page:\n%s", bodies[state])
+	}
+	key := ""
+	for _, e := range entries {
+		if e.Envelope.ID == "broker:1" {
+			key = fmt.Sprintf("history-blocked:broker:1:%d@joint", e.Envelope.Sequence)
+		}
+	}
+	add(journal.KindInput, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack", event.AlertAcknowledgedPayload{
+		AccountID: "joint", AlertKey: key, AcknowledgedBy: "owner", AcknowledgedAt: t0})
+	write()
+	if got, _ := fire("state.json"); len(got) != 0 {
+		t.Errorf("an acknowledged blocked page was sent again: %q", got)
+	}
+	got, bodies = fire("newer.json")
+	if !has(got, state) {
+		t.Fatalf("a channel begun after the acknowledgement took %q, want only %q", got, state)
+	}
+	if has(got, "state at reporter start: "+page) {
+		t.Errorf("the acknowledged page was re-sent to the later channel: %q", got)
+	}
+	if !strings.Contains(bodies[state], "by orderRef for sale-1") {
+		t.Errorf("the state page does not name the sale to check:\n%s", bodies[state])
 	}
 }
