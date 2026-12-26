@@ -965,10 +965,11 @@ Gateway's outage, and closing that hold), that tries the lock during it
 meets it once and retries after its usual 50-millisecond step, within its
 10-second lock wait, so it is delayed by at most that step. A stalled disk would stall the hook's own read of the same record
 anyway. The one exception is a hook whose last try lands on the look's hold.
-The 10-second wait cuts its last pause to the time left and makes exactly
-one final try after it, at that end give or take the system's scheduling
-delay (another holder kept the lock that long); when that final try meets
-the hold, the hook gives up instead of retrying, with no further pause or
+That happens only when another holder has kept the lock for the whole
+10-second wait. The wait cuts its last pause to the time left and makes
+exactly one final try after it, at the end of the 10 seconds give or take
+the system's scheduling delay. When that final try meets the hold, the hook
+gives up instead of retrying, with no further pause or
 try, so its page still goes on time but unrecorded, and may repeat
 later. A sibling reporter's unit check, all-clear or Gateway hold
 bookkeeping that meets the hold on its last try the same way fails its

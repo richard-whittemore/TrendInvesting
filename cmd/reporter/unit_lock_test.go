@@ -721,27 +721,63 @@ func TestTheUnitLockWaitGivesUpAfterItsFinalTry(t *testing.T) {
 	}
 }
 
-// A full 50 ms pause that ends past the deadline is followed by no try: a
-// holder that let go after the deadline is not got.
-func TestTheUnitLockWaitMakesNoTryAfterAFullPausePastItsDeadline(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "unit-failures.json")
-	release := heldLock(t, path)
+// A full 50 ms pause that ends past the deadline is followed by one final
+// try, as the cut pause is: a holder that let go during that pause is got,
+// and a holder that still holds at that try is not waited on further.
+func TestTheUnitLockWaitMakesItsFinalTryAfterAFullPausePastItsDeadline(t *testing.T) {
 	const wait = 120 * time.Millisecond
 	deadline := lockSaturday.Add(wait)
-	released := false
-	overshootingUnitLockClock(t, lockSaturday, 15*time.Millisecond, func(now time.Time, _ time.Duration) {
-		if now.After(deadline) && !released {
-			released = true
-			release()
+	for _, lets := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "unit-failures.json")
+		release := heldLock(t, path)
+		released := false
+		var pauses []time.Duration
+		overshootingUnitLockClock(t, lockSaturday, 15*time.Millisecond, func(now time.Time, d time.Duration) {
+			pauses = append(pauses, d)
+			if lets && now.After(deadline) && !released {
+				released = true
+				release()
+			}
+		})
+		ran := false
+		err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+			ran = true
+			return nil
+		})
+		if lets && (err != nil || !ran) {
+			t.Errorf("a lock let go during a full pause past the deadline was not got by the final try (ran %v): %v", ran, err)
 		}
-	})
-	ran := false
-	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
-		ran = true
-		return nil
-	})
-	var le lockError
-	if err == nil || !errors.As(err, &le) || ran {
-		t.Errorf("the wait returned %v (ran %v); want a lockError, the lock let go after the deadline not got", err, ran)
+		var le lockError
+		if !lets && (err == nil || !errors.As(err, &le) || ran) {
+			t.Errorf("the wait returned %v (ran %v); want a lockError for a lock still held at the final try", err, ran)
+		}
+		if want := []time.Duration{50 * time.Millisecond, 50 * time.Millisecond}; len(pauses) != len(want) || pauses[0] != want[0] || pauses[1] != want[1] {
+			t.Errorf("the wait paused %v; want %v: no pause after the final try", pauses, want)
+		}
 	}
+}
+
+// A FIFO whose writer holds it open with no data is refused before any read:
+// a read of it fails or, where the runtime polls the descriptor, waits for
+// data with no bound, holding the lock and the page behind it.
+func TestTheUnitRecordReadRefusesAFIFOHeldOpenByAWriter(t *testing.T) {
+	path := fifoRecord(t)
+	reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	err = boundedCall(t, func() error {
+		_, _, _, _, err := loadUnitRecord(path)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("the read returned %v; want the FIFO refused as not a regular file", err)
+	}
+	checkStillFIFO(t, path)
 }
