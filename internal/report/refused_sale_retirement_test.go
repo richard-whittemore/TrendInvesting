@@ -522,7 +522,7 @@ func TestARefusedRetirementLaterAppliedLeavesNothingSpent(t *testing.T) {
 // released before it without identifying it.
 func (s *stream) unreadableListing(n int) {
 	s.add(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, fmt.Sprintf("broker:unreadable:%d", n), day(n).Add(time.Hour),
-		json.RawMessage(`{"account_id":"joint","open_orders":null}`))
+		json.RawMessage(`{"account_id":"joint","unreadable":["open-orders"],"open_orders":null}`))
 }
 
 // listing is a broker snapshot of the joint account on day n, under id and

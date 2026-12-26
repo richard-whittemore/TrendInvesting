@@ -79,6 +79,12 @@ def canonical(record):
     return json.dumps(record, sort_keys=True, separators=(",", ":"))
 
 
+# The encoder of canonical's text, used by write to encode it a chunk at a
+# time: json.dumps's defaults (ASCII escapes, NaN and Infinity allowed) with
+# canonical's sorted keys and separators.
+_CANONICAL = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+
+
 def filename(record):
     """kind_session.json; a record covering a window (``from``) is named
     kind_from_session.json. FX fetches append their UTC timestamp, per the
@@ -101,16 +107,23 @@ def write(directory, record):
     could not be removed either), and a failure to remove the temporary
     file, with every sync done, raises NotCleanedUp.
     """
-    text = canonical(record)   # fails before any file exists
-    doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},
-                     sort_keys=True)
+    # The digest is taken over the canonical text chunk by chunk, so that
+    # text is never held whole, as a string or as bytes. Encoding the whole
+    # record here fails before any file or directory exists, and so does a
+    # record nested deeper than the interpreter's recursion limit (about
+    # 1,000 levels; recordings are a few levels deep), which raises
+    # RecursionError.
+    digest = hashlib.sha256()
+    for chunk in _CANONICAL.iterencode(record):
+        digest.update(chunk.encode())
+    doc = {"sha256": digest.hexdigest(), "record": record}
     created = _missing_dirs(directory)
     os.makedirs(directory, exist_ok=True)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(doc)
+            json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
             f.flush()
             os.fsync(f.fileno())
         try:

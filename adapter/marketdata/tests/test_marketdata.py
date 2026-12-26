@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -287,6 +288,43 @@ class ClientTest(unittest.TestCase):
         with self.assertRaisesRegex(massive.MarketDataError, "pagination of tickers exceeded 300 pages"):
             client.tickers(DAY, "CS")
         self.assertEqual(requests, 300)
+
+    @staticmethod
+    def three_ticker_pages():
+        pages = [{"status": "OK", "results": [ticker(t)],
+                  "next_url": massive.BASE + massive.TICKERS + "?cursor=" + t}
+                 for t in ("AAA", "BBB")]
+        pages.append({"status": "OK", "results": [ticker("CCC")]})
+        return pages, [len(FakeResponse(p).body) for p in pages]
+
+    def test_pages_whose_summed_size_passes_the_total_cap_are_refused_before_the_next_request(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sizes[0] + sizes[1] - 1):
+            with self.assertRaisesRegex(massive.MarketDataError,
+                                        "pagination of tickers exceeded {} bytes".format(sizes[0] + sizes[1] - 1)):
+                client.tickers(DAY, "CS")
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_pages_whose_summed_size_is_exactly_the_total_cap_are_kept(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sum(sizes)):
+            got = client.tickers(DAY, "CS")
+        self.assertEqual([r["ticker"] for p in got for r in p["results"]], ["AAA", "BBB", "CCC"])
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_a_last_page_that_takes_the_total_past_the_cap_is_refused(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sum(sizes) - 1):
+            with self.assertRaisesRegex(massive.MarketDataError,
+                                        "pagination of tickers exceeded {} bytes".format(sum(sizes) - 1)):
+                client.tickers(DAY, "CS")
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_the_total_paged_byte_cap_is_256_mib(self):
+        self.assertEqual(massive.MAX_PAGED_BYTES, 256 * 1024 * 1024)
 
     @staticmethod
     def hop():
@@ -970,6 +1008,35 @@ class RecordTest(unittest.TestCase):
                 record.write(d, bad)
             self.assertEqual(os.listdir(d), [])
 
+    def test_an_unencodable_record_creates_no_directory_on_the_way(self):
+        bad = self.rec()
+        bad["bars"] = [bar("A"), object()]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(TypeError):
+                record.write(os.path.join(d, "a", "b"), bad)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_record_nested_past_the_recursion_limit_creates_nothing(self):
+        bad = self.rec()
+        deep = []
+        for _ in range(sys.getrecursionlimit() + 100):
+            deep = [deep]
+        bad["bars"] = [bar("A"), deep]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RecursionError):
+                record.write(os.path.join(d, "a", "b"), bad)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_the_file_is_the_sorted_document_of_the_record_and_the_digest_of_its_canonical_text(self):
+        rec = self.rec()
+        rec["bars"] = [bar("A"), {"T": "\u00e9\u4e2d\U0001f600", "c": -0.0, "x": float("nan"), "y": [1, {"b": 2, "a": None}]}]
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, rec)
+            with open(path, "rb") as f:
+                written = f.read()
+        digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+        self.assertEqual(written, json.dumps({"sha256": digest, "record": rec}, sort_keys=True).encode())
+
 
 class ResponseTest(unittest.TestCase):
     """Only complete Massive answers can establish coverage (manual, Market data, Recording)."""
@@ -1092,6 +1159,19 @@ class ResponseTest(unittest.TestCase):
                 self.assertNotIn(KEY, str(caught.exception))
                 self.assertEqual(len(opener.requests), 3)
                 self.assertEqual(os.listdir(d), [])
+
+    def test_a_listing_past_the_total_paged_byte_cap_writes_nothing(self):
+        pages = [dict(status="OK", results=[ticker(t)], next_url=self.next_page + str(i + 1))
+                 for i, t in enumerate(("AAA", "BBB"))]
+        pages.append(dict(status="OK", results=[ticker("CCC")]))
+        sizes = [len(FakeResponse(p).body) for p in pages]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(massive, "MAX_PAGED_BYTES", sizes[0] + sizes[1] - 1):
+            client, opener, _ = make_client(grouped(bar("AAA")), *pages)
+            with self.assertRaisesRegex(massive.MarketDataError, "pagination of tickers exceeded"):
+                steps.run_universe(client, DAY, d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(len(opener.requests), 3)
 
     def test_only_zero_count_ok_aggregates_can_omit_results(self):
         empty = {"status": "OK", "resultsCount": 0}

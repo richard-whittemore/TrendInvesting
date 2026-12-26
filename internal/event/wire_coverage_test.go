@@ -118,9 +118,11 @@ var wireCoverage = map[string]wireEntry{
 	"account.flex-status": {fixture: adapterFixtures + "flex/status.json", test: "cmd/engine/flex_test.go:TestTheEngineReadsTheStatusFileTheFlexReaderWrites", payload: func() any { return new(flexStatusFile) }, version: event.FlexStatusSchemaVersion},
 	// The engine to the IBKR adapter, which sends the order it releases.
 	"risk.order.released": {fixture: adapterFixtures + "paper_released.json", test: adapterReportsTest, payload: func() any { return new(event.OrderReleasedPayload) }, version: event.OrderReleasedSchemaVersion},
-	// The data job to the engine, through the IBKR adapter: the
-	// contract program its test streams through decodes all six kinds. Neither
-	// that test nor this one fails if the stream drops a kind.
+	// The data job to the engine, through the IBKR adapter: the contract
+	// program its test streams through decodes all six kinds, and the test
+	// passes the program -require-all-kinds, so the stream it writes must
+	// carry each of the six and fails when it drops one. This test does not
+	// run that program; other callers stream subsets without the flag.
 	"market.session.calendar":  {fixture: dataJobContract, test: dataJobTest},
 	"market.universe.snapshot": {fixture: dataJobContract, test: dataJobTest},
 	"market.bar.completed":     {fixture: dataJobContract, test: dataJobTest},
@@ -142,8 +144,14 @@ var wireCoverage = map[string]wireEntry{
 	"operator.run.approved":       {fixture: "cmd/operator/testdata/run-approved.json", test: "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsRunApprovalFixture", payload: func() any { return new(event.OperatorRunApprovedPayload) }, version: event.OperatorRunApprovedSchemaVersion},
 	// The engine to the reporter, which reads its log: the engine's tests
 	// write exactly these files (internal/targetweight/wire_fixtures_test.go).
-	// Not yet held to them: the restart check and journal-query's decoders
-	// (risk.sale.withheld, risk.reconciliation.result). The IBKR adapter's
+	// The restart check reads the withheld-sale fixtures
+	// (sale-withheld.json, sale-withheld-incident.json) and the
+	// reconciliation-result fixtures (reconciliation-result.json,
+	// reconciliation-result-pending.json, reconciliation-result-matched.json)
+	// in internal/restart/wire_fixtures_test.go, and journal-query reads the
+	// same two withheld-sale fixtures in
+	// internal/journalquery/wire_fixtures_test.go. journal-query does not
+	// decode risk.reconciliation.result, so no fixture holds it to one. The IBKR adapter's
 	// book basis is held to the result's fixtures and a matched one beside
 	// it (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
@@ -155,8 +163,12 @@ var wireCoverage = map[string]wireEntry{
 	// (internal/restart/latch_test.go). An entry names one fixture and one
 	// test, so nothing here checks that Boost fixture,
 	// targets-decided-latched.json, or that its reader's test exists; the
-	// engine's tests hold its bytes. Not yet held to them: the restart
-	// check's rebalance in progress and journal-query.
+	// engine's tests hold its bytes. The restart check reads
+	// targets-decided.json with order-released.json for its rebalance in
+	// progress (internal/restart/wire_fixtures_test.go), and journal-query
+	// reads order-skipped.json and order-refused.json
+	// (internal/journalquery/wire_fixtures_test.go). journal-query does not
+	// decode strategy.targets.decided, so no fixture holds it to one.
 	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
 	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
 	"risk.order.refused":       {fixture: engineWire + "order-refused.json", test: engineDecisionTest, payload: func() any { return new(event.OrderRefusedPayload) }},
@@ -518,8 +530,35 @@ func checkGoTest(repo fs.FS, entry wireEntry) error {
 	return nil
 }
 
+// withoutComment cuts a Python line at its first '#' that is outside a single-
+// or double-quoted string literal, so a flag named only in a trailing comment
+// is not mistaken for code.
+func withoutComment(line string) string {
+	var quote rune // the open quote character, or 0 outside a string
+	escaped := false
+	for i, r := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case quote != 0 && r == '\\':
+			escaped = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == '#':
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return line
+}
+
 // checkPythonTest checks that entry's Python test itself runs the contract
-// program with go run.
+// program with go run and passes it -require-all-kinds as an element of that
+// same argv list, so a stream that drops a kind fails the test. Whole-line and
+// trailing comments are ignored.
 func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	file, test, _ := strings.Cut(entry.test, ":")
 	raw, err := fs.ReadFile(repo, file)
@@ -541,7 +580,7 @@ func checkPythonTest(repo fs.FS, entry wireEntry) error {
 			break
 		}
 		if inside {
-			body.WriteString(code + "\n")
+			body.WriteString(withoutComment(code) + "\n")
 		} else if strings.HasPrefix(code, "def "+test+"(") {
 			inside, indent = true, at
 		}
@@ -549,8 +588,13 @@ func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	if !inside {
 		return fmt.Errorf("%s defines no %s", file, test)
 	}
-	if !strings.Contains(body.String(), `["go", "run", "./`+entry.fixture+`"`) || strings.Contains(body.String(), "skipTest(") {
+	_, argv, ran := strings.Cut(body.String(), `["go", "run", "./`+entry.fixture+`"`)
+	if !ran || strings.Contains(body.String(), "skipTest(") {
 		return fmt.Errorf("%s does not run %s", entry.test, entry.fixture)
+	}
+	argv, _, _ = strings.Cut(argv, "]")
+	if !strings.Contains(argv, `"-require-all-kinds"`) {
+		return fmt.Errorf("%s does not pass %s -require-all-kinds", entry.test, entry.fixture)
 	}
 	return nil
 }
@@ -610,7 +654,7 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		decodes  = "package event_test\n\nconst file = \"../../fixtures/cost.json\"\n\nfunc TestCost(t *testing.T) { load(file) }\n\n" +
 			"func load(name string) { raw, _ := os.ReadFile(name); json.Unmarshal(raw, new(event.CostPayload)) }\n"
 		contract = "package main\n\nfunc main() { if e.Type == event.CostEventType { json.Unmarshal(raw, &p) } }\n"
-		runs     = "class T:\n    def test_cost(self):\n        run([\"go\", \"run\", \"./fixtures/contract.go\"])\n\n    def test_other(self):\n        pass\n"
+		runs     = "class T:\n    def test_cost(self):\n        run([\"go\", \"run\", \"./fixtures/contract.go\",\n            \"-require-all-kinds\"])\n\n    def test_other(self):\n        pass\n"
 	)
 	costs := func() any { return new(event.CostPayload) }
 	covered := wireEntry{fixture: "fixtures/cost.json", test: "internal/event/cost_test.go:TestCost", payload: costs}
@@ -649,6 +693,9 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "skipped test", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "{ load", "{ t.Skip(); load", 1)}, want: "can be skipped"},
 		{name: "contract without the type", entry: program, files: map[string]string{"fixtures/contract.go": strings.Replace(contract, "CostEventType", "FillEventType", 1)}, want: "does not decode event.CostEventType"},
 		{name: "contract the test does not run", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "run([", "# run([", 1)}, want: "does not run fixtures/contract.go"},
+		{name: "contract the test runs without requiring every kind", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "-require-all-kinds", "-quiet", 1)}, want: "-require-all-kinds"},
+		{name: "contract the test requires every kind only in a trailing comment inside the argv list", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, ",\n            \"-require-all-kinds\"])", ",  # \"-require-all-kinds\"\n        ])", 1)}, want: "-require-all-kinds"},
+		{name: "contract the test requires every kind only in a trailing comment", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "\"-require-all-kinds\"])", "\"-quiet\"])  # was \"-require-all-kinds\"", 1)}, want: "-require-all-kinds"},
 		{name: "uncounted gap", entry: wireEntry{knownGap: "x"}, want: "holds 1 known gaps, wireGaps says 0"},
 		{name: "closed gap still counted", entry: covered, gaps: 1, want: "holds 0 known gaps, wireGaps says 1"},
 		{name: "gap with a fixture", entry: wireEntry{knownGap: "x"}, gaps: 1, files: map[string]string{"adapter/ibkr/tests/testdata/cost.json": "[" + record + "]"}, want: "is recorded in adapter/ibkr/tests/testdata/cost.json"},
