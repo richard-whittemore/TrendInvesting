@@ -966,9 +966,10 @@ An IRA fresh start is not checked against the folder, so F also starts with
 an entry left in `quarantine/`, but `-resume F` is then refused while it sits
 there: an entry of X's start is another start than F's, never shown to hold
 nothing beyond F. The refusal's way on holds here too: stop for a person and
-keep every log unchanged. A set-aside run that continued or followed F (a
-fresh run approved from F, or a resume of it) gets the same refusal, so never
-move an entry out on the message alone. Only once a person has established,
+keep every log unchanged. A fresh run approved from F, or a resume of F that
+cannot be read from its first record, gets the same refusal (a readable resume
+of F gets the continuation refusal above instead), so never move an entry out
+on the message alone. Only once a person has established,
 from its records, that no run after F released an order or recorded a
 decision (for example, that every entry is of X's start, X's history and not
 F's), move every entry out by the procedure below and resume F. If an entry
