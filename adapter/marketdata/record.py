@@ -157,7 +157,12 @@ def read(path):
 def read_open(f, path):
     """The record in the open file ``f`` (named ``path`` for errors), checked
     against its digest as read does."""
-    doc = json.load(f)
+    try:
+        doc = json.load(f)
+    except ValueError as e:   # empty or truncated text, or not JSON
+        raise Corrupt("{} is not a recording: its text is not a complete JSON document ({})".format(path, e)) from e
+    if not isinstance(doc, dict) or "record" not in doc:
+        raise Corrupt("{} is not a recording: its document is not an object holding a \"record\"".format(path))
     digest = hashlib.sha256(canonical(doc["record"]).encode()).hexdigest()
     if digest != doc.get("sha256"):
         raise Corrupt(path)

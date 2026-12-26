@@ -779,6 +779,25 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt):
                 record.read(path)
 
+    def test_a_recording_that_is_not_a_record_document_is_refused_by_name(self):
+        whole = json.dumps({"sha256": "0" * 64, "record": self.rec()})
+        cases = {
+            "not an object": "[1, 2]",
+            "no record key": json.dumps({"sha256": "0" * 64}),
+            "empty": "",
+            "truncated": whole[:len(whole) // 2],
+        }
+        for what, text in cases.items():
+            with self.subTest(what):
+                with tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "bars_2026-03-27.json")
+                    with open(path, "w") as f:
+                        f.write(text)
+                    for reader in (record.read, lambda p: record.read_open(open(p), p)):
+                        with self.assertRaises(record.Corrupt) as caught:
+                            reader(path)
+                        self.assertIn(path, str(caught.exception))
+
     def action_rec(self, n=50):
         return {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",
                 "fetched_at": "2026-03-27T21:05:00Z",
