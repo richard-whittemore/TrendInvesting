@@ -73,8 +73,9 @@ for a person**, even on a fill. The engine and adapter check each committed
 `strategy.input.refused` record against its own group. It must be a
 decision with a valid version 1 refusal or version 2 processing failure.
 Each top-level payload field must appear exactly once, and a payload with
-more fields than the four a processing failure has is refused at the fifth,
-however long it is. Its reason must not be blank: a reason of only spaces,
+more fields than the four a processing failure has is refused. The engine
+stops reading it at the fifth field, however long it is; the adapter reads
+the whole payload and refuses its set of fields. Its reason must not be blank: a reason of only spaces,
 tabs, line breaks or the separator characters U+001C to U+001F is refused.
 The engine also refuses a payload that is not valid UTF-8 text or holds a
 lone surrogate escape (such as `\ud800` without its pair), which it would
