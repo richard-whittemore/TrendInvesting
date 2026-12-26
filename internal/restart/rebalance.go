@@ -1,6 +1,7 @@
 package restart
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -477,7 +478,11 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 // orders (ADR 0026, point 5), its venue lifecycle reports, fills,
 // retirements and refusal marks, and every broker snapshot's account and
 // rows, refusing a release, a recovered decision or a snapshot's rows that
-// do not decode (ADR 0026, clarification of 2026-12-26). Unlike the
+// do not decode, and a snapshot it cannot fully read: one at a schema
+// version this build does not read (ADR 0015), a null payload, one naming
+// no account, or one stating no open orders (absent or null) without
+// marking them unreadable (ADR 0026, clarification of 2026-12-26). A
+// snapshot listing no open order ([]) is read as listing none. Unlike the
 // engine, which restores retired orders only from a recovered decision it
 // accepted and under its configured instrument, it reads every recovered
 // decision, marked refused or not, and restores each retired order as
@@ -520,18 +525,38 @@ func CheckBoostListings(entries []journal.Entry, logName string) error {
 			continue
 		case event.BrokerSnapshotEventType:
 			// Only the account and the rows' identities are read, so a
-			// field of the wrong type elsewhere hides no row; a snapshot
-			// whose account or rows do not decode refuses, since it may list
-			// a retired order (fail closed, AGENTS.md).
+			// field of the wrong type elsewhere hides no row. A snapshot
+			// this build cannot fully read refuses, since it may list a
+			// retired order (fail closed, AGENTS.md): one at a schema
+			// version it does not read (ADR 0015), a null payload, no
+			// account, or account or rows that do not decode, or open
+			// orders absent or null while not marked unreadable, as the
+			// engine's own validation of the snapshot refuses.
 			var listing struct {
-				AccountID  string `json:"account_id"`
+				AccountID  string   `json:"account_id"`
+				Unreadable []string `json:"unreadable"`
 				OpenOrders []struct {
 					ClientOrderID string `json:"client_order_id"`
 					InstrumentID  string `json:"instrument_id"`
 				} `json:"open_orders"`
 			}
-			if err := json.Unmarshal(env.Payload, &listing); err != nil {
-				return boostCannotReadBack(logName, fmt.Errorf("broker snapshot %s does not decode (%w), so it may list an order retired as never sent. No run starts from this log: leave the log unchanged and open an issue (docs/manual/boost.md, \"IBKR lists a retired order\")", env.ID, err))
+			var unread error
+			switch {
+			case !slices.Contains(event.BrokerSnapshotVersions(), env.SchemaVersion):
+				unread = fmt.Errorf("is at schema version %d, not one of %v this build reads", env.SchemaVersion, event.BrokerSnapshotVersions())
+			case bytes.Equal(bytes.TrimSpace(env.Payload), []byte("null")):
+				unread = errors.New("has a null payload")
+			default:
+				if err := json.Unmarshal(env.Payload, &listing); err != nil {
+					unread = fmt.Errorf("does not decode (%w)", err)
+				} else if listing.AccountID == "" {
+					unread = errors.New("names no account")
+				} else if listing.OpenOrders == nil && !slices.Contains(listing.Unreadable, event.BrokerComponentOpenOrders) {
+					unread = errors.New("states no open orders and does not mark them unreadable")
+				}
+			}
+			if unread != nil {
+				return boostCannotReadBack(logName, fmt.Errorf("broker snapshot %s %w, so it may list an order retired as never sent. No run starts from this log: leave the log unchanged and open an issue (docs/manual/boost.md, \"IBKR lists a retired order\")", env.ID, unread))
 			}
 			for _, row := range listing.OpenOrders {
 				o, ok := reports.Order(row.ClientOrderID)

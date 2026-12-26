@@ -124,6 +124,51 @@ func TestCheckBoostListingsRefusesAnUndecodableSnapshot(t *testing.T) {
 	}
 }
 
+// TestCheckBoostListingsRefusesASnapshotItCannotFullyRead: a broker
+// snapshot at a schema version this build does not read, with a null
+// payload, with no account or with no readable list of open orders may list
+// a retired order the engine refused, so it refuses, naming the snapshot and
+// the log, never read as listing nothing (ADR 0026, clarification of
+// 2026-12-26; ADR 0015; fail closed, AGENTS.md).
+func TestCheckBoostListingsRefusesASnapshotItCannotFullyRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		version uint32
+		payload string
+	}{
+		"null payload":       {event.BrokerSnapshotSchemaVersion, `null`},
+		"no account_id":      {event.BrokerSnapshotSchemaVersion, `{"open_orders":[{"client_order_id":"tw-1","instrument_id":"SPY"}]}`},
+		"empty account_id":   {event.BrokerSnapshotSchemaVersion, `{"account_id":"","open_orders":[]}`},
+		"null open_orders":   {event.BrokerSnapshotSchemaVersion, `{"account_id":"joint","unreadable":[],"open_orders":null}`},
+		"absent open_orders": {event.BrokerSnapshotSchemaVersion, `{"account_id":"joint","unreadable":[]}`},
+		"unread version 99":  {99, `{"account":"joint","orders":[{"client_order_id":"tw-1","instrument_id":"SPY"}]}`},
+	} {
+		snapshot := boostListing(t, "tw-1", "joint", "SPY")
+		snapshot.Envelope.SchemaVersion = tc.version
+		snapshot.Envelope.Payload = json.RawMessage(tc.payload)
+		err := restart.CheckBoostListings(started(boostOrderReleased(t, "tw-1"), retiredEntry(t, "tw-1"), snapshot), "run-1.log")
+		if err == nil || !strings.Contains(err.Error(), snapshot.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
+			t.Errorf("%s: CheckBoostListings = %v, want a refusal naming %s in run-1.log", name, err, snapshot.Envelope.ID)
+		}
+	}
+}
+
+// TestCheckBoostListingsReadsASnapshotListingNoOrders: a snapshot that
+// lists no open order ([]), or whose open orders IBKR could not supply and
+// that says so, lists no retired order and is read normally.
+func TestCheckBoostListingsReadsASnapshotListingNoOrders(t *testing.T) {
+	for name, payload := range map[string]string{
+		"empty list":         `{"account_id":"joint","unreadable":[],"open_orders":[]}`,
+		"unreadable, null":   `{"account_id":"joint","unreadable":["open-orders"],"open_orders":null}`,
+		"unreadable, absent": `{"account_id":"joint","unreadable":["open-orders"]}`,
+	} {
+		snapshot := boostListing(t, "tw-1", "joint", "SPY")
+		snapshot.Envelope.Payload = json.RawMessage(payload)
+		if err := restart.CheckBoostListings(started(boostOrderReleased(t, "tw-1"), retiredEntry(t, "tw-1"), snapshot), "run-1.log"); err != nil {
+			t.Errorf("%s: CheckBoostListings = %v, want no refusal", name, err)
+		}
+	}
+}
+
 // TestCheckBoostListingsNamesNoRebalance: a Boost log has no rebalance in
 // progress, so the refusals of a listing and of an undecodable release name
 // none, and point to Boost's remedy, not Momentum's.
