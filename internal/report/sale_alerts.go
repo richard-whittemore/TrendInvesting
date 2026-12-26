@@ -600,6 +600,36 @@ func (i *incidentSale) listed(could []string) {
 	slices.Sort(i.blocked)
 }
 
+// KindHistoryBlocked is the page a broker listing raises when it could name
+// an incident's sale released before it without identifying it: the operator
+// tool then refuses approval from the log whatever follows (restart.ReadEndState;
+// ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, "A listing
+// that could name the sale").
+const KindHistoryBlocked Kind = "history-blocked"
+
+// blockedAlert is the page record e raises when it adds to the sales the
+// history holds blocked: it names every one as an orderRef to check, so the
+// latest such page names at least the operator tool's list. Its title carries
+// both cues the phone lines' openers name (readFullAlertFirst,
+// readEveryAlertFirst). It gives no stop: a running engine is unchanged by
+// the block and only a new approval is refused, and a stop would strand the
+// program's own protective sale (docs/manual/restart.md, "A listing that
+// could name the sale"). The key carries the record's place in the log, so a
+// record delivered again is a new page that no earlier acknowledgement
+// covers. It repeats until acknowledged and never ends within the log: only
+// a first run, which begins a new log, ends the block.
+func (i *incidentSale) blockedAlert(e event.Envelope, account string) Alert {
+	key := fmt.Sprintf("%s:%s:%d@%s", KindHistoryBlocked, e.ID, e.Sequence, account)
+	refs := strings.Join(i.blocked, ", ")
+	body := fmt.Sprintf("Broker snapshot record %s, recorded at %s, could list the incident's sale(s) %s, released before it, without identifying them, so the operator tool refuses approval from this log whatever follows: approval from this history is blocked. A running engine is unchanged by it and only a new approval is refused. This page gives no stop, although the tool's refusal says to keep the adapter and engine stopped: a running engine's own sale (Boost's exit, the margin alarm's sale back to 98%%) may still go, and a stop would strand it. Place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run. Check IBKR open orders and executions by orderRef for %s, and raise it (docs/manual/restart.md, \"A listing that could name the sale\").",
+		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), refs, refs)
+	return Alert{
+		Key: key, Kind: KindHistoryBlocked, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Title: fmt.Sprintf("%s: approval from this history is blocked, check IBKR by orderRef first", account),
+		Body:  body + acknowledgeLine(key),
+	}
+}
+
 // approved takes the incident the run's approval carries in force. An
 // approval that carries none changes nothing, as the tool folds it.
 func (i *incidentSale) approved(in *event.IncidentInForce) {

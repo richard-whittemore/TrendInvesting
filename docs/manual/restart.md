@@ -308,6 +308,15 @@ Before that first run:
 A running engine is unchanged: it reads each listing as before, and a
 crash resume replays the log as recorded. Only a new approval is refused.
 
+The reporter pages each listing that blocks: `<account>: approval from this
+history is blocked, check IBKR by orderRef first`, urgent, raised from the
+listing's own record and again only when a later listing adds a sale. It
+names at least the orders the tool names (the incident's sales), and gives
+no stop, since a running engine's own sale may still go and a stop would
+strand it. A stated limit: while a blocked Boost log holds an engine,
+adapter or Gateway unit down, Boost's exit and the margin alarm's sale back
+to 98% wait for the person who decides.
+
 ## What the approval says
 
 A small file `operator approve` writes for you from the previous log

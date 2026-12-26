@@ -383,7 +383,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
+		was := len(incident.blocked)
 		incident.listed(incident.retirements.Observe(e))
+		if len(incident.blocked) > was {
+			out = append(out, incident.blockedAlert(e, account))
+		}
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			decided = !marks.names(e.ID)
