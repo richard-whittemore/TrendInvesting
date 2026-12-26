@@ -109,7 +109,19 @@ class ExchangeStopTests(unittest.TestCase):
         self.assertIs(client.decide({}), reply)
 
     def test_completed_reply_releasing_an_order_stays_pending_on_stop(self):
-        reply = {"payload": {"decisions": [{"type": RELEASED, "payload": {"send": True}}]}}
+        reply = {"payload": {"decisions": [{"type": RELEASED, "schema_version": 3, "payload": {"send": True}}]}}
+        engine = SimpleNamespace(decide=lambda envelope: reply)
+        client = _AskedOnItsOwnThread(engine, self.stopped_after_reply)
+        with self.assertRaises(StopRequested):
+            client.decide({})
+
+    def test_completed_reply_with_a_release_it_cannot_read_stays_pending_on_stop(self):
+        # A dry-run release at a version the adapter does not read is not
+        # taken as releasing nothing: the input stays pending, and the next
+        # start refuses the reply (relay.released_orders; fail closed, AGENTS.md).
+        reply = {"causation_id": "input-1", "payload": {"decisions": [
+            {"type": RELEASED, "schema_version": 3, "payload": {"send": False}},
+            {"type": RELEASED, "schema_version": 99, "payload": {"send": False}}]}}
         engine = SimpleNamespace(decide=lambda envelope: reply)
         client = _AskedOnItsOwnThread(engine, self.stopped_after_reply)
         with self.assertRaises(StopRequested):

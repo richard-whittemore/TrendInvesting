@@ -1504,6 +1504,7 @@ class LoopTests(unittest.TestCase):
         from decimal import Decimal
         picked = released_order()
         picked["payload"].update(instrument_id="XYZ", quantity=12345, quantity_scale=10000)
+        picked["schema_version"] = 4  # internal/event OrderReleasedFractionalVersion
         self.engine.decisions["session:1"] = [picked]
         loop = self.loop(account_snapshot_version=6)
         self.fake.quantity_scale = 10000
