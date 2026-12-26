@@ -25,6 +25,13 @@ changed from v1 (2026-12-22):
 - The owner's decisions are in one section (§7), each with a
   recommendation. The slice plan is replaced (§6). Everything else is new
   mechanism the supervisor ratifies.
+- Review fixes of 2026-12-26. Reader 10 no longer claims the walk counts
+  a repeated execution once. Reader 11 keeps `_book_bases`' duplicate
+  execution refusal, corrections included. Reader 1 keeps the listing
+  check of every broker snapshot at approval. Decision 3 is an install
+  hold for both strategies. Decision 1 says what actually changes. The
+  slice gate pins a state-bearing golden from slice 1. §3 cites the code
+  for the stopping refusal, which no ADR records yet.
 
 This is an unratified design. It changes no behaviour, so no manual
 chapter and no README text changes with it (AGENTS.md rule 8).
@@ -219,8 +226,16 @@ Six input types get `strategy.input.refused` (`internal/event/input_refused.go`,
 `RecordsRefusal`): a fill, a lifecycle report, a retirement, a rebalance
 clearance, a broker snapshot and a reconciliation. The last two carry marks
 only from target-weight rules 1.46.0. `internal/targetweight/input_refused.go`,
-`Handler.Apply`, gives each refused or failed input one of three outcomes
-(ADR 0027, last two notes of 2026-12-17).
+`Handler.Apply`, gives each refused or failed input one of three outcomes.
+ADR 0027's last two notes of 2026-12-17 cover only the first two, and only
+for four report types: a fill, an order status, a retirement and a
+clearance. The marks on broker snapshots and reconciliations and the
+stopping refusal are stated only in the code (`event.RecordsRefusal` and
+`event.RefusalStopsRun` in `internal/event/input_refused.go`,
+`internal/targetweight/input_refused.go`) and in
+[the restart manual](../manual/restart.md), "When the engine refuses a
+broker snapshot or reconciliation". No ADR records the stopping refusal
+yet, so this ADR records it (§8).
 
 - **Refused, the run goes on.** A refused fill, lifecycle report,
   retirement or clearance keeps its version 1 mark and reason. Record the
@@ -398,6 +413,15 @@ failed call as an empty result or proceed with a send or acknowledgement.
    Reader 1 also covers the restart readers v1 omitted. Each keeps its
    own check; none is replaced by the record.
 
+   - `rebalance.go`, `rebalanceOfAccount`, checks every decodable broker
+     snapshot of the account at approval, in log order, before it learns
+     any row: `targetweight.CheckMomentumListings` for a Momentum log and
+     `OrderReports.CheckListings` for a Boost log. It does so even for
+     snapshots under earlier rules and with no refusal mark (ADR 0026,
+     note of 2026-12-24, "Momentum requires a release in this run"). A
+     failure leaves the log unreadable for any start. That check stays,
+     run against the recorded release set. It is never read from the
+     final state, and a state record never stands in for it.
    - `previous_run.go`, `PreviousRun`, binds a previous log to its account
      and strategy from its configuration and header. It runs before any
      state is read, and a state record never names another account's log.
@@ -511,11 +535,21 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     fill history needed when an outbox fill changes the rounding.
     The kept bases file is at `CACHE_VERSION = 7` today. A reader built
     on the record bumps it, so every older file is walked again. Keep its
-    refusals: a fill of another account than the configured one, in the
-    walk (`_fill_of`) or in the kept file (`_kept`), and a basis whose
-    cash is not in USD (`_currency_fault`). A repeated execution is
-    counted once by fill ID (`commission_cents`, `_complete`). Keep the
-    fills of both bases, earlier runs included (ADR 0019, note of
+    refusals: a fill of another account than the configured one in the
+    walk (`_fill_of`), and a basis whose cash is not in USD
+    (`_currency_fault`). A kept file holding another account's fill does
+    not refuse: it does not read, and the runs are walked again (`_kept`).
+    The walk does not remove repeats. `_walk` adds every fill input it
+    passes, with no fill ID check. `_complete` skips only a fill ID it has
+    already added. `commission_cents` adds a repeated fill ID to the
+    order's running commission once, but returns cents for each entry, so
+    a fill listed twice gets its cents twice, and `cash_change` and
+    `holdings_after` count it twice. The caller must pass each execution
+    once. The duplicate check is reader 11's (`_book_bases`), and it covers
+    this run's log and the outbox only. A repeat inside an earlier run's
+    log is not refused by the walk today. A reader built on the record
+    leaves that as it is and adds no dedup by fill ID in its place. Keep
+    the fills of both bases, earlier runs included (ADR 0019, note of
     2026-12-26). Refuse an unverifiable basis (`ResolveRefused`), never
     substituting a broker balance.
 
@@ -531,8 +565,23 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     then include uncommitted evidence once, in the same half-open time
     window. Keep `_journal_fills` checking **all** possible executions
     around the close, refused ones included. Preserve the holdings,
-    currency, transfer, cash bound and Flex checks. Unresolved trades
-    or unreadable state cannot establish the close or a verified book.
+    currency, transfer, cash bound and Flex checks. Keep
+    `AdapterLoop._book_bases`' refusals (`ResolveRefused`), which stop the
+    reading and the start for a person:
+
+    - one execution, compared by its base so that a correction of it
+      counts too, under two different input IDs, whether both are
+      committed in this run's log, one committed and one queued, or both
+      queued. It would be counted twice. A correction carries another fill
+      ID with the same base, so a dedup by fill ID from the record can
+      never stand in for this check.
+    - a queued fill whose content differs from the input committed under
+      its ID.
+    - a committed or queued fill of another account, or one that is not a
+      fill as the adapter records one.
+
+    Unresolved trades or unreadable state cannot establish the close or a
+    verified book.
 12. **The mirror only, retired under decision 8.** ADR 0026's amendment
     of 2026-12-24 makes the adapter's hard limits its own reading of IBKR.
     It stops rebuilding the engine's verdict (decision 1). The mirrored
@@ -642,14 +691,22 @@ release history cannot be verified.
 ### 6. Slices
 
 Each slice is at most **25 files**, including fixtures and documentation.
-Numbers refer to §5. Start each with a failing test. Every step replays
-both accounts' pinned logs and reproduces the state records byte for
-byte, on amd64 and arm64. Never publish a partial version 1 or make a
-field optional to land a slice.
+Numbers refer to §5. Start each with a failing test. Today's pinned logs
+hold no state record, so replaying them alone proves nothing about the
+record. Slice 1 therefore pins, with their sums, a state-bearing
+recording of each account made by the slice 1 writer from that
+account's pinned log. That output is the golden. Every later step
+replays it on amd64 and arm64 and reproduces its state records byte for
+byte. A change to the writer that changes those bytes must re-pin the
+golden in the same slice and say why. While the writer is off the
+installed path, the existing pinned logs must also still reproduce
+unchanged. Slice 6 then pins the production shadow goldens. Never publish
+a partial version 1 or make a field optional to land a slice.
 
 1. **State payload version 1, written, not installed.** The strict
    payload in `internal/event`, written by both strategies as §1 and §3
-   require, off the installed path. Start red on
+   require, off the installed path, with the state-bearing goldens above
+   pinned. Start red on
    `TestProcessingFailureCommitsNoStateAndBlocksRestart`, using both cases
    from `internal/targetweight/processing_failed_test.go` and its plain
    refusal control, and on a case for a refusal that stops the run.
@@ -681,7 +738,7 @@ state value.
 | Reader | First red test | What must hold |
 | --- | --- | --- |
 | 1. Sale attempt | `TestRestartReadsTheAttemptInTheCommittedGroup` | An applied retirement frees the attempt once and keeps its number. A refused or torn retirement leaves it spent. |
-| 1. Orders | `TestRestartReadsTheCarriedRebalanceUntilItsClearance` | Only exact, applied clearance ends the hold. A fresh run's release set is empty. |
+| 1. Orders | `TestRestartReadsTheCarriedRebalanceUntilItsClearance` | Only exact, applied clearance ends the hold. A fresh run's release set is empty. An earlier, unmarked snapshot that fails the listing check still blocks the approval with a complete state record. |
 | 1. Cash | `TestRestartKeepsPendingCashUntilItsOwnResult` | Settling one reading leaves the other pending. U and the window replay from the record. |
 | 2. Approval warnings | `TestARefusedFillStillRequiresTheOwnersBook` | A late status cannot hide a possible trade. |
 | 3. Order notices | `TestOnlyTheRecordedAcknowledgementEndsTheWait` | A refused status and a synthetic end prove no venue acknowledgement. |
@@ -692,8 +749,8 @@ state value.
 | 7. Costs | `TestCostEvidenceSurvivesARefusedFill` | A broker correction stays visible and costs count once. |
 | 8. Close comparison | `TestCashCheckUsesTheRecordedSnapshotPair` | No comparison is claimed on a missing pair. |
 | 9. Journal query | `TestFillOutcomePrecedesFilteringAndRedelivery` | Keep the refusal and one counted execution. |
-| 10. Book basis | `test_late_fill_replaces_booked_cents_across_the_cutoff` | The earlier execution still affects commission rounding. An older cache version is walked again. |
-| 11. After-close check | `test_an_outbox_copy_moves_the_book_once` | No duplicate shares or commission, no lost execution evidence. |
+| 10. Book basis | `test_late_fill_replaces_booked_cents_across_the_cutoff` | The earlier execution still affects commission rounding. An older cache version is walked again. A kept file with another account's fill is walked again, and the walk refuses that fill. |
+| 11. After-close check | `test_a_correction_under_another_input_id_still_stops_the_start` | The same execution base under two input IDs, committed or queued, a correction included, stops the reading and the start. So does a queued fill whose content differs from the committed input of its ID. An outbox copy of a committed input moves the book once, and no execution evidence is lost. |
 | 13. Report lookup | `test_refused_end_cannot_authorise_late_fill_acknowledgement` | No acknowledgement on a false end. |
 | 14. Log selection | `test_an_unconfirmed_end_keeps_the_earlier_run` | A needed release stays in reach. |
 | 15. Settlement | `test_a_named_order_cannot_be_settled_as_never_sent` | A refused report can still veto settlement. |
@@ -724,19 +781,28 @@ This proposal changes recorded evidence. **No strategy rule changes**
 change of sizing, order eligibility or cash policy, relaxation of a
 limit, reconciliation, approval, replay or alert check, or permission
 to trade live. The broker remains authoritative for what happened
-(ADR 0025). The engine is authoritative for what it counted. The adapter
-still makes its independent limit check from journalled inputs. The
-state record can stop a send on disagreement, never authorise one.
+(ADR 0025). The engine is authoritative for what it counted. The
+mirrored limit check keeps reading journalled inputs until decision 8
+of ADR 0026's amendment of 2026-12-24 retires it. The adapter's own hard
+limits read IBKR and never the state record (reader 12, §7 decision 5).
+An unreadable state stops the readers of §5 before a send or an
+acknowledgement. The record never authorises a send.
 
 ## 7. Owner decisions
 
 Each needs the owner's yes or no. Each has a recommendation.
 
-1. **Blocking a Boost approval after a processing failure.** Today a
-   warning and a stated book let the owner approve a fresh Boost run
-   after some doubtful reports. This ADR refuses every approval after a
-   processing failure or a stopping refusal, so that remedy goes.
-   *Recommendation:* accept the block. A processing failure is an engine
+1. **Blocking a Boost approval after a processing failure.** A stopping
+   refusal already blocks every start and every approval on `main`, for
+   Boost and the IRA, with or without a stated book
+   ([the restart manual](../manual/restart.md), "When the engine refuses
+   a broker snapshot or reconciliation"; `cmd/engine/durable.go`,
+   `refusalStop`). That stays as it is. The only change is for Boost after
+   a processing failure that touches no incident sale or settlement:
+   today a warning and a stated book let the owner approve a fresh Boost
+   run ([the engine manual](../manual/engine.md), "A report counted before
+   the engine failed"). This ADR refuses that approval, so that remedy
+   goes. *Recommendation:* accept the block. A processing failure is an engine
    defect, and the book cannot be certified from its log.
 2. **Amending ADR 0027's re-delivery note.** That note (2026-10-17) says
    an order's lifecycle needs no new record. This ADR adds the state
@@ -745,11 +811,25 @@ Each needs the owner's yes or no. Each has a recommendation.
    adapter's obligations do not change.
 3. **The upgrade's new starting book.** The first run under the state
    record has no recorded state before it, and Boost's cash basis can
-   reach back to the first run. *Recommendation:* the first approval
-   after each strategy's upgrade states a fresh starting book (holdings
-   and cash, checked against IBKR) and is a fresh run with no carried
-   rebalance, latch, incident or attempt. Agree the evidence and rollback
-   before switching builds. No automatic conversion or rewriting.
+   reach back to the first run. A migrated reader fails closed on every
+   pre-upgrade link (§4), so nothing can be carried across the upgrade.
+   *Recommendation:* hold the install. The state build is installed for
+   a strategy only when that strategy's latest log ends, checked with the
+   old build, with no rebalance in progress, no latch, no incident in
+   force, no sale attempt spent or waiting, no undecided pending cash
+   difference and no working order or unexplained adapter input. Until
+   then the upgrade waits and the old build keeps running. If the check
+   cannot be made, or the state never clears, the upgrade stops for a
+   person; it never drops what the log carries. A kill switch engaged at
+   the end is recorded again before the new run starts. Then the first
+   approval states a fresh starting book (holdings and cash, checked
+   against IBKR). For Boost this is the existing install hold of
+   [the restart manual](../manual/restart.md), "Before installing a build
+   that changes Boost's rules version". Momentum has no such hold today:
+   its fresh-run approval carries a rebalance, incident and sale attempt
+   across a rules boundary (ADR 0026, amendment of 2026-12-25), so the
+   hold is new for it. Agree the evidence and rollback before switching
+   builds. No automatic conversion or rewriting.
 4. **Counted totals in journal queries.** Should journal queries offer
    counted totals and positions beside today's recorded reports?
    *Recommendation:* yes, as a separate, labelled view. Today's evidence
@@ -777,6 +857,11 @@ Questions for the supervisor:
    helper refuses any record carrying a version it does not name.
 3. Not verified on `main`: whether a stopping refusal's group is always
    committed with its mark before the run exits. §3 assumes so, except
-   for a payload too deep to record. Also, the book basis walk counts a
-   repeated execution once by fill ID; no refusal of a duplicate
-   execution was found there.
+   for a payload too deep to record.
+4. The stopping refusal of a broker snapshot or reconciliation (§3) is in
+   the code and the restart manual but in no ADR. Ratifying this ADR
+   records it here. Should it also get its own dated note in ADR 0027?
+5. A repeated execution inside an earlier run's log is not refused by the
+   book basis walk today (§5, reader 10); `_book_bases` checks this run's
+   log and the outbox only. This ADR leaves that as it is. Confirm, or
+   open a separate issue to refuse it.
