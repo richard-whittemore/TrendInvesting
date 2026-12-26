@@ -42,10 +42,30 @@ TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 
 def released(client_order_id, send=True):
-    return {"type": "risk.order.released", "payload": {
+    return {"type": "risk.order.released", "schema_version": 3, "payload": {
         "account_id": "DU1234567", "client_order_id": client_order_id, "instrument_id": "SPY",
         "side": "buy", "quantity": 9, "limit_price": Decimal("401.5"), "mode": "paper" if send else "dry-run",
         "send": send}}
+
+
+MISSING = object()
+
+
+def go_release(client_order_id, version=3, send=True, **changes):
+    """A risk.order.released decision as the engine's reply carries one: an envelope with every field Go writes.
+
+    internal/event Envelope and OrderReleasedPayload, as cmd/engine's
+    decisions payload holds them (synthetic account, order and figures).
+    """
+    payload = dict(released(client_order_id, send)["payload"], plan_id="order-planned:" + client_order_id,
+                   tag="targets-decided:DU1234567:2026-10-16", limit_price=401.5,
+                   figures={"net_liquidation": 4000, "reference_price": 400, "orders_in_decision": 1})
+    payload.update(changes)
+    return {"id": "session:0:decision:{}".format(client_order_id[len("tw-"):]), "type": "risk.order.released",
+            "envelope_version": 1, "schema_version": version, "event_time": "2026-10-16T20:00:00Z",
+            "recorded_at": "2026-10-16T20:00:01Z", "sequence": 2, "source": "engine",
+            "strategy_version": LOG_STRATEGY, "configuration_hash": LOG_CONFIGURATION, "causation_id": "session:0",
+            "payload_hash": "sha256:" + "1" * 64, "payload": payload}
 
 
 class FakeEngine:
@@ -315,6 +335,101 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(connect.engines[1].asked, ["session:0"], "it asks again for the same input, by its ID")
         self.assertIsNone(self.pending.load())
 
+    def test_every_release_of_a_reply_is_read_as_go_writes_one_before_any_is_handed_over(self):
+        # Each release of a reply is checked for internal/event
+        # quantitySchema's rule (version 1 to 3 in whole shares, version 4
+        # with quantity_scale 10000), a boolean send and, when send is
+        # true, a client order ID in text. One that fails stops the whole
+        # reply before its first order is handed over, and the input stays
+        # awaiting its reply (fail closed, AGENTS.md;
+        # docs/manual/ibkr-adapter.md).
+        def edited(**changes):
+            release = go_release("tw-2")
+            payload = release["payload"]
+            for key, value in changes.items():
+                if key == "payload":
+                    release["payload"] = value
+                elif key in ("schema_version",):
+                    if value is MISSING:
+                        release.pop(key)
+                    else:
+                        release[key] = value
+                elif value is MISSING:
+                    payload.pop(key)
+                else:
+                    payload[key] = value
+            return release
+
+        cases = {
+            "no schema version": edited(schema_version=MISSING),
+            "a future schema version": edited(schema_version=99),
+            "schema version 0": edited(schema_version=0),
+            "a boolean schema version": edited(schema_version=True),
+            "a text schema version": edited(schema_version="3"),
+            "a fractional version in whole shares": edited(schema_version=4),
+            "a whole-share version in a fraction of a share": edited(quantity=35000, quantity_scale=10000),
+            "an unknown quantity scale": edited(schema_version=4, quantity=35000, quantity_scale=100),
+            "send as text": edited(send="true"),
+            "send as a number": edited(send=1),
+            "no send": edited(send=MISSING),
+            "a dry-run release at a future version": edited(schema_version=99, send=False, mode="dry-run"),
+            "a payload that is no object": edited(payload=["tw-2"]),
+            "a null quantity scale": edited(quantity_scale=None),
+            "no client order ID": edited(client_order_id=MISSING),
+            "an empty client order ID": edited(client_order_id=""),
+            "a client order ID that is no text": edited(client_order_id=7),
+        }
+        for why, bad in cases.items():
+            with self.subTest(why):
+                self.sent.clear()
+                self.pending.clear()
+                connect = Restarts({}, {"session:0": [go_release("tw-1"), bad]})
+                relay = self.relay(connect)
+                try:
+                    with self.assertRaisesRegex(EngineUnavailable, "risk.order.released.*session:0:decision:2"):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(self.sent, [], "the valid first release is never handed over")
+                self.assertEqual(self.pending.handovers(), {})
+                self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_decision_that_is_no_object_stops_the_whole_reply_before_any_hand_over(self):
+        # Fail closed (AGENTS.md): an entry of the reply's decisions that is
+        # not a JSON object is refused by name, as a release that cannot be
+        # read is, and nothing of the reply is handed over.
+        for bad in ("risk.order.released", ["tw-2"], None):
+            with self.subTest(bad=bad):
+                self.sent.clear()
+                self.pending.clear()
+                relay = self.relay(Restarts({}, {"session:0": [go_release("tw-1"), bad]}))
+                try:
+                    with self.assertRaisesRegex(EngineUnavailable, "decision 2 of 2 is not a JSON object"):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual((self.sent, self.pending.handovers()), ([], {}))
+                self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_reply_without_a_decisions_list_is_refused_by_name(self):
+        for reply in ({"causation_id": "session:0", "payload": ["x"]},
+                      {"causation_id": "session:0", "payload": {"decisions": {"0": go_release("tw-1")}}},
+                      {"causation_id": "session:0", "payload": {}}):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(EngineUnavailable, "reply to input session:0 carries no decisions list"):
+                    relay_module.released_orders(reply)
+
+    def test_every_release_version_go_writes_is_handed_over(self):
+        # internal/event OrderReleasedVersions: 1 to 3 in whole shares, 4
+        # (OrderReleasedFractionalVersion) with quantity_scale 10000.
+        releases = [go_release("tw-1", version=1), go_release("tw-2", version=2), go_release("tw-3"),
+                    go_release("tw-4", version=4, quantity=35000, quantity_scale=10000),
+                    go_release("tw-5", send=False)]
+        relay = self.relay(Restarts({}, {"session:0": releases}))
+        relay.exchange(envelope(0))
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1", "tw-2", "tw-3", "tw-4"])
+        self.assertIsNone(self.pending.load())
+
     def recorded_session_relay(self, connect, today, now=None, checked=True, harness=None, **options):
         # The link's clock, which the sender reads, reads now, by default
         # 10 a.m. New York on today (inside that session's regular hours),
@@ -556,7 +671,7 @@ class RelayTests(unittest.TestCase):
 
         def basket_release(cid, instrument, quantity, limit):
             payload = figures.release(cid, instrument=instrument, quantity=quantity, reference=limit / 1.05)
-            return {"type": "risk.order.released", "payload": dict(payload, limit_price=limit)}
+            return {"type": "risk.order.released", "schema_version": 3, "payload": dict(payload, limit_price=limit)}
 
         releases = [basket_release("tw-1", "AAA", 23, 121.43), basket_release("tw-2", "BBB", 18, 187.20)]
         close = dict(envelope(0), sequence=4, event_time=figures.TRIGGER_AT, recorded_at=figures.TRIGGER_AT)

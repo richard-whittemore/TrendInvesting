@@ -117,11 +117,14 @@ const (
 // one try that succeeds holds the lock, and that hold is one stat, open and
 // read of at most maxUnitRecordAtPing bytes, and one more stat when the
 // record is missing. A failure hook, or a sibling reporter's unit step,
-// all-clear or Gateway bookkeeping, that meets it retries after its 50 ms
-// step within its 10 s lock wait (withUnitStateWait), so it is held up by at
-// most that step; a try at or after that wait's deadline that meets it gives
-// up instead: the hook's page still goes on time, unrecorded
-// (pageUnrecorded), and a sibling's step fails its firing. A page is never
+// all-clear or Gateway hold bookkeeping (holdGateway, closeGatewayHold), that
+// meets it retries after its 50 ms step within its 10 s lock wait
+// (withUnitStateWait), so it is held up by at most that step. That wait cuts
+// its last pause to the time left and makes exactly one final try after it,
+// at the deadline within the scheduler's delay, with no pause or try after
+// that, so a final try that meets it gives up instead:
+// the hook's page still goes on time, unrecorded (pageUnrecorded), and a
+// sibling's step fails its firing. A page is never
 // withheld by this check. It never makes the lock file, never writes the
 // record, and releases the lock before it returns, so before the ping is
 // sent. A record present at the unit step (recordAtUnitStep) and missing

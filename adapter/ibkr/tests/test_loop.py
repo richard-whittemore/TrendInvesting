@@ -559,8 +559,9 @@ class LoopTests(unittest.TestCase):
         from test_delivery import commit
         # Each case names its own reason, so one branch never passes for
         # another (book_basis._cash).
-        cases = (("null cash", {"total_cash": None, "unreadable": []}, "null"),
-                 ("cash listed unreadable", {"total_cash": 0, "unreadable": ["total-cash"]}, "listed unreadable"),
+        cases = (("null cash", {"total_cash": None, "currency": "USD", "unreadable": []}, "null"),
+                 ("cash listed unreadable", {"total_cash": 0, "currency": "", "unreadable": ["total-cash"]},
+                  "listed unreadable"),
                  ("no readability list", {"total_cash": 5.0}, "invalid unreadable list"),
                  ("malformed list", {"total_cash": 5.0, "unreadable": "total_cash"}, "invalid unreadable list"),
                  ("numeric text", {"total_cash": "5.00", "unreadable": []}, "not a number"),
@@ -1504,6 +1505,7 @@ class LoopTests(unittest.TestCase):
         from decimal import Decimal
         picked = released_order()
         picked["payload"].update(instrument_id="XYZ", quantity=12345, quantity_scale=10000)
+        picked["schema_version"] = 4  # internal/event OrderReleasedFractionalVersion
         self.engine.decisions["session:1"] = [picked]
         loop = self.loop(account_snapshot_version=6)
         self.fake.quantity_scale = 10000

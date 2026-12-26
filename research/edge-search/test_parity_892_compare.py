@@ -19,6 +19,20 @@ import parity_892_compare as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+
+_REAL_GO_SETTINGS = c._go_settings
+_REAL_GO_VERSION = c._go_version
+
+
+def setUpModule():
+    # The tests of source_check give it their own go; any other caller gets
+    # no Go settings read from this machine.
+    for name, fake in (("_go_settings", lambda clean, environ=None: {}),
+                       ("_go_version", lambda environ=None: "go1.0 (GOROOT /synthetic/go)")):
+        patcher = mock.patch.object(c, name, fake)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
     if rows is None:
@@ -463,13 +477,164 @@ class CompareTest(unittest.TestCase):
             with self.assertRaisesRegex(c.InputError, name):
                 c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
 
+    def test_a_go_setting_other_than_the_default_is_an_input_error(self):
+        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64 or GOARM64
+        # change the compiled code without GOFLAGS or GOEXPERIMENT in the
+        # caller's environment.
+        defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1",
+                    "GOARCH": "arm64", "GOOS": "darwin"}
+        for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
+                            ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0"),
+                            ("GOARCH", "amd64"), ("GOOS", "linux")):
+            with self.subTest(name=name):
+                go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
+                with self.assertRaisesRegex(c.InputError, name):
+                    c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, go=go)
+        self.assertEqual(c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        go=lambda clean: defaults), "a" * 40)
+
+    def test_go_settings_are_read_with_go_env_json_against_a_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append((list(args), dict(kw.get("env") or {})))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOTOOLCHAIN": "auto"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), \
+                mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.20", "GOFLAGS": "-x"}):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_SETTINGS(True)
+        self.assertEqual(calls[0][0][:3], ["go", "env", "-json"])
+        self.assertEqual(calls[0][1]["GOTOOLCHAIN"], "go1.20")
+        self.assertNotIn("GOTOOLCHAIN", calls[1][1])
+        self.assertEqual(calls[1][1]["GOENV"], "off")
+
+    def test_go_env_is_read_with_the_builds_workspace_setting(self):
+        # go build runs with GOWORK=off, so the settings and toolchain recorded
+        # must be read the same way, in the chosen and in the clean read.
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_SETTINGS(True, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_VERSION({"GOWORK": "/elsewhere/go.work"})
+        self.assertEqual([env.get("GOWORK") for env in calls], ["off", "off", "off"])
+
+    def test_every_go_setting_is_removed_from_the_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+        shell = {name: "x" for name in c._GO_SETTINGS}
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(True, shell)
+        self.assertEqual(len(c._GO_SETTINGS), 8)
+        for name in c._GO_SETTINGS:
+            self.assertNotIn(name, calls[0])
+
+    def test_go_settings_are_read_from_the_environment_given(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), mock.patch.dict(os.environ, {"GOTOOLCHAIN": "from-os"}):
+            _REAL_GO_SETTINGS(False, {"GOTOOLCHAIN": "from-caller"})
+            _REAL_GO_VERSION({"GOTOOLCHAIN": "from-caller"})
+        self.assertEqual(calls[0]["GOTOOLCHAIN"], "from-caller")
+        self.assertEqual(calls[1]["GOTOOLCHAIN"], "from-caller")
+
+    def test_source_check_hands_its_environment_to_the_default_go_readers(self):
+        got = []
+        with mock.patch.object(c, "_go_settings", lambda clean, environ=None: got.append(environ) or {}), \
+                mock.patch.object(c, "_go_version", lambda environ=None: got.append(environ) or "go1"):
+            env = {"GOTOOLCHAIN": "given"}
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ=env)
+        self.assertEqual(got, [env, env, env])
+
+    def test_go_readers_wait_as_long_as_the_build(self):
+        # A default machine may first download the go.mod toolchain.
+        seen = []
+
+        def run(args, **kw):
+            seen.append(kw.get("timeout"))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_VERSION()
+        self.assertEqual(seen, [c.BUILD_TIMEOUT, c.BUILD_TIMEOUT])
+
+    def test_the_report_names_the_go_version(self):
+        out = io.StringIO()
+        c.source_check(out, git=_clean_git("a" * 40), environ={}, version=lambda: "go1.99 (GOROOT /synthetic/go)")
+        self.assertIn("go1.99 (GOROOT /synthetic/go)", out.getvalue())
+
+    def test_the_toolchain_line_names_the_target_architecture(self):
+        # GOARCH changes the compiled floating-point code (FMA fusion), so the
+        # recorded line must show it.
+        def run(args, **kw):
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(
+                {"GOVERSION": "go1.99", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}), stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            line = _REAL_GO_VERSION()
+        self.assertIn("darwin/arm64", line)
+
+    def test_a_go_version_that_cannot_be_read_is_an_input_error(self):
+        def unreadable():
+            raise c.InputError("go env -json could not be read")
+        with self.assertRaises(c.InputError):
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, version=unreadable)
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="{}", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout='{"GOVERSION": "", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_VERSION()
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_VERSION()
+
+    def test_go_settings_that_cannot_be_read_are_an_input_error(self):
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="not json", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout="[1]", stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_SETTINGS(False)
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_SETTINGS(False)
+
     def test_the_source_is_checked_again_after_the_build(self):
-        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={})
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={})
         with self.assertRaisesRegex(c.InputError, "changed during the build"):
-            c.source_unchanged("a" * 40, git=_clean_git("b" * 40), environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("b" * 40), environ={})
         dirty = _clean_git("a" * 40, status=" M go.mod\n")
         with self.assertRaisesRegex(c.InputError, "local changes"):
-            c.source_unchanged("a" * 40, git=dirty, environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=dirty, environ={})
+
+    def test_a_compiler_changed_during_the_build_is_an_input_error(self):
+        c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                           version=lambda: "go1.99 (GOROOT /g)")
+        with self.assertRaisesRegex(c.InputError, "toolchain changed during the build"):
+            c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                               version=lambda: "go1.100 (GOROOT /g2)")
+
+    def test_source_state_returns_the_commit_and_the_toolchain(self):
+        self.assertEqual(c.source_state(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        version=lambda: "go1.99 (GOROOT /g)"),
+                         ("a" * 40, "go1.99 (GOROOT /g)"))
+
+    def test_a_go_setting_changed_during_the_build_is_an_input_error(self):
+        defaults = {"CGO_ENABLED": "1"}
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
+                           go=lambda clean: defaults)
+        with self.assertRaisesRegex(c.InputError, "CGO_ENABLED"):
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
+                               go=lambda clean: defaults if clean else {"CGO_ENABLED": "0"})
 
     def test_a_source_change_during_the_build_is_an_input_error(self):
         self._pair()
@@ -1073,6 +1238,15 @@ class RenderTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             c.render_all(os.path.join(HERE, "paste-here"))
 
+    def test_the_repository_check_matches_a_differently_cased_path(self):
+        # On a case-insensitive Mac volume another spelling of the checkout
+        # is the same folder; os.path.samefile says so.
+        same = lambda a, b: a.lower() == b.lower()
+        other = os.path.join(c.ROOT.upper(), "paste")
+        with mock.patch.object(os.path, "samefile", same):
+            self.assertTrue(c._inside_repo(other))
+            self.assertFalse(c._inside_repo(os.path.join(os.path.dirname(c.ROOT), "elsewhere-x")))
+
     def test_render_refuses_an_existing_symlink_target(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "paste")
@@ -1238,12 +1412,12 @@ class RenderTest(unittest.TestCase):
         def fake_compare(directory, pair, calendar, runner, out):
             seen["runner"] = runner
             return 0
-        with mock.patch.object(c, "source_check", return_value="a" * 40), \
+        with mock.patch.object(c, "source_state", return_value=("a" * 40, "go1.0 (GOROOT /g)")), \
                 mock.patch.object(c, "compare", fake_compare), \
                 mock.patch.object(c, "source_unchanged") as again:
             self.assertEqual(c.main(["compare"]), 0)
             seen["runner"].after_build()
-        again.assert_called_once_with("a" * 40)
+        again.assert_called_once_with("a" * 40, "go1.0 (GOROOT /g)")
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:
