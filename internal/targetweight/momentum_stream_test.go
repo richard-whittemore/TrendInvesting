@@ -120,8 +120,11 @@ func (n name) price(cal []string, i int, janFall bool) float64 {
 // ira simulates the IRA at the venue: each order released to send is acknowledged and
 // fills at the next session's open, at that session's close capped by its
 // limit, with a commission of 0.5. A sale's proceeds settle a session later.
+// Holdings are in the run's quantity units at scale (ADR 0026, D7-F): whole
+// shares at scale zero, ten-thousandths at 10000.
 type ira struct {
 	account            string
+	scale              int64
 	settled, unsettled float64
 	held               map[string]int64
 	pending            []event.OrderReleasedPayload
@@ -133,12 +136,12 @@ func (a *ira) snapshot(at time.Time, prices map[string]float64) event.AccountCas
 	for _, id := range slices.Sorted(mapsKeys(a.held)) {
 		if a.held[id] != 0 {
 			positions = append(positions, event.AccountPosition{InstrumentID: id, Quantity: a.held[id]})
-			net += float64(float64(a.held[id]) * prices[id])
+			net += float64(float64(a.held[id]) / float64(event.QuantityUnits(a.scale)) * prices[id])
 		}
 	}
 	return event.AccountCashSnapshotPayload{
 		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
-			AccountID: a.account, AsOf: at, NetLiquidation: net, Currency: "USD", Positions: positions,
+			QuantityScale: a.scale, AccountID: a.account, AsOf: at, NetLiquidation: net, Currency: "USD", Positions: positions,
 		},
 		SettledCash: new(float64(a.settled)), TotalCash: float64(a.settled + a.unsettled),
 	}
@@ -154,7 +157,7 @@ func (a *ira) reconciliation(id string, at time.Time) event.ReconciliationPayloa
 		}
 	}
 	return event.ReconciliationPayload{
-		AccountID: a.account, ReconciliationID: id, Trigger: event.ReconciliationTriggerMorning, AsOf: at,
+		QuantityScale: a.scale, AccountID: a.account, ReconciliationID: id, Trigger: event.ReconciliationTriggerMorning, AsOf: at,
 		Unreadable: []string{}, Positions: positions, TotalCash: float64(a.settled + a.unsettled), Currency: "USD",
 	}
 }
@@ -261,6 +264,10 @@ type momentumOptions struct {
 	// run, recorded straight after the configuration of a handler told to
 	// await it, as cmd/engine records it (ADR 0027, amended 2026-10-17).
 	approval *event.OperatorRunApprovedPayload
+	// extraSessions are appended to the calendar after momentumCalendar's
+	// sessions; the last session stays unfed, so a session before it can
+	// close a month early.
+	extraSessions []string
 }
 
 type momentumResult struct {
@@ -281,7 +288,7 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 	if opts.mutate != nil {
 		opts.mutate(&cfg)
 	}
-	cal := momentumCalendar()
+	cal := append(momentumCalendar(), opts.extraSessions...)
 	from := cal[0]
 	if opts.decideFrom != "" {
 		from = opts.decideFrom
@@ -293,9 +300,10 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 	rec := journal.NewRecorder(handler)
 	s := &stream{hash: event.TargetWeightConfigurationHash(cfg)}
 	res := momentumResult{run: run{recorder: rec, hash: s.hash}, stream: s, handler: handler}
-	acct := &ira{account: cfg.AccountID, settled: 10000, held: map[string]int64{}}
+	acct := &ira{account: cfg.AccountID, scale: cfg.Execution.QuantityScale(), settled: 10000, held: map[string]int64{}}
+	units := event.QuantityUnits(acct.scale)
 	for id, q := range opts.held {
-		acct.held[id] = q
+		acct.held[id] = q * units
 	}
 	apply := func(in event.Envelope) []event.Envelope {
 		t.Helper()
@@ -386,10 +394,11 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 			o := acct.pending[0]
 			acct.pending = acct.pending[1:]
 			at := end.Add(time.Duration(-390+minute+1) * time.Minute)
-			venue(event.LimitOrderLifecyclePayload{
-				AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID,
+			ack := event.LimitOrderLifecyclePayload{
+				QuantityScale: o.QuantityScale, AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID,
 				Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at,
-			}, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack:"+o.ClientOrderID)
+			}
+			venue(ack, event.OrderLifecycleEventType, ack.SchemaVersion(), "ack:"+o.ClientOrderID)
 			price := prices[o.InstrumentID]
 			if o.Side == event.OrderSideBuy {
 				price = math.Min(price, o.LimitPrice)
@@ -399,37 +408,40 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 			quantity := o.Quantity
 			partial, cancels := opts.partial[o.InstrumentID]
 			if cancels && o.Side == event.OrderSideSell {
-				quantity = partial
+				quantity = partial * units
 			}
 			if quantity > 0 {
 				at = end.Add(time.Duration(-390+minute+1) * time.Minute)
 				signed := quantity
 				if o.Side == event.OrderSideSell {
 					signed = -quantity
-					acct.unsettled = float64(acct.unsettled+float64(float64(quantity)*price)) - 0.5
+					acct.unsettled = float64(acct.unsettled+float64(float64(quantity)/float64(units)*price)) - 0.5
 				} else {
-					acct.settled = float64(acct.settled-float64(float64(quantity)*price)) - 0.5
+					acct.settled = float64(acct.settled-float64(float64(quantity)/float64(units)*price)) - 0.5
 				}
 				acct.held[o.InstrumentID] += signed
-				venue(event.TargetWeightFillPayload{
-					AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, FillID: "fill:" + o.ClientOrderID, InstrumentID: o.InstrumentID,
+				fill := event.TargetWeightFillPayload{
+					QuantityScale: o.QuantityScale, AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, FillID: "fill:" + o.ClientOrderID, InstrumentID: o.InstrumentID,
 					Side: o.Side, Quantity: quantity, Price: price, Commission: 0.5, FilledAt: at,
-				}, event.FillEventType, event.FillTargetWeightVersion, "fill:"+o.ClientOrderID)
+				}
+				venue(fill, event.FillEventType, fill.SchemaVersion(), "fill:"+o.ClientOrderID)
 				if amount, ok := opts.withdrawFill[o.InstrumentID]; ok && o.Side == event.OrderSideSell {
 					acct.settled = float64(acct.settled - amount)
 					// Read the second after the fill: a fill stamped in a
 					// snapshot's second post-dates it, so a snapshot of that
 					// second holding the fill states holdings no fill explains
 					// (ADR 0019, amended 2026-10-21).
-					venue(acct.snapshot(at.Add(time.Second), marks), event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "snapshot-at-fill:"+o.ClientOrderID)
+					snap := acct.snapshot(at.Add(time.Second), marks)
+					venue(snap, event.AccountSnapshotEventType, snap.SchemaVersion(), "snapshot-at-fill:"+o.ClientOrderID)
 				}
 			}
 			if quantity < o.Quantity {
 				at = end.Add(time.Duration(-390+minute+1) * time.Minute)
-				venue(event.LimitOrderLifecyclePayload{
-					AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID,
+				cancel := event.LimitOrderLifecyclePayload{
+					QuantityScale: o.QuantityScale, AccountID: cfg.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID,
 					Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at,
-				}, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel:"+o.ClientOrderID)
+				}
+				venue(cancel, event.OrderLifecycleEventType, cancel.SchemaVersion(), "cancel:"+o.ClientOrderID)
 			}
 		}
 
@@ -489,7 +501,8 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 			if opts.lateSnapshot[session] {
 				asOf = end.Add(time.Hour)
 			}
-			apply(s.envelope(t, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "snapshot:"+session, end, acct.snapshot(asOf, marks)))
+			snap := acct.snapshot(asOf, marks)
+			apply(s.envelope(t, event.AccountSnapshotEventType, snap.SchemaVersion(), "snapshot:"+session, end, snap))
 		}
 		if deposits && opts.depositNextDay {
 			acct.settled = float64(acct.settled + amount)
@@ -540,7 +553,8 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 		}
 		if amount, ok := opts.withdraw[session]; ok {
 			acct.settled = float64(acct.settled - amount)
-			apply(s.envelope(t, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "snapshot-after-withdrawal:"+session, end.Add(time.Hour), acct.snapshot(end.Add(time.Hour), marks)))
+			snap := acct.snapshot(end.Add(time.Hour), marks)
+			apply(s.envelope(t, event.AccountSnapshotEventType, snap.SchemaVersion(), "snapshot-after-withdrawal:"+session, end.Add(time.Hour), snap))
 		}
 		if session == opts.stopAfter {
 			break

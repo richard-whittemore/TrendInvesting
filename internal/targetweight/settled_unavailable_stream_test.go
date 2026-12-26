@@ -34,9 +34,13 @@ func TestUnavailableSettledCashPreservesTotalCashDecisions(t *testing.T) {
 			if in.Type == event.AccountSnapshotEventType {
 				var p event.AccountCashSnapshotPayload
 				decode(t, in, &p)
-				p.QuantityScale = 10000
-				for i := range p.Positions {
-					p.Positions[i].Quantity *= 10000
+				// The harness reports a D7-F run in ten-thousandths already;
+				// a whole-share snapshot is restated in them.
+				if p.QuantityScale == 0 {
+					p.QuantityScale = 10000
+					for i := range p.Positions {
+						p.Positions[i].Quantity *= 10000
+					}
 				}
 				if version == 7 {
 					p.SettledCash = nil
