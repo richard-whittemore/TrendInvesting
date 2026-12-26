@@ -51,10 +51,14 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // decision that fits it exactly, whether an approval that may carry Halted
 // is in force is unknown, so it is an error too, never "not applied": the
 // account is never shown Normal on it. So is a decision that does not read,
-// one naming the approval with another sequence or account, or one whose
-// rebalance in progress differs from the approval's, and a second
-// acceptance of any approval, which the engine cannot read back either
-// (ADR 0027, note of 2026-10-28, "cannot be read back"; restart's
+// one naming the approval with another sequence or account, one whose
+// rebalance in progress differs from the approval's, one caused by an input
+// other than the approval it names (the recorder stamps a decision with its
+// input's ID), one accepting an approval whose envelope configuration hash
+// is not the configuration's (compared as recorded, never recomputed), and
+// a second acceptance of any approval, which the engine cannot read back
+// either (docs/manual/restart.md, "The IRA records which approval it
+// accepted"; ADR 0027, note of 2026-10-28, "cannot be read back"; restart's
 // readAcceptance; fail closed, AGENTS.md). log carries no journal kinds, so
 // whether the acceptance is a decision in the approval's own input group
 // is checked by acceptancePlaced, which JournalAlerts applies first.
@@ -109,6 +113,14 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 		if !sameRebalance(a.Momentum.RebalanceInProgress, p.RebalanceInProgress) {
 			return false, fmt.Errorf("report: %s %q and approval %q disagree on the rebalance in progress, so %q's log cannot be read back",
 				e.Type, e.ID, approval.ID, cfg.AccountID)
+		}
+		if e.CausationID != approval.ID {
+			return false, fmt.Errorf("report: %s %q was caused by input %q, not approval %q it accepts, so %q's log cannot be read back",
+				e.Type, e.ID, e.CausationID, approval.ID, cfg.AccountID)
+		}
+		if approval.ConfigurationHash != log[0].ConfigurationHash {
+			return false, fmt.Errorf("report: %s %q accepts approval %q whose configuration hash %q is not configuration %q's %q, so %q's log cannot be read back",
+				e.Type, e.ID, approval.ID, approval.ConfigurationHash, log[0].ID, log[0].ConfigurationHash, cfg.AccountID)
 		}
 		accepted = true
 	}

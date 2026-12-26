@@ -1,6 +1,12 @@
 package report_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -305,5 +311,112 @@ func TestHistoryUnavailableAtALogItselfNeverAdvisesARestore(t *testing.T) {
 				t.Errorf("%s: %s does not put the break at a log itself before restore advice: %s", cause, what, text)
 			}
 		}
+	}
+}
+
+// TestHistoryUnavailableAlertWithdrawsTheEarlierKindAtItsLink: every
+// history-unavailable body says that an earlier alert of another kind for
+// the same link is withdrawn, and a break whose earlier log repeats a key
+// says that earlier restore advice no longer applies; neither claims the
+// close is done, since it runs after the send (alerts-and-dashboard.md,
+// "The history across restarts").
+func TestHistoryUnavailableAlertWithdrawsTheEarlierKindAtItsLink(t *testing.T) {
+	for name, broken := range map[string]*restart.ChainError{
+		"unreadable":    {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read"},
+		"hash mismatch": {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseHashMismatch, Reason: "not the log approved"},
+		"at a log":      {Run: "run2.log", Cause: restart.CauseApproval, Reason: "two approvals"},
+		"repeats a key": {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason},
+	} {
+		body := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1)).Body
+		if !strings.Contains(body, report.HistoryEarlierKindWithdrawn) {
+			t.Errorf("%s: the body does not withdraw the earlier kind's alert: %q", name, body)
+		}
+		if strings.Contains(body, "has been closed") || strings.Contains(body, "is closed.") {
+			t.Errorf("%s: the body claims the close is done: %q", name, body)
+		}
+		restore := strings.Contains(body, "If an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log")
+		if restore != restart.RepeatsKey(broken) {
+			t.Errorf("%s: the restore-advice sentence is there = %v, want %v", name, restore, restart.RepeatsKey(broken))
+		}
+	}
+}
+
+// TestHistorySupersededKeysAreTheLinksOtherKeysExactly: the keys withdrawn
+// by a break are every other kind's key at exactly its link, never its own,
+// even where its own key begins with another's (an unreadable earlier log
+// and one that repeats a key), and never another link's or account's.
+func TestHistorySupersededKeysAreTheLinksOtherKeysExactly(t *testing.T) {
+	u := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read"}
+	r := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason}
+	h := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseHashMismatch, Reason: "not the log approved"}
+	key := func(b *restart.ChainError) string {
+		return report.HistoryUnavailableAlert("joint", report.History{Broken: b}, day(1)).Key
+	}
+	for _, current := range []*restart.ChainError{u, r, h} {
+		keys := report.HistorySupersededKeys("joint", current)
+		for _, other := range []*restart.ChainError{u, r, h} {
+			want := other != current
+			if got := slices.Contains(keys, key(other)); got != want {
+				t.Errorf("current %s: superseded keys hold %s = %v, want %v", key(current), key(other), got, want)
+			}
+		}
+		for _, k := range keys {
+			if !strings.HasPrefix(k, report.HistoryUnavailableKeyPrefix("joint")+"run2.log:run1.log:") {
+				t.Errorf("current %s: %s is not at its link", key(current), k)
+			}
+		}
+		if len(keys) != 2*len(report.HistoryCauses)-1 {
+			t.Errorf("current %s: %d superseded keys, want %d", key(current), len(keys), 2*len(report.HistoryCauses)-1)
+		}
+	}
+}
+
+// TestHistoryCausesHoldEveryCauseOfABrokenChain: every Cause constant
+// internal/restart declares is in report.HistoryCauses, so a cause added
+// there is listed among a link's keys and its alert is withdrawn when the
+// break changes kind (alerts-and-dashboard.md, "The history across
+// restarts").
+func TestHistoryCausesHoldEveryCauseOfABrokenChain(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "restart", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("restart's sources: %v, %v", files, err)
+	}
+	found := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				for i, name := range spec.(*ast.ValueSpec).Names {
+					if !strings.HasPrefix(name.Name, "Cause") {
+						continue
+					}
+					lit, ok := spec.(*ast.ValueSpec).Values[i].(*ast.BasicLit)
+					if !ok {
+						t.Fatalf("%s is not a string literal", name.Name)
+					}
+					value, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					found++
+					if !slices.Contains(report.HistoryCauses, value) {
+						t.Errorf("restart.%s (%q) is not in report.HistoryCauses", name.Name, value)
+					}
+				}
+			}
+		}
+	}
+	if found != len(report.HistoryCauses) {
+		t.Errorf("restart declares %d causes, report.HistoryCauses lists %d", found, len(report.HistoryCauses))
 	}
 }
