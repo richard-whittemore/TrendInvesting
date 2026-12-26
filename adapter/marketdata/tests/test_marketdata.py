@@ -289,6 +289,34 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(requests, 300)
 
     @staticmethod
+    def three_ticker_pages():
+        pages = [{"status": "OK", "results": [ticker(t)],
+                  "next_url": massive.BASE + massive.TICKERS + "?cursor=" + t}
+                 for t in ("AAA", "BBB")]
+        pages.append({"status": "OK", "results": [ticker("CCC")]})
+        return pages, [len(FakeResponse(p).body) for p in pages]
+
+    def test_pages_whose_summed_size_passes_the_total_cap_are_refused_before_the_next_request(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sizes[0] + sizes[1] - 1):
+            with self.assertRaisesRegex(massive.MarketDataError,
+                                        "pagination of tickers exceeded {} bytes".format(sizes[0] + sizes[1] - 1)):
+                client.tickers(DAY, "CS")
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_pages_whose_summed_size_is_exactly_the_total_cap_are_kept(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sum(sizes)):
+            got = client.tickers(DAY, "CS")
+        self.assertEqual([r["ticker"] for p in got for r in p["results"]], ["AAA", "BBB", "CCC"])
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_the_total_paged_byte_cap_is_256_mib(self):
+        self.assertEqual(massive.MAX_PAGED_BYTES, 256 * 1024 * 1024)
+
+    @staticmethod
     def hop():
         return massive.HostOnlyRedirect(massive._is_massive, "redirect off Massive refused")
 
@@ -1092,6 +1120,19 @@ class ResponseTest(unittest.TestCase):
                 self.assertNotIn(KEY, str(caught.exception))
                 self.assertEqual(len(opener.requests), 3)
                 self.assertEqual(os.listdir(d), [])
+
+    def test_a_listing_past_the_total_paged_byte_cap_writes_nothing(self):
+        pages = [dict(status="OK", results=[ticker(t)], next_url=self.next_page + str(i + 1))
+                 for i, t in enumerate(("AAA", "BBB"))]
+        pages.append(dict(status="OK", results=[ticker("CCC")]))
+        sizes = [len(FakeResponse(p).body) for p in pages]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(massive, "MAX_PAGED_BYTES", sizes[0] + sizes[1] - 1):
+            client, opener, _ = make_client(grouped(bar("AAA")), *pages)
+            with self.assertRaisesRegex(massive.MarketDataError, "pagination of tickers exceeded"):
+                steps.run_universe(client, DAY, d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(len(opener.requests), 3)
 
     def test_only_zero_count_ok_aggregates_can_omit_results(self):
         empty = {"status": "OK", "resultsCount": 0}

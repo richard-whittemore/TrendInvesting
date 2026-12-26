@@ -195,6 +195,9 @@ Whole-market bars come in one page. For other requests a `next_url` must
 lead back to the same Massive endpoint over HTTPS with one nonblank cursor
 that has not appeared before. Only the last page omits `next_url`. If
 page 300 still points to another page, the job refuses the whole answer.
+It refuses it the same way, before asking for another page, once the pages
+of one request add up to more than 256 MB, so one answer cannot fill the
+server's memory.
 It checks ticker symbols and types on listings and the requested adjustment
 on each instrument's daily bars.
 
