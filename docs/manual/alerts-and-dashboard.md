@@ -77,7 +77,9 @@ window's exact end; `session` waits for session-near. Overlapping
 windows form one continuous window. Capital-safety is never quieted by this rule.
 For incident kinds that support them, operational reminders are never shorter than the existing hourly interval;
 a longer escalation period lengthens that interval. The escalation delay governs
-only the first Pushover. Resolution clears the incident's escalation clock.
+only the first Pushover. Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
+earliest kind's clock, so its Pushover page is no later than it would have
+been had the kind not changed ("The history across restarts").
 On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover
 emergencies that were operational when sent; on recovery, it cancels all
 outstanding emergencies for that incident. The class is recorded with each

@@ -1,7 +1,12 @@
 package report_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -363,5 +368,55 @@ func TestHistorySupersededKeysAreTheLinksOtherKeysExactly(t *testing.T) {
 		if len(keys) != 2*len(report.HistoryCauses)-1 {
 			t.Errorf("current %s: %d superseded keys, want %d", key(current), len(keys), 2*len(report.HistoryCauses)-1)
 		}
+	}
+}
+
+// TestHistoryCausesHoldEveryCauseOfABrokenChain: every Cause constant
+// internal/restart declares is in report.HistoryCauses, so a cause added
+// there is listed among a link's keys and its alert is withdrawn when the
+// break changes kind (alerts-and-dashboard.md, "The history across
+// restarts").
+func TestHistoryCausesHoldEveryCauseOfABrokenChain(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "restart", "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("restart's sources: %v, %v", files, err)
+	}
+	found := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				for i, name := range spec.(*ast.ValueSpec).Names {
+					if !strings.HasPrefix(name.Name, "Cause") {
+						continue
+					}
+					lit, ok := spec.(*ast.ValueSpec).Values[i].(*ast.BasicLit)
+					if !ok {
+						t.Fatalf("%s is not a string literal", name.Name)
+					}
+					value, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					found++
+					if !slices.Contains(report.HistoryCauses, value) {
+						t.Errorf("restart.%s (%q) is not in report.HistoryCauses", name.Name, value)
+					}
+				}
+			}
+		}
+	}
+	if found != len(report.HistoryCauses) {
+		t.Errorf("restart declares %d causes, report.HistoryCauses lists %d", found, len(report.HistoryCauses))
 	}
 }

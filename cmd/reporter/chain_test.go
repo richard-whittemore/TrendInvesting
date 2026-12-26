@@ -658,3 +658,72 @@ func TestASupersededForgetThatCannotBeSavedStillPages(t *testing.T) {
 		t.Fatalf("the new kind was not told, or did not say the state was not saved:\n%s", out.String())
 	}
 }
+
+// TestABreakThatBecomesARepeatedKeyClosesOnlyTheEarlierKind: an unreadable
+// earlier log's key begins the key of the same link's break once the log is
+// found to repeat a key, so the earlier kind is closed by its exact key: the
+// current kind's issue is opened once and never closed and opened again at
+// the firings after (ADR 0019, "Alerting": once per incident;
+// alerts-and-dashboard.md, "The history across restarts").
+func TestABreakThatBecomesARepeatedKeyClosesOnlyTheEarlierKind(t *testing.T) {
+	gh := &fakeGitHub{}
+	url := fakeGitHubServer(t, gh)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	backup, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "github-issues"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	fire := func() (open, closed []fakeIssue) {
+		t.Helper()
+		if err := run(args, env(issuesEnv(url)), now, &bytes.Buffer{}, http.DefaultClient); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return historyIssues(gh)
+	}
+	repeatsKey := func() {
+		t.Helper()
+		if err := os.WriteFile(first, backup, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		plantRepeatedKey(t, first, t0.Add(-48*time.Hour))
+		backdate(t, first, current)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if open, closed := fire(); len(open) != 1 || len(closed) != 0 {
+		t.Fatalf("unreadable: %d open, %d closed history issues, want 1 and 0", len(open), len(closed))
+	}
+	repeatsKey()
+	open, closed := fire()
+	if len(open) != 1 || len(closed) != 1 || !strings.Contains(open[0].body, "repeats a key") {
+		t.Fatalf("repeats a key: %d open, %d closed history issues, want the repeated key's open and the unreadable one closed: %v", len(open), len(closed), open)
+	}
+	repeated := open[0].number
+	for range 2 {
+		if open, closed := fire(); len(open) != 1 || len(closed) != 1 || open[0].number != repeated {
+			t.Fatalf("the same kind again: %d open, %d closed history issues, want issue %d alone open and nothing new: %v %v", len(open), len(closed), repeated, open, closed)
+		}
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	open, closed = fire()
+	if len(open) != 1 || len(closed) != 2 || open[0].number <= repeated {
+		t.Fatalf("back to unreadable: %d open (%v), %d closed history issues, want a fresh one alone open", len(open), open, len(closed))
+	}
+	for _, i := range closed {
+		if !slices.ContainsFunc(i.comments, func(c string) bool { return strings.Contains(c, supersededLine) }) {
+			t.Fatalf("issue %d closed without saying it was superseded: %q", i.number, i.comments)
+		}
+	}
+	if open2, closed2 := fire(); len(open2) != 1 || len(closed2) != 2 || open2[0].number != open[0].number {
+		t.Fatalf("unreadable again: %d open, %d closed, want issue %d alone open", len(open2), len(closed2), open[0].number)
+	}
+}
