@@ -1930,22 +1930,28 @@ paired_kept() {
 # restored_kept NAME: every program the unfinished run's mark names that NAME
 # does not carry and that has a copy, or a recorded checksum, kept with NAME
 # (has_kept, as restore_kept) is installed with the bytes that copy was
-# recorded with. Prints the first program that is not, then why (its copy is
-# missing, its copy has no recorded checksum, it is not installed, or its bytes
-# differ), and fails: a checksum whose copy is gone is not passed over, or
-# drop_kept would delete it (fail closed, docs/manual/server.md, "After an
+# recorded with. Prints the first program that is not, then "recorded" when
+# its copy is gone but it has the bytes the checksum left records, else
+# "lost", then why (its copy is missing, its copy has no recorded checksum, it
+# is not installed, or its bytes differ), and fails: a checksum whose copy is
+# gone is not passed over, or drop_kept would delete it, even when the
+# installed program matches it (fail closed, docs/manual/server.md, "After an
 # install or rollback that died"). Engine-class copies are never installed that
 # way, so are not checked.
 restored_kept() {
-  local p k had why
+  local p k had why kind
   had=$(moved_list "$releases/installing") || had=$programs
   for p in $had; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if has_kept "$1" "$p"; then
-      why=
+      why='' kind=lost
       if test ! -f "$k"; then
         why="its copy is missing, though its checksum was recorded"
+        if test -f "$k.sha256" && test ! -L "$k.sha256" && test -f "$bin/$p" && test ! -L "$bin/$p" \
+          && test "$(sha "$bin/$p")" = "$(head -n 1 "$k.sha256")"; then
+          kind=recorded
+        fi
       elif test ! -f "$k.sha256"; then
         why="no checksum was recorded for that copy"
       elif test ! -f "$bin/$p"; then
@@ -1954,7 +1960,7 @@ restored_kept() {
         why="its bytes differ from that copy"
       fi
       if test -n "$why"; then
-        printf '%s %s\n' "$p" "$why"
+        printf '%s %s %s\n' "$p" "$kind" "$why"
         return 1
       fi
     fi
@@ -1991,6 +1997,11 @@ put_back() {
       install_from "$d" initial 1 || engine_restored=0
     elif test -z "$engine_line"; then
       log "ALERT: the engine snapshot $d holds a ti-engine its checksums.txt does not list, so it cannot be checked"
+      engine_restored=0
+    elif test -L "$d/ti-engine" || test -L "$d/operator"; then
+      # keep_engine copies only regular files, so a link is damage, not a copy.
+      if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
+      log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
       engine_restored=0
     elif ! check_dir "$d"; then
       engine_restored=0
@@ -2211,7 +2222,13 @@ before=$(hashes)
 settled=$(current_build)
 if test "$settled" != "$state_current"; then
   if ! lost=$(restored_kept "$settled"); then
-    die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
+    lost_program=${lost%% *} lost=${lost#* }
+    lost_kind=${lost%% *} lost_why=${lost#* }
+    lost_copy=$releases/$settled/$(kept_name "$lost_program")
+    if test "$lost_kind" = recorded; then
+      die "ALERT: the last run died as it recorded $settled, and for $lost_program $lost_why, but the installed $lost_program has the bytes recorded for the copy kept with $settled ($lost_copy), so it is the recorded copy. The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Once the installed $lost_program is known good, remove $lost_copy.sha256, and $lost_copy.tmp if it is there, by hand, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
+    fi
+    die "ALERT: the last run died as it recorded $settled, and the installed $lost_program is not the copy kept with $settled ($lost_copy): $lost_why (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which $lost_program should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
   # A copy or checksum left is not recorded over: the run after this one

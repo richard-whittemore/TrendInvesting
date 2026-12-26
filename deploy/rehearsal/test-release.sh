@@ -508,8 +508,9 @@ grep -Fq 'could NOT be put back' "$work/out" || fail 'a lost snapshot engine doe
 # holds no BUILD (docs/manual/server.md, "Release state").
 # A snapshot with no engine whose list is not empty, or that holds an operator,
 # is damaged too: keep_engine keeps an operator, and lists anything, only beside
-# an engine.
-for damage in no-list linked-list unlisted-engine listed-operator stray-operator; do
+# an engine. So is one whose ti-engine or operator is a symbolic link, since
+# keep_engine copies only regular files.
+for damage in no-list linked-list unlisted-engine listed-operator stray-operator linked-engine linked-operator; do
   fresh_server
   run v1.0.0 >/dev/null
   saved_engine=$TI_PREFIX/releases/.engine-before
@@ -529,6 +530,18 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
         : >"$saved_engine/initial/checksums.txt"
       fi
       why='has no ti-engine but its checksums.txt is not empty or it holds an operator'
+      ;;
+    linked-engine)
+      cp "$work/engine-list" "$saved_engine/initial/checksums.txt"
+      mv "$saved_engine/initial/ti-engine" "$work/engine-target"
+      ln -s "$work/engine-target" "$saved_engine/initial/ti-engine"
+      why="its ti-engine is a symbolic link"
+      ;;
+    linked-operator)
+      cp "$work/engine-list" "$saved_engine/initial/checksums.txt"
+      cp "$TI_PREFIX/bin/operator" "$work/operator-target"
+      ln -s "$work/operator-target" "$saved_engine/initial/operator"
+      why="its operator is a symbolic link"
       ;;
   esac
   : >"$saved_engine/pending"
@@ -3412,9 +3425,11 @@ state_is "a failed install after it" v1.1.0 v1.3.0
 # its recorded checksum has no copy: the
 # next run keeps the copies, their checksums, the records and the mark, says
 # which and why, and stops for a person (docs/manual/server.md, "After an
-# install or rollback that died").
+# install or rollback that died"). When the copy is gone but the installed
+# program has the bytes its checksum records, the stop says so and names the
+# way out: remove that checksum, and the copy's .tmp, by hand.
 kept_v110() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do printf '%s %s\n' "$f" "$(sha "$f")"; done); }
-for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-start missing" "ti-gateway-start unsummed" "ti-gateway-start copyless"; do
+for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-start missing" "ti-gateway-start unsummed" "ti-gateway-start copyless" "ti-gateway-start copyless-differs"; do
   lost=${case%% *} how=${case#* }
   what="a run after the rollback killed, with $lost $how"
   fresh_server
@@ -3427,20 +3442,32 @@ for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-sta
     differs) fake_program "$TI_PREFIX/bin/$lost" "echo $lost lost" && why="its bytes differ from that copy" ;;
     missing) rm "$TI_PREFIX/bin/$lost" && why="it is not in $TI_PREFIX/bin" ;;
     unsummed) rm "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256" && why="no checksum was recorded for that copy" ;;
-    copyless) rm "$TI_PREFIX/releases/v1.1.0/.starter-installed" && why="its copy is missing, though its checksum was recorded" ;;
+    copyless) rm "$TI_PREFIX/releases/v1.1.0/.starter-installed" && : >"$TI_PREFIX/releases/v1.1.0/.starter-installed.tmp" && why="its copy is missing, though its checksum was recorded" ;;
+    copyless-differs)
+      rm "$TI_PREFIX/releases/v1.1.0/.starter-installed" && fake_program "$TI_PREFIX/bin/$lost" "echo $lost lost"
+      why="its copy is missing, though its checksum was recorded"
+      ;;
   esac
   kept_v110 >"$work/kept-before"
   expect "$what" 1 "$(run v1.3.0)"
   says "$what" "ALERT: the last run died as it recorded v1.1.0"
-  says "$what" "the installed $lost is not the copy kept with v1.1.0"
   says "$what" "$why"
-  says "$what" "it may have been lost, removed or replaced since"
-  says "$what" "Stop and ask the owner to decide which $lost should be installed"
+  if test "$how" = copyless; then
+    copy=$TI_PREFIX/releases/v1.1.0/.starter-installed
+    says "$what" "the installed $lost has the bytes recorded for the copy kept with v1.1.0 ($copy), so it is the recorded copy"
+    says "$what" "remove $copy.sha256, and $copy.tmp if it is there, by hand, then run ti-release again"
+    if grep -Fq "is not the copy kept" "$work/out"; then fail "$what says the installed $lost is not the copy kept: $(cat "$work/out")"; fi
+    test -e "$copy.tmp" || fail "$what: the copy's .tmp was removed"
+  else
+    says "$what" "the installed $lost is not the copy kept with v1.1.0"
+    says "$what" "it may have been lost, removed or replaced since"
+    says "$what" "Stop and ask the owner to decide which $lost should be installed"
+  fi
   expect "$what: the kept copies" "$(cat "$work/kept-before")" "$(kept_v110)"
   expect "$what: current" v1.3.0 "$(state current)"
   expect "$what: previous" v1.3.0 "$(state previous)"
   test -e "$TI_PREFIX/releases/installing" || fail "$what: the mark was dropped"
-  if test "$how" = differs; then expect "$what: $lost left as it is" "echo $lost lost" "$(installed "$lost")"; fi
+  case $how in *differs) expect "$what: $lost left as it is" "echo $lost lost" "$(installed "$lost")" ;; esac
 done
 # The same kill, but bin cannot be forced to disk as the next run settles: the
 # programs put back may be the only copies, so the copies, the records and the
