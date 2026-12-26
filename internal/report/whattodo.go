@@ -357,6 +357,14 @@ var whatToDoMatchers = func() []titleMatcher {
 // reporter writes it (server.md, "The Traditional IRA's Gateway").
 var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
 
+// StateNotSavedTitle is how the title of a page begins when the reporter
+// delivered it after its state folder could not be flushed to disk
+// (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
+// outermost part of the title, since Pushover sends no body; it holds no
+// colon, so a format whose account or host leads still reads the title
+// (whatToDoMatchers).
+const StateNotSavedTitle = "Reporter state not saved. "
+
 // WhatToDo returns what the owner does now about an alert with this title:
 // the first sentence of its manual row (whatToDo), or the instructions through the
 // developer hand-off for the IBKR-unreachable notice ("Pushover details").
@@ -364,8 +372,11 @@ var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)
 // A per-instance Gateway uses its own unit, healer journal and login-failures
 // file. An open alert re-sent at the reporter's start (StateAtStartTitle)
 // keeps its own instructions (alerts-and-dashboard.md, the state at reporter
-// start row). The result is never empty.
+// start row), and so does a page that says the reporter's state was not saved
+// (StateNotSavedTitle), which is trimmed first since it is outermost. The
+// result is never empty.
 func WhatToDo(title string) string {
+	title = strings.TrimPrefix(title, StateNotSavedTitle)
 	title = strings.TrimPrefix(title, StateAtStartTitle)
 	instance := ""
 	if m := gatewayInstanceTitle.FindStringSubmatch(title); m != nil {

@@ -2253,16 +2253,36 @@ output and the state folder's free space and permissions. The unit's
 failure hook can page separately, subject to maintenance, an earlier page
 for the same failure and a working channel.
 
-There are two limits to recovery.
+A firing that stops early because every delivery channel is unavailable,
+or because `run.env` is there but cannot be read, still loads an existing
+reporter file, resets a start time ahead of its clock reading and saves the
+correction. It sends nothing, records no delivery and never creates a
+missing file; a correction it cannot save, or a file it cannot read, is
+named in its error. A zero already in the file has its folder flushed to
+disk again, both at such an early stop and before the first delivery of a
+normal firing, so a power cut cannot bring back the start time it
+replaced. If that flush fails before delivery, the alerts still go: each
+title starts "Reporter state not saved." and each body says why, and the
+firing fails without pinging the outside heartbeat.
 
-- If every delivery channel is unavailable or `run.env` cannot be read,
-  the reporter can exit before loading the file. If no correction reaches
-  disk before the clock catches up, including after a stop before the
-  first save, the old start time looks valid again. Check the log for
-  missed alerts.
-- If the directory flush fails after the rename, the replacement may be
-  visible yet still be lost on a power cut. A later firing that reads zero
-  uses it without forcing another write to confirm the directory entry.
+Run the reporter by hand only as `ti-trader`. Any run may now rewrite the
+reporter file, and a file owned by another user stops every later firing
+with "read state" before it sends anything.
+
+What can still undo a correction:
+
+- A stop before the first save, a flag or configuration error that ends
+  the firing before it loads the file, or a stop during the unit checks
+  leaves the old start time. Once the clock catches up it looks valid
+  again. Check the log for missed alerts.
+- A folder flush that fails, followed by a power cut, can still undo the
+  zero.
+- A flush that hangs (a stalled disk) holds every page, at every firing
+  while a zero is on record, until the unit's 4-minute stop, the same as
+  the reporter's other writes before delivery. The failure hook's record is
+  on the same disk and may hang too; then the outside heartbeat, with no
+  ping, is what pages.
+- A correction save that fails still stops delivery, as above.
 
 **Gateway journals and outage timers** have separate rules. After a
 backward step the journals can hold lines dated later than the time now.
