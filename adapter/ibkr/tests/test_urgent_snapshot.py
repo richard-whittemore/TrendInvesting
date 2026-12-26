@@ -426,6 +426,17 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertEqual((self.full(), loop.outbox.load()), ([], []))
         self.assertIn("outside the session", "".join(said.output))
 
+    def test_a_read_ibkr_stamps_in_a_later_session_is_never_sent(self):
+        """It belongs to the alarm's own session: one IBKR stamps while the NYSE is open on a later New York date
+        would be later than the alarm's close's own snapshot, which the engine would then refuse."""
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.server_clock = lambda: ny(WEDNESDAY + timedelta(days=1), 10, 0, 1)
+        with self.assertLogs("ibkr", "WARNING") as said:
+            loop.step()
+        self.assertEqual((self.full(), loop.outbox.load()), ([], []))
+        self.assertIn("IBKR dated it on a later New York date than the alarm's reading", "".join(said.output))
+
     def test_a_read_dated_before_the_alarms_reading_is_never_sent(self):
         loop = self.started()
         self.withheld_only(loop)

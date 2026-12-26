@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 from marketdata import __main__ as cli
-from marketdata import encode, nyse_calendar, record, sectors
-from marketdata.tests.test_marketdata import midnight_ms
+from marketdata import encode, history, nyse_calendar, record, sectors
+from marketdata.tests.test_marketdata import NOW, make_client, midnight_ms
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_tidata import BASE, Job, after_settle, spy
 
@@ -524,6 +524,74 @@ class RecordWriteMemoryTest(unittest.TestCase):
                 tracemalloc.stop()
         print("record.write peak: {:.2f} MB for {:.1f} MB of text".format(peak / 1e6, size / 1e6))
         self.assertLess(peak, WRITE_ALLOWANCE, "write peak {:.1f} MB".format(peak / 1e6))
+
+
+# A window's split and dividend recordings checked again on a rerun (both
+# already recorded) or when another job records one first: each is the whole
+# market's actions over the window (on the server, 96 MB for two years). The
+# check reads it a row at a time, as iter_rows does, so its peak stays under
+# CHECK_ALLOWANCE whatever the recording's size (read whole, the text, the
+# parsed record and the canonical text's two copies peaked at several times
+# the file).
+CHECK_ROWS = 150000
+CHECK_ALLOWANCE = 2 * 1024 * 1024
+
+
+def action_rows(n):
+    return [{"id": "D{:06d}".format(i), "ticker": "X{:06d}".format(i), "ex_dividend_date": "2026-03-12",
+             "pay_date": "2026-03-20", "currency": "USD", "cash_amount": 0.25 + i / 1e6,
+             "frequency": 12, "distribution_type": "recurring"} for i in range(n)]
+
+
+def action_window(directory, kind, rows):
+    return record.write(directory, {"kind": kind, "source": "massive", "session": "2026-03-27",
+                                    "from": "2026-03-02", "fetched_at": "2026-03-28T21:05:00Z", "rows": rows})
+
+
+def traced(call):
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        call()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+class RecordedWindowCheckMemoryTest(unittest.TestCase):
+    def test_a_rerun_checks_a_recorded_window_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            action_window(d, "splits", [{"id": "S", "ticker": "A"}])
+            path = action_window(d, "dividends", action_rows(CHECK_ROWS))
+            size = os.path.getsize(path)
+            self.assertGreater(size, 20 * 1000 * 1000)
+
+            def rerun():
+                with self.assertRaises(record.AlreadyRecorded):
+                    history.record_actions(None, dt.date(2026, 3, 2), dt.date(2026, 3, 27), d, now=lambda: NOW)
+            peak = traced(rerun)
+        print("a rerun's window check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "rerun check peak {:.1f} MB".format(peak / 1e6))
+
+    def test_a_window_another_job_records_first_is_checked_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            action_window(d, "splits", [{"id": "S", "ticker": "A"}])
+            rows = action_rows(CHECK_ROWS)
+            client, _, _ = make_client({"status": "OK", "results": rows[:1]})
+            fetch = client.all_dividends
+
+            def racing_fetch(first, last):
+                pages = fetch(first, last)
+                action_window(d, "dividends", rows)   # the other job's recording lands first
+                rows.clear()
+                return pages
+            client.all_dividends = racing_fetch
+            got = []
+            peak = traced(lambda: got.extend(history.record_actions(client, dt.date(2026, 3, 2),
+                                                                    dt.date(2026, 3, 27), d, now=lambda: NOW)))
+            size = os.path.getsize(got[1])
+        print("a collision's window check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "collision check peak {:.1f} MB".format(peak / 1e6))
 
 
 if __name__ == "__main__":

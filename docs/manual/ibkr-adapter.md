@@ -900,7 +900,7 @@ probe: ok holdings: none
 probe: ok reconciliation journalled (1)
 probe: ok <n> mark(s) at version 3, <n> session close(s), the last <time>
 probe: ok no order released to be sent and none refused for a missing mark
-probe: no decision yet: the first is made at the close of a month's last session, from the morning delivery after it
+probe: no decision yet: this start's batch drew no decision; the first is made at the close of a month's last session, from the morning delivery after it
 probe: passed
 ```
 
@@ -992,9 +992,34 @@ restart or a binary install with no new file (the start must say it is
 caught up). In
 dry-run an order released marked to be sent is a `FAIL`; in paper the
 probe only counts them (whether IBKR acknowledged each is in the order
-reports). After a month-end the second-to-last line names the latest decision instead
+reports). Once this start's inputs drew a decision (for Momentum after a month-end,
+for Boost after any session past its warm-up) the second-to-last line names it
+instead
 (`latest decision: session <close> decided with <n> target(s)`, or
-`withheld (<reason>: <detail>)`). For Boost's paper start, use
+`withheld (<reason>: <detail>)`). With no decision among the start's, the
+note says when one is due by the strategy the engine's log header names:
+the month-end wording above for Momentum ([momentum](momentum.md), "1. When"),
+`no decision yet: Boost decides each session after its warm-up, after the close, from the morning delivery after it`
+for Boost ([Boost](boost.md), "The rule in plain words"; "Before the first
+decision: the warm-up", where sessions before the first decision session only
+feed the readings), and `no decision yet: this start recorded no target
+decision` for a log of any other strategy. When this start's latest batch was delivered whole, every input of it answered
+by this start (none struck off as already committed, and not a batch resumed
+after a stop), and no decision came back, the note says so first and then gives the
+strategy's wording: `no decision yet: this start's batch drew no decision; <the
+wording above>` (for a log of any other strategy, only `no decision yet: this
+start's batch drew no decision`). A batch that was queued but did not reach the engine whole (waiting, dropped or without an
+outcome) gets the strategy's plain wording, never "drew no decision": the batch
+check names it as a failure. So does a batch with inputs struck off as already
+committed, or one resumed after a stop: the probe reads decisions only for inputs
+this start answered, so the decision may be in the record already, and the
+schedule wording is all the note can say. The note is never a failure itself. No decision is
+the normal result for a Momentum batch whose sessions hold no month's last
+session ([Momentum](momentum.md), "1. When") and for Boost's warm-up sessions
+before the first decision session ([Boost](boost.md), "Before the first
+decision: the warm-up"). Only otherwise is it not reassurance: look in the
+record for why the batch drew no decision ([Boost](boost.md), "What you see in
+the record"). For Boost's paper start, use
 `--mode paper --client-id 11 --snapshot-version 3` against
 `ti-adapter-boost`'s journal and Boost's log (marks at version 2).
 
@@ -1192,7 +1217,10 @@ decide the sale during the session. The engine still makes the decision.
   does not hold it: the snapshot lists it, and the engine takes it into account.
 - **Only during the alarm's own session.** A snapshot stamped at or after 4
   p.m. (1 p.m. on a half day) would be later than that close's own snapshot and
-  spoil it, so it is thrown away. The delivery after the close still compares
+  spoil it, so it is thrown away. So is one IBKR stamps on a later New York
+  date than the alarm's reading, even with the market open then (`IBKR dated
+  it on a later New York date than the alarm's reading`): IBKR's stamp is
+  taken after the read, so it is checked again then. The delivery after the close still compares
   its holdings and `cash_drift` with the same previous close. `unexplained_cash`
   counts from the last reconciliation whose cash the engine explained, and that
   can now be this one, as it can be a reconnect's. Where the book states no

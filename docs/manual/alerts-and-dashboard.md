@@ -1252,7 +1252,9 @@ The delivery rules:
 - **A page always means an incident.** Pushover pages you for every
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
-  else: never to Pushover, and never to the public ntfy.sh relay, which
+  else: never to Pushover, and never to the public ntfy.sh relay (however its
+  address is spelled: a trailing dot, or any non-ASCII address, counts as the
+  public relay), which
   anyone who learns the topic can read. A summary never opens an incident and
   is never resolved.
 - With no ntfy server of your own taking the summary (ntfy absent, only the
@@ -3366,7 +3368,18 @@ information only and pages nothing.
   stood, whose broker snapshot is unreadable, likewise makes that close's
   point unknown, before and after a restart. One stamped at read time is
   never a close, so its session is left out without that warning.
-  This also applies to earlier runs.
+  This also applies to earlier runs. Across runs an account snapshot counts
+  only if it is later than the last reading an earlier run stood on, so when
+  two runs both read a close the earlier run's reading stands, for the point
+  and the costs' average net liquidation alike, both while the later run is
+  the current one and once it is an earlier one. A failed reading is no
+  reading stood on: when an earlier run's last reading failed and was stamped
+  at read time, say the next morning, a later run's valid reading of the
+  close before it still gives that close's point and counts in the average.
+  An earlier run's reading whose paired broker snapshot is unreadable
+  likewise holds no close across runs, so a later run's valid reading of that
+  close counts in the costs' average although that close's point stays
+  unknown.
   When paired closes bracket a session with no account point, every deposit
   or withdrawal inside that gap is counted at the **end of the gap for the
   account's time-weighted return**, because there is no account point inside
