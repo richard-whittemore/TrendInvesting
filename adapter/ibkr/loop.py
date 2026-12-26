@@ -1058,7 +1058,8 @@ class AdapterLoop:
 
         Invariant: the running check's refusal (WhileRunningRefused) raised
         inside any of these reads is never counted as an order due or as
-        none. It propagates out of _order_due, and its callers add no
+        none, nor named as a delivery waiting by _waiting_deliveries, which
+        keeps the same rule. It propagates out of _order_due, and its callers add no
         handler, so it stops the adapter for a person with no try counted
         and every file kept as it was, except that run() ends the open
         incomplete-read episode record, as at every stop for a person. A
@@ -1177,18 +1178,28 @@ class AdapterLoop:
         with the link ready (a reconciliation owed), it is sent at once.
         Anything unreadable is named as waiting (fail toward a page).
 
-        Its broad excepts name the running check's refusal
-        (outbox_guard.WhileRunningRefused) as a delivery waiting; the rule
-        that a refusal propagates is _order_due's.
+        Invariant: the running check's refusal (WhileRunningRefused) raised
+        inside either read is never named as a delivery waiting, the same
+        rule as _order_due's. It propagates out of _waiting_deliveries, and
+        its callers add no handler, so it stops the adapter for a person with
+        no try counted and nothing written from the refusal on, except that
+        run() ends the open incomplete-read episode record, as at every stop
+        for a person. A loader's own error, relay.OutboxInvalid included, is
+        still named as waiting (docs/manual/ibkr-adapter.md, "What can go
+        wrong").
         """
         names = []
         if self.delivery is not None:
             try:
                 names += self.delivery.waiting()
+            except WhileRunningRefused:  # a stop for a person, never a delivery waiting
+                raise
             except Exception as err:  # unreadable: page (fail toward a page)
                 names.append("the stream delivery (unreadable: {})".format(type(err).__name__))
         try:
             entries = self.outbox.load()
+        except WhileRunningRefused:  # a stop for a person, never a delivery waiting
+            raise
         except Exception:  # an unreadable outbox is a delivery waiting: page (fail toward a page)
             return names + ["the outbox (unreadable)"]
         held = not self.ready()

@@ -1,5 +1,6 @@
 """The running check's refusal is a stop for a person, never an order due (docs/manual/ibkr-adapter.md,
 "The margin ratio" and "What can go wrong")."""
+import contextlib
 import json
 import os
 import sys
@@ -239,6 +240,201 @@ class OrderDueRefusalTests(unittest.TestCase):
             with self.subTest(name):
                 with mock.patch.object(target, name, side_effect=relay.OutboxInvalid("stated twice")):
                     self.assertIn(said, loop._order_due(clean, none_open))
+
+
+class WaitingDeliveriesRefusalTests(unittest.TestCase):
+    """A refusal inside a read _waiting_deliveries makes propagates; a loader's own error there is still named
+    waiting (docs/manual/ibkr-adapter.md, "What can go wrong")."""
+
+    setUp = loop_fixtures.LoopTests.setUp
+    gateway = loop_fixtures.LoopTests.gateway
+    loop = loop_fixtures.LoopTests.loop
+    incomplete_loop = loop_fixtures.LoopTests.incomplete_loop
+    episode = loop_fixtures.LoopTests.episode
+    WRITES = ("record", "incomplete", "owed_cut_off", "tick")
+
+    def started(self, streams=False, withheld=0):
+        """A started, reconciled loop (with a stream folder when streams), a clean account read and no open orders
+        at IBKR (nothing due)."""
+        overrides = {}
+        if streams:
+            root = Path(self.dir.name) / "streams"
+            (root / "engine").mkdir(parents=True)
+            overrides["streams"] = str(root)
+        fake, loop = self.incomplete_loop(withheld=withheld, **overrides)
+        loop.start()
+        self.assertEqual(loop.delivery is not None, streams)
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertEqual(loop._order_due(clean, none_open), "")
+        self.assertIsNone(self.episode())
+        return loop, clean, none_open
+
+    def saved(self, loop):
+        """The bytes of the pending, outbox, hand-over, run-ended and episode files, and the stream delivery record
+        when the loop has a Deliverer (None for one not there)."""
+        paths = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.run_ended_path,
+                 self.pending + ".incomplete-read"]
+        if loop.delivery is not None:
+            paths.append(loop.delivery.record.path)
+        return {path: Path(path).read_bytes() if os.path.exists(path) else None for path in paths}
+
+    def writes(self, loop, stack):
+        """The episode record's writers, wrapped on stack so a call shows."""
+        return {name: stack.enter_context(mock.patch.object(loop._incomplete, name,
+                                                            wraps=getattr(loop._incomplete, name)))
+                for name in self.WRITES}
+
+    def assert_stopped(self, loop, call, target, name, before, counts=(0, 0)):
+        """call() with target.name refusing raises the refusal with nothing written, recorded or counted."""
+        with contextlib.ExitStack() as stack:
+            wraps = self.writes(loop, stack)
+            with mock.patch.object(target, name, side_effect=WhileRunningRefused("refused")), \
+                    self.assertRaises(WhileRunningRefused):
+                call()
+        self.assertEqual(self.saved(loop), before, "the files are kept byte for byte")
+        for write, wrapped in wraps.items():
+            self.assertFalse(wrapped.called, "the episode record's {} is not called".format(write))
+        self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), counts, "nothing is counted")
+
+    def waiting_behind(self, streams):
+        """A loop whose episode, opened with no order due, is in its back-off, IBKR's callbacks taken."""
+        loop, clean, none_open = self.started(streams=streams)
+        loop._account_read_incomplete("positions unread", clean, none_open)
+        self.assertIsNotNone(self.episode(), "an episode is open")
+        self.assertTrue(loop._incomplete.waiting(), "its back-off runs")
+        loop._pump_all()
+        return loop
+
+    # -- path A: the wait behind an incomplete read --
+
+    def test_a_guard_refusal_reading_the_stream_deliveries_behind_a_wait_stops(self):
+        loop = self.waiting_behind(streams=True)
+        counts = (loop._incomplete_due_reads, loop._owed_due_reads)
+        self.assert_stopped(loop, loop._wait_behind_incomplete_read, loop.delivery, "waiting", self.saved(loop),
+                            counts)
+
+    def test_a_guard_refusal_reading_the_outbox_behind_a_wait_stops(self):
+        loop = self.waiting_behind(streams=False)
+        counts = (loop._incomplete_due_reads, loop._owed_due_reads)
+        self.assert_stopped(loop, loop._wait_behind_incomplete_read, loop.outbox, "load", self.saved(loop), counts)
+
+    def test_a_guard_refusal_reading_the_outbox_through_the_stream_deliveries_behind_a_wait_stops(self):
+        # The Deliverer reads the loop's own outbox, so with a stream folder
+        # the outbox's refusal comes out of the stream delivery's read first.
+        loop = self.waiting_behind(streams=True)
+        counts = (loop._incomplete_due_reads, loop._owed_due_reads)
+        self.assert_stopped(loop, loop._wait_behind_incomplete_read, loop.outbox, "load", self.saved(loop), counts)
+
+    # -- paths B and C: an incomplete start-up or reconnect read --
+
+    def test_a_guard_refusal_reading_the_stream_deliveries_with_an_order_due_stops_uncounted(self):
+        # No open-order list of IBKR's: _order_due answers "due" before any
+        # read of the outbox, so the refusal is met here first.
+        loop, clean, _ = self.started(streams=True)
+        self.assert_stopped(loop, lambda: loop._account_read_incomplete("positions unread", clean, None),
+                            loop.delivery, "waiting", self.saved(loop))
+
+    def test_a_guard_refusal_reading_the_outbox_with_an_order_due_stops_uncounted(self):
+        loop, clean, _ = self.started()
+        self.assert_stopped(loop, lambda: loop._account_read_incomplete("positions unread", clean, None),
+                            loop.outbox, "load", self.saved(loop))
+
+    def test_a_guard_refusal_reading_the_stream_deliveries_with_none_due_stops(self):
+        loop, clean, none_open = self.started(streams=True)
+        self.assert_stopped(loop, lambda: loop._account_read_incomplete("positions unread", clean, none_open),
+                            loop.delivery, "waiting", self.saved(loop))
+
+    def test_a_guard_refusal_reading_the_outbox_with_none_due_stops(self):
+        # The journal stubbed: _order_due's own outbox read would otherwise
+        # meet the refusal first.
+        loop, clean, none_open = self.started()
+        with mock.patch.object(loop, "_journalled", return_value=[]):
+            self.assertEqual(loop._order_due(clean, none_open), "")
+            self.assert_stopped(loop, lambda: loop._account_read_incomplete("positions unread", clean, none_open),
+                                loop.outbox, "load", self.saved(loop))
+
+    # -- path D: a cut-off reconciliation owed --
+
+    def assert_cut_off_stops(self, streams, target, name):
+        # Once with no cut-off before it, then after one (an owed cut-off
+        # following an unfinished read: false, then true).
+        loop, clean, _ = self.started(streams=streams)
+        loop._last_broker = None
+        how = "the link to IB Gateway went"
+        with mock.patch.object(loop.conn, "in_nightly_restart", return_value=False):
+            self.assert_stopped(loop, lambda: loop._owed_cut_off(how, clean), target(loop), name, self.saved(loop))
+            loop._owed_cut_off(how, clean)
+            self.assertIsNotNone(self.episode(), "the first cut-off is recorded")
+            counts = (loop._incomplete_due_reads, loop._owed_due_reads)
+            self.assert_stopped(loop, lambda: loop._owed_cut_off(how, clean), target(loop), name, self.saved(loop),
+                                counts)
+
+    def test_a_guard_refusal_reading_the_stream_deliveries_at_an_owed_cut_off_stops_unrecorded(self):
+        self.assert_cut_off_stops(True, lambda loop: loop.delivery, "waiting")
+
+    def test_a_guard_refusal_reading_the_outbox_at_an_owed_cut_off_stops_unrecorded(self):
+        self.assert_cut_off_stops(False, lambda loop: loop.outbox, "load")
+
+    # -- through run() --
+
+    def test_a_guard_refusal_behind_a_wait_met_by_a_step_stops_run_with_the_files_kept(self):
+        # An episode is open with no order due, and the stream delivery's read
+        # refuses from the first step on. That step meets it either behind the
+        # wait (back-off running) or at the next read (back-off over): neither
+        # tick nor incomplete is called either way. Through run() only the
+        # delivery read is driven: the top of step() reads the outbox first.
+        root = Path(self.dir.name) / "streams"
+        (root / "engine").mkdir(parents=True)
+        fake, loop = self.incomplete_loop(withheld=10 ** 6, streams=str(root))
+        refuse = WhileRunningRefused("Saved margin readings refused while running: synthetic")
+        armed = {}
+        real = loop.delivery.waiting
+
+        def waiting():
+            if armed:
+                raise refuse
+            return real()
+
+        def should_stop():
+            if not armed:
+                record = self.episode()
+                self.assertIsNotNone(record, "start opened an episode")
+                self.assertEqual(record["order_due"], "")
+                armed["files"] = self.saved(loop)
+                armed["counts"] = (loop._incomplete_due_reads, loop._owed_due_reads)
+                armed["writes"] = self.writes(loop, stack)
+                armed["steps"] = 0
+            armed["steps"] += 1
+            return armed["steps"] > 200  # the back-off ends within about 60 steps
+        with contextlib.ExitStack() as stack, mock.patch.object(loop.delivery, "waiting", side_effect=waiting), \
+                self.assertRaises(WhileRunningRefused) as caught:
+            loop.run(should_stop)
+        self.assertIs(caught.exception, refuse)
+        self.assertEqual(armed["steps"], 1, "the first step stops")
+        self.assertEqual(self.saved(loop), armed["files"] | {self.pending + ".incomplete-read": None},
+                         "the files are kept byte for byte, the episode record removed")
+        for write, wrapped in armed["writes"].items():
+            self.assertFalse(wrapped.called, "the episode record's {} is not called".format(write))
+        self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), armed["counts"], "no try is counted")
+        self.assertIsNone(self.episode(), "the stop for a person ends the open episode")
+        self.assertEqual(fake.placed, [])
+
+    # -- the line: a loader's own error is still named waiting --
+
+    def test_a_loaders_own_error_behind_a_wait_is_still_named_waiting(self):
+        from delivery import DeliveryRecordInvalid
+        loop, _, _ = self.started(streams=True)
+        for target, name, error, said in (
+                (loop.delivery, "waiting", OSError("gone"), "the stream delivery (unreadable: OSError)"),
+                (loop.delivery, "waiting", DeliveryRecordInvalid("bad"),
+                 "the stream delivery (unreadable: DeliveryRecordInvalid)"),
+                (loop.delivery, "waiting", relay.OutboxInvalid("stated twice"),
+                 "the stream delivery (unreadable: OutboxInvalid)"),
+                (loop.outbox, "load", relay.OutboxInvalid("stated twice"), "the outbox (unreadable)")):
+            with self.subTest(said=said, error=type(error).__name__):
+                with mock.patch.object(target, name, side_effect=error):
+                    self.assertIn(said, loop._waiting_deliveries())
 
 
 class StopLineTests(unittest.TestCase):

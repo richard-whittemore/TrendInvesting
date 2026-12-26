@@ -394,8 +394,9 @@ class WhileRunningRefused(relay.OutboxInvalid):
     its own type, and every relay.OutboxInvalid, the pending loader's own
     included, stops as this class.
 
-    Invariant: it is never read as an order due or as none; the rule is
-    stated at AdapterLoop._order_due. It is an exception class only: no
+    Invariant: it is never read as an order due or as none, nor named as
+    a delivery waiting; the rule is stated at AdapterLoop._order_due and
+    AdapterLoop._waiting_deliveries. It is an exception class only: no
     record is written for it and nothing recovers from it.
     """
 
