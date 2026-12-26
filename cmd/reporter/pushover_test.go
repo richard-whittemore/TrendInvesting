@@ -781,9 +781,9 @@ func TestTheRehearsalReinstallsTheForwarderAfterEveryCreateAndChecksItAfterEvery
 // "Pushover details"). The room is exact, not general: under every chain
 // cause, a repeated-key break's marker included, the key stays whole while
 // three times the account's length plus both log names' lengths is at most
-// historyPageNameBudget, 86: the longest account the engines run, trad-ira
-// (deploy/etc/engines), between log names of 31 characters each, the limit
-// the manual states. A repeated-key break has the longest key, and one
+// historyPageNameBudget, 86: the longest named dry-run account in
+// deploy/etc/engines, trad-ira (an IBKR number is redacted whole), between
+// log names of 31 characters each, the limit the manual states. A repeated-key break has the longest key, and one
 // character more cuts it, so the budget is exact. The engines' real log
 // names are shorter (named like run-2026-10-24.log, from run.env's TI_RUN),
 // so a longer instruction that shrinks the budget fails here first.

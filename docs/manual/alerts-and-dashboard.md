@@ -1468,10 +1468,14 @@ The instruction and the full-text line are never cut. To fit a long message,
 the reporter first shortens the title with an ellipsis down to 120 characters
 and then shortens the key and account. Each also has its own limit (the
 key at 512 characters, the account at 128; a longer one is cut with an
-ellipsis). On the page "the history of earlier runs is unavailable" for
-`trad-ira`, the key stays whole only while its two log names (the current log
-and the earlier one) are at most 31 characters each, 62 together: today's
-`run-YYYY-MM-DD.log` is 18, and nothing checks the limit. A longer name cuts
+ellipsis). On the page "the history of earlier runs is unavailable" for an
+account named in the configuration, such as the dry-run `trad-ira`, the key
+stays whole while its two log names (the current log and the earlier one)
+are at most 31 characters each, 62 together. That bound is for the longest
+key, a repeated-key break; the other causes have more room. Today's
+`run-YYYY-MM-DD.log` is 18, and nothing checks the limit. On paper or live
+the account is an IBKR number, so the phone shows the whole key as
+`[redacted]` and this limit does not apply. A longer name cuts
 only the key, never the title or what to do; read the key on the server
 before acknowledging. A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
