@@ -71,8 +71,8 @@ schedule. A clock correction cannot lower the stage for the same expiry
 date or trigger a second urgent page.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
-incident until the window closes, when its reminders resume (Pushover's wait the
-escalation delay from the window's end).
+incident until the window closes, when its reminders resume (Pushover's reminders
+wait for the escalation delay as the next sentence describes).
 With a duration setting, an open incident's escalation delay starts at the
 window's exact end; `session` waits for session-near. Overlapping
 windows form one continuous window. Capital-safety is never quieted by this rule.
