@@ -2,8 +2,10 @@ package report
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // readApproval decodes a fresh run's approval by the rule the engine reads it
@@ -37,7 +39,10 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // The engine refuses a second-record approval for another account or one
 // carrying the other strategy's state (strategies share no state, AGENTS.md
 // rule 4), so such an approval is an error, and the caller reports the
-// journal unreadable (docs/manual/alerts-and-dashboard.md).
+// journal unreadable (docs/manual/alerts-and-dashboard.md). So is any
+// strategy.run.approval-accepted in a log whose configuration is not
+// Momentum's: only a Momentum run records one, and the engine refuses a log
+// holding one otherwise (restart's acceptanceOutsideMomentum).
 //
 // A momentum run (an IRA) also commits an approval it refused, with no mark
 // of the refusal, so its strategy.run.approval-accepted decision naming the
@@ -46,9 +51,13 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // decision that fits it exactly, whether an approval that may carry Halted
 // is in force is unknown, so it is an error too, never "not applied": the
 // account is never shown Normal on it. So is a decision that does not read,
-// or one naming the approval with another sequence or account, which the
-// engine cannot read back either (ADR 0027, note of 2026-10-28, "cannot be
-// read back"; fail closed, AGENTS.md).
+// one naming the approval with another sequence or account, or one whose
+// rebalance in progress differs from the approval's, and a second
+// acceptance of any approval, which the engine cannot read back either
+// (ADR 0027, note of 2026-10-28, "cannot be read back"; restart's
+// readAcceptance; fail closed, AGENTS.md). log carries no journal kinds, so
+// whether the acceptance is a decision in the approval's own input group
+// is checked by acceptancePlaced, which JournalAlerts applies first.
 func appliedApproval(log []event.Envelope, i int) (bool, error) {
 	if i != 1 || log[i].Type != event.OperatorRunApprovedEventType || log[0].Type != event.TargetWeightConfigurationEventType {
 		return false, nil
@@ -69,13 +78,23 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 			approval.Type, approval.ID, a.AccountID, a.Momentum != nil, cfg.AccountID, cfg.StrategyID)
 	}
 	if !momentum {
+		for _, e := range log[i+1:] {
+			if e.Type == event.RunApprovalAcceptedEventType {
+				return false, fmt.Errorf("report: %s %q is in %q's %s log, whose configuration is not Momentum's, so the log cannot be read back",
+					e.Type, e.ID, cfg.AccountID, cfg.StrategyID)
+			}
+		}
 		return true, nil
 	}
-	accepted := false
+	accepted, seen := false, ""
 	for _, e := range log[i+1:] {
 		if e.Type != event.RunApprovalAcceptedEventType {
 			continue
 		}
+		if seen != "" {
+			return false, secondAcceptance(e, seen)
+		}
+		seen = e.ID
 		p, err := event.DecodeRunApprovalAccepted(e.Payload, e.SchemaVersion)
 		if err != nil {
 			return false, fmt.Errorf("report: %s %q: %w", e.Type, e.ID, err)
@@ -87,6 +106,10 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 			return false, fmt.Errorf("report: %s %q accepts approval %q at sequence %d for account %q; the approval is at sequence %d in %q's log",
 				e.Type, e.ID, approval.ID, p.ApprovalSequence, p.AccountID, approval.Sequence, cfg.AccountID)
 		}
+		if !sameRebalance(a.Momentum.RebalanceInProgress, p.RebalanceInProgress) {
+			return false, fmt.Errorf("report: %s %q and approval %q disagree on the rebalance in progress, so %q's log cannot be read back",
+				e.Type, e.ID, approval.ID, cfg.AccountID)
+		}
 		accepted = true
 	}
 	if !accepted {
@@ -94,4 +117,53 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 			approval.Type, approval.ID, event.RunApprovalAcceptedEventType, cfg.AccountID)
 	}
 	return true, nil
+}
+
+// acceptancePlaced refuses entries holding a strategy.run.approval-accepted
+// record anywhere but where the engine's restart reader counts one: a
+// decision in the input group of the log's second record, its approval, and
+// only once (restart's acceptedApprovalIndex and readAcceptance; ADR 0027,
+// note of 2026-10-28, "cannot be read back"). An input of that type, an
+// acceptance in a later group or a second acceptance is an error, so the
+// caller refuses the journal rather than take a refused approval as applied
+// (fail closed, AGENTS.md). What the acceptance names is appliedApproval's
+// check, which needs no kinds.
+func acceptancePlaced(entries []journal.Entry) error {
+	input, seen := -1, ""
+	for i, entry := range entries {
+		e := entry.Envelope
+		if e.Type == event.RunApprovalAcceptedEventType {
+			switch {
+			case seen != "":
+				return secondAcceptance(e, seen)
+			case entry.Kind != journal.KindDecision:
+				return fmt.Errorf("report: %s %q is recorded as an input, so the log cannot be read back", e.Type, e.ID)
+			case input != 1 || entries[1].Envelope.Type != event.OperatorRunApprovedEventType:
+				return fmt.Errorf("report: %s %q is outside the input group of the approval straight after the configuration, so the log cannot be read back", e.Type, e.ID)
+			}
+			seen = e.ID
+		}
+		if entry.Kind == journal.KindInput {
+			input = i
+		}
+	}
+	return nil
+}
+
+// secondAcceptance is the error for e, an approval acceptance after the one
+// whose ID is first: the engine refuses a log holding two (restart's
+// readAcceptance).
+func secondAcceptance(e event.Envelope, first string) error {
+	return fmt.Errorf("report: %s %q is a second approval acceptance after %q, so the log cannot be read back", e.Type, e.ID, first)
+}
+
+// sameRebalance reports whether a and b name the same rebalance in
+// progress: its decision, decision time, phase and orders not terminal, as
+// restart's sameRebalance compares them (ADR 0027, note of 2026-10-28).
+func sameRebalance(a, b *event.RebalanceInProgress) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.DecisionID == b.DecisionID && a.DecisionTime.Equal(b.DecisionTime) &&
+		a.Phase == b.Phase && slices.Equal(a.ClientOrderIDs, b.ClientOrderIDs)
 }
