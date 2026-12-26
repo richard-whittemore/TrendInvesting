@@ -644,13 +644,14 @@ func TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked(t *testing.T)
 	}
 }
 
-// TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel: the
-// sell the program did not release is cancelled or settled first, then the
-// executions are checked by orderRef before any sale (states-and-kill-switch.md,
-// "Selling by hand safely", step 5).
-func TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel(t *testing.T) {
+// TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel: every
+// listed sell, which may be the program's own, is cancelled or left to fill
+// until none is open, then the fills and holding are checked and the sale
+// recalculated before any sale (ADR 0019, note of 2026-12-25, rule 2;
+// states-and-kill-switch.md, "Selling by hand safely", step 5).
+func TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel(t *testing.T) {
 	got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)")
-	if !strings.Contains(got, "cancel or settle the working sell, confirm none is open, check IBKR's executions by orderRef and the holding again") {
+	if !strings.Contains(got, "cancel or let fill each until none is open, check fills and holding, recalculate") {
 		t.Errorf("%q", got)
 	}
 }
