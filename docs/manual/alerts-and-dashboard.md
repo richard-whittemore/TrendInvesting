@@ -435,7 +435,7 @@ account.
 | A momentum exit or reduction was skipped or cut because its shares are counted as already being sold, though no order of the run is known to be working: a sell placed by hand that IBKR lists, or one you cleared that IBKR never reported ended | urgent, repeated until acknowledged | order: one per month and instrument |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill is paged at once as a report the engine did not read (two rows down), so an order that is then never acknowledged gets both pages | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
-| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. Only the Traditional IRA's plain notice says no venue received the order; Boost's, and one for a run whose strategy the reporter does not know, gives the reason code instead of the recorded detail, says the order may have reached IBKR and asks you to check IBKR open orders and executions by orderRef. If a report from IBKR in the log names the order, the notice does not say no venue received it, for either strategy, and gives the reason code, not the recorded detail: it says IBKR reported on it and to check IBKR, and that report pages as "venue report ... not read" (the row below). That corrected notice is a separate message, sent once even when the plain notice was already sent. A report from IBKR that cannot be read, names no readable client order ID, or states the client order ID twice or in another case, counts as naming every retired order in the log, so each gets the corrected notice (after the plain one, if that was already sent). A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order, and the corrected notice once more per order; it also answers an earlier unacknowledged-order page for it |
+| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. Only the Traditional IRA's plain notice says no venue received the order; Boost's, and one for a run whose strategy the reporter does not know, gives the reason code instead of the recorded detail, says the order may have reached IBKR and asks you to check IBKR open orders and executions by orderRef. If a report from IBKR in the log names the order, the notice does not say no venue received it, for either strategy, and gives the reason code, not the recorded detail: it says IBKR reported on it and to check IBKR, and that report pages as "venue report ... not read" (the row below). That corrected notice is a separate message, sent once even when the plain notice was already sent. A report from IBKR that cannot be read, names no readable client order ID, names one that matches no order released before it (the ID may be damaged), or states the client order ID twice or in another case, counts as naming every retired order released before it, so each of those gets the corrected notice (after the plain one, if that was already sent). A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order, and the corrected notice once more per order; it also answers an earlier unacknowledged-order page for it |
 | A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), does not match the order it names, or is marked in the log as refused, such as one that gives the order an IBKR order ID another order already carries ([order lifecycle](order-lifecycle.md)); in a Boost run, also every fill the engine refused, whether or not its order is acknowledged yet, once per fill, and every status report on an order you cleared as never sent or a dry run released, even one that matches the order, and, in a dry run, any report or fill. In every run, any report or fill recorded after its order was retired as never sent, whether or not it matches the order: IBKR received that order after all. If the report names Boost's automatic sale back to 98% released for sending, the warning tells you to check the order and its executions at IBKR before any sale by hand; if the log already shows that sale filled in full, it says instead that the risk is more shares sold than planned, not an unfilled sale | urgent | that report (its input ID) |
 | No sign of life from the engine | urgent | silence, keyed by the last activity |
 | The reporter cannot read the journal (its text says "The heartbeat is NOT checked" and why, whenever liveness is unmonitored) | urgent | account and problem |
@@ -3051,21 +3051,37 @@ account or does not follow the last accepted snapshot replaces none of them.
   sent)". The engine records a release before it sends, so a release is only
   possibly sent; the summary does not yet say a broker confirmed it. A dry-run
   releases orders without sending them.
-- An order released but never sent says "retired without being sent" and the
-  recorded reason: `session over` (its day ended before the adapter could
-  send it) or `owner retired` (you retired it). Nothing of it is at IBKR
-  ([order lifecycle](order-lifecycle.md)). The dashboard's Orders card says
-  the same. If IBKR also reported on that order by the end of that day, the
-  retirement was wrong: the line then says "released (send requested)" and
-  "retired as session over, but IBKR reported on it: check IBKR". The urgent
+- An order whose retirement the engine applied is listed as retired, with the
+  recorded reason: `session over` (the adapter recorded that the order's day
+  ended; for Boost this does not show the order stayed off IBKR) or `owner
+  retired` (you retired it). For the Traditional IRA
+  (Momentum) the line says "retired without being sent". For Boost, or for a
+  run whose strategy the summary does not know, it says "retired, may have
+  reached IBKR: check IBKR open orders and executions by orderRef before
+  acting", as the routine "order ... retired" message does: a broker listing
+  the summary does not read may have named the order, so the line never says
+  it was not sent ([order lifecycle](order-lifecycle.md)). Check IBKR by
+  orderRef before you act on it, and never approve a fresh run from this line;
+  heed any page saying approval from this history is blocked. The dashboard's
+  Orders card says the same. The dashboard shows the log's latest day, so a
+  retirement recorded on an earlier day, say before a listing that could name
+  the order, is only in that day's own daily summary.
+- If IBKR also reported on a retired order by the end of the day its
+  retirement was recorded, or if the log holds a report from IBKR that names
+  no order readably, or names one no order released before it carries,
+  recorded after the order's release and by the end of
+  that day, and so may be about it, the retirement was wrong or may have been:
+  the line then says "released (send requested)" and "retired as session
+  over, but IBKR reported on it: check IBKR", for Momentum too. The urgent
   "venue report ... not read" page comes with it, whether or not the report
-  matches the order as released.
+  matches the order as released. Such a report recorded before the order's
+  release cannot be about it and leaves the line as it was.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
   nothing: on the release's day the order still says "released (send
   requested)", and a refused retirement on a later day adds no line for it to
   that day's summary. Only a later retirement the engine applies lists the
-  order as "retired without being sent", on its own day. One the program
+  order as retired, on its own day. One the program
   cannot read is counted in "Inputs not read".
   A mark saying the engine failed on an input is different: the reporter
   then sends no daily summary for that log, and pages you urgently that the
@@ -3615,10 +3631,11 @@ nor that nothing was analysed ("Its log", above).
   `TestAFillTheEngineRefusesCountsNothingTowardTheSale`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
   `TestTheSummaryListsTheDaysSkippedTrades`; for a session's own reading,
-  `TestASessionsSummaryShowsItsOwnReading`; for an order never sent,
-  `TestTheSummarySaysARetiredOrderWasNeverSent`,
+  `TestASessionsSummaryShowsItsOwnReading`; for a retired order,
+  `TestTheSummaryListsABoostRetirementWithTheIBKRCheck`,
   `TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded`,
-  `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent` and
+  `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent`,
+  `TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport` and
   `TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent`; for the SPY comparison,
   `TestADepositMidSeriesIsNotOutperformance`,
   `TestAWithdrawalMidSeriesIsNotUnderperformance`,
@@ -3657,7 +3674,7 @@ nor that nothing was analysed ("Its log", above).
   `TestAnUnreadableDecisionDoesNotSilenceTheStandingAndIsNamedAsPossiblyStopping`.
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
   `TestDashboardShowsTheDaysSkippedTrades`,
-  `TestDashboardSaysARetiredOrderWasNeverSent`,
+  `TestDashboardListsABoostRetirementWithTheIBKRCheck`,
   `TestTheDashboardShowsUnreadVenueReportsAndUnacknowledgedOrders`,
   `TestOrderRecordsThatDoNotReadAreSaidAndHideNothing`,
   `TestTheCardShowsAnOpenIncompleteReadEpisode`,

@@ -301,11 +301,14 @@ the order, read or not. It is a separate message from the plain one, so it
 reaches you even when the plain message was sent
 first (the usual order: the retirement is told within minutes, IBKR's report
 comes later); each is sent once. A report from IBKR the reporter cannot read
-at all, names no client order ID it can read, or states the client order ID
-twice or with its letters in another case, may be about any order, so while
-one is in the log every retired order in that log gets the "IBKR reported on
-it" message too: in place of the plain one if that was not yet sent, after
-it if it was. A
+at all, names no client order ID it can read, names one that matches no
+order released before it (the ID may be damaged, say cut short or with a
+trailing space), or states the client order ID twice or with its letters in
+another case, may be about any order released before it, so every retired
+order released before that report gets the "IBKR reported on it" message
+too: in place of the plain one if that was not yet sent, after it if it
+was. An order released after the report cannot be its subject and keeps its
+plain message. A
 dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.

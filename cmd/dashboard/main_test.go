@@ -56,8 +56,15 @@ func writeJournalWith(t *testing.T, dir string, extra ...journal.Entry) string {
 		{Kind: journal.KindDecision, Envelope: envelope(t, 3, event.OrderRefusedEventType, event.OrderRefusedSchemaVersion, "refuse", refused)},
 	}
 	entries = append(entries, extra...)
+	// The header spans the inputs recorded, as a run's does.
+	end := t0
+	for _, e := range entries {
+		if e.Kind == journal.KindInput && e.Envelope.RecordedAt.After(end) {
+			end = e.Envelope.RecordedAt
+		}
+	}
 	var buf bytes.Buffer
-	if err := journal.Write(&buf, journal.NewHeader("h", "v", t0, t0), entries); err != nil {
+	if err := journal.Write(&buf, journal.NewHeader("h", "v", t0, end), entries); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "joint.journal")
