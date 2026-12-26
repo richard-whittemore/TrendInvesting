@@ -111,6 +111,10 @@ var keyedCells = map[string]keyedCell{
 		values:   []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values"},
 		prefixed: true,
 	},
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)": {
+		values:   []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values"},
+		prefixed: true,
+	},
 }
 
 // clause is a cell's clause that opens "<label>: ", up to its full stop.
@@ -232,5 +236,26 @@ func TestEveryKeyedClauseIsAudited(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%q: whatToDo has clauses for %q, the audit checks %q", format, got, want)
 		}
+	}
+}
+
+// TestSellingByHandSafelySaysOnlyPushoverLacksTheFullAlert: the manual says
+// where the full alert is when the phone line sends the owner to it
+// (states-and-kill-switch.md, "Selling by hand safely";
+// alerts-and-dashboard.md, "Pushover details").
+func TestSellingByHandSafelySaysOnlyPushoverLacksTheFullAlert(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "states-and-kill-switch.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	start := strings.Index(text, "## Selling by hand safely")
+	if start < 0 {
+		t.Fatal("no \"Selling by hand safely\" section")
+	}
+	section, _, _ := strings.Cut(text[start+3:], "\n## ")
+	const want = "Pushover shows only the title, one instruction, where the full text is and the alert key; your private ntfy server and the dashboard carry the full alert, so read it there before acting on a page whose instruction says to."
+	if !strings.Contains(section, want) {
+		t.Errorf("\"Selling by hand safely\" does not say %q", want)
 	}
 }
