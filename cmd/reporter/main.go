@@ -358,15 +358,28 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	if !trackerRefused {
+	// The records set-aside pages still holding a Pushover receipt, under
+	// every label, have their emergency's cancel retried after this firing's
+	// pages (cancelAsideReceipts).
+	asideKeys := recordsAsideKeys(seen, sent, recordsErr)
+	if !trackerRefused && len(asideKeys) > 0 {
 		// A firing that loads no refused tracker count ends the records
 		// set-aside incident, so the next refused count pages again (ADR 0019,
 		// "Alerting": once per incident, a page is never withheld). The page
 		// went out under whichever label its firing had (the journal's
 		// account, the -account instance, or the journal file's name), so it
-		// ends under every label.
-		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
-			forget(key, seen, sent, repeats)
+		// ends under every label. Every paging channel's delivery record is
+		// dropped here, before any page of the firing, whether or not its
+		// channel works; only the Pushover receipt and its cancel request
+		// are kept (forgetAlert), so the emergency is cancelled after the
+		// pages. The end is saved at once; if that save fails or the firing
+		// stops, the next firing finds the kept receipt and ends it again.
+		for _, key := range asideKeys {
+			queueReceiptCancellations(seen, key, "", false)
+			forgetAlert(key, map[string]bool{issuesChannel: true}, seen, sent, repeats)
+		}
+		if err := record(); err != nil {
+			failures = append(failures, err)
 		}
 	}
 	examined := false
@@ -615,6 +628,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
+	failures = append(failures, cancelAsideReceipts(senders, asideKeys, seen, now())...)
 	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
@@ -1010,6 +1024,24 @@ func recordsAsideKeys(seen map[string]bool, sent map[string]time.Time, err error
 		}
 	}
 	return slices.Sorted(maps.Keys(found))
+}
+
+// cancelAsideReceipts cancels the Pushover emergencies of the ended records
+// set-aside pages keyed keys, after every page of the firing so no cancel
+// delays one (ADR 0019, "Alerting": a page is never withheld;
+// alerts-and-dashboard.md, "repeat counts in the state file are refused").
+// Only receipts whose cancel was requested at the end of their incident are
+// tried, so a later incident's emergency under the same key is never
+// cancelled. A cancel that fails, or a channel set aside, keeps its receipt
+// and request for the next firing; each failure is returned to fail the run.
+func cancelAsideReceipts(senders []sender, keys []string, seen map[string]bool, now time.Time) []error {
+	var failures []error
+	for _, key := range keys {
+		if _, err := retryReceiptCancellations(senders, key, seen, now, true); err != nil {
+			failures = append(failures, fmt.Errorf("reporter: the records set-aside page's emergency was not cancelled, kept to retry: %w", err))
+		}
+	}
+	return failures
 }
 
 // forget removes from the delivery state every channel's record of the

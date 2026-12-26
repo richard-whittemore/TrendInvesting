@@ -30,6 +30,8 @@ type labelBench struct {
 	args   []string
 	refuse bool
 	env    map[string]string
+	// rt, when set, stands between the reporter and the bench.
+	rt http.RoundTripper
 }
 
 func newLabelBench(t *testing.T, channels string) *labelBench {
@@ -49,8 +51,15 @@ func newLabelBench(t *testing.T, channels string) *labelBench {
 }
 
 func (lb *labelBench) fire(n int) error {
-	at := t0.Add(time.Duration(n) * defaultRepeatInterval)
-	return run(lb.args, env(lb.env), func() time.Time { return at }, io.Discard, &http.Client{Transport: lb.b})
+	return lb.fireAt(t0.Add(time.Duration(n) * defaultRepeatInterval))
+}
+
+func (lb *labelBench) fireAt(at time.Time) error {
+	var rt http.RoundTripper = lb.b
+	if lb.rt != nil {
+		rt = lb.rt
+	}
+	return run(lb.args, env(lb.env), func() time.Time { return at }, io.Discard, &http.Client{Transport: rt})
 }
 
 func (lb *labelBench) state() delivered {
