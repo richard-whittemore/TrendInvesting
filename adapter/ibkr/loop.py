@@ -1181,7 +1181,8 @@ class AdapterLoop:
         Invariant: the running check's refusal (WhileRunningRefused) raised
         inside either read is never named as a delivery waiting, the same
         rule as _order_due's. It propagates out of _waiting_deliveries, and
-        its callers add no handler, so it stops the adapter for a person with
+        no caller catches it (_owed_cut_off's handler takes OSError only),
+        so it stops the adapter for a person with
         no try counted and nothing written from the refusal on, except that
         run() ends the open incomplete-read episode record, as at every stop
         for a person. A loader's own error, relay.OutboxInvalid included, is

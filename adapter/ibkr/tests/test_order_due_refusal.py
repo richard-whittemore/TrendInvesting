@@ -306,7 +306,7 @@ class WaitingDeliveriesRefusalTests(unittest.TestCase):
         loop._pump_all()
         return loop
 
-    # -- path A: the wait behind an incomplete read --
+    # -- the wait behind an incomplete read (_wait_behind_incomplete_read) --
 
     def test_a_guard_refusal_reading_the_stream_deliveries_behind_a_wait_stops(self):
         loop = self.waiting_behind(streams=True)
@@ -326,7 +326,7 @@ class WaitingDeliveriesRefusalTests(unittest.TestCase):
         counts = (loop._incomplete_due_reads, loop._owed_due_reads)
         self.assert_stopped(loop, loop._wait_behind_incomplete_read, loop.outbox, "load", self.saved(loop), counts)
 
-    # -- paths B and C: an incomplete start-up or reconnect read --
+    # -- an incomplete start-up or reconnect read, order due or none (_account_read_incomplete) --
 
     def test_a_guard_refusal_reading_the_stream_deliveries_with_an_order_due_stops_uncounted(self):
         # No open-order list of IBKR's: _order_due answers "due" before any
@@ -354,7 +354,7 @@ class WaitingDeliveriesRefusalTests(unittest.TestCase):
             self.assert_stopped(loop, lambda: loop._account_read_incomplete("positions unread", clean, none_open),
                                 loop.outbox, "load", self.saved(loop))
 
-    # -- path D: a cut-off reconciliation owed --
+    # -- a cut-off reconciliation owed (_owed_cut_off) --
 
     def assert_cut_off_stops(self, streams, target, name):
         # Once with no cut-off before it, then after one (an owed cut-off
@@ -422,7 +422,7 @@ class WaitingDeliveriesRefusalTests(unittest.TestCase):
 
     # -- the line: a loader's own error is still named waiting --
 
-    def test_a_loaders_own_error_behind_a_wait_is_still_named_waiting(self):
+    def test_a_loaders_own_error_is_still_named_waiting(self):
         from delivery import DeliveryRecordInvalid
         loop, _, _ = self.started(streams=True)
         for target, name, error, said in (
@@ -431,6 +431,7 @@ class WaitingDeliveriesRefusalTests(unittest.TestCase):
                  "the stream delivery (unreadable: DeliveryRecordInvalid)"),
                 (loop.delivery, "waiting", relay.OutboxInvalid("stated twice"),
                  "the stream delivery (unreadable: OutboxInvalid)"),
+                (loop.outbox, "load", OSError("gone"), "the outbox (unreadable)"),
                 (loop.outbox, "load", relay.OutboxInvalid("stated twice"), "the outbox (unreadable)")):
             with self.subTest(said=said, error=type(error).__name__):
                 with mock.patch.object(target, name, side_effect=error):
