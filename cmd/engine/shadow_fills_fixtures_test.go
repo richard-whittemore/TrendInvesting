@@ -112,11 +112,16 @@ func boostFilledPaperLog(t *testing.T) string {
 }
 
 // lessCost is cash less what execution p cost, worked out in integer
-// cents: a broker states cash in whole cents, and subtracting the float
-// product leaves a value no broker states (docs/development.md,
-// "Floating-point determinism"). The price must be a whole number of cents.
+// cents: the broker states cash to the cent, and a fill's value is booked
+// rounded to the cent (ADR 0019, amendment 2026-12-02, "The booking
+// rule"), while subtracting the float product leaves a value no broker
+// states. It models only a buy with no commission, whose price is a whole
+// number of cents, and refuses any other fill rather than state wrong cash.
 func lessCost(t *testing.T, cash float64, p event.TargetWeightFillPayload) float64 {
 	t.Helper()
+	if p.Side != event.OrderSideBuy || p.Commission != 0 {
+		t.Fatalf("fill %+v is not a buy with commission 0, the only fill lessCost models", p)
+	}
 	price := int64(math.Round(p.Price * 100))
 	if float64(price)/100 != p.Price {
 		t.Fatalf("fill price %v is not a whole number of cents", p.Price)
@@ -200,20 +205,16 @@ func TestTheCommittedLogsReachAFillCountedOnce(t *testing.T) {
 		t.Errorf("fills %+v of order %s (%d shares), want a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID, order.Quantity)
 	}
 	// The reading states the cash left from the 4,000 the Boost feed opens
-	// with after the two executions, to the cent: a broker states cash in
-	// whole cents, so it is worked out in integer cents, not by subtracting
-	// floats (docs/development.md, "Floating-point determinism").
-	cents := int64(400000)
-	for _, f := range []event.TargetWeightFillPayload{fills[0], fills[2]} {
-		cents -= f.Quantity * int64(math.Round(f.Price*100))
-	}
+	// with after the two executions, to the cent, worked out as lessCost
+	// works it, which refuses any fill but a buy with commission 0.
+	want := lessCost(t, lessCost(t, 4000, fills[0]), fills[2])
 	for _, e := range recoverFile(t, path).Entries {
 		if e.Kind == journal.KindInput && e.Envelope.Type == event.ReconciliationEventType {
 			var p event.ReconciliationPayload
 			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
 				t.Fatal(err)
 			}
-			if want := float64(cents) / 100; p.TotalCash != want {
+			if p.TotalCash != want {
 				t.Errorf("the reconciliation states total cash %v, want %v to the cent", p.TotalCash, want)
 			}
 		}
