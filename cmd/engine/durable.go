@@ -428,19 +428,22 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 	}
 	var parts []string
 	if len(continues) > 0 {
-		// An entry that repeats a key stays where it is (docs/runbooks/
-		// durable-log.md, "A log that repeats a key"), so the move-out step
-		// leaves it out and the one refusal never says both.
-		moveOut := "every entry in quarantine, unchanged,"
+		text := fmt.Sprintf("-resume names %s, but %s is a log of the same start that continues it, or cannot be shown to hold nothing beyond it (ADR 0027 §6): a log that a set-aside run continued is never resumed, because the resume would lose the orders, refusals and state that run recorded. Nothing is created. Stop for a person. ", resumePath, strings.Join(continues, ", "))
 		if len(repeats) > 0 {
-			moveOut = "every entry in quarantine except each one that repeats a key, which stays where it is as said below, unchanged,"
-		}
-		freshRun := fmt.Sprintf(setAsideFreshRun, resumePath, resumePath)
-		text := fmt.Sprintf("-resume names %s, but %s is a log of the same start that continues it, or cannot be shown to hold nothing beyond it (ADR 0027 §6): a log that a set-aside run continued is never resumed, because the resume would lose the orders, refusals and state that run recorded. Nothing is created. Stop for a person. Keep %s unchanged, never resume it, and %s. This stays true after the set-aside log is moved out of quarantine.", resumePath, strings.Join(continues, ", "), resumePath, freshRun)
-		if momentum {
-			text += ` For an IRA the fresh run is the investigating person's recorded decision: reconciliation at IBKR alone cannot show whether a rebalance the set-aside run carried still needs clearance, and an IRA fresh start is not checked against the quarantine folder (docs/manual/restart.md, "Resuming after a crash"). Move ` + moveOut + ` to an evidence folder outside the state directory before that run, or its own crash resume is refused too. Moving it out does not make ` + resumePath + ` resumable.`
+			// An entry that repeats a key stays where it is and the engine
+			// stays stopped until the owner decides (docs/runbooks/
+			// durable-log.md, "A log that repeats a key", step 3), so beside
+			// one this text orders neither a move nor a fresh run: a Boost
+			// start would refuse on its presence, and an IRA start would go
+			// on beside it undecided.
+			text += fmt.Sprintf(`Keep %s unchanged and never resume it, whatever is later done with the quarantine folder. While an entry that repeats a key sits in quarantine, the move-out and the fresh run wait for the owner's decision on that entry: leave the engine stopped (docs/runbooks/durable-log.md, "A log that repeats a key", step 3).`, resumePath)
 		} else {
-			text += ` Before that fresh run, move ` + moveOut + ` to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"): a Boost start refuses while any sits there. Moving it out does not make ` + resumePath + ` resumable.`
+			text += fmt.Sprintf("Keep %s unchanged, never resume it, and %s. This stays true after the set-aside log is moved out of quarantine.", resumePath, fmt.Sprintf(setAsideFreshRun, resumePath, resumePath))
+			if momentum {
+				text += ` For an IRA the fresh run is the investigating person's recorded decision: reconciliation at IBKR alone cannot show whether a rebalance the set-aside run carried still needs clearance, and an IRA fresh start is not checked against the quarantine folder (docs/manual/restart.md, "Resuming after a crash"). Move every entry in quarantine, unchanged, to an evidence folder outside the state directory before that run, or its own crash resume is refused too. Moving it out does not make ` + resumePath + ` resumable.`
+			} else {
+				text += ` Before that fresh run, move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"): a Boost start refuses while any sits there. Moving it out does not make ` + resumePath + ` resumable.`
+			}
 		}
 		parts = append(parts, text)
 	}

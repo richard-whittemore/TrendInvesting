@@ -634,10 +634,11 @@ func TestAPendingResumeIsRefusedBesideASetAsideContinuation(t *testing.T) {
 	refusedResume(t, resumed, []string{continuedText, "quarantine/run-2b.log"}, []string{presenceText})
 }
 
-// Beside an entry that repeats a key, the continuation's move-out step
-// leaves that entry where it is, so the one refusal never tells the
-// operator both to move it and not to (docs/runbooks/durable-log.md, "A log
-// that repeats a key").
+// Beside an entry that repeats a key, the continuation orders neither the
+// move-out nor the fresh run: both wait for the owner's decision on that
+// entry, the engine left stopped (docs/runbooks/durable-log.md, "A log that
+// repeats a key", step 3), so the one refusal never tells the operator to
+// move it, nor that a move clears the way to a fresh run.
 func TestAContinuationBesideARepeatedKeyNeverSaysToMoveIt(t *testing.T) {
 	for _, strategy := range []string{"momentum", "boost"} {
 		t.Run(strategy, func(t *testing.T) {
@@ -655,8 +656,10 @@ func TestAContinuationBesideARepeatedKeyNeverSaysToMoveIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			refusedResume(t, s.resume(t, modeDryRun),
-				[]string{continuedText, repeatedText, "except each one that repeats a key", "do not move"},
-				[]string{"every entry in quarantine, unchanged"})
+				[]string{continuedText, repeatedText, "do not move", "Stop for a person", "never resume it",
+					"the move-out and the fresh run wait for the owner's decision", `"A log that repeats a key", step 3`},
+				[]string{"every entry in quarantine", "start a fresh run", "Before that fresh run",
+					"or its own crash resume is refused too", "a Boost start refuses while any sits there"})
 		})
 	}
 }

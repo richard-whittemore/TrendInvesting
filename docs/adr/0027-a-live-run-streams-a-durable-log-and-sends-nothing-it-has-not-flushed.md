@@ -382,7 +382,8 @@ owner decided (#365, above); it changes no owner decision. The sentence
   of the 2026-12-25 note), opening only a regular file without following a
   link, and only to refuse. An entry of X's start (same header and first
   committed entry) that is not a committed prefix of X ending without a
-  clean stop continued X or forked from its history, so X is never resumed;
+  clean stop, or is such a prefix but ending in a torn tail, continued X or
+  forked from its history, so X is never resumed;
   an entry that repeats a key is kept where it is for a person. For an IRA
   resume, any entry not shown to be such a prefix of X refuses too, whatever
   its start, name or type, because a fresh run that followed X may have been
