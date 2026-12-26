@@ -119,7 +119,7 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <div class="tiles">{{range .Accounts}}{{if not .Message}}{{with .Summary}}<a class="tile" href="#acct-{{.AccountID}}"><span class="row"><span class="mono">{{.AccountID}} &middot; {{.StrategyID}}</span><span class="{{stateClass .EngineState}}"><span class="dot {{stateClass .EngineState}}" aria-hidden="true"></span>{{.EngineState}}</span></span>{{if .HaveSnapshot}}<span class="big">{{money .NetLiquidation}}</span><span class="row">Net liquidation</span>{{else}}<span class="row">No account snapshot.</span>{{end}}</a>{{end}}{{end}}{{end}}</div>
 {{range .Accounts}}{{if .Message}}<section class="acct" id="{{.Anchor}}"><header><h2>{{.Name}}</h2></header>
 <p class="warn">{{.Message}}.</p>{{if .AdapterReading}}
-<p class="warn">{{.AdapterReading}}.</p>{{end}}</section>{{else}}{{$warning := .Warning}}{{$reading := .AdapterReading}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}<section class="acct" id="acct-{{.AccountID}}">
+<p class="warn">{{.AdapterReading}}.</p>{{end}}</section>{{else}}{{$warning := .Warning}}{{$reading := .AdapterReading}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}{{$strategy := .StrategyID}}<section class="acct" id="acct-{{.AccountID}}">
 <header><h2>{{.AccountID}} <small>{{.StrategyID}}, {{.Date}}, engine {{.EngineState}}</small></h2></header>{{if $warning}}
 <p class="warn">{{$warning}}.</p>{{end}}{{if $reading}}
 <p class="warn">{{$reading}}.</p>{{end}}
@@ -155,7 +155,7 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 </div><div>
 <div class="card"><h3>Holdings</h3>{{if .Holdings}}<table>{{$scale := .QuantityScale}}{{range .Holdings}}<tr><td>{{.InstrumentID}}</td><td>{{quantity .Quantity $scale}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>
 <div class="card"><h3>Targets</h3>{{if .Decisions}}<table>{{range .Decisions}}<tr><td>{{.Outcome}}</td><td>{{.WithheldReason}}</td><td>{{range .Targets}}{{.InstrumentID}} {{weight .Weight}} {{end}}</td></tr>{{end}}</table>{{else}}<p>No decision today.</p>{{end}}</div>
-<div class="card"><h3>Orders</h3>{{if .Orders}}<table>{{range .Orders}}<tr><td>{{.ClientOrderID}}</td><td>{{.Side}} {{quantity .Quantity .QuantityScale}} {{.InstrumentID}} @ {{printf "%.2f" .LimitPrice}}</td><td>{{.StatusText}}</td><td>{{.Reason}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}
+<div class="card"><h3>Orders</h3>{{if .Orders}}<table>{{range .Orders}}<tr><td>{{.ClientOrderID}}</td><td>{{.Side}} {{quantity .Quantity .QuantityScale}} {{.InstrumentID}} @ {{printf "%.2f" .LimitPrice}}</td><td>{{.StatusText $strategy}}</td><td>{{.Reason}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}
 {{if .RetirementsNotRead}}<p>Retirements not read: {{.RetirementsNotRead}}; an order retired today may show as released or not be listed: check IBKR</p>{{end}}
 <p>Refusals today: {{.Refusals}}</p></div>
 <div class="card"><h3>Fills</h3>{{if .Fills}}<table>{{range .Fills}}<tr><td>{{.Side}}</td><td>{{.InstrumentID}}</td><td>{{quantity .Quantity .QuantityScale}} @ {{printf "%.2f" .Price}}</td><td>{{.ClientOrderID}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>

@@ -37,7 +37,7 @@ func TestARetirementTheEngineMarksRefusedNeverRetiresTheOrder(t *testing.T) {
 			s.refuseRetirement(o, at, event.InputRefusedSchemaVersion)
 			for _, date := range []string{"2024-01-02", "2024-01-03"} {
 				got, text := summaryText(t, s, date)
-				if contains(text, "retired without being sent") {
+				if saysRetired(text) {
 					t.Errorf("%s: a refused retirement retired the order:\n%s", date, text)
 				}
 				if date == "2024-01-02" && !contains(text, released) {
@@ -67,7 +67,7 @@ func TestAProcessingFailureBesideARetirementNeverRetiresTheOrder(t *testing.T) {
 	s.retired(sessionOver(o, at))
 	s.add(event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:retired:tw-a", at,
 		event.InputProcessingFailedPayload{InputID: "retired:tw-a", InputType: event.OrderRetiredEventType, Outcome: event.OutcomeProcessingFailed, Reason: markedReason})
-	if _, text := summaryText(t, s, "2024-01-02"); contains(text, "retired without being sent") {
+	if _, text := summaryText(t, s, "2024-01-02"); saysRetired(text) {
 		t.Errorf("a failed retirement retired the order:\n%s", text)
 	}
 }
@@ -84,7 +84,7 @@ func TestAMarkNamingAnotherInputNeverLetsARetirementStand(t *testing.T) {
 	s.retired(sessionOver(o, at))
 	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:another", at,
 		event.InputRefusedPayload{InputID: "another", InputType: event.OrderRetiredEventType, Reason: markedReason})
-	if _, text := summaryText(t, s, "2024-01-02"); contains(text, "retired without being sent") {
+	if _, text := summaryText(t, s, "2024-01-02"); saysRetired(text) {
 		t.Errorf("a retirement beside a foreign mark retired the order:\n%s", text)
 	}
 }
@@ -104,11 +104,11 @@ func TestARefusedThenAcceptedRetirementRetiresOnTheAcceptedDay(t *testing.T) {
 	p := sessionOver(o, day(1))
 	s.add(event.OrderRetiredEventType, p.SchemaVersion(), "retired again", day(1), p)
 	for pass := 0; pass < 2; pass++ {
-		if _, text := summaryText(t, s, "2024-01-02"); contains(text, "retired without being sent") {
+		if _, text := summaryText(t, s, "2024-01-02"); saysRetired(text) {
 			t.Errorf("pass %d: the refused retirement's day calls it retired:\n%s", pass, text)
 		}
 		got, text := summaryText(t, s, "2024-01-03")
-		if !contains(text, "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n") || len(got.Orders) != 1 {
+		if !contains(text, "tw-a buy 9 SPY limit 101.00: "+boostRetired+" (session over)\n") || len(got.Orders) != 1 {
 			t.Errorf("pass %d: the accepted retirement's day:\n%s", pass, text)
 		}
 	}
@@ -140,7 +140,7 @@ func TestADamagedMarkIsNamedBesideTheOrdersItHides(t *testing.T) {
 		if !contains(text, "Retirements not read: ") {
 			t.Errorf("%s: the text does not name the unread retirements:\n%s", date, text)
 		}
-		if contains(text, "retired without being sent") {
+		if saysRetired(text) {
 			t.Errorf("%s: an order is called retired from a log whose marks do not read:\n%s", date, text)
 		}
 		if !contains(text, "; an order retired today may show as released or not be listed: check IBKR\n") {

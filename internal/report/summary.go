@@ -53,11 +53,23 @@ type OrderLine struct {
 // only "send requested": the log is written before the send, so a durable
 // release is possibly sent, never known to be (ADR 0027, section 4). A
 // dry-run releases orders with send false and never sends them (ADR 0026,
-// point 3). A retired order reached no venue (ADR 0026, point 2, "Boost",
-// amended 2026-10-22).
-func (o OrderLine) StatusText() string {
+// point 3). A retired order is read with the summary's strategy (the
+// Summary's StrategyID): only Momentum's says it was retired without being
+// sent, as a Momentum run reads a retirement only of an order no venue has
+// named (event.OrderReports' Retire; docs/manual/order-lifecycle.md), and
+// markRetired leaves no line retired that a venue may have reported on.
+// Boost's, or one
+// whose strategy is not given or not known, says it may have reached IBKR
+// and asks for the IBKR check by orderRef first, as the retirement notice
+// does: a broker listing the summary does not read may have named the order,
+// so the line never certifies non-delivery (fail closed, AGENTS.md;
+// docs/manual/alerts-and-dashboard.md, "Reading the figures").
+func (o OrderLine) StatusText(strategy string) string {
 	if o.Status == OrderRetired {
-		return "retired without being sent"
+		if isMomentum(strategy) {
+			return "retired without being sent"
+		}
+		return "retired, may have reached IBKR: check IBKR open orders and executions by orderRef before acting"
 	}
 	if o.Status != OrderReleased {
 		return o.Status
@@ -269,8 +281,8 @@ type Summary struct {
 // the end of that date; decisions, orders, fills and withheld sales back to
 // 98% (a lapse among them, which goes here rather than in an urgent alert:
 // ADR 0019, amendment of 2026-10-17, reading 1) and skipped trades (ADR 0026,
-// point 8) are those of the date. A retirement of an order never sent is
-// the date's too: it marks the order's line retired, or adds that line when
+// point 8) are those of the date. A retirement the engine applied is the
+// date's too: it marks the order's line retired, or adds that line when
 // the order was released on an earlier day (markRetired).
 // Events after the date are ignored, so a past day's summary does not change
 // when the journal grows, except the reading after the session's close: it
@@ -791,10 +803,12 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 // engine refused, and such an order may be working at the venue, so only the
 // one the engine reads counts (OrderLifecycles): any other leaves the line as
 // it was, and so does a log OrderLifecycles refuses, whose reason is then
-// RetirementsNotRead. A venue's report naming
-// a retired order, read or not, proves the retirement wrong, so that line
-// stays released and its reason says both. envelopes before end are read, so
-// a later event changes nothing.
+// RetirementsNotRead. A venue's report naming a retired order, read or not,
+// proves the retirement wrong, and one recorded after its release that names
+// no order readably may be about it (the lifecycle's venueReported, which the retirement notice reads
+// too), so that line stays released and its reason says both: no line
+// certifies non-delivery the notice withholds (fail closed, AGENTS.md).
+// envelopes before end are read, so a later event changes nothing.
 func (s *Summary) markRetired(index map[string]int, retirements map[string]bool, envelopes []event.Envelope, end time.Time) {
 	if len(retirements) == 0 {
 		return
@@ -839,7 +853,7 @@ func (s *Summary) markRetired(index map[string]int, retirements map[string]bool,
 		}
 		line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
 		line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
-		if reported[o.ClientOrderID] {
+		if o.venueReported || reported[o.ClientOrderID] {
 			line.Status, line.Reason = OrderReleased, "retired as "+o.Retirement+", but IBKR reported on it: check IBKR"
 		}
 	}
