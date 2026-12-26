@@ -878,6 +878,21 @@ class GatewayInstanceTests(unittest.TestCase):
         self.assertIn("TI_GATEWAY_API_PORT=4003", provision)
         self.assertIn("/var/lib/ti-gateway-heal/trad-ira", provision)
 
+    def test_engine_waits_for_no_gateway_and_each_adapter_for_its_own(self):
+        def gateway_ordering(name):
+            found = []
+            for line in (DEPLOY / "systemd" / name).read_text().splitlines():
+                key, _, value = line.partition("=")
+                if key in ("After", "Wants", "Requires", "BindsTo", "Requisite", "PartOf") \
+                        and "ti-gateway" in value:
+                    found.append(line)
+            return found
+        self.assertEqual(gateway_ordering("ti-engine@.service"), [])
+        self.assertEqual(gateway_ordering("ti-adapter-boost.service"),
+                         ["After=ti-gateway.service ti-engine@boost.service", "Wants=ti-gateway.service"])
+        self.assertEqual(gateway_ordering("ti-adapter@.service"),
+                         ["After=ti-gateway@%i.service ti-engine@%i.service", "Wants=ti-gateway@%i.service"])
+
     def test_joint_renderer_leaves_port_unchanged(self):
         self.login()
         self.template.write_text(self.template.read_text() + "OverrideTwsApiPort=4002\n")
