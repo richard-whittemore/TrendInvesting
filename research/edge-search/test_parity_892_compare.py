@@ -506,6 +506,20 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("GOTOOLCHAIN", calls[1][1])
         self.assertEqual(calls[1][1]["GOENV"], "off")
 
+    def test_go_env_is_read_with_the_builds_workspace_setting(self):
+        # go build runs with GOWORK=off, so the settings and toolchain recorded
+        # must be read the same way, in the chosen and in the clean read.
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_SETTINGS(True, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_VERSION({"GOWORK": "/elsewhere/go.work"})
+        self.assertEqual([env.get("GOWORK") for env in calls], ["off", "off", "off"])
+
     def test_every_go_setting_is_removed_from_the_clean_environment(self):
         calls = []
 
@@ -583,18 +597,31 @@ class CompareTest(unittest.TestCase):
                 _REAL_GO_SETTINGS(False)
 
     def test_the_source_is_checked_again_after_the_build(self):
-        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={})
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={})
         with self.assertRaisesRegex(c.InputError, "changed during the build"):
-            c.source_unchanged("a" * 40, git=_clean_git("b" * 40), environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("b" * 40), environ={})
         dirty = _clean_git("a" * 40, status=" M go.mod\n")
         with self.assertRaisesRegex(c.InputError, "local changes"):
-            c.source_unchanged("a" * 40, git=dirty, environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=dirty, environ={})
+
+    def test_a_compiler_changed_during_the_build_is_an_input_error(self):
+        c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                           version=lambda: "go1.99 (GOROOT /g)")
+        with self.assertRaisesRegex(c.InputError, "toolchain changed during the build"):
+            c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                               version=lambda: "go1.100 (GOROOT /g2)")
+
+    def test_source_state_returns_the_commit_and_the_toolchain(self):
+        self.assertEqual(c.source_state(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        version=lambda: "go1.99 (GOROOT /g)"),
+                         ("a" * 40, "go1.99 (GOROOT /g)"))
 
     def test_a_go_setting_changed_during_the_build_is_an_input_error(self):
         defaults = {"CGO_ENABLED": "1"}
-        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={}, go=lambda clean: defaults)
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
+                           go=lambda clean: defaults)
         with self.assertRaisesRegex(c.InputError, "CGO_ENABLED"):
-            c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={},
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
                                go=lambda clean: defaults if clean else {"CGO_ENABLED": "0"})
 
     def test_a_source_change_during_the_build_is_an_input_error(self):
@@ -1373,12 +1400,12 @@ class RenderTest(unittest.TestCase):
         def fake_compare(directory, pair, calendar, runner, out):
             seen["runner"] = runner
             return 0
-        with mock.patch.object(c, "source_check", return_value="a" * 40), \
+        with mock.patch.object(c, "source_state", return_value=("a" * 40, "go1.0 (GOROOT /g)")), \
                 mock.patch.object(c, "compare", fake_compare), \
                 mock.patch.object(c, "source_unchanged") as again:
             self.assertEqual(c.main(["compare"]), 0)
             seen["runner"].after_build()
-        again.assert_called_once_with("a" * 40)
+        again.assert_called_once_with("a" * 40, "go1.0 (GOROOT /g)")
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:

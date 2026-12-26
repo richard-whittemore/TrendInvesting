@@ -595,7 +595,13 @@ _GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD6
 
 
 def source_check(out, git=_git, environ=None, go=None, version=None):
-    """Records and returns the commit cmd/parity is built from; an
+    """The commit source_state returns; see it."""
+    return source_state(out, git=git, environ=environ, go=go, version=version)[0]
+
+
+def source_state(out, git=_git, environ=None, go=None, version=None):
+    """Records and returns the commit cmd/parity is built from and the Go
+    toolchain line that builds it, as (commit, toolchain); an
     InputError when git cannot say, the tree has any local change (untracked
     files included), an ignored file go build would read (a .go file,
     go.mod, go.sum, go.work), an index entry marked assume-unchanged or
@@ -644,7 +650,7 @@ def source_check(out, git=_git, environ=None, go=None, version=None):
     sha = sha.strip()
     print("cmd/parity source: commit {}".format(sha), file=out)
     print("cmd/parity toolchain: {}".format(toolchain), file=out)
-    return sha
+    return sha, toolchain
 
 
 def _go_env(names, environ, clean):
@@ -653,6 +659,9 @@ def _go_env(names, environ, clean):
     (GOENV=off). The wait is the build's: the first go run may download the
     go.mod toolchain. An InputError when go cannot say."""
     env = dict(os.environ if environ is None else environ)
+    # As go_build_command: no go.work selects another toolchain or settings
+    # than the build uses.
+    env["GOWORK"] = "off"
     if clean:
         for name in _GO_SETTINGS:
             env.pop(name, None)
@@ -689,14 +698,18 @@ def _go_version(environ=None):
     return "{} (GOROOT {})".format(version, root)
 
 
-def source_unchanged(sha, git=_git, environ=None, go=None, version=None):
-    """The check of source_check again, after the build: an InputError when
-    the tree is no longer clean, a Go setting is no longer its default or
-    HEAD is no longer sha, as the build may then have compiled code other
-    than the commit recorded."""
-    now = source_check(io.StringIO(), git=git, environ=environ, go=go, version=version)
+def source_unchanged(sha, toolchain, git=_git, environ=None, go=None, version=None):
+    """The check of source_state again, after the build: an InputError when
+    the tree is no longer clean, a Go setting is no longer its default, HEAD
+    is no longer sha or the Go version and GOROOT are no longer toolchain, as
+    the build may then have compiled code other than the commit recorded, or
+    with another compiler than the one recorded."""
+    now, now_toolchain = source_state(io.StringIO(), git=git, environ=environ, go=go, version=version)
     if now != sha:
         raise InputError("HEAD changed during the build: {} recorded, {} now".format(sha, now))
+    if now_toolchain != toolchain:
+        raise InputError("the Go toolchain changed during the build: {} recorded, {} now".format(
+            toolchain, now_toolchain))
 
 
 def compare(directory, pair, calendar, runner, out):
@@ -792,12 +805,12 @@ def main(argv):
         print("wrote {}".format(a.out))
         return 0
     try:
-        sha = source_check(sys.stdout)
+        sha, toolchain = source_state(sys.stdout)
     except InputError as e:
         print("INPUT ERROR: {}".format(e))
         print("Overall: FAIL (input)")
         return 2
-    runner = GoRunner(after_build=lambda: source_unchanged(sha))
+    runner = GoRunner(after_build=lambda: source_unchanged(sha, toolchain))
     try:
         return compare(a.dir, a.pair, a.calendar, runner, sys.stdout)
     finally:

@@ -247,7 +247,7 @@ included (`git status --porcelain --untracked-files=all` is not empty), an
 ignored file the build would read (a `.go` file, `go.mod`, `go.sum` or
 `go.work` that `git ls-files --others --ignored --exclude-standard` lists),
 or an index entry marked assume-unchanged or skip-worktree (`git ls-files -v`),
-or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first), or if `go env -json` reports any of `GOFLAGS`, `GOEXPERIMENT`, `GOTOOLCHAIN`, `CGO_ENABLED`, `GOAMD64` or `GOARM64` other than its default (whether set in the shell or by `go env -w`; the default is what `go env` says with `GOENV=off` and those variables unset; the same check is repeated after the build; `go env` may wait as long as the build, 900 s, since a first run can download the `go.mod` toolchain),
+or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first), or if `go env -json` reports any of `GOFLAGS`, `GOEXPERIMENT`, `GOTOOLCHAIN`, `CGO_ENABLED`, `GOAMD64` or `GOARM64` other than its default (whether set in the shell or by `go env -w`; the default is what `go env` says with `GOENV=off` and those variables unset; the same check, and of the Go version and `GOROOT`, is repeated after the build, and `go env` is read with `GOWORK=off` as the build is; `go env` may wait as long as the build, 900 s, since a first run can download the `go.mod` toolchain),
 since the report would then name code that was not compared: the build
 compiles more than `cmd/parity` and `internal/parity`, and runs with
 `GOWORK=off`. It checks again once the build is done, and stops with exit 2
