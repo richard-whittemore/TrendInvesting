@@ -19,6 +19,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+from engine_double import STARTED_AT, LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
 import test_post_close as post_close
@@ -38,6 +39,7 @@ class DuplicateExecutionTests(unittest.TestCase):
     setUp = post_close.PostCloseTests.setUp
     loop = post_close.PostCloseTests.loop
     comparison = post_close.PostCloseTests.comparison
+    journal_cost = post_close.PostCloseTests.journal_cost
 
     def assert_stops_both(self, loop, shares, cash, *input_ids):
         for row, run in (("the reading", lambda: self.comparison(loop, shares, cash)),
@@ -134,6 +136,101 @@ class DuplicateExecutionTests(unittest.TestCase):
         loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL, fill_id="0001f4e8.t.02.01"), AT, input_id="fill-queued")
         self.assertEqual(self.comparison(loop, 149, "99996"), (0, 0, False, []))
         loop._check_book_basis()
+        loop.close()
+
+    def assert_stops_both_once_counted(self, loop, shares, cash, *named):
+        """The reading and the start stop with book_basis's duplicate-execution refusal, naming every copy."""
+        for row, run in (("the reading", lambda: self.comparison(loop, shares, cash)),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn("IBKR execution {} is in the fills counted since the previous close more than once"
+                              .format(_shown_name(FILL["fill_id"])), message)
+                for text in named:
+                    self.assertIn(text, message)
+                self.assertIn("docs/manual/reconciliation.md", message)
+                self.assertNotIn(ACCOUNT, message)
+                self.assertNotIn(ACCOUNT[2:], message)
+
+    def test_one_input_committed_twice_in_a_log_stops(self):
+        # The same input ID twice in this run's log, each its own record the
+        # hash chain verifies: the loop's check compares input IDs, so the
+        # book basis's own check stops it (docs/manual/reconciliation.md).
+        loop = self.loop()
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.engine.committed.pop("fill")
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.assert_stops_both_once_counted(loop, 149, "99997", "with the same content")
+        with self.subTest("a restart on the same files stops again"):
+            loop.close()
+            again = self.loop()
+            with self.assertRaises(ResolveRefused):
+                again._check_book_basis()
+            again.close()
+
+    def fresh_run(self, *copies, starting_book=None, started_at=STARTED_AT):
+        """Move this test's run to a fresh one begun at started_at stating starting_book (none when None), chained
+        to an earlier run that states the starting book and commits copies ((input ID, payload)) after it."""
+        earlier = str(Path(self.engine_log).with_name("earlier.log"))
+        Path(self.engine_log).rename(earlier)
+        engine = LoggedEngine(earlier)
+        for ident, payload in copies:
+            engine.committed.pop(ident, None)
+            commit(engine, ident, kind=FILL_TYPE, version=FILL_VERSION, payload=payload)
+        self.engine = LoggedEngine(self.engine_log, started_at=started_at, approval=run_approval(
+            ACCOUNT, previous_log="earlier.log", previous_log_final_hash=final_hash(earlier),
+            starting_book=starting_book))
+
+    def test_an_earlier_runs_fill_queued_again_under_another_id_stops_both(self):
+        # Only the book basis sees the earlier run's log: the loop's own
+        # check reads this run's (docs/manual/ibkr-adapter.md, "The book basis").
+        self.fresh_run(("fill-a", FILL))
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill-q")
+        self.assert_stops_both_once_counted(loop, 149, "99997", "outbox entry {}".format(_shown_name("fill-q")),
+                                            "input {} at line".format(_shown_name("fill-a")))
+        loop.close()
+
+    def test_one_execution_twice_in_an_earlier_runs_log_stops_both(self):
+        self.fresh_run(("fill-a", FILL), ("fill-b", FILL))
+        loop = self.loop()
+        self.assert_stops_both_once_counted(loop, 149, "99997", "with the same content", "in earlier.log")
+        loop.close()
+
+    def test_control_an_earlier_runs_fill_is_counted_once(self):
+        self.fresh_run(("fill-a", FILL))
+        loop = self.loop()
+        self.assertEqual(self.comparison(loop, 148, "99998"), (0, 0, False, []))
+        loop._check_book_basis()
+        loop.close()
+
+    def test_an_earlier_runs_input_left_queued_under_its_id_is_counted_once(self):
+        # The queued entry is the very input the earlier run's log commits
+        # under its ID: the book basis counts it once, as that logged copy,
+        # so the loop leaves it out of the outbox's fills it adds
+        # (book_basis._refuse_duplicates).
+        self.fresh_run(("fill", FILL))
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill")
+        self.assertEqual(self.comparison(loop, 148, "99998"), (0, 0, False, []))
+        loop._check_book_basis()
+        loop.close()
+
+    def test_a_commission_of_an_earlier_runs_input_left_queued_before_the_book_fails_closed(self):
+        # Stamped before the fresh run's stated book and left out of the
+        # outbox's fills as the earlier log's copy, the fill names no
+        # execution a commission posting is matched to here, so its own
+        # commission is counted as a cost: a false difference in the drift
+        # and the unexplained cash, never a miscounted book, as for a fill
+        # that was never queued (ADR 0019, amendment of 2026-12-04,
+        # "Commissions"; AGENTS.md: fail closed).
+        self.journal_cost(FILL["fill_id"], "commission", -1.0, "2027-01-14T17:00:00Z")
+        self.fresh_run(("fill", FILL), starting_book=({"SPY": 148}, 99998.0), started_at="2027-01-14T16:00:00Z")
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill")
+        self.assertEqual(self.comparison(loop, 148, "99998"), (1, 1, False, []))
         loop.close()
 
 
