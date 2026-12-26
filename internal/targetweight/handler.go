@@ -434,12 +434,53 @@ import (
 //     before every sizing check, and the withhold's detail is reworded
 //     (ADR 0019, note of 2026-12-25). Momentum is unchanged; 1.48.0 is
 //     skipped because it is Momentum's.
-const RulesVersion = "1.49.0"
+//   - 1.50.0 refuses, before any check reads it, a broker snapshot,
+//     reconciliation, fill, lifecycle report, retirement or clearance whose
+//     payload repeats a key at any depth, states a key outside ASCII, or
+//     nests deeper than event.LivePayloadKeyDepth, with a stopping mark,
+//     where 1.49.0 refused only a top-level repeat of a snapshot or
+//     reconciliation and read the rest; a fill or lifecycle report so
+//     refused names every order released before it. The mark of a payload
+//     deeper than event.LivePayloadKeyDepth is never durable: its input
+//     cannot be encoded into a log line, so the run stops on the recording
+//     failure instead (ADR 0027, "How it is read"; docs/manual/engine.md,
+//     "An input that repeats a key").
+//
+// A Boost rules bump also states whether recovery may read the previous
+// version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
+// note of 2026-12-25).
+const RulesVersion = "1.50.0"
+
+// BoostRecoverableRules lists the earlier Boost rules versions whose recorded
+// latch, incident and sale attempt a restart may read as if recorded under
+// RulesVersion (ADR 0016, note of 2026-12-25). None is listed. A version
+// joins only by its own reviewed change carrying the written statement that
+// the four restart readers (ReadEndState, CheckApprovedLatch,
+// CheckIncidentInForce, CheckSaleAttempt) give the same result under the new
+// rules, and only once the note's listing prerequisites are met. That
+// statement must also cover CheckPendingCash and ReadEndState's pending
+// cash, whether the latest snapshot is missing cash and the kill switch, which the same check gates. Unknown,
+// newer and unlisted versions refuse. It is a function so that only a source
+// edit can list a version.
+func BoostRecoverableRules() []string { return nil }
 
 // MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
 // From 1.48.0 a broker snapshot with an ambiguous open order or a tw- ID
 // this run never released stops the run (ADR 0026, points 2 and 5, 2026-12-24).
-const MomentumRulesVersion = "1.48.0"
+// From 1.51.0 a broker snapshot, reconciliation, fill, lifecycle report,
+// retirement or clearance whose payload repeats a key at any depth, states
+// a key outside ASCII, or nests deeper than event.LivePayloadKeyDepth stops
+// the run before any check reads it, and a fill or lifecycle report so
+// refused names every order released before it; the mark of a payload
+// deeper than event.LivePayloadKeyDepth is never durable, so that run stops
+// on the recording failure instead (ADR 0027, "How it is read"); 1.49.0 and
+// 1.50.0 are skipped because they are Boost's. From 1.52.0 a configuration
+// may state execution.account_type and the cash-account rule: a rebalance
+// that sells plans no buy phase, a buy-only phase is funded from total cash
+// less the gross of in-window sales, and a negative cash snapshot plans no
+// buy (ADR 0026, amendment of 2026-12-25); every earlier configuration
+// decides as before.
+const MomentumRulesVersion = "1.52.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -1845,18 +1886,24 @@ func (h *Handler) refuseDryRunReport(in event.Envelope, id string) error {
 
 // contradictsClearance refuses a venue report on an order the owner
 // cleared as never sent: a report proves the order reached IBKR, so the
-// clearance was wrong, and the run stops for a person to reconcile before
-// it goes on (ADR 0026, point 2, "Boost", amended 2026-10-18; fail closed,
-// AGENTS.md).
+// clearance was wrong. The engine records the report and its refusal
+// (event.RecordsRefusal) and keeps running, neither Degraded nor Halted;
+// the adapter, which gets the refusal as EngineRejected, is what stops, for
+// a person to reconcile before a fresh run (ADR 0026, point 2, "Boost",
+// amended 2026-10-18; docs/manual/operator.md, "A report on a cleared
+// order"; fail closed, AGENTS.md).
 func (h *Handler) contradictsClearance(in event.Envelope, id string) error {
 	return fmt.Errorf("targetweight: %s %s reports order %s, which the owner cleared as never sent; the report shows it reached IBKR, so the clearance was wrong: reconcile the account with IBKR and start a fresh run", in.Type, in.ID, id)
 }
 
 // contradictsRetirement refuses a venue report on an order retired as never
-// sent: a report proves the order reached IBKR, so the retirement was wrong,
-// and the run stops for a person to reconcile before it goes on (the owner's
-// decision of 2026-10-22; ADR 0026, point 2, "Boost", amended 2026-10-22;
-// fail closed, AGENTS.md).
+// sent: a report proves the order reached IBKR, so the retirement was wrong.
+// The engine records the report and its refusal (event.RecordsRefusal) and
+// keeps running, neither Degraded nor Halted; the adapter, which gets the
+// refusal as EngineRejected, is what stops, for a person to reconcile before
+// a fresh run (the owner's decision of 2026-10-22; ADR 0026, point 2,
+// "Boost", amended 2026-10-22; docs/manual/operator.md, "A report on a
+// cleared order"; fail closed, AGENTS.md).
 func (h *Handler) contradictsRetirement(in event.Envelope, id string) error {
 	return fmt.Errorf("targetweight: %s %s reports order %s, which was retired as never sent; the report shows it reached IBKR, so the retirement was wrong: reconcile the account with IBKR and start a fresh run", in.Type, in.ID, id)
 }

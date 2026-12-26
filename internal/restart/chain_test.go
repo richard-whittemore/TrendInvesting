@@ -20,8 +20,17 @@ func hashOf(name string) string { return fmt.Sprintf("sha256:%064x", len(name)*7
 // mode, the two a chain is matched on.
 func configOf(t *testing.T, name, account, mode string) journal.Entry {
 	t.Helper()
-	return recorded(t, journal.KindInput, "cfg:"+name, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
+	entry := recorded(t, journal.KindInput, "cfg:"+name, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion,
 		event.TargetWeightConfigurationPayload{StrategyID: event.TargetWeightStrategyBoost, AccountID: account, Mode: mode})
+	return engineShaped(entry, 1)
+}
+
+// engineShaped is entry as the engine records its own input at sequence:
+// its source, the configuration's hash and the strategy version.
+func engineShaped(entry journal.Entry, sequence uint64) journal.Entry {
+	entry.Envelope.Source, entry.Envelope.Sequence = "engine", sequence
+	entry.Envelope.StrategyVersion, entry.Envelope.ConfigurationHash = boostVersion, appliedHash
+	return entry
 }
 
 // unapproved is a synthetic log of account joint in mode holding its
@@ -43,7 +52,7 @@ func runOf(t *testing.T, name, previous, account, mode string, extra ...journal.
 	t.Helper()
 	latched := false
 	p := event.OperatorRunApprovedPayload{
-		AccountID: "joint", ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC),
+		AccountID: account, ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC),
 		Boost: event.BoostStateInForce{Latched: &latched},
 	}
 	if previous == "" {
@@ -51,7 +60,7 @@ func runOf(t *testing.T, name, previous, account, mode string, extra ...journal.
 	} else {
 		p.PreviousLog, p.PreviousLogFinalHash = previous, hashOf(previous)
 	}
-	entries := []journal.Entry{configOf(t, name, account, mode), recorded(t, journal.KindInput, "approved:"+name, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, p)}
+	entries := []journal.Entry{configOf(t, name, account, mode), engineShaped(recorded(t, journal.KindInput, "approved:"+name, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, p), 2)}
 	entries = append(entries, extra...)
 	return journal.Recovery{Entries: entries, FinalRecordHash: hashOf(name)}
 }
@@ -348,5 +357,18 @@ func TestFollowChainNeverAdvisesRestoringOverAnEarlierLogThatRepeatsAKey(t *test
 		if strings.Contains(broken.Reason, never) {
 			t.Errorf("reason says %q: %s", never, broken.Reason)
 		}
+	}
+	if !restart.RepeatsKey(broken) || !strings.HasPrefix(broken.Reason, restart.RepeatedKeyReason) {
+		t.Errorf("the break is not told as an earlier log that repeats a key: %+v", broken)
+	}
+	unreadable := func(name string) (journal.Recovery, error) {
+		if name == "a.log" {
+			return journal.Recovery{}, errors.New("journal: torn line")
+		}
+		return reader(logs)(name)
+	}
+	_, err = restart.FollowChain("c.log", unreadable)
+	if !errors.As(err, &broken) || broken.Cause != restart.CauseUnreadable || restart.RepeatsKey(broken) {
+		t.Errorf("an ordinary unreadable earlier log is told as one that repeats a key: %v", err)
 	}
 }

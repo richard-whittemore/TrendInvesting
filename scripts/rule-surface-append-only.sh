@@ -31,10 +31,28 @@ rows() {
 	sed -n 's/^[[:space:]]*"\([0-9][^"]*\)":[[:space:]]*"\([0-9a-f]\{64\}\)",\{0,1\}[[:space:]]*$/\1\t\2/p'
 }
 
-if ! git cat-file -e "$BASE:$FILE" 2>/dev/null; then
+# A Git failure is never evidence that the base lacks the file: the base
+# commit must resolve, and the tree lookup must succeed, before an empty
+# answer counts as an established absence.
+if ! git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null; then
+	echo "rule-surface-append-only: $BASE is not a commit here, so nothing can be compared; refusing." >&2
+	exit 2
+fi
+if ! entry="$(git ls-tree --full-tree --name-only "$BASE" -- "$FILE")"; then
+	echo "rule-surface-append-only: git could not read $FILE at $BASE; refusing." >&2
+	exit 2
+fi
+if [ -z "$entry" ]; then
 	echo "rule-surface-append-only: $BASE has no $FILE yet; nothing to compare against."
 	exit 0
 fi
+
+# FILE is relative to the repository root, wherever this is run from.
+if ! top="$(git rev-parse --show-toplevel)" || [ -z "$top" ]; then
+	echo "rule-surface-append-only: cannot find the repository's top level; refusing." >&2
+	exit 2
+fi
+cd "$top"
 
 before="$(git show "$BASE:$FILE" | rows)"
 after="$(rows < "$FILE")"

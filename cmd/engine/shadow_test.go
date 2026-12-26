@@ -91,31 +91,7 @@ func shadowReplayOf(t *testing.T, args ...string) (string, error) {
 // decision the replay must name.
 func changeFirstDecision(t *testing.T, eventType string) {
 	t.Helper()
-	original := shadowCandidate
-	t.Cleanup(func() { shadowCandidate = original })
-	shadowCandidate = func(c composition) replay.Handler {
-		handler, changed := original(c), false
-		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
-			out, err := handler.Apply(ctx, in)
-			for i := range out {
-				if changed || out[i].Type != eventType {
-					continue
-				}
-				var payload map[string]any
-				if decodeErr := json.Unmarshal(out[i].Payload, &payload); decodeErr != nil {
-					t.Fatal(decodeErr)
-				}
-				payload["outcome"] = "changed-by-the-test"
-				raw, encodeErr := json.Marshal(payload)
-				if encodeErr != nil {
-					t.Fatal(encodeErr)
-				}
-				out[i].Payload, out[i].PayloadHash = raw, event.HashPayload(raw)
-				changed = true
-			}
-			return out, err
-		})
-	}
+	decideFirstDifferently(t, eventType, "outcome", "changed-by-the-test")
 }
 
 // firstRecordOf is the position in the log, from 1, of the first record of
@@ -274,6 +250,79 @@ func TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs(t *testing.T) {
 	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
 		t.Fatalf("an exact declaration listed once per log did not cover both: %v\n%s", err, report)
 	}
+
+	// Bound to its log by base name, an entry covers that log's difference
+	// alone: two entries naming the same log leave the other log's
+	// difference undeclared and one entry unused, and one entry per log
+	// passes.
+	bound := func(log string) string {
+		return strings.TrimSuffix(entry, "}") + `,"log":"` + log + `"}`
+	}
+	declare(bound("run-1.log"), bound("run-1.log"))
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, "declared but not seen: boost") {
+		t.Fatalf("a declaration naming run-1.log covered the same record in run-2.log: %v\n%s", err, report)
+	}
+	declare(bound("run-2.log"), bound("run-1.log"))
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), dir)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("one declaration naming each log did not cover both: %v\n%s", err, report)
+	}
+}
+
+// A declaration naming a log is bound by the log's base name, so a replay
+// holding two logs of that name, copies in different folders or the same
+// log named twice, is refused rather than let the entry cover both (fail
+// closed, AGENTS.md; docs/manual/shadow-replay.md, "Declaring an expected
+// difference").
+func TestADeclarationNamingALogSharedByTwoReplayedLogsIsRefused(t *testing.T) {
+	log := boostDryRunLog(t)
+	record, session := firstRecordOf(t, log, event.TargetsDecidedEventType)
+	recordID := recoverFile(t, log).Entries[record-1].Envelope.ID
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	var folders []string
+	for _, folder := range []string{"server-a", "server-b"} {
+		dir := filepath.Join(root, folder)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run.log"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		folders = append(folders, dir)
+	}
+	changeFirstDecision(t, event.TargetsDecidedEventType)
+	entry := `{"reference":"docs/manual/shadow-replay.md#declaring-an-expected-difference","reason":"the test changes the first decision's outcome",` +
+		`"strategy":"boost","record_type":"` + event.TargetsDecidedEventType + `","kind":"changed","session":"` + session + `","record_id":"` + recordID + `"`
+	expected := filepath.Join(t.TempDir(), "expected.json")
+	declare := func(entries ...string) {
+		t.Helper()
+		if err := os.WriteFile(expected, []byte(`{"declarations":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	declare(entry+`,"log":"run.log"}`, entry+`,"log":"run.log"}`)
+	report, err := shadowReplayOf(t, append([]string{"-expected", expected, "-repo", filepath.Join("..", "..")}, folders...)...)
+	if err == nil || !strings.Contains(err.Error(), `2 of the logs given have the base name "run.log"`) {
+		t.Fatalf("a declaration naming a log two replayed logs share was not refused: %v\n%s", err, report)
+	}
+	same := filepath.Join(folders[0], "run.log")
+	report, err = shadowReplayOf(t, "-expected", expected, "-repo", filepath.Join("..", ".."), folders[0], same)
+	if err == nil || !strings.Contains(err.Error(), `2 of the logs given have the base name "run.log"`) || !strings.Contains(err.Error(), "named twice") {
+		t.Fatalf("a declaration naming a log given twice was not refused as named twice: %v\n%s", err, report)
+	}
+
+	// Entries naming no log are not bound, so the same folders replay.
+	declare(entry+`}`, entry+`}`)
+	report, err = shadowReplayOf(t, append([]string{"-expected", expected, "-repo", filepath.Join("..", "..")}, folders...)...)
+	if err != nil || !strings.Contains(report, "but for 2 declared difference(s)") {
+		t.Fatalf("unbound entries over same-named logs did not cover both: %v\n%s", err, report)
+	}
 }
 
 // An older log with a refused input must leave the exact declaration for
@@ -344,8 +393,8 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
-	// A .log link whose target is gone is a log missing when it is opened,
-	// not a damaged one: copying the logs again is the remedy.
+	// A .log link in a folder, its target gone or not, is refused as a link
+	// before it is opened (the shadow-replay manual, "Running it").
 	dangling := func() string {
 		dir := t.TempDir()
 		if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "run.log")); err != nil {
@@ -366,7 +415,7 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		"header cut":            {write("header.log", good[:40]), "cannot be replayed", false},
 		"chain broken":          {write("broken.log", broken), "damaged", false},
 		"folder, no logs":       {t.TempDir(), "holds no durable log", true},
-		"folder, dangling link": {dangling(), "cannot be replayed", true},
+		"folder, dangling link": {dangling(), "is a symbolic link", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report, err := shadowReplayOf(t, tc.path)
@@ -1123,7 +1172,7 @@ func TestShadowConfigurationIdentity(t *testing.T) {
 				t.Fatalf("want %v, got failure %q, stopped %q, inputs %d, differences %+v", tc.kinds, r.Failure, r.Run.Stopped, r.Run.Inputs, r.Run.Differences)
 			}
 			if !r.Undeclarable {
-				shadow.Declare("boost", &r.Run, []shadow.Declaration{{Strategy: "boost", Kind: shadow.KindConfiguration, RecordType: first.Type}}, map[int]bool{})
+				shadow.Declare("boost", filepath.Base(r.Name), &r.Run, []shadow.Declaration{{Strategy: "boost", Kind: shadow.KindConfiguration, RecordType: first.Type}}, map[int]bool{})
 			}
 			for i, d := range r.Run.Differences {
 				if d.Record != 1 || d.Session != shadow.SessionOf(first.EventTime) || d.Input != first.ID || d.ID != first.ID || d.Type != first.Type ||

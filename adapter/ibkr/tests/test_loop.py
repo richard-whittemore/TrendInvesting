@@ -418,6 +418,33 @@ class LoopTests(unittest.TestCase):
             self.assertIn("cannot be read", refused)
             self.assertRegex(refused, "ancient[.]log.*more than one")
 
+    def test_a_misplaced_approval_in_an_earlier_log_withholds_the_reading_and_hides_no_fill(self):
+        # engine.log -> old.log -> misplaced.log -> first.log: misplaced.log
+        # holds its approval after another input, so the engine never applied
+        # it and it names no earlier run (ADR 0027, amended 2026-10-17). The
+        # fills-since-close walk reports that as its reason, never as "no
+        # fills", and never reads first.log's fill (AGENTS.md: fail closed).
+        from engine_double import run_approval
+        from test_book_basis import FILL
+        from test_delivery import commit
+        root = Path(self.dir.name)
+        first = LoggedEngine(str(root / "first.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+        commit(first, "fill", kind="execution.fill", version=5, payload=FILL)
+        misplaced = LoggedEngine(str(root / "misplaced.log"), started_at="2026-10-08T14:00:00Z")
+        commit(misplaced, "bar", kind="market.session.closed", payload={"session": "2026-10-08"})
+        # Written directly, not by approve_run, which checks the approval is placed.
+        commit(misplaced, "operator-run-approved:misplaced", kind="operator.run.approved", payload=run_approval(
+            ACCOUNT, "first.log", self.final_hash("first.log")))
+        self.fresh_run("misplaced.log", "old.log", at="2026-10-09T14:00:00Z")
+        self.approve_run(self.engine, "old.log", "2026-10-16T13:45:00Z")
+        close = datetime(2027, 1, 13, 21, 0, tzinfo=timezone.utc)
+        loop = self.loop()
+        fills, refused = loop._journal_fills(close)
+        for part in ("cannot be read", "misplaced.log", "second record"):
+            self.assertIn(part, refused)
+        self.assertFalse(any("f1" in fill for fill in fills), "no fill of a log past the refusal is read")
+        self.assertIn(refused, loop._journal_reason(close))
+
     def test_a_deep_ancestors_fault_stops_the_start_before_resume(self):
         # ancient.log (the first run, its starting book) -> old.log (an
         # earlier day, nothing open) -> engine.log: only the start's walk of
@@ -455,7 +482,8 @@ class LoopTests(unittest.TestCase):
             ("refusal mark", lambda e: marked(e, 1, refused), None,
              ("ancient.log", "the engine refused account.reconciliation", "Do not quarantine")),
             ("processing failure", lambda e: marked(e, 2, failed), None,
-             ("ancient.log", "counted account.reconciliation b:account.reconciliation and then failed", "Do not quarantine")),
+             ("ancient.log", 'counted account.reconciliation "b:account.reconciliation" and then failed',
+              "Do not quarantine")),
             ("invalid mark", lambda e: marked(e, 1, dict(refused, input_id="fill", input_type="execution.fill",
                                                             reason=" "), kind="execution.fill", ident="fill"), None,
              ("ancient.log", "invalid strategy.input.refused mark", "Do not quarantine")),
@@ -531,8 +559,9 @@ class LoopTests(unittest.TestCase):
         from test_delivery import commit
         # Each case names its own reason, so one branch never passes for
         # another (book_basis._cash).
-        cases = (("null cash", {"total_cash": None, "unreadable": []}, "null"),
-                 ("cash listed unreadable", {"total_cash": 0, "unreadable": ["total-cash"]}, "listed unreadable"),
+        cases = (("null cash", {"total_cash": None, "currency": "USD", "unreadable": []}, "null"),
+                 ("cash listed unreadable", {"total_cash": 0, "currency": "", "unreadable": ["total-cash"]},
+                  "listed unreadable"),
                  ("no readability list", {"total_cash": 5.0}, "invalid unreadable list"),
                  ("malformed list", {"total_cash": 5.0, "unreadable": "total_cash"}, "invalid unreadable list"),
                  ("numeric text", {"total_cash": "5.00", "unreadable": []}, "not a number"),
@@ -726,7 +755,7 @@ class LoopTests(unittest.TestCase):
 
     def test_an_input_awaiting_its_reply_is_an_order_due_so_three_tries_then_stop(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
         self.assertIn("order is due", str(caught.exception))
@@ -1476,6 +1505,7 @@ class LoopTests(unittest.TestCase):
         from decimal import Decimal
         picked = released_order()
         picked["payload"].update(instrument_id="XYZ", quantity=12345, quantity_scale=10000)
+        picked["schema_version"] = 4  # internal/event OrderReleasedFractionalVersion
         self.engine.decisions["session:1"] = [picked]
         loop = self.loop(account_snapshot_version=6)
         self.fake.quantity_scale = 10000
@@ -1551,7 +1581,7 @@ class LoopTests(unittest.TestCase):
 
     def test_a_read_of_the_account_with_cash_unread_and_an_order_due_stops_before_any_order(self):
         self.fake.summary = SUMMARY[:1]
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         loop = self.loop()
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
@@ -1799,7 +1829,7 @@ class LoopTests(unittest.TestCase):
     def test_a_stop_that_already_ended_the_episode_does_not_try_a_failed_removal_again(self):
         # ADR 0025, clarification of 2026-12-15, "How it is built": a removal that fails at a stop is not tried again.
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
         with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")) as remove, \
                 self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(ReconcileIncomplete):
             loop.run(lambda: False)
@@ -1913,7 +1943,7 @@ class LoopTests(unittest.TestCase):
             with self.subTest(account=account):
                 self.setUp()
                 self.fake.positions = [self.unnamed_position(account)]
-                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
                 with self.assertRaises(ReconcileIncomplete) as caught:
                     self.loop().start()
                 self.assertIn("order is due", str(caught.exception))
@@ -2663,7 +2693,12 @@ class LoopTests(unittest.TestCase):
         return engine
 
     def approve_run(self, engine, previous_log, at):
-        """Commit to engine, at at, a Run approval naming previous_log, the run before it in the same directory."""
+        """Commit to engine, at at, a Run approval naming previous_log, the run before it in the same directory.
+
+        It is the run's second record, straight after its configuration, the
+        only approval the engine applies (ADR 0027, amended 2026-10-17).
+        """
+        assert engine.next_sequence == 2, "setup: the approval is the run's second record"
         payload = {"account_id": ACCOUNT, "previous_log": previous_log,
                    "previous_log_final_hash": self.final_hash(previous_log),
                    "incident_id": "", "approved_by": "owner", "approved_at": at,

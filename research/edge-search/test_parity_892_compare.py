@@ -7,7 +7,9 @@ synthetic. Standard library only.
 import io
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -16,6 +18,21 @@ import build_variants
 import parity_892_compare as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+_REAL_GO_SETTINGS = c._go_settings
+_REAL_GO_VERSION = c._go_version
+
+
+def setUpModule():
+    # The tests of source_check give it their own go; any other caller gets
+    # no Go settings read from this machine.
+    for name, fake in (("_go_settings", lambda clean, environ=None: {}),
+                       ("_go_version", lambda environ=None: "go1.0 (GOROOT /synthetic/go)")):
+        patcher = mock.patch.object(c, name, fake)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
 
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
@@ -31,13 +48,37 @@ def _event(order_id, n, status="filled"):
             "fillQuantity": 1.0 if status == "filled" else 0.0}
 
 
-def _orders():
-    return {"2": {"id": 2, "tag": "IRAPARITY1 {}", "events": [_event(2, 1, "submitted"), _event(2, 2)]},
+def _record(run="IRA_PARITY", **change):
+    """An IRAPARITY1 record's execution settings, as the template writes
+    them for run (momentum/parity_export.py, _record and _d7f_fields), with
+    change applied (None removes a field). Synthetic: no plan values."""
+    record = {"month": "2020-01", "delay": 1, "band": 0.25, "price_band": 0.05, "max_fees": 2.0}
+    if "D7F" in run:
+        record.update({"share_quantity": "fractional", "fractional_increment": "1",
+                       "cash_buffer_fraction": 0.01, "rounding_slack": 0.10})
+    for k, v in change.items():
+        if v is None:
+            record.pop(k, None)
+        else:
+            record[k] = v
+    return record
+
+
+def _orders(run="IRA_PARITY", record=None):
+    tag = "IRAPARITY1 " + json.dumps(_record(run) if record is None else record)
+    return {"2": {"id": 2, "tag": tag, "events": [_event(2, 1, "submitted"), _event(2, 2)]},
             "1": {"id": 1, "tag": "IRAORD1 2020-01 buy", "events": [_event(1, 1, "submitted"), _event(1, 2)]}}
 
 
-_STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=2 bytes=9 dummies=0 lost=0"}
-_LOST_1 = "delay=1 logged=2 bytes=9 dummies=0 lost=1"
+_STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=1 bytes=9 dummies=0 lost=0"}
+_LOST_1 = "delay=1 logged=1 bytes=9 dummies=0 lost=1"
+#: Synthetic backtest IDs, one per run, as the results files carry them.
+_IDS = {run: "{:032x}".format(n + 1)
+        for n, run in enumerate(["IRA_PARITY", "IRA_D7F_PARITY", "OOS_IRA_PARITY", "OOS_IRA_D7F_PARITY"])}
+#: The day's record of the runs (runbook, Step 4): the in-sample pair on one
+#: day, the held-out pair on another.
+_RUNS = "".join("{} {} {} Completed\n".format("2020-01-07" if run.startswith("OOS") else "2020-01-06", run, i)
+                for run, i in _IDS.items())
 
 
 class _Runner:
@@ -67,10 +108,10 @@ def _clean_git(sha, status="", ignored="", tags="H go.mod\n", calls=None):
             return 0, sha + "\n"
         if args[0] == "status":
             return 0, status
-        if args[:2] == ["ls-files", "--others"]:
-            return 0, ignored
-        if args[:2] == ["ls-files", "-v"]:
-            return 0, tags
+        if args[:2] == ["ls-files", "-z"] and "--others" in args:
+            return 0, ignored.replace("\n", "\0")
+        if args[:2] == ["ls-files", "-z"] and "-v" in args:
+            return 0, tags.replace("\n", "\0")
         raise AssertionError(args)
     return git
 
@@ -92,6 +133,11 @@ class CompareTest(unittest.TestCase):
         self.calendar = os.path.join(self.dir, "calendar.json")
         with open(self.calendar, "w") as f:
             json.dump(["2020-01-02"], f)
+        self._runs(_RUNS)
+
+    def _runs(self, text, directory=None):
+        with open(os.path.join(directory or self.dir, "runs.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -101,7 +147,7 @@ class CompareTest(unittest.TestCase):
 
     def _results(self, run, orders=None, stats=None, extra=None):
         body = {"runtimeStatistics": dict(_STATS) if stats is None else stats,
-                "orders": _orders() if orders is None else orders}
+                "orders": _orders(run) if orders is None else orders, "backtestId": _IDS[run]}
         body.update(extra or {})
         with open(self._path(run), "w") as f:
             json.dump(body, f)
@@ -414,7 +460,7 @@ class CompareTest(unittest.TestCase):
         calls = []
         git = _clean_git("a" * 40, ignored="build/out.bin\nnotes.txt\n", calls=calls)
         c.source_check(io.StringIO(), git=git, environ={})
-        self.assertIn(["ls-files", "--others", "--ignored", "--exclude-standard"], calls)
+        self.assertIn(["ls-files", "-z", "--others", "--ignored", "--exclude-standard"], calls)
 
     def test_hidden_index_entries_are_an_input_error(self):
         # Assume-unchanged (a lowercase tag) and skip-worktree (S) hide an
@@ -425,20 +471,174 @@ class CompareTest(unittest.TestCase):
                 c.source_check(io.StringIO(), git=git, environ={})
         calls = []
         c.source_check(io.StringIO(), git=_clean_git("a" * 40, calls=calls), environ={})
-        self.assertIn(["ls-files", "-v"], calls)
+        self.assertIn(["ls-files", "-z", "-v"], calls)
 
     def test_a_caller_go_environment_is_an_input_error(self):
         for name in ("GOFLAGS", "GOEXPERIMENT"):
             with self.assertRaisesRegex(c.InputError, name):
                 c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
 
+    def test_a_go_setting_other_than_the_default_is_an_input_error(self):
+        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64, GOARM64 or GOFIPS140
+        # change the compiled code without GOFLAGS or GOEXPERIMENT in the
+        # caller's environment.
+        defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1",
+                    "GOARCH": "arm64", "GOOS": "darwin", "GOROOT": "/synthetic/go", "GOFIPS140": "off"}
+        for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
+                            ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0"),
+                            ("GOARCH", "amd64"), ("GOOS", "linux"), ("GOROOT", "/synthetic/other-go"),
+                            ("GOFIPS140", "v1.0.0")):
+            with self.subTest(name=name):
+                go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
+                with self.assertRaisesRegex(c.InputError, name):
+                    c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, go=go)
+        self.assertEqual(c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        go=lambda clean: defaults), "a" * 40)
+
+    def test_go_settings_are_read_with_go_env_json_against_a_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append((list(args), dict(kw.get("env") or {})))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOTOOLCHAIN": "auto"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), \
+                mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.20", "GOFLAGS": "-x", "GOROOT": "/synthetic/other-go"}):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_SETTINGS(True)
+        self.assertEqual(calls[0][0][:3], ["go", "env", "-json"])
+        self.assertEqual(calls[0][1]["GOTOOLCHAIN"], "go1.20")
+        self.assertNotIn("GOTOOLCHAIN", calls[1][1])
+        self.assertEqual(calls[0][1]["GOROOT"], "/synthetic/other-go")
+        self.assertNotIn("GOROOT", calls[1][1])
+        self.assertEqual(calls[1][1]["GOENV"], "off")
+
+    def test_go_env_is_read_with_the_builds_workspace_setting(self):
+        # go build runs with GOWORK=off, so the settings and toolchain recorded
+        # must be read the same way, in the chosen and in the clean read.
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_SETTINGS(True, {"GOWORK": "/elsewhere/go.work"})
+            _REAL_GO_VERSION({"GOWORK": "/elsewhere/go.work"})
+        self.assertEqual([env.get("GOWORK") for env in calls], ["off", "off", "off"])
+
+    def test_every_go_setting_is_removed_from_the_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+        shell = {name: "x" for name in c._GO_SETTINGS}
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(True, shell)
+        self.assertEqual(len(c._GO_SETTINGS), 10)
+        for name in c._GO_SETTINGS:
+            self.assertNotIn(name, calls[0])
+
+    def test_go_settings_are_read_from_the_environment_given(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), mock.patch.dict(os.environ, {"GOTOOLCHAIN": "from-os"}):
+            _REAL_GO_SETTINGS(False, {"GOTOOLCHAIN": "from-caller"})
+            _REAL_GO_VERSION({"GOTOOLCHAIN": "from-caller"})
+        self.assertEqual(calls[0]["GOTOOLCHAIN"], "from-caller")
+        self.assertEqual(calls[1]["GOTOOLCHAIN"], "from-caller")
+
+    def test_source_check_hands_its_environment_to_the_default_go_readers(self):
+        got = []
+        with mock.patch.object(c, "_go_settings", lambda clean, environ=None: got.append(environ) or {}), \
+                mock.patch.object(c, "_go_version", lambda environ=None: got.append(environ) or "go1"):
+            env = {"GOTOOLCHAIN": "given"}
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ=env)
+        self.assertEqual(got, [env, env, env])
+
+    def test_go_readers_wait_as_long_as_the_build(self):
+        # A default machine may first download the go.mod toolchain.
+        seen = []
+
+        def run(args, **kw):
+            seen.append(kw.get("timeout"))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_VERSION()
+        self.assertEqual(seen, [c.BUILD_TIMEOUT, c.BUILD_TIMEOUT])
+
+    def test_the_report_names_the_go_version(self):
+        out = io.StringIO()
+        c.source_check(out, git=_clean_git("a" * 40), environ={}, version=lambda: "go1.99 (GOROOT /synthetic/go)")
+        self.assertIn("go1.99 (GOROOT /synthetic/go)", out.getvalue())
+
+    def test_the_toolchain_line_names_the_target_architecture(self):
+        # GOARCH changes the compiled floating-point code (FMA fusion), so the
+        # recorded line must show it.
+        def run(args, **kw):
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(
+                {"GOVERSION": "go1.99", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}), stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            line = _REAL_GO_VERSION()
+        self.assertIn("darwin/arm64", line)
+
+    def test_a_go_version_that_cannot_be_read_is_an_input_error(self):
+        def unreadable():
+            raise c.InputError("go env -json could not be read")
+        with self.assertRaises(c.InputError):
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, version=unreadable)
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="{}", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout='{"GOVERSION": "", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_VERSION()
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_VERSION()
+
+    def test_go_settings_that_cannot_be_read_are_an_input_error(self):
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="not json", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout="[1]", stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_SETTINGS(False)
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_SETTINGS(False)
+
     def test_the_source_is_checked_again_after_the_build(self):
-        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={})
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={})
         with self.assertRaisesRegex(c.InputError, "changed during the build"):
-            c.source_unchanged("a" * 40, git=_clean_git("b" * 40), environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("b" * 40), environ={})
         dirty = _clean_git("a" * 40, status=" M go.mod\n")
         with self.assertRaisesRegex(c.InputError, "local changes"):
-            c.source_unchanged("a" * 40, git=dirty, environ={})
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=dirty, environ={})
+
+    def test_a_compiler_changed_during_the_build_is_an_input_error(self):
+        c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                           version=lambda: "go1.99 (GOROOT /g)")
+        with self.assertRaisesRegex(c.InputError, "toolchain changed during the build"):
+            c.source_unchanged("a" * 40, "go1.99 (GOROOT /g)", git=_clean_git("a" * 40), environ={},
+                               version=lambda: "go1.100 (GOROOT /g2)")
+
+    def test_source_state_returns_the_commit_and_the_toolchain(self):
+        self.assertEqual(c.source_state(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        version=lambda: "go1.99 (GOROOT /g)"),
+                         ("a" * 40, "go1.99 (GOROOT /g)"))
+
+    def test_a_go_setting_changed_during_the_build_is_an_input_error(self):
+        defaults = {"CGO_ENABLED": "1"}
+        c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
+                           go=lambda clean: defaults)
+        with self.assertRaisesRegex(c.InputError, "CGO_ENABLED"):
+            c.source_unchanged("a" * 40, "go1.0 (GOROOT /synthetic/go)", git=_clean_git("a" * 40), environ={},
+                               go=lambda clean: defaults if clean else {"CGO_ENABLED": "0"})
 
     def test_a_source_change_during_the_build_is_an_input_error(self):
         self._pair()
@@ -524,6 +724,348 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(code, 2, out)
                 self.assertEqual(runner.calls, [])
 
+    # Each exported month's execution settings are the variant's.
+
+    def test_a_record_with_other_execution_settings_fails(self):
+        for run, change in (("IRA_D7F_PARITY", {"delay": 3}), ("IRA_D7F_PARITY", {"band": 0.2}),
+                            ("IRA_D7F_PARITY", {"price_band": 0.1}), ("IRA_D7F_PARITY", {"max_fees": 1.0}),
+                            ("IRA_D7F_PARITY", {"rounding_slack": 0.2}),
+                            ("IRA_D7F_PARITY", {"cash_buffer_fraction": 0.0}),
+                            ("IRA_D7F_PARITY", {"share_quantity": None}),
+                            ("IRA_D7F_PARITY", {"fractional_increment": None}),
+                            ("IRA_D7F_PARITY", {"delay": None}), ("IRA_D7F_PARITY", {"delay": True}),
+                            ("IRA_PARITY", {"share_quantity": "fractional"}),
+                            ("IRA_PARITY", {"rounding_slack": 0.10}),
+                            ("IRA_PARITY", {"Share_Quantity": "fractional"}),
+                            ("IRA_D7F_PARITY", {"rounding_slack": None, "Rounding_Slack": 0.2})):
+            with self.subTest(run=run, change=change):
+                self._pair()
+                self._results(run, orders=_orders(run, _record(run, **change)))
+                code, out = self._compare("is", _passing("is"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("{} execution settings: FAIL".format(run), out)
+
+    def test_an_iraparity_delay_other_than_the_variants_fails(self):
+        self._pair()
+        self._results("IRA_D7F_PARITY", stats=dict(_STATS, IraParity="delay=3 logged=1 bytes=9 dummies=0 lost=0"))
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("IRA_D7F_PARITY execution settings: FAIL", out)
+
+    def test_an_ira_record_that_is_not_one_json_object_is_an_input_error(self):
+        for tag in ("IRAPARITY1 not json", "IRAPARITY1 [1]", "IRAPARITY1 NaN",
+                    'IRAPARITY1 {"delay": 1, "delay": 3}', 'IRAPARITY1 {"delay": 1, "Delay": 3}'):
+            with self.subTest(tag=tag):
+                self._pair()
+                orders = _orders("IRA_PARITY")
+                orders["2"]["tag"] = tag
+                self._results("IRA_PARITY", orders=orders)
+                self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+
+    # logged= is reconciled with the IRA export carriers in the download.
+
+    def test_a_logged_count_other_than_the_carriers_fails(self):
+        for logged in (0, 2):
+            with self.subTest(logged=logged):
+                self._pair()
+                self._results("IRA_PARITY", stats=dict(
+                    _STATS, IraParity="delay=1 logged={} bytes=9 dummies=0 lost=0".format(logged)))
+                code, out = self._compare("is", _passing("is"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("IRA_PARITY lost IRA exports: FAIL", out)
+
+    # Both results are bound to the day's record of the runs.
+
+    def test_the_report_names_each_runs_backtest(self):
+        self._pair()
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("IRA_PARITY backtest {} Completed 2020-01-06".format(_IDS["IRA_PARITY"]), out)
+
+    def test_missing_or_unusable_provenance_is_an_input_error(self):
+        lines = _RUNS.splitlines(True)
+        d7f = "2020-01-06 IRA_D7F_PARITY {:032x} Completed\n".format(2)
+        for text in (None, "", lines[0], lines[0] + lines[1].replace("Completed", "RuntimeError"),
+                     lines[0] + d7f + d7f, lines[0] + lines[1].replace("{:032x}".format(2), "{:032x}".format(1)),
+                     lines[0] + lines[1].replace("2020-01-06", "2020-02-30"),
+                     lines[0] + lines[1].replace(" Completed", "  Completed"),
+                     lines[0] + lines[1] + "2020-01-06 IRA_OTHER {:032x} Completed\n".format(9),
+                     lines[0] + lines[1].replace("{:032x}".format(2), "")):
+            with self.subTest(text=text):
+                self._pair()
+                if text is None:
+                    os.remove(os.path.join(self.dir, "runs.txt"))
+                else:
+                    self._runs(text)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+
+    def test_a_pair_run_on_different_days_fails(self):
+        self._pair()
+        lines = _RUNS.splitlines(True)
+        self._runs(lines[0] + lines[1].replace("2020-01-06", "2020-01-07"))
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pair is: FAIL: the two runs were not run on the same day", out)
+
+    def test_a_results_file_naming_another_backtest_is_an_input_error(self):
+        self._pair()
+        self._results("IRA_PARITY", extra={"backtestId": "{:032x}".format(7)})
+        self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+        body = json.load(open(self._path("IRA_PARITY")))
+        del body["backtestId"]
+        body["BacktestID"] = _IDS["IRA_PARITY"]    # its name in any letter case
+        with open(self._path("IRA_PARITY"), "w") as f:
+            json.dump(body, f)
+        self.assertEqual(self._compare("is", _passing("is"))[0], 0)
+
+    def test_a_results_file_without_its_backtest_id_is_an_input_error(self):
+        # Without it nothing binds the file compared to the run recorded.
+        for value in (None, "absent", 7, ""):
+            with self.subTest(value=value):
+                self._pair()
+                body = json.load(open(self._path("IRA_PARITY")))
+                if value == "absent":
+                    del body["backtestId"]
+                else:
+                    body["backtestId"] = value
+                with open(self._path("IRA_PARITY"), "w") as f:
+                    json.dump(body, f)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+
+    def test_a_runs_file_with_undecodable_bytes_is_an_input_error(self):
+        self._pair()
+        with open(os.path.join(self.dir, "runs.txt"), "wb") as f:
+            f.write(_RUNS.encode("utf-8").replace(b"Completed", b"Comp\xffleted", 1))
+        runner = _Runner({})
+        self.assertEqual(self._compare("is", runner)[0], 2)
+        self.assertEqual(runner.calls, [])
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c.read_runs(self.dir, c.PAIRS["is"])
+
+    def test_a_backtest_id_twice_in_another_case_is_an_input_error(self):
+        self._runs("2020-01-06 IRA_PARITY abcdef0123456789 Completed\n"
+                   "2020-01-06 IRA_D7F_PARITY ABCDEF0123456789 Completed\n")
+        with self.assertRaisesRegex(c.InputError, "listed twice"):
+            c.read_runs(self.dir, c.PAIRS["is"])
+
+    def test_both_pairs_on_one_day_fail(self):
+        # The in-sample pair on one day, the held-out pair on another
+        # (runbook, "Ground rules").
+        for pair in ("is", "oos"):
+            self._pair(pair)
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 0, out)
+        self._runs(_RUNS.replace("2020-01-07", "2020-01-06"))
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pairs is and oos: FAIL: the in-sample and held-out pairs share a date: 2020-01-06", out)
+        # A split in-sample pair overlapping the held-out day: named as such.
+        lines = _RUNS.splitlines(True)
+        self._runs(lines[0] + lines[1].replace("2020-01-06", "2020-01-07") + lines[2] + lines[3])
+        code, out = self._compare("both", _Runner({r: (0, _report(r)) for r in c.PAIRS["is"] + c.PAIRS["oos"]}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("pair is: FAIL: the two runs were not run on the same day", out)
+        self.assertIn("share a date: 2020-01-07", out)
+        self.assertNotIn("both were run", out)
+
+    def test_a_field_name_that_only_unicode_folds_to_one_read_is_an_input_error(self):
+        # Field names are matched in ASCII letter case only; a look-alike
+        # (a ligature, the Kelvin or long s sign) is refused at load, in
+        # _no_duplicates, by name, never read nor ignored. The later
+        # look-alike check in _one is kept as a second guard.
+        for name in ("backte\ufb06Id", "bac\u212atestId", "backte\u017ftId"):
+            with self.subTest(name=name):
+                self._pair()
+                body = json.load(open(self._path("IRA_PARITY")))
+                body[name] = body.pop("backtestId")
+                with open(self._path("IRA_PARITY"), "w") as f:
+                    json.dump(body, f)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(name))):
+                    c._load(self._path("IRA_PARITY"))
+        # Alongside valid nested events: refused, not ignored as a second
+        # event source.
+        orders = _orders("IRA_PARITY")
+        events = [dict(e) for o in orders.values() for e in o["events"]]
+        self._results("IRA_PARITY", orders=orders, extra={"orderEvent\u017f": events})
+        with self.assertRaisesRegex(c.InputError, "non-ASCII key 'orderEvent\\\\u017f'"):
+            self._orders_of("IRA_PARITY")
+
+    def test_a_non_ascii_key_at_any_level_is_an_input_error(self):
+        # Go's and Python's case folding are defined differently, so a
+        # non-ASCII key's duplicate status cannot be judged alike on both
+        # sides. Every non-ASCII key is refused, whichever letter it contains.
+        def order_id(orders):
+            orders["1"]["\u0131d"] = 6
+
+        def fill(orders):
+            orders["1"]["events"][1]["f\u0131llQuantity"] = 100
+
+        def capital(orders):
+            orders["2"]["events"][0]["orderEvent\u0130d"] = 9
+
+        for change, key in ((order_id, "\u0131d"), (fill, "f\u0131llQuantity"),
+                            (capital, "orderEvent\u0130d")):
+            with self.subTest(key=key):
+                self._pair()
+                orders = _orders("IRA_PARITY")
+                change(orders)
+                self._results("IRA_PARITY", orders=orders)
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(key))):
+                    self._orders_of("IRA_PARITY")
+        for name in ("backtest\u0131d", "backtest\u0130d"):
+            with self.subTest(name=name):
+                self._pair()
+                self._results("IRA_PARITY", extra={name: _IDS["IRA_D7F_PARITY"]})
+                runner = _Runner({})
+                self.assertEqual(self._compare("is", runner)[0], 2)
+                self.assertEqual(runner.calls, [])
+                with self.assertRaisesRegex(c.InputError, "non-ASCII key " + re.escape(ascii(name))):
+                    c._load(self._path("IRA_PARITY"))
+
+    def test_a_non_ascii_key_is_reported_escaped_on_an_ascii_only_stream(self):
+        # The refusal prints the key; a printable non-ASCII character must
+        # not make an ASCII-only output raise instead of exiting 2.
+        self._pair()
+        self._results("IRA_PARITY", extra={"orderEvent\u017f": []})
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+        code = c.compare(self.dir, "is", self.calendar, _Runner({}), out)
+        out.flush()
+        self.assertEqual(code, 2)
+        self.assertIn("non-ASCII key 'orderEvent\\u017f'", raw.getvalue().decode("ascii"))
+
+    def test_a_non_ascii_value_is_reported_escaped_on_an_ascii_only_stream(self):
+        # Every refusal that prints a value read from a file must escape it:
+        # an ASCII-only output stream raises on a printable non-ASCII
+        # character, which would exit 1 instead of the documented 2.
+        odd = "caf\u00e9"
+
+        def order_id():
+            self._results("IRA_PARITY", orders=[{"id": odd, "tag": "x"}])
+
+        def statistic():
+            self._results("IRA_PARITY", stats={"Fundamentals": odd, "IraParity": _STATS["IraParity"]})
+
+        def runs_line():
+            self._runs(odd + "\n")
+
+        def backtest_id():
+            self._results("IRA_PARITY", extra={"backtestId": odd})
+
+        def event_order_id():
+            orders = _orders("IRA_PARITY")
+            events = [dict(e) for o in orders.values() for e in o.pop("events")]
+            events[0]["orderId"] = odd
+            self._results("IRA_PARITY", orders=orders, extra={"orderEvents": events})
+
+        def setting_value():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(delay=odd)))
+
+        def setting_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, delay=9)))
+
+        def extra_fields_month():
+            self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record(month=odd, share_quantity="whole")))
+
+        def comparator_report():
+            pass
+
+        failing = _Runner({r: (2, "report " + odd) for r in c.PAIRS["is"]})
+        for name, setup, runner, expected in (
+                ("order id", order_id, _Runner({}), 2), ("statistic", statistic, _Runner({}), 2),
+                ("runs line", runs_line, _Runner({}), 2), ("backtest id", backtest_id, _Runner({}), 2),
+                ("event order id", event_order_id, _Runner({}), 2),
+                ("setting value", setting_value, _passing("is"), 1),
+                ("setting month", setting_month, _passing("is"), 1),
+                ("sizing fields month", extra_fields_month, _passing("is"), 1),
+                ("comparator report", comparator_report, failing, 2)):
+            with self.subTest(name=name):
+                self._pair()
+                self._runs(_RUNS)
+                setup()
+                raw = io.BytesIO()
+                out = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+                code = c.compare(self.dir, "is", self.calendar, runner, out)
+                out.flush()
+                self.assertEqual(code, expected)
+                self.assertIn("caf\\xe9", raw.getvalue().decode("ascii"))
+
+    def test_a_non_ascii_key_in_ignored_results_metadata_is_an_input_error(self):
+        # A chart or series name the comparison never reads is still refused:
+        # the whole file is decoded under the same rule.
+        for name in ("Equity\u017f", "Equity\u0131"):
+            with self.subTest(name=name):
+                self._pair()
+                self._results("IRA_PARITY", extra={"charts": {name: {"series": {}}}})
+                runner = _Runner({})
+                code, out = self._compare("is", runner)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(runner.calls, [])
+                self.assertIn("non-ASCII key " + ascii(name), out)
+
+    def test_a_non_ascii_value_in_ignored_metadata_or_under_an_ascii_key_is_not_refused(self):
+        # Only field names are refused; values are never read for their
+        # letters, so a non-ASCII value (and a name's neighbours) pass.
+        self._pair()
+        self._results("IRA_PARITY", extra={"charts": {"Equity": {"series": {"name": "caf\u00e9 \u0131"}}},
+                                           "note": "\u0131\u0130\u017f"})
+        body = c._load(self._path("IRA_PARITY"))
+        self.assertEqual(body["note"], "\u0131\u0130\u017f")
+        self.assertEqual(self._orders_of("IRA_PARITY")[0]["id"], 1)
+
+    def test_an_ira_record_with_a_non_ascii_field_name_is_an_input_error(self):
+        self._pair()
+        self._results("IRA_PARITY", orders=_orders("IRA_PARITY", _record("IRA_PARITY", **{
+            "\u017fhare_quantity": "fractional"})))
+        self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+
+    def test_an_unreadable_template_or_default_is_an_input_error(self):
+        bad = os.path.join(self.dir, "template.py")
+        with open(bad, "w") as f:
+            f.write("".join("    {} = 1\n".format(n) for n in ("EXEC_DELAY", "PRICE_BAND", "MAX_FEES",
+                    "SHARE_QUANTITY", "FRACTIONAL_INCREMENT", "CASH_BUFFER_FRACTION", "ROUNDING_SLACK"))
+                    + "    REBALANCE_BAND = float(1)\n")
+        params = build_variants.VARIANTS["IRA_PARITY"][1]
+        for template in (bad, os.path.join(self.dir, "missing.py")):
+            with self.subTest(template=template):
+                self._pair()
+                with mock.patch.dict(build_variants.VARIANTS, {"IRA_PARITY": (template, params)}):
+                    self.assertEqual(self._compare("is", _Runner({}))[0], 2)
+
+    # The report's pass is marked provisional.
+
+    def test_the_overall_pass_line_names_its_caveat(self):
+        self._pair()
+        code, out = self._compare("is", _passing("is"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("Overall: PASS (provisional: cmd/parity PASS plus format checks; see the runbook, Step 5)",
+                      out.splitlines()[-1])
+
+    # Events listed apart are found under their name in any letter case.
+
+    def test_events_listed_apart_in_another_case_are_recognised(self):
+        for listed in ([_event(1, 1)], None):
+            with self.subTest(listed=listed):
+                self._results("IRA_PARITY", extra={"ORDEREVENTS": listed})
+                with self.assertRaises(c.InputError):
+                    self._orders_of("IRA_PARITY")
+
+    def test_events_listed_apart_alone_in_another_case_are_read(self):
+        orders = _orders("IRA_PARITY")
+        events = [e for o in orders.values() for e in o.pop("events")]
+        self._results("IRA_PARITY", orders=orders, extra={"ORDEREVENTS": events})
+        self.assertEqual([len(o["events"]) for o in self._orders_of("IRA_PARITY")], [2, 2])
+
     # Other inputs.
 
     def test_paths_are_resolved_through_symlinks_before_parent_steps(self):
@@ -536,6 +1078,7 @@ class CompareTest(unittest.TestCase):
         for run in c.PAIRS["is"]:
             self._results(run)
             os.rename(self._path(run), os.path.join(real, "runs", run + "_results.json"))
+        self._runs(_RUNS, os.path.join(real, "runs"))
         code, out = self._compare_at(os.path.join(self.dir, "link", "..", "runs"), "is", _passing("is"))
         self.assertEqual(code, 0, out)
 
@@ -591,6 +1134,83 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("cmd/parity timed out after 0.2 s", out)
 
+    def test_a_run_printing_non_ascii_is_read_under_an_ascii_locale(self):
+        # A child interpreter with an ASCII locale and no UTF-8 mode, where
+        # the default text decoding of the run's output would raise.
+        code = (
+            "import parity_892_compare as c\n"
+            "import test_parity_892_compare as t\n"
+            "r = c.GoRunner(build=t._script(\"printf 'caf\\\\303\\\\251 \\\\377 done'\"))\n"
+            "try:\n"
+            "    status, out = r(['-ira', 'X=y'])\n"
+            "finally:\n"
+            "    r.close()\n"
+            "print(status, ascii(out))\n")
+        env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+        p = subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("0 ", p.stdout)
+        self.assertIn("done", p.stdout)
+        self.assertIn("caf\\xe9 \\\\xff done", p.stdout)
+
+    def _ascii_locale_child(self, body, fake):
+        # Runs body in a child with an ASCII locale and a fake tool first on
+        # PATH that prints a valid and an invalid UTF-8 byte sequence.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, fake)
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nprintf 'caf\\303\\251 \\377 done'\nexit 0\n")
+            os.chmod(path, 0o755)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C",
+                       PATH=d + os.pathsep + os.environ.get("PATH", ""))
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\n" + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_git_output_is_read_with_undecodable_bytes_escaped(self):
+        out = self._ascii_locale_child("print(ascii(c._git(['status'])))\n", "git")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def test_go_build_output_is_read_with_undecodable_bytes_escaped(self):
+        unused = os.path.join(tempfile.gettempdir(), "unused")
+        out = self._ascii_locale_child("print(ascii(c._go_build(%r)))\n" % unused, "go")
+        self.assertIn("caf\\xe9 \\\\xff done", out)
+
+    def _ascii_child_in_dir(self, body, files):
+        # Runs body in a child with an ASCII locale and no UTF-8 mode, in a
+        # folder (named d there) holding files, a {name: bytes} map.
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in files.items():
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data)
+            env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C", LANG="C")
+            p = subprocess.run([sys.executable, "-c", "import parity_892_compare as c\nd = %r\n" % d + body],
+                               cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_runs_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        line = "2020-01-06 IRA_PARITY abcdef01 Compl\u00e9ted\n".encode("utf-8")
+        out = self._ascii_child_in_dir(
+            "try:\n    c.read_runs(d, ['IRA_PARITY'])\nexcept c.InputError as e:\n    print(ascii(str(e)))\n",
+            {"runs.txt": line})
+        self.assertIn("not in the form", out)
+        self.assertIn("Compl\\\\xe9ted", out)
+
+    def test_results_file_is_read_as_utf_8_under_an_ascii_locale(self):
+        out = self._ascii_child_in_dir("print(ascii(c._load(d + '/r.json')))\n",
+                                       {"r.json": '{"name": "caf\u00e9"}'.encode("utf-8")})
+        self.assertIn("caf\\xe9", out)
+
+    def test_an_undecodable_results_file_is_an_input_error(self):
+        path = os.path.join(self.dir, "bad.json")
+        with open(path, "wb") as f:
+            f.write(b'{"name": "caf\xff"}')
+        with self.assertRaisesRegex(c.InputError, "cannot read"):
+            c._load(path)
+
     def test_the_build_folder_is_removed_on_close(self):
         runner = c.GoRunner(build=_script("exit 0"))
         self.assertEqual(runner(["-ira", "X=y"])[0], 0)
@@ -621,6 +1241,15 @@ class RenderTest(unittest.TestCase):
     def test_render_refuses_a_folder_inside_the_repository(self):
         with self.assertRaises(SystemExit):
             c.render_all(os.path.join(HERE, "paste-here"))
+
+    def test_the_repository_check_matches_a_differently_cased_path(self):
+        # On a case-insensitive Mac volume another spelling of the checkout
+        # is the same folder; os.path.samefile says so.
+        same = lambda a, b: a.lower() == b.lower()
+        other = os.path.join(c.ROOT.upper(), "paste")
+        with mock.patch.object(os.path, "samefile", same):
+            self.assertTrue(c._inside_repo(other))
+            self.assertFalse(c._inside_repo(os.path.join(os.path.dirname(c.ROOT), "elsewhere-x")))
 
     def test_render_refuses_an_existing_symlink_target(self):
         with tempfile.TemporaryDirectory() as d:
@@ -677,6 +1306,122 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(f.read(), "pasted earlier")
             self.assertEqual(os.listdir(os.path.join(out, "IRA_PARITY")), [])
             self.assertEqual(os.listdir(os.path.join(out, "IRA_D7F_PARITY")), ["parity_export.py"])
+
+    def test_an_ignored_go_file_with_a_non_ascii_name_is_found(self):
+        # Without -z git quotes such a path ("caf\\303\\251.go"), and the .go
+        # suffix check would miss the quoted form's closing quote.
+        git = _clean_git("a" * 40, ignored="internal/caf\u00e9.go\n")
+        with self.assertRaisesRegex(c.InputError, "ignored"):
+            c.source_check(io.StringIO(), git=git, environ={})
+
+    def test_a_write_error_while_rendering_removes_what_was_written(self):
+        # A full disk or a name taken by a plain file is a refusal (exit 2)
+        # that leaves none of this render's files, as a file that appeared.
+        real_open = open
+        seen = []
+
+        def failing(path, mode="r", *a, **k):
+            if mode == "x":
+                seen.append(path)
+                if len(seen) == 3:
+                    raise OSError(28, "No space left on device")
+            return real_open(path, mode, *a, **k)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def _render_failing_on_third_write(self, error):
+        real_open = open
+        seen = []
+
+        def failing(path, mode="r", *a, **k):
+            if mode == "x":
+                seen.append((path, k.get("encoding")))
+                if len(seen) == 3:
+                    raise error
+            return real_open(path, mode, *a, **k)
+        return failing, seen
+
+    def test_rendered_files_are_written_as_utf_8(self):
+        failing, seen = self._render_failing_on_third_write(OSError(28, "full"))
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit):
+                    c.render_all(os.path.join(d, "paste"))
+        self.assertTrue(all(enc == "utf-8" for _, enc in seen))
+
+    def test_any_error_while_rendering_is_a_refusal_and_nothing_is_left(self):
+        failing, _ = self._render_failing_on_third_write(UnicodeEncodeError("ascii", "\u00e9", 0, 1, "x"))
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def test_an_interrupt_while_rendering_removes_the_files_and_propagates(self):
+        failing, _ = self._render_failing_on_third_write(KeyboardInterrupt())
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            with mock.patch("builtins.open", failing):
+                with self.assertRaises(KeyboardInterrupt):
+                    c.render_all(out)
+            for folder in os.listdir(out):
+                self.assertEqual(os.listdir(os.path.join(out, folder)), [])
+
+    def test_a_failed_removal_does_not_stop_the_cleanup_and_is_reported(self):
+        failing, _ = self._render_failing_on_third_write(OSError(28, "full"))
+        real_remove = os.remove
+        tried = []
+
+        def remove(path):
+            tried.append(path)
+            if len(tried) == 1:
+                raise PermissionError(13, "denied")
+            real_remove(path)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            err = io.StringIO()
+            with mock.patch("builtins.open", failing), mock.patch.object(c.os, "remove", remove), \
+                    mock.patch("sys.stderr", err):
+                with self.assertRaises(SystemExit) as e:
+                    c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            self.assertEqual(len(tried), 2)
+            self.assertIn(tried[0], err.getvalue())
+            self.assertNotIn("nothing from this render was kept", err.getvalue())
+            self.assertIn("kept: " + tried[0], err.getvalue())
+
+    def test_a_run_folder_taken_by_a_plain_file_is_a_refusal(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "paste")
+            os.makedirs(out)
+            with open(os.path.join(out, "IRA_D7F_PARITY"), "w") as f:
+                f.write("a plain file")
+            with self.assertRaises(SystemExit) as e:
+                c.render_all(out)
+            self.assertEqual(e.exception.code, 2)
+            self.assertEqual(os.listdir(os.path.join(out, "IRA_PARITY")), [])
+
+    def test_main_checks_the_source_again_after_the_build(self):
+        seen = {}
+
+        def fake_compare(directory, pair, calendar, runner, out):
+            seen["runner"] = runner
+            return 0
+        with mock.patch.object(c, "source_state", return_value=("a" * 40, "go1.0 (GOROOT /g)")), \
+                mock.patch.object(c, "compare", fake_compare), \
+                mock.patch.object(c, "source_unchanged") as again:
+            self.assertEqual(c.main(["compare"]), 0)
+            seen["runner"].after_build()
+        again.assert_called_once_with("a" * 40, "go1.0 (GOROOT /g)")
 
     def test_the_repository_check_resolves_a_symlinked_root(self):
         with tempfile.TemporaryDirectory() as d:

@@ -64,8 +64,9 @@ stop being checked without a word. It also fails when a module of
 begins "on the send path" marks a module that sending depends on and the
 run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
 `config.py`, `snapshot.py`, `account.py`, `margin_reading.py`,
-`urgent_snapshot.py`, `order_id_mark.py` and `flex.py` (for the write the
-order-ID mark uses), and the
+`urgent_snapshot.py`, `order_id_mark.py`, `flex.py` (for the write the
+order-ID mark uses) and `json_names.py` (its repeated-name refusal binds
+the engine reply's payload to its hash), and the
 small `quantities.py`, `spelling.py`, `values.py` and `wire.py`. Three things the check cannot see:
 
 - a new function in `relay.py`, which must be added to `RELAY_FUNCTIONS` by
@@ -92,7 +93,13 @@ It doesn't notice when only some of a file's or class's functions are skipped:
   (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
   another version); it builds mutmut's own environment under `.mutation/`
   the first time. That install has five minutes, pip's retries included;
-  past them the run stops and says so, and the next run builds it again. The first run took about 5 minutes for Go and 98 minutes for Python on
+  past them the run stops and says so, and the next run builds it again.
+  The run rebuilds `venv` and `py` under its output directory (`--out`,
+  `.mutation/` by default) and so marks that directory with a
+  `.mutation-workspace` file, but only when it makes the directory itself or
+  finds it empty. It refuses, deleting nothing, any output directory that
+  has files in it and no such file (a `.mutation/` left by an older run, for
+  one: remove it once by hand, or choose another `--out`). The first run took about 5 minutes for Go and 98 minutes for Python on
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
   shortens the Python part. The weekly job allows four hours. On 2026-12-12

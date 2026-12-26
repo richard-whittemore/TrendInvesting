@@ -17,7 +17,8 @@ engine's golden hashes in tests/test_engine_config.py:
 - floats are written as Go's strconv.FormatFloat(f, 'g', -1, 64);
 - the execution section is the fixed map the engine builds, not the
   struct: fractional_increment and rounding_slack_per_order only under the
-  fractional quantity rule, cash_buffer_fraction only when set;
+  fractional quantity rule, cash_buffer_fraction and account_type only
+  when set;
 - a field the engine does not know is refused, as the engine's strict
   decoder refuses it.
 A field added to the engine's configuration must be added to _SCHEMA here;
@@ -38,10 +39,16 @@ class ConfigurationRefused(ValueError):
 SCHEMA_VERSION = 7
 FRACTIONAL_SCHEMA_VERSION = 8
 FRACTIONAL = "fractional"
+MINIMUM_LOT = "minimum-lot"
 DEFAULT_FRACTIONAL_INCREMENT = "0.0001"
 DEFAULT_ROUNDING_SLACK = 0.10
 DEFAULT_MOMENTUM_CASH_BUFFER = 0.01
 MOMENTUM = "momentum"
+LIVE = "live"
+CASH_ACCOUNT = "cash-account"
+ACCOUNT_TYPE_CASH = "cash"
+ACCOUNT_TYPE_MARGIN = "margin"
+CASH_RULES = ("settled-cash", "total-cash", CASH_ACCOUNT)
 
 # Each struct's JSON field names and kinds, as the engine declares them
 # (internal/event/target_weight_configuration.go).
@@ -63,7 +70,7 @@ _SCHEMA = {
                "price_band": "float", "excess_liquidity_warning": "float", "excess_liquidity_urgent": "float",
                "excess_liquidity_stale_minutes": "int"},
 }
-_EXECUTION = {"cash_buffer_fraction": "float", "cash_rule": "str", "share_quantity": "str",
+_EXECUTION = {"cash_buffer_fraction": "float", "cash_rule": "str", "account_type": "str", "share_quantity": "str",
               "fractional_increment": "str", "rounding_slack_per_order": "float", "max_fees_per_order": "float",
               "max_snapshot_age_minutes": "int"}
 
@@ -190,12 +197,52 @@ def configuration_hash(payload):
         execution["fractional_increment"] = ex["fractional_increment"] or DEFAULT_FRACTIONAL_INCREMENT
         slack = ex["rounding_slack_per_order"]
         execution["rounding_slack_per_order"] = DEFAULT_ROUNDING_SLACK if slack is None else slack
+    if ex["account_type"]:
+        execution["account_type"] = ex["account_type"]
     if ex["cash_buffer_fraction"] is not None:
         execution["cash_buffer_fraction"] = ex["cash_buffer_fraction"]
     shaped["execution"] = execution
     version = FRACTIONAL_SCHEMA_VERSION if fractional else SCHEMA_VERSION
     data = "target-weight-configuration/v{}\n".format(version) + _canonical(shaped)
     return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def check_account_type(payload, ex):
+    """Refuse the account-type and cash-rule combinations the engine refuses at load (ADR 0026, amendment of 2026-12-25).
+
+    Permitted: cash with cash-account; margin or no type with total-cash or
+    settled-cash. A Boost configuration states no account type. A live
+    momentum configuration states its type, and a live cash-account one is
+    refused until sales the run cannot see are covered. A cash-account
+    configuration is D7-F only: with minimum-lot (D7-L) it is refused, fail
+    closed, as the engine refuses it (ADR 0026, note of 2026-12-26,
+    "cash-account is D7-F only").
+    """
+    rule, account_type = ex["cash_rule"], ex["account_type"]
+    if payload.get("strategy_id") != MOMENTUM:
+        if account_type:
+            raise ConfigurationRefused("a boost configuration states no execution account type, not {!r}".format(
+                account_type))
+        return
+    if rule not in CASH_RULES:
+        raise ConfigurationRefused("execution cash rule {!r} is not one of {}".format(rule, ", ".join(CASH_RULES)))
+    if account_type not in ("", ACCOUNT_TYPE_CASH, ACCOUNT_TYPE_MARGIN):
+        raise ConfigurationRefused("execution account type {!r} is not cash or margin".format(account_type))
+    if (rule == CASH_ACCOUNT) != (account_type == ACCOUNT_TYPE_CASH):
+        raise ConfigurationRefused("execution cash rule {!r} with account type {!r} is not a permitted combination".format(
+            rule, account_type))
+    if rule == CASH_ACCOUNT and ex["share_quantity"] == MINIMUM_LOT:
+        # Double quotes, as the engine's %q prints them: the manual quotes one
+        # message for both (docs/manual/momentum.md, "From targets to orders:
+        # the order planner").
+        raise ConfigurationRefused('execution cash rule "{}" with share quantity "{}" is refused: a cash-account '
+                                   'configuration is D7-F ("{}") only'.format(rule, MINIMUM_LOT, FRACTIONAL))
+    if payload.get("mode") == LIVE:
+        if not account_type:
+            raise ConfigurationRefused("a live momentum configuration names its account type (cash or margin)")
+        if rule == CASH_ACCOUNT:
+            raise ConfigurationRefused("a live cash-account configuration is refused until sales the run cannot see "
+                                       "are covered")
 
 
 def load_limits(path, journal_hash):
@@ -221,6 +268,7 @@ def load_limits(path, journal_hash):
             path, got, journal_hash))
     lim = _shape("limits", payload.get("limits"), "limits")
     ex = _execution(payload.get("execution"))
+    check_account_type(payload, ex)
     return Limits(max_exposure=lim["max_exposure"], max_orders_per_decision=lim["max_orders_per_decision"],
                   max_order_fraction=lim["max_order_fraction"], price_band=lim["price_band"],
                   max_snapshot_age=timedelta(minutes=ex["max_snapshot_age_minutes"]),

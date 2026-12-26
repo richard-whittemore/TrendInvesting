@@ -91,7 +91,7 @@ class Restartable:
         approval = self.work / (run + "-approval.json")
         self.as_of = self.clock.now()
         approved = subprocess.run(
-            ["go", "run", "./cmd/operator", "approve", "-log", str(self.engine_log), "-account",
+            ["go", "run", "./cmd/operator", "approve", "-log", os.path.realpath(str(self.engine_log)), "-account",
              scenario_harness.ACCOUNT, "-by", "owner", "-out", str(approval), "-positions", "SPY={}".format(self.held),
              "-cash", str(self.cash), "-currency", "USD", "-at", PAST], cwd=str(scenario_harness.repo),
             capture_output=True, text=True, env=dict(os.environ, GOTOOLCHAIN="local"))

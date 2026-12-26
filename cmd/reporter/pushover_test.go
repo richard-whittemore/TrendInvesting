@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // pushover is a fake Pushover messages API: it records the form each message
@@ -771,5 +772,47 @@ func TestTheRehearsalReinstallsTheForwarderAfterEveryCreateAndChecksItAfterEvery
 	after := regexp.MustCompile(`(?s)\n {2}after-restart\)\n.*?\n {4};;\n`).FindString(string(checks))
 	if !strings.Contains(after, "ti-sink-forward.service") || !strings.Contains(after, `"$forward/posts"`) {
 		t.Errorf("after-restart does not check that the forwarder runs and relays")
+	}
+}
+
+// The history-unavailable page keeps its whole alert key: what to do and
+// the full-text line are never cut, so that title's instruction must leave
+// the key room within Pushover's 1024 characters (alerts and dashboard,
+// "Pushover details"). The room is exact, not general: under every chain
+// cause, a repeated-key break's marker included, the key stays whole while
+// three times the account's length plus both log names' lengths is at most
+// historyPageNameBudget, 147: a 20-character account between log names of 43
+// and 44 characters. A repeated-key break has the longest key, and one
+// character more cuts it, so the budget is exact. The engines' real
+// names are far shorter (accounts boost, trad-ira and roth-ira; logs named
+// like run-2026-10-24.log, from run.env's TI_RUN), so a longer instruction
+// that shrinks the budget fails here first.
+func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {
+	const account = "momentum-ira-paper-2"
+	const historyPageNameBudget = 3*len(account) + 43 + 44
+	logName := func(n int) string { return "run-" + strings.Repeat("x", n-len("run-.log")) + ".log" }
+	page := func(previous int, cause, reason string) (report.Alert, string) {
+		broken := &restart.ChainError{Run: logName(43), Previous: logName(previous), Cause: cause, Reason: reason}
+		a := report.HistoryUnavailableAlert(account, report.History{Broken: broken}, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC))
+		return a, pushoverMessage(a)
+	}
+	whole := func(a report.Alert, msg string) bool {
+		return utf8.RuneCountInString(msg) <= pushoverMessageLimit && strings.HasPrefix(msg, a.Title+"\n\n") && strings.HasSuffix(msg, "\n\nAlert: "+a.Key+" ("+account+")")
+	}
+	repeats := restart.RepeatedKeyReason + " (line 2, at envelope)"
+	cases := map[string]string{
+		restart.CauseUnreadable: "that log cannot be read", restart.CauseHashMismatch: "it is not the log the owner approved",
+		restart.CauseIdentity: "that log is of another account", restart.CauseUnapproved: "it holds no run approval",
+		restart.CauseApproval: "its approval does not read", restart.CauseLoop: "the approvals name it twice",
+		restart.CauseUnreadable + " " + restart.RepeatedKeyReason: repeats,
+	}
+	for name, reason := range cases {
+		cause, _, _ := strings.Cut(name, " ")
+		if a, msg := page(historyPageNameBudget-3*len(account)-43, cause, reason); !whole(a, msg) {
+			t.Errorf("%s: the page (%d characters) cut the title or the key %q", name, utf8.RuneCountInString(msg), a.Key)
+		}
+	}
+	if a, msg := page(historyPageNameBudget-3*len(account)-43+1, restart.CauseUnreadable, repeats); whole(a, msg) || !strings.HasSuffix(a.Key, ":repeats-key") {
+		t.Errorf("one character past the budget still keeps the repeated-key key %q whole: the budget stated here is no longer exact", a.Key)
 	}
 }

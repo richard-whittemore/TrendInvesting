@@ -330,8 +330,14 @@ func publish(path string, raw []byte, prepare func(file *os.File, dir string) er
 }
 
 // install writes raw at path, refusing to replace anything there. The
-// record is mode 0640 in the inbox's group, the engine's: the engine reads
-// it through that group, and only its writer can change it. at is the
+// record is mode 0440 in the inbox's group, the engine's: the engine reads
+// it through that group, and nobody changes it by mistake (ADR 0026, note
+// of 2026-12-26). The mode is only a courtesy: what stops a hand edit is
+// the engine's check, at each scan of a run, of the records that run
+// settled; the same check across a restart comes when each note records the
+// hash (docs/manual/operator.md, "When a settled record fails its check").
+// The bytes go through the descriptor already
+// opened, so the read-only mode does not stop the write. at is the
 // record's stated time, which with its kind names the file.
 func install(path string, raw []byte, at time.Time) error {
 	dir := filepath.Dir(path)
@@ -363,7 +369,7 @@ func install(path string, raw []byte, at time.Time) error {
 }
 
 // readableByTheInboxsGroup gives file the group of the folder dir and mode
-// 0640. A new file takes its writer's group, not its folder's, so the
+// 0440. A new file takes its writer's group, not its folder's, so the
 // group is set explicitly.
 func readableByTheInboxsGroup(file *os.File, dir string) error {
 	info, err := os.Stat(dir)
@@ -375,7 +381,7 @@ func readableByTheInboxsGroup(file *os.File, dir string) error {
 			return err
 		}
 	}
-	return file.Chmod(0o640)
+	return file.Chmod(0o440)
 }
 
 func approve(args []string, out io.Writer) error {
@@ -394,6 +400,7 @@ func approve(args []string, out io.Writer) error {
 	currency := flags.String("currency", "", "the starting book's cash currency, such as USD")
 	neverSent := flags.String("never-sent", "", "the adapter's settlements of the orders the previous run released and it never sent, its PENDING_FILE.never-sent file, written by `relay.py settle-ended-run` once that run ended: a sale back to 98% settled there is stated not attempted, so the fresh run tries it again (ADR 0019)")
 	atFlag := flags.String("at", "", "when, as an RFC 3339 time; now when omitted")
+	stateDir := flags.String("state-dir", "", "with -first-run for Boost, the engine's state directory, in full, such as /var/lib/trend-investing/engines/boost: no Boost start is approved while its quarantine/ holds any entry (docs/manual/restart.md, \"A log set aside in quarantine\")")
 	if err := parse(flags, args); err != nil {
 		return err
 	}
@@ -414,6 +421,10 @@ func approve(args []string, out io.Writer) error {
 		return fmt.Errorf("operator: -strategy %q: the configuration's strategy_id is %s or %s", *strategy, event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum)
 	case !*firstRun && set["strategy"]:
 		return errors.New("operator: -strategy names a first run's strategy; a fresh run's is read from -log")
+	case !*firstRun && set["state-dir"]:
+		return errors.New("operator: -state-dir names a Boost first run's state directory; a fresh run's is the folder of -log: leave it out")
+	case *firstRun && set["state-dir"] && *strategy == event.TargetWeightStrategyMomentum:
+		return errors.New("operator: -state-dir is for a Boost first run; leave it out with -strategy momentum")
 	case !*firstRun && *logPath == "":
 		return errors.New("operator: -log is required: the previous run's durable log (or -first-run for an account's first run)")
 	case *outPath == "":
@@ -447,6 +458,11 @@ func approve(args []string, out io.Writer) error {
 		}
 		if err := approval.Validate(); err != nil {
 			return fmt.Errorf("operator: %w", err)
+		}
+		if *strategy != event.TargetWeightStrategyMomentum {
+			if err := admitBoostFirstRun(*outPath, *stateDir); err != nil {
+				return err
+			}
 		}
 		// A validated approval marshals (validated-payload-json).
 		raw, _ := json.MarshalIndent(approval, "", "  ")
@@ -546,6 +562,11 @@ func approve(args []string, out io.Writer) error {
 			return fmt.Errorf("operator: %w", err)
 		}
 	}
+	if !end.Momentum {
+		if err := admitBoostFreshRun(*outPath, *logPath); err != nil {
+			return err
+		}
+	}
 	// A validated approval marshals (validated-payload-json).
 	raw, _ := json.MarshalIndent(approval, "", "  ")
 	if err := create(*outPath, append(raw, '\n')); err != nil {
@@ -635,6 +656,93 @@ func writeBook(b *strings.Builder, book event.StartingBook) {
 	fmt.Fprintf(b, ", total cash %s %s; the adapter compares its first reading after a close with it\n", strconv.FormatFloat(book.TotalCash, 'f', -1, 64), book.Currency)
 }
 
+// existingApprovalError is the refusal for an -out that already exists: an
+// approval is evidence, never overwritten (ADR 0018).
+func existingApprovalError(path string) error {
+	return fmt.Errorf("operator: %s already exists; an approval is evidence and is never overwritten (ADR 0018)", path)
+}
+
+// admitBoostFreshRun is the last admission check of a Boost fresh run's
+// approval, after every other: an -out already there keeps its own refusal,
+// then the state directory, the folder of -log, must be named without doubt
+// (stateDirOf) and its quarantine/ must hold no entry
+// (restart.QuarantineBlockers; docs/manual/restart.md "A log set aside in
+// quarantine"; fail closed, AGENTS.md). It reads, never writes.
+func admitBoostFreshRun(outPath, logPath string) error {
+	if _, err := os.Lstat(outPath); err == nil {
+		return existingApprovalError(outPath)
+	}
+	if err := stateDirOf("-log", logPath); err != nil {
+		return err
+	}
+	return restart.QuarantineRefusal("operator", filepath.Dir(logPath))
+}
+
+// admitBoostFirstRun is admitBoostFreshRun for a Boost first run, whose
+// state directory is -state-dir, required: the operator refuses when it
+// cannot name the state directory, or when -out, absolute and clean, is not
+// a name directly in it, so a mistyped or other instance's -state-dir cannot
+// vouch for the quarantine/ of the folder the approval is written to.
+func admitBoostFirstRun(outPath, stateDir string) error {
+	if _, err := os.Lstat(outPath); err == nil {
+		return existingApprovalError(outPath)
+	}
+	if stateDir == "" {
+		return errors.New("operator: -state-dir is required for a Boost first run: the engine's state directory in full, such as /var/lib/trend-investing/engines/boost (docs/manual/operator.md, \"An account's first run\")")
+	}
+	if err := stateDirOf("-state-dir", stateDir); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(outPath) || filepath.Clean(outPath) != outPath || filepath.Dir(outPath) != stateDir {
+		return fmt.Errorf("operator: -out %s is not written in -state-dir %s: a Boost first run's approval goes straight into the state directory whose quarantine/ is checked, as the manual's command writes it (docs/manual/operator.md, \"An account's first run\")", outPath, stateDir)
+	}
+	return restart.QuarantineRefusal("operator", stateDir)
+}
+
+// stateDirOf refuses a -log (name "-log", the file, its folder the state
+// directory) or -state-dir path from which the engine's state directory
+// cannot be named without doubt: not absolute and already clean, any
+// component named quarantine in any case, any component that is a symbolic
+// link or cannot be inspected. Nothing is normalised or followed: with no
+// link in the path, the spelled path is the path (fail closed, AGENTS.md).
+func stateDirOf(name, p string) error {
+	refuse := func(reason string) error {
+		return fmt.Errorf("operator: cannot name the engine's state directory: %s; give the full path as the manual's commands do", reason)
+	}
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return refuse(fmt.Sprintf("%s %s is not an absolute, clean path", name, p))
+	}
+	parts := strings.Split(p, string(os.PathSeparator))
+	for _, part := range parts {
+		if strings.EqualFold(part, "quarantine") {
+			return refuse(fmt.Sprintf("%s is inside a quarantine folder", p))
+		}
+	}
+	prefix := ""
+	var last os.FileInfo
+	for _, part := range parts[1:] {
+		prefix += string(os.PathSeparator) + part
+		info, err := os.Lstat(prefix)
+		if err != nil {
+			return refuse(fmt.Sprintf("%s cannot be inspected: %v", prefix, err))
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return refuse(fmt.Sprintf("%s is a symbolic link: stop for a person", prefix))
+		}
+		last = info
+	}
+	if name == "-log" {
+		if last == nil || !last.Mode().IsRegular() {
+			return refuse(fmt.Sprintf("%s is not a regular file", p))
+		}
+		return nil
+	}
+	if last == nil || !last.IsDir() {
+		return refuse(fmt.Sprintf("%s is not an existing directory", p))
+	}
+	return nil
+}
+
 // create writes the approval raw at path, refusing to replace anything
 // there: an approval is evidence (ADR 0018). It is mode 0600, readable only
 // by the engine's user that writes it.
@@ -653,7 +761,7 @@ func create(path string, raw []byte) error {
 		return fmt.Errorf("operator: flush the approval: %w", err)
 	case stepLink:
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("operator: %s already exists; an approval is evidence and is never overwritten (ADR 0018)", path)
+			return existingApprovalError(path)
 		}
 		return fmt.Errorf("operator: create the approval: %w", err)
 	default:

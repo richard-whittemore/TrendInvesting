@@ -379,7 +379,12 @@ run_of() { systemctl show -p InvocationID --value "$engine"; }
 # schedule, whatever day the rehearsal runs (the provisioned weekend window
 # would correctly hold an operational page; the reporter's tests cover the
 # delayed and held cases; docs/manual/alerts-and-dashboard.md, "Paging invariant").
-printf 'TI_ESCALATE_AFTER=0\nTI_IBKR_MAINTENANCE_FILE=/nonexistent/ibkr-maintenance.json\n' >/etc/trend-investing/reporter.env
+# Both Flex token expiry dates are recorded, far off, as the owner records
+# them: with a date missing, a reporter firing sends its routine "expiry date
+# is not recorded" notice to ntfy, which no maintenance window holds (only a
+# unit failure or a Gateway logout is held), and the window's steps count
+# every page (docs/manual/reconciliation.md, "Flex token expiry").
+printf 'TI_ESCALATE_AFTER=0\nTI_IBKR_MAINTENANCE_FILE=/nonexistent/ibkr-maintenance.json\nTI_FLEX_EXPIRY_BOOST=2099-12-31\nTI_FLEX_EXPIRY_TRAD_IRA=2099-12-31\n' >/etc/trend-investing/reporter.env
 chmod 0644 /etc/trend-investing/reporter.env
 
 # Run 1: the engine starts, writes its own line, and fails.

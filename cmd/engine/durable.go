@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // createLogFile creates the file this process streams its durable log to,
@@ -27,10 +29,7 @@ func createLogFile(path string) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			if existing, readErr := recoverLogFile(path); readErr == nil && existing.Stopped {
-				return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
-			}
-			return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
+			return nil, existingLogError(path)
 		}
 		return nil, fmt.Errorf("engine: create the durable log: %w", err)
 	}
@@ -356,4 +355,204 @@ func lockInstance(logPath string) (*os.File, error) {
 		return nil, fmt.Errorf("engine: take the instance lock %s: %w: the engine does not start without it, since it is the proof the IBKR adapter's settle-ended-run reads that a run has ended (ADR 0019, amended 2026-10-22); keep the state folder on a local filesystem that supports flock", path, err)
 	}
 	return file, nil
+}
+
+// existingLogError is the refusal for a -log that already exists: a durable
+// log is evidence, never appended to or overwritten (ADR 0018). It names the
+// stopped-run remedy or the resume remedy, except for a log that repeats a
+// key, which is never offered to -resume: its refusal stops for a person and
+// keeps the log in place (ADR 0027, "How it is read";
+// docs/runbooks/durable-log.md, "A log that repeats a key").
+func existingLogError(path string) error {
+	existing, readErr := recoverLogFile(path)
+	if repeated := (*journal.RepeatedKeyError)(nil); errors.As(readErr, &repeated) {
+		return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); %w", path, readErr)
+	}
+	if readErr == nil && existing.Stopped {
+		return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
+	}
+	return fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
+}
+
+// admitBoostStart is the last admission check of a Boost start, after every
+// other (on a -resume, refuseSetAsideContinuation runs just before it and
+// makes the same check of an existing -log first): a -log that already
+// exists keeps its own refusal, then a start
+// refuses while the folder the log is created in has a quarantine/ that is
+// not an empty plain folder (restart.QuarantineBlockers; docs/manual/restart.md "A log set aside in
+// quarantine"; fail closed, AGENTS.md). It reads, never writes; the
+// exclusive create stays the final guard against overwriting evidence.
+func admitBoostStart(logPath string) error {
+	if _, err := os.Lstat(logPath); err == nil {
+		return existingLogError(logPath)
+	}
+	dir, _ := journal.SplitAsSpelled(logPath)
+	return restart.QuarantineRefusal("engine", dir)
+}
+
+// setAsideClass is what a quarantine entry is to a -resume of X.
+type setAsideClass int
+
+const (
+	setAsideWithin    setAsideClass = iota // a committed prefix of X ending in neither a stop's mark nor a torn tail: holds nothing beyond it
+	setAsideContinues                      // of X's start, continues X or cannot be shown to stay within it
+	setAsideRepeats                        // repeats a key: kept where it is for a person
+	setAsideUnproven                       // not shown to be within X: another start, unreadable, not a regular file
+)
+
+// setAsideFreshRun is the way on a refusal of a continuation names: a fresh
+// run from a reconciled baseline, never a resume (ADR 0019; ADR 0027, "An
+// unrecoverable log is set aside", note of 2026-12-26).
+const setAsideFreshRun = `start a fresh run from a reconciled baseline (ADR 0019's recovery procedure) with -approval naming %s, written by operator approve -log %s with the book read at IBKR (docs/runbooks/durable-log.md, "An unrecoverable log", step 3)`
+
+// refuseSetAsideContinuation refuses -resume of resumePath, whose log is
+// resumed, while that directory's quarantine folder holds a log a later run
+// recorded (ADR 0027, "An unrecoverable log is set aside", note of
+// 2026-12-26; fail closed, AGENTS.md). After the refusal of a -log that
+// already exists, it reads the start of each entry in every spelling of the
+// folder, opening only a regular file without following a link, and only to
+// refuse: nothing read there reaches the reducer, an approval or the
+// journal. For both strategies an entry of X's start that is not a
+// committed prefix of X ending in neither a clean stop's mark nor a torn
+// tail continued X, forked from its history or cannot be shown not to,
+// and an entry that repeats a key is kept where it is for a person. For an
+// IRA resume, any entry not shown to be such a prefix refuses too, whatever
+// its start, name or type; for Boost such an entry is left to
+// admitBoostStart, which refuses on presence. It writes nothing.
+func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Recovery, momentum bool) error {
+	if _, err := os.Lstat(logPath); err == nil {
+		return existingLogError(logPath)
+	}
+	dir, _ := journal.SplitAsSpelled(logPath)
+	if !os.IsPathSeparator(dir[len(dir)-1]) {
+		dir += string(os.PathSeparator)
+	}
+	blockers, err := restart.QuarantineBlockers(dir)
+	if err != nil {
+		if !momentum {
+			return nil
+		}
+		var layout *restart.QuarantineLayoutError
+		if errors.As(err, &layout) {
+			return fmt.Errorf("engine: %s is a %s, not a plain folder, so no IRA resume goes on: %s", layout.Path, layout.Kind, setAsideUnprovenWayOn(resumePath))
+		}
+		return fmt.Errorf("engine: %w; no IRA resume goes on: %s", err, setAsideUnprovenWayOn(resumePath))
+	}
+	var continues, repeats, unproven []string
+	for _, blocker := range blockers {
+		spelled := blocker
+		if !strings.Contains(blocker, "/") {
+			spelled = "quarantine/" + blocker
+		}
+		path := dir + spelled
+		class, cause := classifySetAside(path, resumed)
+		switch class {
+		case setAsideContinues:
+			if cause != "" {
+				// The cause the bounded read stopped on is named, so a read
+				// fault is seen for what it is.
+				path += " (" + cause + ")"
+			}
+			continues = append(continues, path)
+		case setAsideRepeats:
+			repeats = append(repeats, fmt.Sprintf("%s repeats a key (%s)", path, cause))
+		case setAsideUnproven:
+			unproven = append(unproven, fmt.Sprintf("%s (%s)", path, cause))
+		}
+	}
+	var parts []string
+	if len(continues) > 0 {
+		text := fmt.Sprintf("-resume names %s, but %s is a log of the same start that continues it, or cannot be shown to hold nothing beyond it (ADR 0027 §6): a log that a set-aside run continued is never resumed, because the resume would lose the orders, refusals and state that run recorded. Nothing is created. Stop for a person. ", resumePath, strings.Join(continues, ", "))
+		if len(repeats) > 0 {
+			// An entry that repeats a key stays where it is and the engine
+			// stays stopped until the owner decides (docs/runbooks/
+			// durable-log.md, "A log that repeats a key", step 3), so beside
+			// one this text orders neither a move nor a fresh run: a Boost
+			// start would refuse on its presence, and an IRA start would go
+			// on beside it undecided.
+			text += fmt.Sprintf(`Keep %s unchanged and never resume it, whatever is later done with the quarantine folder. While an entry that repeats a key sits in quarantine, the move-out and the fresh run wait for the owner's decision on that entry: leave the engine stopped (docs/runbooks/durable-log.md, "A log that repeats a key", step 3).`, resumePath)
+		} else {
+			text += fmt.Sprintf("Keep %s unchanged, never resume it, and %s. This stays true after the set-aside log is moved out of quarantine.", resumePath, fmt.Sprintf(setAsideFreshRun, resumePath, resumePath))
+			if momentum {
+				text += ` For an IRA the fresh run is the investigating person's recorded decision: reconciliation at IBKR alone cannot show whether a rebalance the set-aside run carried still needs clearance, and an IRA fresh start is not checked against the quarantine folder (docs/manual/restart.md, "Resuming after a crash"). Move every entry in quarantine, unchanged, to an evidence folder outside the state directory before that run, or its own crash resume is refused too. Moving it out does not make ` + resumePath + ` resumable.`
+			} else {
+				text += ` Before that fresh run, move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"): a Boost start refuses while any sits there. Moving it out does not make ` + resumePath + ` resumable.`
+			}
+		}
+		parts = append(parts, text)
+	}
+	if len(repeats) > 0 {
+		parts = append(parts, strings.Join(repeats, "; ")+`: it should not have been set aside; stop for a person; keep it unchanged where it is; do not move, edit, delete or restore over it, whatever another refusal of this folder says (docs/runbooks/durable-log.md, "A log that repeats a key"). Nothing is created.`)
+	}
+	if momentum && len(unproven) > 0 {
+		// Beside a continuation or a repeated key, the instruction above is
+		// the last word: the route that ends in a resume is left out, so the
+		// message never closes by permitting what it has just refused.
+		wayOn := setAsideUnprovenWayOn(resumePath)
+		if len(parts) > 0 {
+			wayOn = "The instruction above holds for it too."
+		}
+		parts = append(parts, fmt.Sprintf("-resume names %s, but %s is not shown to hold nothing beyond %s: a set-aside run may have continued or followed %s, and a log a later run continued or followed is never resumed, so no IRA resume goes on while it sits there. Nothing is created. %s", resumePath, strings.Join(unproven, ", "), resumePath, resumePath, wayOn))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New("engine: " + strings.Join(parts, " "))
+}
+
+// setAsideUnprovenWayOn is the way on from an IRA resume refused on an
+// entry not shown to be within the resumed log.
+func setAsideUnprovenWayOn(resumePath string) string {
+	return fmt.Sprintf(`Stop for a person and keep every log unchanged. If an entry may be a run that continued or followed %s (a fresh run approved from it, or a resume of it), or you cannot tell, never resume %s: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3). Only once a person has established, from its records, that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") and resume.`, resumePath, resumePath, resumePath)
+}
+
+// classifySetAside reads the start of the quarantine entry at path against
+// resumed. It opens only a regular file: Lstat first, so a link, folder or
+// special file is never opened, then an open that follows no link and never
+// blocks, checked on the handle, so the entry checked is the entry read.
+// The read is bounded to resumed's committed entry count plus one, in
+// groups: a deliberate over-bound, never less than resumed's group count
+// plus one, so an entry no longer than resumed is read whole and its clean
+// stop's mark, a torn tail and any damage after its committed part are seen.
+func classifySetAside(path string, resumed journal.Recovery) (class setAsideClass, cause string) {
+	if info, err := os.Lstat(path); err != nil {
+		return setAsideUnproven, err.Error()
+	} else if !info.Mode().IsRegular() {
+		return setAsideUnproven, "not a regular file, not opened"
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- an entry of the quarantine folder of the directory the operator names with -log.
+	if err != nil {
+		return setAsideUnproven, err.Error()
+	}
+	defer func() { _ = file.Close() }()
+	if info, err := file.Stat(); err != nil {
+		return setAsideUnproven, err.Error()
+	} else if !info.Mode().IsRegular() {
+		return setAsideUnproven, "not a regular file, not read"
+	}
+	var repeated *journal.RepeatedKeyError
+	rec, err := journal.RecoverLogStart(file, len(resumed.Entries)+1)
+	if err != nil {
+		if errors.As(err, &repeated) {
+			return setAsideRepeats, err.Error()
+		}
+		if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+			return setAsideUnproven, seekErr.Error()
+		}
+		start, startErr := journal.RecoverLogStart(file, 1)
+		switch {
+		case errors.As(startErr, &repeated):
+			return setAsideRepeats, startErr.Error()
+		case startErr == nil && restart.OfStart(resumed, start):
+			return setAsideContinues, err.Error()
+		}
+		return setAsideUnproven, err.Error()
+	}
+	switch {
+	case !restart.OfStart(resumed, rec):
+		return setAsideUnproven, "a log of another start"
+	case restart.ContinuesStart(resumed, rec):
+		return setAsideContinues, ""
+	}
+	return setAsideWithin, ""
 }

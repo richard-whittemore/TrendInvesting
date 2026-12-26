@@ -9,8 +9,18 @@ sized or valued from it.
 When: at each tick, 9:30 New York and every READING_EVERY after it, up to
 and not including that day's close (an early close included). A tick is
 judged once, at the loop's first turn after it and within TICK_GRACE. One
-that cannot be used, for any reason, is missed: it is never read again and
-never made up.
+that cannot be used, for any reason, is missed and never made up. Whether a
+tick was already read is judged from the run's engine log, never from
+memory alone: a tick with a committed reading whose time falls in its own
+five minutes is never read again, a restart inside the grace minute
+included. A restart there may try again an attempt that left no trace in
+the log (a failed read, a reading dropped unsent). The guarantee is per
+engine run: a fresh run holds only its own log, and reads nothing until its
+first full snapshot. Two upgrade limits stand (docs/manual/ibkr-adapter.md,
+"The margin reading during the day"): a reading an adapter older than this
+rule left awaiting its reply is asked for again as any input is, and a
+reading such an adapter stamped before its tick is not counted as that
+tick's.
 
 A tick is used only when nothing waits: the link up and reconciled, no
 reconciliation owed, no delivery part sent, the outbox empty and no input
@@ -34,7 +44,8 @@ Who and from when, judged from the run's own log (_held_by_log):
 
 A reading is sent only with both values read as US dollars from one ended
 download, stamped with IBKR's server time after it, inside the session, not
-ahead of the adapter's clock and later than every reading the log holds (the
+ahead of the adapter's clock, inside the tick's own five minutes
+[tick, tick + READING_EVERY), and later than every reading the log holds (the
 engine refuses one that is not, and whole seconds are compared, so two never
 share one, a restart between them included). Otherwise there is no record:
 an unavailable balance is not zero (ADR 0019). A failed reading raises
@@ -54,7 +65,6 @@ later turn, or at a later start, is dropped (drop_unsent): a late one would
 page on an old figure, and a later run may hold no full snapshot.
 """
 import functools
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -62,7 +72,7 @@ from account import (EXCESS_LIQUIDITY, NET_LIQUIDATION, SnapshotIncomplete, _ser
                      end_account_values)
 from connection import NotConnected
 from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calendar
-from relay import read_engine_log
+from relay import _strict_loads, read_engine_log
 from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS, margin_balance_problems
 from values import is_unset_figure
 from wire import kinds
@@ -116,7 +126,7 @@ def delivery_part_sent(delivery):
 def _header_version(path):
     """The strategy version the engine log's first line states, without reading the rest of it."""
     with open(path, encoding="utf-8") as f:
-        return json.loads(f.readline())["strategy_version"]
+        return _strict_loads(f.readline())["strategy_version"]
 
 
 def _time(text):
@@ -200,7 +210,7 @@ class MarginReadings:
         if tick is None or tick == self._tick:
             return False
         self._tick = tick
-        last, spends, unfit = self._held_by_log(conn.config.account_id, now)
+        last, reading, spends, unfit = self._held_by_log(conn.config.account_id, now)
         if unfit is None:
             if not self._said_none:
                 self._said_none = True
@@ -208,9 +218,20 @@ class MarginReadings:
                          "none (Boost from rules %s, with the Excess Liquidity thresholds set)",
                          ".".join(map(str, FIRST_RULES)))
             return False
+        # Judged before anything else holds the tick, so an input still
+        # awaiting its reply never makes a read tick look missed.
+        if reading is not None and reading >= tick + READING_EVERY:
+            log.warning("ibkr margin reading of %s not read: the engine's log holds a reading at %s, later than this "
+                        "tick (a clock or ordering discrepancy)", tick.strftime("%H:%M UTC"),
+                        reading.strftime("%H:%M:%S UTC"))
+            return False
+        if reading is not None and reading >= tick:
+            log.info("ibkr margin reading of %s is already in the engine's log; not read again",
+                     tick.strftime("%H:%M UTC"))
+            return False
         why = held() or self.held_by_queue() or unfit
         if not why:
-            payload, why = self._payload(conn, last, spends)
+            payload, why = self._payload(conn, tick, last, spends)
             why = why or held() or self.held_by_queue()
         if not why:
             try:
@@ -230,37 +251,46 @@ class MarginReadings:
         return "an input waits to be sent" if self._outbox.load() else ""
 
     def _held_by_log(self, account, now):
-        """(the latest reading's time, spends, why none may be sent now) from the run's log.
+        """(the latest reading's time, the latest margin reading's, spends, why none may be sent now) from the run's log.
 
-        spends(at) is _spends_the_sale of the latest full snapshot at that
-        time. All three are None when the run reads no margin.
+        The first is the latest of every full snapshot's and margin reading's
+        time, which a new reading must be later than; the second is the
+        latest account.margin.reading's as_of alone, None for none, which
+        says whether a tick was already read. spends(at) is _spends_the_sale
+        of the latest full snapshot at that time. All four are None when the
+        run reads no margin. The log is read with its record hash chain
+        checked, so a record changed in place is a reason like any other.
 
         A log that cannot be read is a reason here and nothing more: the
         loop's own reads of it, before each input, are what stop the adapter.
         """
         try:
             if not reads_margin(_header_version(self._engine_log_path)):
-                return None, None, None
-            inputs = read_engine_log(self._engine_log_path).inputs
+                return None, None, None, None
+            inputs = read_engine_log(self._engine_log_path, verify_chain=True).inputs
             settings = next((i.payload for i in inputs if i.event_type == CONFIGURATION_TYPE), {})
             limits = settings.get("limits") or {}
             if not all(limits.get(t) for t in THRESHOLDS):
-                return None, None, None
+                return None, None, None, None
             if settings.get("account_id") != account:
-                return None, None, "the engine's configuration is for another account; no reading in this run"
+                return None, None, None, "the engine's configuration is for another account; no reading in this run"
             snapshot = next((i.payload for i in reversed(inputs) if i.event_type == BROKER_SNAPSHOT_TYPE), None)
             if snapshot is None:
-                return None, None, "no full account snapshot yet; no reading until the run's first full account snapshot"
+                return (None, None, None,
+                        "no full account snapshot yet; no reading until the run's first full account snapshot")
             max_age = (settings.get("execution") or {}).get("max_snapshot_age_minutes")
             spends = functools.partial(_spends_the_sale, snapshot, max_age)
-            return max(at for at in map(_read_at, inputs) if at is not None), spends, spends(now)
+            reading = max((_read_at(i) for i in inputs if i.event_type == MARGIN_READING_TYPE), default=None)
+            return max(at for at in map(_read_at, inputs) if at is not None), reading, spends, spends(now)
         except Exception as err:  # noqa: BLE001 - reads files only; a reading is absent, never a stop (ADR 0026)
-            return None, None, "the engine's log could not be judged ({})".format(type(err).__name__)
+            return None, None, None, "the engine's log could not be judged ({})".format(type(err).__name__)
 
-    def _payload(self, conn, last, spends):
-        """(the record's payload, why there is none), one of them empty, from one read of IBKR.
+    def _payload(self, conn, tick, last, spends):
+        """(the record's payload, why there is none), one of them empty, from one read of IBKR for tick.
 
-        last and spends are _held_by_log's.
+        last and spends are _held_by_log's. IBKR's time must fall in the
+        tick's own five minutes, so no reading of one tick is stamped in
+        another's and the log alone says which ticks were read.
         """
         read, why = self._read(conn)
         if why:
@@ -268,6 +298,11 @@ class MarginReadings:
         net, excess, as_of = read
         if as_of > self._now():
             return None, "IBKR's time {} is ahead of this server's".format(as_of.strftime("%H:%M:%S"))
+        # First, so a time in no year the calendar knows is a miss, never a
+        # stop (nyse_calendar.OutOfRange), and one just before the opening
+        # tick names the tick, not the session.
+        if not tick <= as_of < tick + READING_EVERY:
+            return None, "IBKR's time {} is outside the tick it was read for".format(as_of.strftime("%H:%M:%S"))
         if not market_open(as_of):
             return None, "it was read outside the session"
         if as_of <= last:

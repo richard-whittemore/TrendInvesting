@@ -74,6 +74,19 @@ const (
 	// CashRuleTotal funds buys from total cash, settled and unsettled, plus
 	// the proceeds the rebalance's sells realise.
 	CashRuleTotal = "total-cash"
+	// CashRuleCashAccount is a Cash-type account's rule (ADR 0026, amendment
+	// of 2026-12-25): a rebalance with any sell plans no buy phase, and a
+	// buy-only phase is funded from total cash less the gross of in-window
+	// sales, capped by settled cash when the snapshot reads it.
+	CashRuleCashAccount = "cash-account"
+)
+
+// The account types an IRA's configuration may state (ADR 0026, amendment
+// of 2026-12-25). Only cash pairs with cash-account; margin and an absent
+// type pair with total-cash or settled-cash.
+const (
+	AccountTypeCash   = "cash"
+	AccountTypeMargin = "margin"
 )
 
 // ShareQuantityMinimumLot is D7-L: whole shares rounded toward zero, with
@@ -243,6 +256,10 @@ type ExecutionConfiguration struct {
 	// configuration's bytes or hash, and the joint account's execution
 	// section encodes only what it sets.
 	CashRule string `json:"cash_rule,omitzero"`
+	// AccountType is one of the AccountType constants or empty for a
+	// configuration recorded before it existed (ADR 0026, amendment of
+	// 2026-12-25); omitted when empty, so no earlier bytes or hash change.
+	AccountType string `json:"account_type,omitzero"`
 	// ShareQuantity selects D7-L or D7-F; FractionalIncrement is D7-F
 	// only and defaults to 0.0001 (ADR 0026, point 2).
 	ShareQuantity       string `json:"share_quantity,omitzero"`
@@ -340,6 +357,7 @@ func (p TargetWeightConfigurationPayload) Validate() error {
 	case TargetWeightStrategyMomentum:
 		errs = append(errs, p.Momentum.validate()...)
 		errs = append(errs, p.Execution.validate()...)
+		errs = append(errs, p.Execution.liveAccountType(p.Mode)...)
 		if p.Glide.isZero() {
 			errs = append(errs, errors.New("a momentum configuration's glide path is required"))
 		} else {
@@ -556,8 +574,25 @@ func (c ExecutionConfiguration) validate() []error {
 	if c.CashBufferFraction != nil && (!isFinite(*c.CashBufferFraction) || *c.CashBufferFraction < 0 || *c.CashBufferFraction > 0.05) {
 		errs = append(errs, errors.New("execution.cash_buffer_fraction must be finite and in [0, 0.05]"))
 	}
-	if c.CashRule != CashRuleSettled && c.CashRule != CashRuleTotal {
-		errs = append(errs, fmt.Errorf("execution cash rule %q is not %q or %q", c.CashRule, CashRuleSettled, CashRuleTotal))
+	switch c.CashRule {
+	case CashRuleSettled, CashRuleTotal, CashRuleCashAccount:
+		if c.AccountType != "" && c.AccountType != AccountTypeCash && c.AccountType != AccountTypeMargin {
+			errs = append(errs, fmt.Errorf("execution account type %q is not %q or %q", c.AccountType, AccountTypeCash, AccountTypeMargin))
+		} else if (c.CashRule == CashRuleCashAccount) != (c.AccountType == AccountTypeCash) {
+			// ADR 0026, amendment of 2026-12-25: cash only with cash-account;
+			// margin or absent only with total-cash or settled-cash.
+			errs = append(errs, fmt.Errorf("execution cash rule %q with account type %q is not a permitted combination: cash pairs only with %q, margin or none with %q or %q",
+				c.CashRule, c.AccountType, CashRuleCashAccount, CashRuleTotal, CashRuleSettled))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("execution cash rule %q is not %q, %q or %q", c.CashRule, CashRuleSettled, CashRuleTotal, CashRuleCashAccount))
+	}
+	if c.CashRule == CashRuleCashAccount && c.ShareQuantity == ShareQuantityMinimumLot {
+		// Fail closed, live and replayed: cash-account is D7-F only (ADR
+		// 0026, note of 2026-12-26, "cash-account is D7-F only"). No
+		// recorded run holds the pair, so the rules version is kept.
+		errs = append(errs, fmt.Errorf("execution cash rule %q with share quantity %q is refused: a cash-account configuration is D7-F (%q) only",
+			c.CashRule, c.ShareQuantity, ShareQuantityFractional))
 	}
 	if c.ShareQuantity != ShareQuantityMinimumLot && c.ShareQuantity != ShareQuantityFractional {
 		errs = append(errs, fmt.Errorf("execution share quantity %q is not %q, or fractional", c.ShareQuantity, ShareQuantityMinimumLot))
@@ -657,6 +692,22 @@ func validTradingMode(mode string) bool {
 	return false
 }
 
+// liveAccountType refuses a live IRA configuration that states no account
+// type, and a live cash-account one until the sales the run cannot see are
+// covered (ADR 0026, amendment of 2026-12-25, "Live refusals").
+func (c ExecutionConfiguration) liveAccountType(mode string) []error {
+	if mode != TradingModeLive {
+		return nil
+	}
+	switch {
+	case c.AccountType == "":
+		return []error{errors.New("a live momentum configuration names its account type (execution.account_type cash or margin)")}
+	case c.CashRule == CashRuleCashAccount:
+		return []error{errors.New("a live cash-account configuration is refused until sales the run cannot see are covered: a previous run's, a hand sale's or a Flex-only sale's proceeds are not yet counted as unsettled")}
+	}
+	return nil
+}
+
 // TargetWeightConfigurationHash derives a target-weight run's configuration
 // hash by ADR 0016's derivation: SHA-256 over "target-weight-configuration/v"
 // + the schema version + "\n" + canonicalJSON(payload), hex encoded and
@@ -683,6 +734,9 @@ func TargetWeightConfigurationHash(payload TargetWeightConfigurationPayload) str
 	if payload.Execution.ShareQuantity == ShareQuantityFractional {
 		execution["fractional_increment"] = payload.Execution.FractionalIncrement
 		execution["rounding_slack_per_order"] = payload.Execution.RoundingSlackPerOrder
+	}
+	if payload.Execution.AccountType != "" {
+		execution["account_type"] = payload.Execution.AccountType
 	}
 	if payload.Execution.CashBufferFraction != nil {
 		execution["cash_buffer_fraction"] = *payload.Execution.CashBufferFraction

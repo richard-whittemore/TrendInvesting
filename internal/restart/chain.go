@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -41,12 +42,27 @@ const (
 	// CauseUnapproved is a log holding no approval that is not a dry run's
 	// first run.
 	CauseUnapproved = "unapproved"
-	// CauseApproval is a log holding more than one approval, or one that
+	// CauseApproval is a log holding more than one approval, one that is
+	// not its second record, straight after its configuration, or one that
 	// does not read.
 	CauseApproval = "approval"
 	// CauseLoop is a chain of approvals that names a log twice.
 	CauseLoop = "loop"
 )
+
+// RepeatedKeyReason begins the reason of a break at an earlier log that
+// repeats a key. Its cause is CauseUnreadable, as for any log that does not
+// read, but its remedy is the opposite: the log is left exactly as it is and
+// never restored over (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log
+// that repeats a key"), so a reader that tells breaks apart tells this one
+// by RepeatsKey.
+const RepeatedKeyReason = "that log repeats a key"
+
+// RepeatsKey reports whether e is a break at an earlier log that repeats a
+// key (RepeatedKeyReason).
+func RepeatsKey(e *ChainError) bool {
+	return e != nil && e.Previous != "" && e.Cause == CauseUnreadable && strings.HasPrefix(e.Reason, RepeatedKeyReason)
+}
 
 // ChainError is a chain of runs that cannot be followed back to its first
 // run. Run is the log whose approval names the broken link, and Previous the
@@ -84,7 +100,11 @@ func PreviousLogApproved(recovery journal.Recovery, approval event.OperatorRunAp
 // paper or live log with no approval states no starting book, so it is a
 // broken link, as is an earlier dry-run log holding nothing past its
 // configuration, which cannot be told from a fresh run's start cut short
-// before its approval was recorded. The current log is the head of the
+// before its approval was recorded. Only an approval that is the log's
+// second record, straight after its configuration, is followed: the engine
+// applies no other (ADR 0027, amended 2026-10-17), so a log holding one
+// anywhere else is a broken link at that log, refused before the log its
+// approval names is read. The current log is the head of the
 // chain, named by no other log, so the current log holding only its
 // configuration, in any mode, is a start in progress, not a break: it is
 // returned as the chain's one link (StartInProgress). Each earlier log must be the one the approval names,
@@ -116,7 +136,7 @@ func FollowChain(current string, read LogReader) ([]Link, error) {
 	}
 	name, mode := current, want.Mode
 	for {
-		approval, refused := approvalOf(name, recovery)
+		approval, refused := approvalOf(name, recovery, true)
 		if refused != nil {
 			return refuse(refused)
 		}
@@ -141,7 +161,7 @@ func FollowChain(current string, read LogReader) ([]Link, error) {
 			// by: it is left exactly as it is and never restored over
 			// (AGENTS.md rule 6; ADR 0027, "How it is read";
 			// docs/runbooks/durable-log.md, "A log that repeats a key").
-			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("that log repeats a key (line %d, at %s): it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (docs/runbooks/durable-log.md, \"A log that repeats a key\")", repeated.Line, repeated.Path)})
+			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("%s (line %d, at %s): it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (docs/runbooks/durable-log.md, \"A log that repeats a key\")", RepeatedKeyReason, repeated.Line, repeated.Path)})
 		}
 		if err != nil {
 			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("that log cannot be read (%v): restore it from a backup of the log as the engine wrote it, keeping its modification time (cp -p or rsync -a) so it stays older than the current log, owned by the engine's user; if it cannot be recovered, the history starts at the first intact run, and a log moved into quarantine is never put back", err)})
@@ -205,17 +225,50 @@ func identityOf(name string, recovery journal.Recovery) (identity, *ChainError) 
 	return identity{id.AccountID, id.Mode}, nil
 }
 
-// approvalOf returns the run's one committed approval, nil when it holds
-// none; two, or one that does not decode, refuse.
-func approvalOf(name string, recovery journal.Recovery) (*event.OperatorRunApprovedPayload, *ChainError) {
+// approvalOf returns the run's one committed approval input, nil when it
+// holds none; two, or one that does not decode, refuse. With placed, it also
+// refuses an approval that is not the log's second record, straight after
+// its opening configuration input: the engine applies an approval only
+// there (ADR 0027, amended 2026-10-17). The engine's resume refuses one at
+// any other index of the log's records, and its handler, like the report's
+// readers, takes one only straight after the configuration, so one anywhere
+// else names no earlier run the engine started from, and following it would
+// join another log's equity and costs to the history. Placement is necessary
+// for an approval to have been applied, not sufficient, so with placed the
+// approval must also be one the engine applied (appliedApproval): its
+// source, sequence, configuration hash, strategy version, schema version,
+// account and strategy's state, and an IRA's acceptance of it. The checks
+// run per approval input in log order, as the engine's resume makes them: a
+// second approval, then the placement of the first, then the rest. Without
+// placed the approval is only decoded. Records of the approval's type that are not inputs are not the
+// approval the engine read, and are skipped.
+func approvalOf(name string, recovery journal.Recovery, placed bool) (*event.OperatorRunApprovedPayload, *ChainError) {
 	var found *event.OperatorRunApprovedPayload
-	for _, entry := range recovery.Entries {
+	for i, entry := range recovery.Entries {
 		env := entry.Envelope
 		if entry.Kind != journal.KindInput || env.Type != event.OperatorRunApprovedEventType {
 			continue
 		}
 		if found != nil {
 			return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: "it holds more than one run approval; a run holds at most one"}
+		}
+		if placed && !secondAfterConfiguration(recovery.Entries, i) {
+			return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not its second record, straight after its configuration, so the engine did not apply it and it names no earlier run the engine started from (ADR 0027, amended 2026-10-17): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID)}
+		}
+		if placed {
+			applied, err := appliedApproval(recovery.Entries, i, name)
+			switch {
+			case errors.Is(err, errAcceptedNone) && onlyApproval(recovery.Entries):
+				// The engine writes this log when its run refuses the
+				// approval, and restart.md gives it its own remedy; a log
+				// of more than one approval keeps the stop for a person
+				// (ADR 0027: a run holds at most one).
+				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): check the log's identity, then move it unchanged into the quarantine folder and approve the run before it, as docs/manual/restart.md says for `its run refused its approval ... and accepted none`", env.ID, err)}
+			case err != nil:
+				return nil, &ChainError{Run: name, Cause: CauseApproval, Reason: fmt.Sprintf("its run approval %s is not one the engine applied, so it names no earlier run the engine started from (%v): keep the log unchanged and stop for a person (docs/manual/restart.md)", env.ID, err)}
+			}
+			found = applied
+			continue
 		}
 		approval, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 		if err != nil {
@@ -224,6 +277,73 @@ func approvalOf(name string, recovery journal.Recovery) (*event.OperatorRunAppro
 		found = &approval
 	}
 	return found, nil
+}
+
+// onlyApproval reports whether entries hold exactly one run approval input
+// (ADR 0027: a run holds at most one).
+func onlyApproval(entries []journal.Entry) bool {
+	n := 0
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.OperatorRunApprovedEventType {
+			n++
+		}
+	}
+	return n == 1
+}
+
+// appliedApproval returns the approval at index i of entries, already in
+// its place, when the engine that wrote the log applied it, and otherwise
+// why not, by the engine's own rule, taking the stricter side where its
+// readers differ (ADR 0027, amended 2026-10-17, notes of 2026-10-28 and
+// 2026-12-17): the configuration names Boost or Momentum; both inputs are
+// the engine's, at sequences 1 and 2, the approval of the configuration's
+// hash and strategy version, at a schema version the handler reads, for
+// the configuration's account, stating only that strategy's state in force
+// (checkApprovalPlace, checkApprovalContents); a Boost log records no
+// acceptance; and an IRA's run accepted this approval, the only evidence
+// it was applied, since its log commits a refused approval with no mark
+// (acceptedApprovalIndex). The Boost readers' rules-version check is not
+// applied: a chain of runs spans rules versions, and every upgrade is a
+// fresh run (ADR 0016).
+func appliedApproval(entries []journal.Entry, i int, name string) (*event.OperatorRunApprovedPayload, error) {
+	strategy, err := logStrategy(entries, name)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("its strategy cannot be read, so neither Boost's nor Momentum's approval rule applies: %w", err)
+	case strategy != event.TargetWeightStrategyBoost && strategy != event.TargetWeightStrategyMomentum:
+		return nil, fmt.Errorf("it is a log of strategy %q, which is neither Boost nor Momentum, so no approval rule applies", strategy)
+	}
+	if err := checkApprovalPlace(entries, i, name); err != nil {
+		return nil, err
+	}
+	approval, err := checkApprovalContents(entries, entries[i].Envelope, strategy, name)
+	if err != nil {
+		return nil, err
+	}
+	if strategy == event.TargetWeightStrategyBoost {
+		for _, entry := range entries {
+			if entry.Kind == journal.KindDecision && entry.Envelope.Type == event.RunApprovalAcceptedEventType {
+				return nil, acceptanceOutsideMomentum(name, entry.Envelope.ID)
+			}
+		}
+		return approval, nil
+	}
+	accepted, _, err := acceptedApprovalIndex(entries, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case accepted != i:
+		return nil, fmt.Errorf("engine: its run accepted no approval at its second record, so %s was not applied (ADR 0027, note of 2026-10-28)", entries[i].Envelope.ID)
+	}
+	return approval, nil
+}
+
+// secondAfterConfiguration reports whether the record at index i of entries
+// is the log's second, straight after its opening target-weight
+// configuration input (ADR 0027, amended 2026-10-17).
+func secondAfterConfiguration(entries []journal.Entry, i int) bool {
+	first := entries[0]
+	return i == 1 && first.Kind == journal.KindInput && first.Envelope.Type == event.TargetWeightConfigurationEventType
 }
 
 // LoggedFile is a durable log in a log directory and when it was last
@@ -294,8 +414,14 @@ func ChainHead(files []LoggedFile, start, read LogReader) (head, newer string, e
 		}
 		starts[i] = r
 		// A log whose approval does not read names no log here; following
-		// the chain refuses it, naming it.
-		if approval, refused := approvalOf(f.Name, r); refused == nil && approval != nil && !approval.FirstRun() {
+		// the chain refuses it, naming it. An approval out of its place,
+		// within the records the start reader returns, still names its
+		// previous log here: with a whole-log start the log holding it
+		// stays the head and following the chain from it refuses it,
+		// rather than the log it names standing as the head with a whole
+		// history. An approval beyond the start's records is not seen
+		// here and names nothing (ADR 0027, amended 2026-10-17).
+		if approval, refused := approvalOf(f.Name, r, false); refused == nil && approval != nil && !approval.FirstRun() {
 			named[approval.PreviousLog] = true
 		}
 	}

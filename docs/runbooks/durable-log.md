@@ -31,8 +31,10 @@ procedure. An upgrade is always a new run.
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
    **If the build changes Boost's rules version**, read
-   [restart](../manual/restart.md), "Before installing a build that changes
-   Boost's rules version". The new build refuses every Boost log whose
+   [restart](../manual/restart.md), "The recoverable list" and "Before
+   installing a build that changes Boost's rules version". Unless the
+   rules-bump change listed the old version in `BoostRecoverableRules`
+   (no build lists one today), the new build refuses every Boost log whose
    approval was recorded under the old rules, so `operator approve -log`
    (step 7) writes nothing for Boost, and an approval the old build wrote
    before the install is refused by the new engine's own start check. Boost
@@ -62,8 +64,26 @@ procedure. An upgrade is always a new run.
    prints.
 
    3a. **For Boost after a rules version change, check before installing.**
-   With the old build still installed, hold the install unless every one
-   of these holds. Holding means: start a fresh run on the old build with an
+   If the new build lists the old rules version as recoverable (none does
+   today), the restart readers (the end state, the latch, the incident, the
+   sale attempt and the pending cash check) read the old log as if it had
+   been recorded under the new rules, so the new build carries its latch
+   and incident forward. No build carries the kill switch: a fresh run
+   starts with it released, whatever the old log recorded. Then skip the first-run steps (the
+   first-run approval) and the hold on a
+   latch or incident in the "end state is unlatched with no incident"
+   bullet below; step 7 approves the latest log as for any fresh run. Still
+   run that bullet's `operator approve -log` command: it must still exit 0
+   and its file must name the log you stopped, and only its `boost.latched`
+   and `incident_in_force` values are set aside. It prints the kill switch
+   line only when it writes the approval, so a refusal holds the install
+   and never counts as "not engaged". Every other check below still applies.
+   If the new build does not list the old version (every version today),
+   every reader refuses the old log with `does not establish the current
+   Boost rules`, so nothing it recorded carries forward and every check
+   below applies, the latch and incident hold included. In both cases, with
+   the old build still installed, hold the install unless every check that
+   applies holds. Holding means: start a fresh run on the old build with an
    approval of the latest log ("Start a fresh run after an earlier one"),
    and try again after a later session.
    - **Still no undecided pending cash difference.** Run the same check as
@@ -103,7 +123,8 @@ procedure. An upgrade is always a new run.
    If the command says the kill switch was engaged when the log ended,
    record it again in Boost's inbox before the new run starts, with the
    full command in [the kill switch](../manual/states-and-kill-switch.md#the-kill-switch),
-   and check that it was recorded: a first run starts with it released.
+   and check that it was recorded: a fresh run or a first run starts with
+   it released.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -114,13 +135,18 @@ procedure. An upgrade is always a new run.
    trading decision.
 7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
    `-resume`. The new log begins with its own configuration input. For
-   Boost after a rules version change (checked at step 3a), approve a first
-   run instead: a first run's approval is refused while the state directory
-   holds an earlier run, so first move each of Boost's logs, unchanged, into
-   the quarantine folder as in "An unrecoverable log", steps 1 and 2. The
-   new run's adapter follows the Run approvals back only to the first run,
-   so it reads none of them. Then use `operator approve -first-run` with the
-   book you reconciled at step 6 ([operator](../manual/operator.md)). The
+   Boost after a change to a rules version the new build does not list as
+   recoverable (checked at step 3a), approve a first run instead: a first run's approval is refused while the state directory
+   holds an earlier run, so first move each of Boost's logs, unchanged, out
+   of the state directory to an evidence folder outside it, as
+   [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
+   says (steps 1 to 3 apply to a log moved straight there), never into
+   `quarantine/`: a Boost start and its approval are refused while
+   `quarantine/` holds any entry. The new run's adapter follows the Run
+   approvals back only to the first run, so it reads none of them. Then use
+   `operator approve -first-run -state-dir /var/lib/trend-investing/engines/boost`
+   with the book you reconciled at step 6 and `-out` directly in that folder
+   ([operator](../manual/operator.md)). The
    new `TI_RUN` needs its market-data warm-up before the adapter starts, as
    for any new run ([market data](../manual/market-data.md)).
 8. **Check** the new run's first session against the broker before leaving it
@@ -131,6 +157,9 @@ If `-resume` is refused with "does not resume across builds", you are at step
 resume with the `-config` and `-as-of` the logged run started with.
 
 ## Restarting an engine
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 systemd never restarts an engine (`Restart=no`), and a reboot leaves every
 engine stopped. Every start is this owner step. First decide which case it is
@@ -176,13 +205,16 @@ The engine reads its settings from
      below), or resume the crashed run's own log with `engine -resume`.
    - "cannot be matched to any run": the first run's log (or another log
      beside a stream folder) is missing its readable head, with or without
-     a folder of the new name. Restore the first run's log from the backup
-     as the engine wrote it; never run the data job's warm-up for the new
-     name. For an old run's log, move its folder and its log aside once its
-     run has ended.
+     a folder of the new name. Write nothing, stop every data timer, keep
+     the logs and folders as they are and bring it to the owner; never
+     restore a server snapshot for it (the only backup is the whole server,
+     server.md, "Backups"), and never run the data job's warm-up for the new
+     name. Only for an old run's log, once its run has ended, move its
+     folder and its log aside as "A crash resume" says.
    - "does not follow its record hash chain": a log compared was changed
-     after the engine wrote it. Restore it from the backup as the engine
-     wrote it; never edit it.
+     after the engine wrote it. Never edit it: write nothing, stop every
+     data timer, keep the log as the engine wrote it and bring it to the
+     owner; never restore a server snapshot for it.
    - "has more than one stream folder": a warm-up was run for the new name.
      Move that folder out of `streams/boost/`, keeping it.
    The full list is market-data.md, "A crash resume".
@@ -213,6 +245,9 @@ The engine reads its settings from
    cut-short log again, with the same approval.
 
 ### Start a fresh run after an earlier one
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 **Before a Momentum fresh run**, check IBKR for working orders with a client order ID
 starting with `tw-`. Cancel them or let them finish before the fresh run.
@@ -380,6 +415,9 @@ from it also means do not install.
 
 ## A log that cannot be read
 
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
+
 A log the engine cannot open or read (its owner or mode after a manual
 copy, or a disk fault) refuses every start with a message saying it "could
 not be read". The engine never skips it: until it is read, nothing tells
@@ -399,7 +437,11 @@ whether it is the crashed run. The message says which case it is.
    1. Write the disk off (replace it or restore the folder from backup;
       do not keep retrying it).
    2. Move the unreadable log, unchanged, into the quarantine folder as
-      evidence, as in "An unrecoverable log" step 2 (a move needs no read).
+      evidence, as in "An unrecoverable log" step 2 (a move needs no read),
+      then on to an evidence folder outside the state directory before the
+      fresh run: a Boost start refuses while it sits there, and so does a
+      later `-resume`, Boost or IRA (docs/manual/restart.md, "A log set
+      aside in quarantine").
    3. Start a fresh run from a reconciled baseline (ADR 0019's recovery
       procedure), with an approval naming the latest run the engine can
       still read. The engine can check the approval only against that older
@@ -462,8 +504,11 @@ whether it is the crashed run. The message says which case it is.
    began a fresh run (`recorded the owner's approval`) after the log was last
    written, so a later run supersedes it. With such a line, follow "An
    unrecoverable log" step 2 to move it, unchanged, into the quarantine
-   folder (a move needs no read), then start again. With no line, treat it as
-   case 2: leave it where it is.
+   folder (a move needs no read), then on to an evidence folder outside the
+   state directory, since a Boost start and a later `-resume`, Boost or IRA,
+   refuse while it sits there (docs/manual/restart.md, "A log set aside in
+   quarantine"), then start again. With no line, treat it as case 2: leave
+   it where it is.
 4. If the engine then reads the log and finds its content unrecoverable,
    follow "An unrecoverable log".
 
@@ -477,18 +522,28 @@ What to do:
 2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
 3. Leave the engine stopped until the owner decides.
 
-There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. Refusing such a line on the live path, so that no new log of this kind is written, is separate work still to come (see "The live path" below).
+   This holds for a log already in `quarantine/` that the engine names as
+   repeating a key: it is not moved by the procedure in [A log set aside in
+   quarantine](../manual/restart.md#a-log-set-aside-in-quarantine), whatever
+   another refusal of that folder says; stop for a person.
+
+There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. The live engine now refuses such an input before reading it only for the types "The live path" below names, and only when the input is recorded; a new log can still hold a repeated key in a record of another type (an `account.margin.reading`, for example), which the engine decided from on whichever copy `encoding/json` kept. Do not infer from this log alone that nothing was acted on: the owner checks the account's orders and positions against IBKR.
 
 Known exceptions, not covered yet:
 
-- **The live path.** There is no general recursive check on live inputs yet: the engine refuses a repeated key on a live input only at the top level. The one existing exception is the Traditional IRA's broker snapshot: from Momentum 1.48.0 the engine refuses a snapshot whose open-order row repeats a field, checking each row's own fields, and stops ([restart](../manual/restart.md), "When the engine refuses a broker snapshot or reconciliation"). Any other input whose payload repeats a nested key is still decided and committed, and which copy counts is not known from the line alone: `encoding/json` may keep the later copy, keep an earlier one (a `null` after a number leaves the number), or merge two objects. The next start then refuses the log as above.
+- **The live path.** From Boost rules 1.50.0 and Momentum rules 1.51.0 the engine refuses, before any check reads it, an `account.broker.snapshot`, `account.reconciliation`, `execution.fill`, `execution.order.lifecycle`, `execution.order.retired` or `operator.rebalance.cleared` whose payload repeats a key at any depth, states a key outside ASCII, or nests deeper than 9997 levels. It commits the input with one `strategy.input.refused` mark and stops, and the next start refuses the log as above (a clearance from the operator inbox is refused earlier, by the inbox's own decoder: the run stops with `engine: operator record <file> cannot be decoded`, nothing of it is committed, and the file stays pending; keep it unchanged); so for these inputs the owner decides as in the steps above, from a log the engine stopped on rather than one it decided from. A payload deeper than 9997 levels that the engine's socket admits cannot be written to the durable log at all (its line would nest past what the reader walks), so neither it nor its mark is committed there: the run stops on a recording failure (`engine: recording failed, so the run stops; recover the log to see where it ends`), with no byte of the input in the durable log, and that log reads clean to its previous commit. What the end-of-run journal holds depends on the depth, since a journal record encloses the payload in two objects rather than three. At 9998 levels the journal is written on the way out and holds the input and its version 1 mark; keep that journal unchanged. At 9999 levels, the deepest the socket admits, the journal write fails too: no journal is installed, and the stop message adds `the journal was not written; this run's decisions are not on disk`. A payload of 10000 levels or more never reaches the check: the socket rejects the request as `invalid_frame`, past `encoding/json`'s nesting limit, records nothing and does not stop the engine; only the adapter stops on that reply, with the input pending. Stopping the engine after that is a clean stop: it writes the journal and appends the clean-stop mark to the durable log, an expected change and not tampering. The next start does not refuse the durable log by itself. Where the run stopped, the stop message, the adapter's pending input and any such journal are the evidence; at 10000 levels or more the engine gives no stop message, so the adapter's stop, the `invalid_frame` reply in the adapter's log and its pending input are. The stop sentence still applies. Builds before those versions checked only the top level, and decided on whichever copy `encoding/json` kept; a log they wrote is refused at the next start as above. Stop for a person ([restart](../manual/restart.md#the-stop-sentence)); the owner decides.
 - **Bytes the reader does not decode in full.** An incomplete header, a header or line longer than the line bound (the first 8 MiB of it, and one byte more for the partial line at the end of a log), the partial line at the end of a log, and bytes after a clean stop's mark are walked for a repeat too, across every JSON value they hold, up to the first bytes that are not JSON. A repeat found there is refused as above, ahead of a torn tail, a clean stop and damage. Bytes past that point, past that kept prefix, and bytes with no repeat keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
 
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
+
 Every `*.log` in the root of the account's state directory,
 `/var/lib/trend-investing/engines/<instance>/`, is read to find the latest
-run. A log whose content the engine cannot recover (ADR 0027 §5: a damaged file, an old
+run. The engine refuses a `-log` or `-resume` whose name does not end in
+`.log` before it creates anything, so no run's log can sit where this
+reading would pass it over ([restart](../manual/restart.md)). A log whose content the engine cannot recover (ADR 0027 §5: a damaged file, an old
 log whose bytes rotted after it was superseded and still read back, or a stray file ending in
 `.log`; rot the disk reports as a read error is "A log that cannot be read") refuses every start, resume and fresh run alike, with a message
 ending "move `<name>`, unchanged, into `<state directory>/quarantine`". An
@@ -501,14 +556,40 @@ with step 3 as that message says).
 1. **Do not edit or delete the file.** It is recorded evidence (ADR 0018).
 2. **Move it, unchanged, into the quarantine folder** beside the logs:
 
+   If `quarantine` exists, check it is a real directory (`ls -ld` shows `d`,
+   not `l`); if it is anything else, stop for a person and move nothing. If
+   it is absent, create it without `-p`. Then move with `mv -n`, which never
+   overwrites a same-named log already there (ADR 0018):
+
    ```sh
-   sudo -u ti-trader mkdir -p /var/lib/trend-investing/engines/<instance>/quarantine
-   sudo -u ti-trader mv /var/lib/trend-investing/engines/<instance>/<name>.log \
+   sudo -u ti-trader ls -ld /var/lib/trend-investing/engines/<instance>/quarantine \
+     || sudo -u ti-trader mkdir /var/lib/trend-investing/engines/<instance>/quarantine
+   sudo -u ti-trader mv -n /var/lib/trend-investing/engines/<instance>/<name>.log \
      /var/lib/trend-investing/engines/<instance>/quarantine/
    ```
 
-   The engine reads only the state directory's root, never the quarantine
-   folder, so the file is kept and no longer counted as a run. The IBKR
+   Check the move: the source is gone and `quarantine/<name>.log` exists
+   with the original size. If the source is still there (a same-named log
+   already in quarantine: `mv -n` skipped it), stop for a person: both files
+   are evidence; neither is moved again or renamed by guesswork.
+
+   The engine reads only the state directory's root logs to find the latest
+   run, so the file is kept and no longer counted as a run. It lists the
+   quarantine folder's entries to refuse a Boost start, and on a `-resume`
+   (either strategy) reads the start of each entry only to refuse (ADR 0027,
+   "An unrecoverable log is set aside", note of 2026-12-26).
+   **For Boost, a log left in `quarantine/` refuses every start** (the
+   engine's message says so): move it on to an evidence folder as
+   [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
+   says before the start. **For an IRA, a log left there refuses every
+   `-resume`** unless it is shown to be a committed prefix of the resumed
+   log ending in neither a clean stop nor a torn tail, so move it on the same way before the run you approve, or its crash
+   resume is refused. A log that continued or followed an older run (a
+   resume of it, or a fresh run approved from it) means that older run is
+   never resumed: the engine refuses that `-resume` while the set-aside log
+   is in quarantine, and once it is moved out the engine cannot tell, so
+   never resume it; if unsure, treat it as continued. A same-start log that
+   cannot be read through ends the resume route too. The IBKR
    adapter still reads a superseded log through the chain of Run approvals
    when it is one of those its manual says to keep ([paper
    trading](../manual/paper-trading.md), "cannot read the engine's durable
@@ -560,6 +641,9 @@ before that input, an abandoned resume attempt the engine skips from then on
    does not replay the crashed log, so it does not meet the divergence.
 
 ## A torn tail
+
+Before anything here, read the stop sentence in [restart](../manual/restart.md#the-stop-sentence), "Stop for a person": it comes before every step below, and before any row or message that says a fresh run, a resume or another row takes precedence, when a stopping refusal is held or suspected.
+
 
 A crash can interrupt the write of the last input, leaving a partial group
 after the last commit. A resume reports `left out a torn tail of N byte(s)`

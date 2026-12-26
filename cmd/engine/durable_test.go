@@ -358,43 +358,6 @@ func TestRunRefusesAResumeItCannotHonour(t *testing.T) {
 	}
 }
 
-// TestRunRefusesALogAtTheJournalPath: a log created where the journal is to
-// be installed would take that path for the whole run, and the operator
-// would learn it only when the journal could not be written at shutdown. It
-// is refused at startup, however the same path is spelled, and nothing is
-// created.
-func TestRunRefusesALogAtTheJournalPath(t *testing.T) {
-	dir := t.TempDir()
-	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
-	out := filepath.Join(dir, "run.jsonl")
-	linked := filepath.Join(t.TempDir(), "linked")
-	if err := os.Symlink(dir, linked); err != nil {
-		t.Fatalf("link the journal's directory: %v", err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
-		t.Fatalf("make a subdirectory: %v", err)
-	}
-	for name, logPath := range map[string]string{
-		"through a link":     filepath.Join(linked, "run.jsonl"),
-		"the same path":      out,
-		"the same path, dot": dir + string(filepath.Separator) + "." + string(filepath.Separator) + "run.jsonl",
-		"the same path, up":  filepath.Join(dir, "sub") + string(filepath.Separator) + ".." + string(filepath.Separator) + "run.jsonl",
-	} {
-		opts := options{mode: modeDryRun, socketPath: socketPath, configPath: boostConfigPath, asOf: testAsOf, outPath: out, logPath: logPath, build: "test-build"}
-		// Bounded, so a run that wrongly starts serving fails the test
-		// rather than hanging it.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := run(ctx, opts, io.Discard)
-		cancel()
-		if err == nil || !strings.Contains(err.Error(), "-log and -out") {
-			t.Fatalf("%s: run() = %v, want an error saying -log and -out name one file", name, err)
-		}
-		if _, err := os.Stat(out); !os.IsNotExist(err) {
-			t.Fatalf("%s: %s exists after the refusal (stat error %v), want nothing created", name, out, err)
-		}
-	}
-}
-
 // TestSamePathResolvesEachDirectoryAsTheFileSystemDoes: a ".." after a
 // symbolic link climbs from the link's target, not from where the link
 // sits, so cleaning the path before resolving it would both refuse two
@@ -428,6 +391,46 @@ func TestSamePathResolvesEachDirectoryAsTheFileSystemDoes(t *testing.T) {
 		if got := samePath(tc.a, tc.b); got != tc.want {
 			t.Errorf("%s: samePath(%s, %s) = %v, want %v", tc.name, tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// TestSameExactPathMatchesNamesOnlyByteForByte: the check whose match
+// accepts a -resume as the latest run matches names exactly, letter case
+// included, and keeps samePath's directory identity (ADR 0027, the restart
+// model); samePath itself still folds case for the checks whose match
+// refuses. Only the directories are examined, so the names need not exist.
+func TestSameExactPathMatchesNamesOnlyByteForByte(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "other", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatalf("make the link's target: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	sep := string(filepath.Separator)
+	throughLinkUp := link + sep + ".." + sep + "run.log"
+	for _, tc := range []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"one spelling", filepath.Join(root, "run.log"), filepath.Join(root, "run.log"), true},
+		{"names differing only in case", filepath.Join(root, "A.log"), filepath.Join(root, "a.log"), false},
+		{"a Kelvin sign that folds to k", root + sep + "\u212Aun.log", filepath.Join(root, "kun.log"), false},
+		{"NFC against NFD", root + sep + "\u00e9.log", root + sep + "e\u0301.log", false},
+		{"a dot segment", root + sep + "." + sep + "run.log", filepath.Join(root, "run.log"), true},
+		{"link then up is not the link's parent", throughLinkUp, filepath.Join(root, "run.log"), false},
+		{"link then up is the target's parent", throughLinkUp, filepath.Join(root, "other", "run.log"), true},
+		{"another directory", filepath.Join(nested, "run.log"), filepath.Join(root, "run.log"), false},
+	} {
+		if got := sameExactPath(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: sameExactPath(%q, %q) = %v, want %v", tc.name, tc.a, tc.b, got, tc.want)
+		}
+	}
+	if a, b := filepath.Join(root, "A.log"), filepath.Join(root, "a.log"); !samePath(a, b) {
+		t.Errorf("samePath(%s, %s) = false, want true: the checks whose match refuses still fold case", a, b)
 	}
 }
 
@@ -594,15 +597,18 @@ func TestASecondEngineRefusesAtTheInstanceLockBeforeItReadsTheApprovalOrTheRuns(
 // is a fixed name in the folder of -log, so a -out or a -log naming it is
 // refused before the lock is taken or anything is run, never accepted to
 // fail when the journal cannot be installed at the end of the run (ADR
-// 0018; ADR 0019, amended 2026-10-22; fail closed, AGENTS.md).
+// 0018; ADR 0019, amended 2026-10-22; fail closed, AGENTS.md). A -log
+// naming it is refused first for not ending in .log, the name every
+// durable log carries (ADR 0027).
 func TestTheJournalAndTheDurableLogNeverNameTheInstanceLock(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		log, out string
+		want     string
 	}{
-		{"-out names the instance lock", "run.log", "engine.lock"},
-		{"-out names the instance lock in another case", "run.log", "Engine.Lock"},
-		{"-log names the instance lock", "engine.lock", "run.jsonl"},
+		{"-out names the instance lock", "run.log", "engine.lock", "instance lock"},
+		{"-out names the instance lock in another case", "run.log", "Engine.Lock", "instance lock"},
+		{"-log names the instance lock", "engine.lock", "run.jsonl", "does not end in " + durableLogSuffix},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -610,8 +616,8 @@ func TestTheJournalAndTheDurableLogNeverNameTheInstanceLock(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			err := run(ctx, opts, io.Discard)
-			if err == nil || !strings.Contains(err.Error(), "instance lock") {
-				t.Fatalf("run = %v, want a refusal naming the instance lock", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("run = %v, want a refusal containing %q", err, tc.want)
 			}
 			entries, readErr := os.ReadDir(dir)
 			if readErr != nil {

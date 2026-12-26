@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,35 +29,50 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // owner (ADR 0019, "Alerting": an alert is a safety requirement). It names
 // the engine state in force when it is Degraded or Halted, with its scope
 // (from the latest engine-state record, or the incident a fresh run's
-// approval carried in force), Boost's buys when two venue rejections in a
+// approval carried in force, taken only from the approval the engine applies,
+// appliedApproval), Boost's buys when two venue rejections in a
 // row stop them, with the latch it holds (from the latest Boost decision),
-// the kill switch when engaged, a pending cash
-// read the latest reconciliation left undecided, the margin-cushion alarm
-// when not clear, and every open alert (repeating and not acknowledged),
-// which follow it. A kill-switch record that does not read is named as
-// possibly engaged: the gate refuses every order while it is (ADR 0026,
-// point 3). ok is false when nothing is in force, since a page means an
-// incident: the alert then carries only its key and account.
-// Its public text carries no figure (owner decision 2026-10-17,
-// docs/live-trading/plan.md section 7).
+// the kill switch when engaged, every pending cash read, the margin-cushion
+// alarm when not clear, and every open alert (repeating and not acknowledged),
+// which follow it. It keeps pending cash reads in log order until a later
+// result for each read's own reconciliation input decides it (ADR 0019,
+// amended 2026-10-21). envelopes carry no journal kind, so a caller must
+// first pass the same entries through JournalAlerts, which refuses a
+// reconciliation result recorded as an input: only an engine decision
+// settles a pending cash read (ADR 0019). JournalAlerts also refuses an
+// approval acceptance outside its approval's input group (acceptancePlaced).
+// A kill-switch record that does not read is named as possibly engaged: the
+// gate refuses every order while it is (ADR 0026, point 3). ok is false when
+// nothing is in force, since a page means an incident: the alert then
+// carries only its key and account. Its public text carries no figure (owner
+// decision 2026-10-17, docs/live-trading/plan.md section 7).
 func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return Alert{}, false, err
 	}
 	var state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm []string // each the private line, then the public one
+	var pendingReads []pendingCashRead
 	var kills killSwitchOrder
 	var details stateDetails
 	headline := "Normal"
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
 	var lastFigures event.BoostFigures
-	for _, e := range envelopes {
+	for i, e := range envelopes {
 		switch e.Type {
 		case event.OperatorRunApprovedEventType:
+			// An approval that does not read may carry Halted, so the journal
+			// is refused; one the engine refused (appliedApproval) leaves the
+			// standing as it is.
 			p, err := readApproval(e)
 			if err != nil {
 				return Alert{}, false, err
+			}
+			if applied, err := appliedApproval(envelopes, i); err != nil {
+				return Alert{}, false, err
+			} else if !applied {
+				continue
 			}
 			// A fresh run ends Boost's stop (ADR 0026, point 2, "Boost",
 			// amended 2026-10-18).
@@ -129,7 +145,16 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			}
 			killed = nil
 			if p.Engaged {
-				line := fmt.Sprintf("The kill switch is engaged since %s, by %s: every order is refused but the one sale back to 98%%.", p.AsOf.UTC().Format(time.RFC3339), p.Operator)
+				// The switch passes only ADR 0019's one sale back to 98% in
+				// the margin account, which only Boost holds; every other
+				// account, the IRAs and any strategy not known to be Boost,
+				// has every order refused (ADR 0026, point 3 and the limits
+				// table).
+				refusal := "every order is refused"
+				if isBoost(strategy) {
+					refusal = "every order is refused but the one sale back to 98%"
+				}
+				line := fmt.Sprintf("The kill switch is engaged since %s, by %s: %s.", p.AsOf.UTC().Format(time.RFC3339), p.Operator, refusal)
 				killed = []string{line + " " + p.Detail + ".", line}
 			}
 		case event.ReconciliationResultEventType:
@@ -138,11 +163,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				return Alert{}, false, err
 			}
 			details.add(p)
-			pending = nil
-			if p.Action == event.ReconciliationActionAlert {
-				line := fmt.Sprintf("A pending cash read: reconciliation %s found the cash different from the book on a day the Flex reader has not covered.", p.ReconciliationID)
-				pending = []string{line, line}
-			}
+			pendingReads = updatePendingCash(pendingReads, p)
 		case event.MarginAlarmEventType:
 			var p event.MarginAlarmPayload
 			if err := read(e, marginAlarmVersions, &p); err != nil {
@@ -160,6 +181,14 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				alarm = []string{line + " " + detail + ".", line}
 			}
 		}
+	}
+	if len(pendingReads) > 0 {
+		lines := make([]string, len(pendingReads))
+		for i, r := range pendingReads {
+			lines[i] = fmt.Sprintf("A pending cash read: reconciliation %s found the cash different from the book on a day the Flex reader has not covered.", r.reconciliationID)
+		}
+		text := strings.Join(lines, "\n")
+		pending = []string{text, text}
 	}
 	var open []string
 	for _, a := range alerts {
@@ -206,6 +235,20 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		Body:       strings.Join(body, " ") + end,
 		PublicBody: strings.Join(public, " ") + end,
 	}, true, nil
+}
+
+type pendingCashRead struct{ inputID, reconciliationID string }
+
+// updatePendingCash keeps each read in log order until its input is decided
+// (ADR 0019, amended 2026-10-21). On a validated result only a pending cash
+// read has action alert.
+func updatePendingCash(reads []pendingCashRead, p event.ReconciliationResultPayload) []pendingCashRead {
+	if p.Action == event.ReconciliationActionAlert {
+		return append(reads, pendingCashRead{p.InputID, p.ReconciliationID})
+	}
+	return slices.DeleteFunc(reads, func(r pendingCashRead) bool {
+		return p.InputID != "" && r.inputID == p.InputID
+	})
 }
 
 // boostRejections counts the venue's rejections of Boost's orders by the
@@ -408,13 +451,18 @@ func (r *boostRejections) listed(e event.Envelope) {
 }
 
 // observe keeps the count as the log's records move it, in recording order
-// (kind is the record's journal kind): a fresh run's approval ends it, a Boost
+// (kind is the record's journal kind; applied is appliedApproval's answer for
+// e): the fresh run's approval the engine applies ends it, and any other
+// approval leaves it as it is, so a misplaced one never erases an order still
+// outstanding (ADR 0027, amended 2026-10-17); a Boost
 // decision recovers it, a release adds to it elsewhere, and a venue's report
 // or fill moves it. A clearance is judged by judgeClearance.
-func (r *boostRejections) observe(e event.Envelope, kind string) {
+func (r *boostRejections) observe(e event.Envelope, kind string, applied bool) {
 	switch {
 	case e.Type == event.OperatorRunApprovedEventType:
-		r.freshRun()
+		if applied {
+			r.freshRun()
+		}
 	case e.Type == event.TargetsDecidedEventType:
 		var p event.TargetsDecidedPayload
 		if read(e, decidedVersions, &p) == nil && isBoost(p.StrategyID) {
@@ -430,8 +478,9 @@ func (r *boostRejections) observe(e event.Envelope, kind string) {
 // readsFill keeps what judging a fill needs as the log's records move it, in
 // recording order, and reports whether e is a fill the engine reads: one the
 // gate's fill rule applied, a redelivery included, on an order a venue can
-// have received (boostFills). Call it once for every record of the log.
-func (r *boostRejections) readsFill(e event.Envelope) bool {
+// have received (boostFills). Call it once for every record of the log;
+// applied is appliedApproval's answer for e.
+func (r *boostRejections) readsFill(e event.Envelope, applied bool) bool {
 	switch e.Type {
 	case event.OrderReleasedEventType:
 		var p event.OrderReleasedPayload
@@ -447,7 +496,7 @@ func (r *boostRejections) readsFill(e event.Envelope) bool {
 		var p event.TargetWeightFillPayload
 		return read(e, targetWeightFillVersions, &p) == nil && r.fills.holds(p)
 	default:
-		r.observe(e, journal.KindInput)
+		r.observe(e, journal.KindInput, applied)
 	}
 	return false
 }

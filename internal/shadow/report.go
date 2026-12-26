@@ -283,7 +283,11 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		olderIdentity = olderIdentity || ignored.badIdentity
 	}
 	for _, d := range unused {
-		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
+		in := ""
+		if d.Log != "" {
+			in = " in " + d.Log
+		}
+		line("declared but not seen: %s %s%s (%s): %s", d.Strategy, d.RecordType, in, d.Reference, d.Reason)
 	}
 	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && t.refusals == 0 && len(empty) == 0 && unnamed == 0 && !olderIdentity
 	olderNote := ""

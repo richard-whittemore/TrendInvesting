@@ -73,7 +73,7 @@ def _digest(text):
 
 
 def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/test", inputs=1, config=None,
-              approval=None, first_fields=None):
+              approval=None, first_fields=None, later_type="x"):
     """A durable log in the engine's shape (testdata/boost-fixture.log is one
     the engine wrote): a header, then one committed group per input, the
     first the configuration input carrying ``config`` (default the shipped
@@ -92,7 +92,7 @@ def write_log(path, configuration_hash="hash-boost", strategy_version="boost/r1/
         elif n == 2 and approval:
             ident, kind, payload = approval, "operator.run.approved", {"approved_by": "owner"}
         else:
-            ident, kind, payload = "input-{}".format(n), "x", {"n": n}
+            ident, kind, payload = "input-{}".format(n), later_type, {"n": n}
         raw = json.dumps(payload, separators=(",", ":"))
         envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": 1,
                     "event_time": "2026-03-13T21:00:00Z", "recorded_at": "2026-03-13T21:00:00Z", "sequence": n,
@@ -563,6 +563,102 @@ class EngineLogTest(unittest.TestCase):
 
 
 class WarmUpTest(unittest.TestCase):
+    def test_warm_up_syncs_the_chain_left_by_a_failed_write_on_install_and_reuse(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            args = after_settle(WARM), "--backfill-from", BASE.isoformat()
+            with mock.patch.object(encode, "write_stream", side_effect=OSError("write failed")):
+                status, _, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertIn("write failed", err)
+            self.assertTrue(directory.is_dir())
+            self.assertFalse(stream.exists())
+
+            for firing in ("install", "reuse"):
+                with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
+                    status, out, err = job.main(*args)
+                    self.assertEqual(status, 0, err)
+                    self.assertEqual(out.strip(), str(stream))
+                    self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
+                                     [directory, directory.parent, job.streams, job.data])
+
+    def test_a_failed_parent_sync_on_reuse_exits_1_and_keeps_the_stream(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            args = after_settle(WARM), "--backfill-from", BASE.isoformat()
+            status, _, err = job.main(*args)
+            self.assertEqual(status, 0, err)
+            before = stream.read_bytes()
+
+            def sync(path):
+                if Path(path) == directory.parent:
+                    raise OSError(5, "EIO")
+
+            with mock.patch.object(record, "_sync_dir", side_effect=sync):
+                status, out, err = job.main(*args)
+            self.assertEqual(status, 1, err)
+            self.assertEqual(out, "")
+            self.assertEqual(stream.read_bytes(), before)
+
+    def test_a_streams_folder_whose_parent_is_missing_is_refused_before_any_folder_is_made(self):
+        # Only the streams folder itself may be created: its parent is the last folder synced (ADR 0018).
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            missing = job.root / "missing"
+            job.streams = missing / "streams"
+            status, out, err = job.main(after_settle(WARM), "--backfill-from", BASE.isoformat())
+            self.assertEqual(status, 1, err)
+            self.assertEqual(out, "")
+            self.assertIn("{} does not exist".format(missing), err)
+            self.assertFalse(missing.exists())
+
+    def test_first_warm_up_syncs_new_stream_directories_innermost_first_after_the_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            synced = []
+
+            def sync(path):
+                if stream.exists():
+                    synced.append(Path(path))
+
+            with mock.patch.object(record, "_sync_dir", side_effect=sync):
+                status, _, err = job.main(after_settle(WARM), "--backfill-from", BASE.isoformat())
+            self.assertEqual(status, 0, err)
+            self.assertEqual(synced, [directory, directory.parent, job.streams, job.data])
+
+    def test_first_warm_up_parent_sync_failure_takes_precedence_over_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            directory = job.stream_dir()
+            directory.parent.mkdir(parents=True)
+            stream = directory / "boost-{}.jsonl".format(WARM)
+            removal = OSError(13, "EACCES")
+
+            def remove(path, original=os.remove):
+                if Path(path).parent == directory:
+                    raise removal
+                original(path)
+
+            def sync(path):
+                if Path(path) == directory.parent:
+                    raise OSError(5, "EIO")
+
+            with mock.patch.object(os, "remove", side_effect=remove), \
+                    mock.patch.object(record, "_sync_dir", side_effect=sync):
+                with self.assertRaises(record.NotDurable) as caught:
+                    tidata.run(str(job.data), str(job.streams), str(job.config), str(job.log), SYNTHETIC_VALUE,
+                               lambda: after_settle(WARM), tidata.steps.SETTLE, backfill_from=BASE,
+                               client_factory=job.factory)
+            self.assertEqual(Path(caught.exception.path), stream)
+            self.assertIs(caught.exception.__cause__, removal)
+            self.assertTrue(job.envelopes(WARM))
+
     def test_bad_action_page_leaves_no_coverage_or_stream_and_the_retry_fetches_again(self):
         with tempfile.TemporaryDirectory() as root:
             job = Job(root)
@@ -830,6 +926,95 @@ class DailyTest(unittest.TestCase):
             self.assertIn(str(job.stream_dir()), err)
             self.assertIn(str(job.streams / "boost" / "run-twin"), err)
             self.assertEqual(job.made, made, "nothing is fetched")
+
+    def assert_stops_for_the_owner(self, err):
+        """A log of the engine that cannot be trusted stops the job for the owner, never a backup restore: the only
+        backup is a whole-server snapshot, which rolls back both accounts (manual, Server, "Backups")."""
+        self.assertIn("write nothing", err)
+        self.assertIn("stop every data timer", err)
+        self.assertIn("bring it to the owner", err)
+        self.assertIn("never restore a server snapshot for it", err)
+        self.assertNotIn("backup", err.replace("whole-server", ""))
+        self.assertIn('(docs/manual/market-data.md, "A crash resume")', err)
+
+    def test_a_log_holding_history_with_no_first_run_log_stops_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = Job(root)
+            job.write_log(inputs=3, later_type="market.session.closed")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("already holds", err)
+            self.assert_stops_for_the_owner(err)
+
+    def test_logs_that_cannot_be_matched_to_a_run_stop_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            Path(root, "run-x.log").write_text("not json\n")
+            (job.streams / "boost" / "run-x").mkdir()
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("cannot be matched to any run", err)
+            self.assert_stops_for_the_owner(err)
+            # The owner stop holds whatever the logs turn out to be, not only for a crash resume (manual, Market
+            # data, "A crash resume").
+            self.assertIn("no warm-up is to be run for this run's name; write nothing, stop every data timer", err)
+            # Moving an old run's folder and log aside is the owner's decision, made after the stop.
+            self.assertIn("bring it to the owner, who decides what is done with them: if this run is a crash "
+                          "resume, the owner finds its first run's log as the engine wrote it; only if a log is an "
+                          "old run's and its run has ended does the owner move the folder out of", err)
+
+    def test_the_warning_for_a_folder_skipped_carries_the_owner_stop_of_the_refusal(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            Path(root, "run-x.log").write_text("not json\n")
+            (job.streams / "boost" / "run-x").mkdir()
+            warnings = []
+            with self.assertRaises(tidata.Refused):
+                tidata.stream_run(str(job.streams / "boost"), str(job.log), tidata.read_engine_log(str(job.log)),
+                                  warn=warnings.append)
+            self.assertEqual(len(warnings), 1)
+            self.assertTrue(warnings[0].startswith("stream folder {} skipped: its log's first records cannot be "
+                                                   "read, so it cannot be matched to any run (".format(
+                                                       job.streams / "boost" / "run-x")), warnings[0])
+            self.assertIn("): write nothing, stop every data timer, keep the logs and folders as they are and bring "
+                          "it to the owner, who decides what is done with them", warnings[0])
+            self.assertIn("only if a log is an old run's and its run has ended does the owner move the folder out "
+                          "of", warnings[0])
+            self.assertNotIn("Once its run has ended", warnings[0])
+
+    def test_a_named_log_that_cannot_be_read_stops_for_the_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            lines = job.log.read_text().splitlines(keepends=True)
+            lines[-2] = lines[-2].replace('"source":"engine"', '"source":"edited"')
+            Path(root, "run-y.log").write_text("".join(lines))
+            (job.streams / "boost" / "run-y").mkdir()
+            Path(root, "run-c.log").write_bytes(job.log.read_bytes())
+            job.log = Path(root, "run-c.log")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("names this run in its first records but cannot be read", err)
+            self.assertIn("run-y.log", err)
+            self.assertIn(str(job.streams / "boost" / "run-y"), err)
+            self.assert_stops_for_the_owner(err)
+            self.assertEqual(err.count("bring it to the owner"), 1, err)
+
+    def test_a_named_log_unreadable_after_its_head_stops_for_the_owner_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            write_log(Path(root, "run-y.log"), config=job.cfg, inputs=3)
+            lines = Path(root, "run-y.log").read_text().splitlines(keepends=True)
+            lines[-2] = "not json\n"  # the third input's record, after the head's two commits
+            Path(root, "run-y.log").write_text("".join(lines))
+            (job.streams / "boost" / "run-y").mkdir()
+            Path(root, "run-c.log").write_bytes(job.log.read_bytes())
+            job.log = Path(root, "run-c.log")
+            status, _, err = job.main(after_settle(D(2026, 3, 16)))
+            self.assertEqual(status, 1)
+            self.assertIn("names this run in its first records but cannot be read", err)
+            self.assertIn("Never edit it", err)
+            self.assert_stops_for_the_owner(err)
+            self.assertEqual(err.count("bring it to the owner"), 1, err)
 
     def test_an_unsettled_session_is_refused_and_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1251,6 +1436,23 @@ class ReverifyTest(unittest.TestCase):
                 enc.reset_mock()
                 self.assertEqual(job.main(after_settle(D(2026, 3, 20)))[0], 0)   # the idempotent path
                 self.assertEqual(enc.call_count, 1)
+
+    def test_the_written_files_are_sliced_in_one_pass(self):
+        # Slicing the one encoding into its files reads each envelope's
+        # session once, plus one look past each file's last session, not
+        # once per file.
+        with tempfile.TemporaryDirectory() as root:
+            job = self.daily(root)
+            for day in (17, 18, 19, 20):
+                self.assertEqual(job.main(after_settle(D(2026, 3, day)))[0], 0)
+            files = sorted(job.stream_dir().glob("boost-*.jsonl"))
+            envelopes = sum(len(p.read_text().splitlines()) for p in files)
+            self.assertGreaterEqual(len(files), 4)
+            with mock.patch.object(tidata, "_verify", wraps=tidata._verify) as verify, \
+                    mock.patch.object(tidata, "_session_of", wraps=tidata._session_of) as session_of:
+                self.assertEqual(job.main(after_settle(D(2026, 3, 20)))[0], 0)   # the idempotent path
+            self.assertGreaterEqual(verify.call_count, 1)
+            self.assertLessEqual(session_of.call_count, verify.call_count * (envelopes + len(files)))
 
     def test_an_earlier_file_changed_on_disk_stops_the_job(self):
         with tempfile.TemporaryDirectory() as root:

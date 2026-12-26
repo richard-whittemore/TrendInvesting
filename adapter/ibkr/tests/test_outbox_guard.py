@@ -1,5 +1,7 @@
 """Restart with synthetic margin readings on disk (ADR 0019, ADR 0027, docs/manual/ibkr-adapter.md)."""
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -12,14 +14,20 @@ if adapter_dir not in sys.path:
     sys.path.insert(0, adapter_dir)
 
 import test_delivery as fixtures
+import test_loop as loop_fixtures
+import test_margin_reading as margin_fixtures
 import delivery
+import margin_reading
+import outbox_guard
 import relay
+import urgent_snapshot
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
 from datetime import datetime, timezone
 from decimal import Decimal
 from fake_tws import ACCOUNT
 from margin_reading import MARGIN_READING_TYPE
-from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record
+from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReading, account_snapshot_record,
+                      reconciliation_record)
 from test_loop import released_order
 from test_relay import saved_evidence
 from urgent_snapshot import ID_SUFFIX
@@ -29,6 +37,22 @@ RATIOS = [(sign * excess, nl) for sign in (1, -1) for excess, nl in ((1e300, 1e-
 ZEROS = [(z, nl) for z in (0.0, -0.0) for nl in (100, -100)] + [(50, z) for z in (0.0, -0.0)]
 SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
+# A pending input may have released orders before the stop (docs/manual/ibkr-adapter.md, "The margin ratio").
+CHECK_PENDING = "check IBKR's open orders, executions and order history"
+# The most of a unit's last journal line a failed-unit page keeps
+# (internal/report.UnitFailedReason; docs/manual/ibkr-adapter.md, "The margin ratio").
+PAGE_REASON = 300
+
+
+def assert_page_line(test, message, waiting):
+    """The running stop's last line opens with a summary and, with a pending file there, the check-IBKR line, within a page's reason."""
+    last = message.splitlines()[-1]
+    test.assertRegex(last, r"^\S.* while running: ")
+    page = last[:PAGE_REASON]
+    (test.assertIn if waiting else test.assertNotIn)(CHECK_PENDING + " before anything restarts.", page)
+    test.assertIn(STOP, last)
+
+
 MALFORMED_LOG_ERRORS = (ValueError, RecursionError, LookupError, TypeError, AttributeError, OverflowError)
 
 
@@ -81,6 +105,54 @@ def evidence(loop):
     return saved_evidence(loop.pending, loop.outbox, loop.delivery)
 
 
+def turn_effects():
+    """Every call a turn strikes, records, saves or sends through, patched on the class so every instance is seen."""
+    return [(relay.Outbox, "strike_all"), (relay.Outbox, "strike"), (relay.Outbox, "append"),
+            (relay.PendingInput, "save"), (relay.PendingInput, "record_run"), (relay.Relay, "exchange")]
+
+
+@contextlib.contextmanager
+def no_effects(loop):
+    """A refused start or turn stops before any cleanup, resume or retry (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    effects = turn_effects() + [
+        (relay.Outbox, "extend"), (relay.Outbox, "append_once"), (delivery.Deliverer, "resume"),
+        (margin_reading.MarginReadings, "drop_unsent"), (urgent_snapshot.UrgentSnapshots, "drop_unsent"),
+        (type(loop), "_settle_waiting"),
+    ]
+    with contextlib.ExitStack() as patches:
+        spies = [patches.enter_context(mock.patch.object(
+            owner, name, side_effect=AssertionError(f"refusal reached {owner.__name__}.{name}")))
+            for owner, name in effects]
+        yield
+        for spy in spies:
+            spy.assert_not_called()
+
+
+def differing_stream_copies():
+    """Outbox stream entries whose outer copy and envelope differ only as JSON types, or by an envelope field left
+    out where the outer copy states null: each is a disagreement, never one input (relay._is_outbox_entry;
+    docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    def entry(change):
+        item = snapshot("stream")
+        item.pop("run")
+        payload = json.loads(json.dumps(item["payload"]))
+        envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, payload, 1)
+        whole = dict(item, envelope=envelope)
+        change(whole)
+        return whole
+
+    def null_time(e):
+        e["event_time"] = None
+        del e["envelope"]["event_time"]
+
+    return {
+        "as_of_close false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(as_of_close=0)),
+        "schema_version 2, envelope 2.0": entry(lambda e: e["envelope"].update(schema_version=2.0)),
+        "market_open false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(market_open=0)),
+        "envelope omits event_time": entry(null_time),
+    }
+
+
 class StartTests(unittest.TestCase):
     def fresh(self, streams=True):
         self.site = fixtures.DeliveryTests()
@@ -101,7 +173,7 @@ class StartTests(unittest.TestCase):
 
     def refused(self, *words, exception=relay.OutboxInvalid):
         before, sent = evidence(self.loop), list(self.engine.received)
-        with self.assertRaises(exception) as caught:
+        with no_effects(self.loop), self.assertRaises(exception) as caught:
             self.loop.start()
         self.assertEqual(self.engine.received, sent)
         self.assertEqual(evidence(self.loop), before)
@@ -332,6 +404,12 @@ class StartTests(unittest.TestCase):
                         Path(loop.outbox.path).write_text(encode([entry]))
                     else:
                         stage(loop, [entry], encode=encode)
+                        if not token.startswith("9"):
+                            # The staged read refuses a number the outbox's
+                            # strict writer cannot encode before any judging.
+                            self.refused(loop.delivery.staged.path, "line 1 holds a number the adapter never writes",
+                                         exception=delivery.DeliveryRecordInvalid)
+                            continue
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
 
     def test_a_saved_unset_marker_or_subnormal_figure_is_refused(self):
@@ -704,7 +782,7 @@ class StartTests(unittest.TestCase):
     def test_pending_input_not_committed_in_this_run_requires_broker_check(self):
         self.fresh()
         self.waiting(reading(excess=0))
-        self.refused("pending input tick was not found committed; check IBKR for any order this input released.\n")
+        self.refused("pending input \"tick\" was not found committed; check IBKR for any order this input released.\n")
 
     def test_pending_input_not_committed_in_an_earlier_run_requires_broker_check(self):
         for name in ("engine.log", "", None):
@@ -717,7 +795,7 @@ class StartTests(unittest.TestCase):
                 log, self.engine = self.site.fresh_run()
                 self.loop = self.site.loop(engine=self.engine, engine_log=log)
                 source = (name or run) if name is not None else "unknown"
-                self.refused(f"pending input tick from earlier run {source} was not found committed; "
+                self.refused(f"pending input \"tick\" from earlier run {source} was not found committed; "
                              "check IBKR for any order this input released.\n")
 
     def test_pending_input_committed_during_earlier_run_lookup_requires_broker_check(self):
@@ -732,7 +810,7 @@ class StartTests(unittest.TestCase):
             return real(path)
 
         with mock.patch.object(relay, "read_engine_log", side_effect=commit_before_second_read) as read:
-            message = self.refused("pending input tick: commitment changed during the check; "
+            message = self.refused("pending input \"tick\": commitment changed during the check; "
                                    "check IBKR for any order this input released.\n")
         self.assertIn("tick", writer.committed)
         self.assertNotIn("was not found committed", message)
@@ -752,7 +830,7 @@ class StartTests(unittest.TestCase):
 
         with mock.patch.object(relay, "earlier_run", side_effect=commit_after_lookup):
             message = self.refused("zero rule", "absent from the engine log on the first read",
-                                   "pending input tick: commitment changed during the check; "
+                                   "pending input \"tick\": commitment changed during the check; "
                                    "check IBKR for any order this input released.\n")
         self.assertNotIn("was not found committed", message)
 
@@ -768,7 +846,7 @@ class StartTests(unittest.TestCase):
 
         with mock.patch.object(relay, "earlier_run", side_effect=break_chain_after_lookup):
             message = self.refused("Saved margin readings refused at start", "zero rule",
-                                   "pending input tick: commitment could not be rechecked",
+                                   "pending input \"tick\": commitment could not be rechecked",
                                    "breaks its record hash chain", "check IBKR for any order this input released.\n")
         self.assertNotIn("was not found committed", message)
 
@@ -788,7 +866,7 @@ class StartTests(unittest.TestCase):
         with mock.patch.object(relay, "earlier_run", return_value=earlier), \
                 mock.patch.object(relay, "read_engine_log", side_effect=commit_after_recheck_read) as read:
             message = self.refused("Saved margin readings refused at start", "zero rule",
-                                   "pending input tick: commitment could not be rechecked",
+                                   "pending input \"tick\": commitment could not be rechecked",
                                    "changed while it was read", "check IBKR for any order this input released.\n")
         self.assertIn("tick", writer.committed)
         self.assertNotIn("was not found committed", message)
@@ -800,7 +878,7 @@ class StartTests(unittest.TestCase):
                 self.waiting(reading(excess=0))
                 first = relay.read_engine_log(self.site.engine_log)
                 with mock.patch.object(relay, "read_engine_log", side_effect=[first, error("unavailable")]):
-                    message = self.refused("zero rule", "pending input tick: commitment could not be rechecked: "
+                    message = self.refused("zero rule", "pending input \"tick\": commitment could not be rechecked: "
                                            "unavailable; check IBKR for any order this input released.\n")
                 self.assertNotIn("was not found committed", message)
 
@@ -812,7 +890,7 @@ class StartTests(unittest.TestCase):
         earlier = relay.earlier_run(self.loop.pending, log)
         self.assertTrue(earlier.committed)
         with mock.patch.object(relay, "earlier_run", return_value=earlier._replace(input_id="other")):
-            self.refused("pending input tick from earlier run engine.log: its log no longer confirms the "
+            self.refused("pending input \"tick\" from earlier run engine.log: its log no longer confirms the "
                          "committed input; check IBKR for any order this input released.\n")
 
     def test_a_log_that_changes_between_its_two_reads_is_not_read_for_released_orders(self):
@@ -868,7 +946,7 @@ class StartTests(unittest.TestCase):
                     return earlier
 
                 with mock.patch.object(relay, "earlier_run", side_effect=replace_after_discovery):
-                    message = self.refused("pending input tick from earlier run engine.log",
+                    message = self.refused("pending input \"tick\" from earlier run engine.log",
                                            "check IBKR for any order this input released.\n")
                 self.assertNotIn("was not found committed", message)
                 self.assertNotIn("released no orders", message)
@@ -1041,12 +1119,52 @@ class StartTests(unittest.TestCase):
                 Path(loop.pending.path).write_text(text)
                 self.refused(loop.pending.path, "not an input object")
 
+    def test_a_pending_file_that_holds_text_masks_an_account_number_in_the_refusal(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.fresh()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.refused(loop.pending.path, "not an input object")
+        self.assertNotIn("1234567", message)
+
+    def test_a_saved_entry_whose_envelope_states_no_exact_type_is_refused(self):
+        # The engine reads the type field case-insensitively, so an envelope
+        # spelling it "TYPE", or stating none, cannot be passed as unrelated
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
+        for spelling in ("TYPE", None):
+            for where in ("outbox", "staged"):
+                with self.subTest(spelling=spelling, where=where):
+                    loop = self.fresh()
+                    item = snapshot("stream", excess=1e300, nl=1e-300)
+                    item.pop("run")
+                    envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, item["payload"], 1)
+                    kind = envelope.pop("type")
+                    if spelling:
+                        envelope[spelling] = kind
+                    entry = dict(item, event_type=None, envelope=envelope)
+                    if where == "outbox":
+                        # Written directly: the outbox's own writer refuses it.
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
+                    else:
+                        stage(loop, [snapshot(), entry], 1)
+                        self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                                     exception=delivery.DeliveryRecordInvalid)
+
+    def test_a_saved_entry_whose_event_type_is_not_text_is_refused(self):
+        for kind in (None, 7, ""):
+            with self.subTest(kind=kind):
+                loop = self.fresh()
+                loop.outbox.append(dict(reading("odd"), event_type=kind))
+                self.refused("odd", "cannot be judged", "event type")
+
     def test_a_staged_entry_whose_envelope_is_not_an_object_is_refused(self):
         for envelope in (None, [], "x"):
             with self.subTest(envelope=envelope):
                 loop = self.fresh()
                 stage(loop, [snapshot(), dict(id="tail", envelope=envelope)], 1)
-                self.refused("tail", loop.delivery.staged.path, "line 2", "cannot be judged", "envelope")
+                self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                             exception=delivery.DeliveryRecordInvalid)
 
     def test_a_decision_read_failure_during_the_order_check_still_reports_the_stop(self):
         loop = self.released()
@@ -1127,3 +1245,873 @@ class StartTests(unittest.TestCase):
                 loop = self.fresh()
                 loop.outbox.append(dict(account(), schema_version=version))
                 self.refused("book", "cannot be judged", "schema_version")
+
+
+class RunningTests(unittest.TestCase):
+    """The check at the top of every turn, before step()'s cleanup (docs/manual/ibkr-adapter.md, "The margin ratio").
+
+    Faults are written to disk between start() and step(). A refusal is a
+    stop with the saved evidence as it was, and the next start refuses the
+    same files; zeros are not refused while running
+    (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+
+    def started(self, streams=True):
+        loop = self.fresh(streams)
+        loop.start()
+        return loop
+
+    def stopped(self, *words, exception=relay.OutboxInvalid, restart=True):
+        loop = self.loop
+        before, sent = evidence(loop), list(self.engine.received)
+        waiting = os.path.lexists(loop.pending.path)
+        tracking = json.dumps(loop.delivery._tracking, default=repr, sort_keys=True) if loop.delivery else None
+        with no_effects(loop), self.assertRaises(exception) as caught:
+            loop.step()
+        self.caught = caught.exception
+        self.assertEqual(self.engine.received, sent)
+        self.assertEqual(evidence(loop), before)
+        if loop.delivery:
+            self.assertEqual(json.dumps(loop.delivery._tracking, default=repr, sort_keys=True), tracking)
+        message = str(caught.exception)
+        for word in (*words, STOP):
+            self.assertIn(word, message)
+        # The stop names the same files as at start, and a waiting pending
+        # input sends the person to IBKR first, on the last line a failed-unit
+        # page reads.
+        files = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
+                 loop.pending.run_ended_path]
+        if loop.delivery:
+            files += [loop.delivery.record.path, loop.delivery.staged.path]
+        self.assertTrue(message.endswith(STOP + ": " + ", ".join(files)), message)
+        assert_page_line(self, message, waiting)
+        if restart:
+            # Close the first loop so its pending lock is released, then the
+            # same files stop the next start too (docs/manual/ibkr-adapter.md).
+            loop.close()
+            self.loop = self.site.loop()
+            self.refused(*words[:1], exception=exception)
+        return message
+
+    def test_running_ratio_refusal_keeps_an_unsent_margin_reading(self):
+        for excess, nl in RATIOS:
+            with self.subTest(excess=excess, nl=nl):
+                loop = self.started()
+                loop.outbox.append(reading("passing"))
+                loop.outbox.append(reading(excess=excess, nl=nl))
+                self.stopped("tick", "outbox", "ratio rule", str(excess), str(nl))
+
+    def test_running_ratio_refusal_keeps_an_unsent_urgent_pair(self):
+        for version, close in SNAPSHOTS:
+            with self.subTest(version=version, close=close):
+                loop = self.started()
+                pair = snapshot("u" + ID_SUFFIX, version=version, close=close, excess=1e300, nl=1e-300)
+                loop.outbox.append(dict(id="u", event_type="reconciliation", schema_version=1, event_time=AT,
+                                        payload={}))
+                loop.outbox.append(pair)
+                self.stopped("u" + ID_SUFFIX, "ratio rule")
+
+    def test_running_ratio_refusal_stops_before_a_batch_snapshot_is_sent(self):
+        loop = self.started()
+        loop.outbox.append(snapshot(excess=-1e-300, nl=1e300))
+        self.stopped("daily", "ratio rule")
+
+    def test_running_refusal_of_an_earlier_batch_member_keeps_the_whole_batch(self):
+        # A passing head, a refused tail and a passing unsent tick: the
+        # refusal comes before the first cleanup.
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                loop = self.started(streams)
+                loop.outbox.append(reading("passing"))
+                loop.outbox.append(dict(snapshot(), run="earlier"))
+                loop.outbox.append(dict(snapshot("tail", excess=1e300, nl=1e-300), run="earlier"))
+                self.stopped("tail", "ratio rule")
+
+    def test_running_unjudgeable_entry_stops_the_turn(self):
+        cases = [("schema_version", lambda e: e.update(schema_version=9)),
+                 ("unreadable", lambda e: e["payload"].update(unreadable={})),
+                 ("as_of_close", lambda e: e["payload"].update(as_of_close=1)),
+                 ("read_net_liquidation", lambda e: e["payload"].pop("read_net_liquidation")),
+                 ("unset marker", lambda e: e["payload"].update(excess_liquidity=1.7976931348623157e308)),
+                 ("net_liquidation", lambda e: e["payload"].update(net_liquidation="1"))]
+        for field, damage in cases:
+            with self.subTest(field=field):
+                loop = self.started()
+                entry = snapshot(close=field == "read_net_liquidation")
+                damage(entry)
+                loop.outbox.append(entry)
+                self.stopped("daily", "cannot be judged", field)
+
+    def test_running_independent_figure_checks_are_kept(self):
+        # Finite is not enough; each readable figure is judged alone, and an
+        # unreadable component beside an invalid one still refuses.
+        cases = [(dict(excess_liquidity=1.7e308, net_liquidation=-100), "excess_liquidity"),
+                 (dict(unreadable=["excess-liquidity"], excess_liquidity=0, net_liquidation="x"), "net_liquidation"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=None), "excess_liquidity"),
+                 (dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=sys.float_info.max),
+                  "excess_liquidity")]
+        for figures, field in cases:
+            with self.subTest(field=field, figures=figures):
+                loop = self.started()
+                entry = snapshot(version=1)
+                entry["payload"].update(figures)
+                loop.outbox.append(entry)
+                self.stopped("daily", "cannot be judged", field)
+        loop = self.started()
+        entry = snapshot(close=True)
+        entry["payload"]["net_liquidation"] = "x"
+        loop.outbox.append(entry)
+        self.stopped("daily", "cannot be judged", "net_liquidation")
+
+    def test_running_bad_account_figure_stops_the_turn(self):
+        for version in ACCOUNT_FIELDS:
+            for field in ACCOUNT_FIELDS[version]:
+                with self.subTest(version=version, field=field):
+                    loop = self.started()
+                    loop.outbox.append(account(version=version, **{field: "1"}))
+                    self.stopped("book", "cannot be judged", field)
+
+    def test_running_refused_pending_is_not_retried(self):
+        for entry in (reading(excess=1e300, nl=1e-300), snapshot(excess=1e-300, nl=1e300),
+                      dict(snapshot(), payload=[])):
+            with self.subTest(kind=entry["event_type"], payload=type(entry["payload"]).__name__):
+                loop = self.started()
+                self.waiting(entry)
+                if isinstance(entry["payload"], dict):
+                    loop.outbox.append(entry)
+                self.stopped(entry["id"], "pending")
+
+    def test_running_null_or_non_object_pending_stops_before_drops(self):
+        for content in ("null", "[]", "1", "7", '"tick"'):
+            with self.subTest(content=content):
+                loop = self.started()
+                loop.outbox.append(reading())
+                Path(loop.pending.path).write_text(content)
+                self.stopped("not an input object", restart=False)
+                loop.close()
+                self.loop = self.site.loop()
+                self.refused("not an input object")
+
+    def test_running_text_pending_masks_an_account_number_in_the_stop(self):
+        # A saved value is shown masked (ADR 0028); the account number is synthetic.
+        loop = self.started()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('"DU1234567"')
+        message = self.stopped("not an input object", restart=False)
+        self.assertNotIn("1234567", message)
+
+    def test_running_unreadable_files_stop_with_the_loaders_error(self):
+        # Pending not UTF-8 is a refusal, as at start (docs/manual/ibkr-adapter.md).
+        loop = self.started()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_bytes(b"\xff")
+        self.stopped(f"pending {loop.pending.path} is not JSON", "utf-8", restart=False)
+        # A torn pending file keeps the decoder's type and position, and names the file.
+        loop = self.started()
+        loop.outbox.append(reading())
+        Path(loop.pending.path).write_text('{"id": ')
+        self.stopped(f"pending {loop.pending.path} is not JSON", "Expecting value",
+                     exception=json.JSONDecodeError, restart=False)
+        self.assertEqual(self.caught.pos, 7)
+        # Malformed outbox shapes stay the loader's own refusal, naming the file.
+        for content in ([dict(snapshot(), payload=[])], [dict(snapshot(), envelope=[])], {}):
+            with self.subTest(content=content):
+                loop = self.started()
+                Path(loop.outbox.path).write_text(json.dumps(content))
+                self.stopped(f"{loop.outbox.path} is not a list of inputs", restart=False)
+
+    def test_outbox_copies_differing_bool_and_number_stop_the_turn(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.started()
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.stopped(f"{loop.outbox.path} is not a list of inputs as the adapter records them")
+                self.loop.close()
+
+    def test_running_refusal_between_parts_of_a_tracked_batch_keeps_its_tracking(self):
+        self.fresh()
+        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes(
+            [fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13), fixtures.FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            loop = self.loop
+            loop.start()
+            loop.step()
+            tracking = loop.delivery._tracking
+            self.assertIsNotNone(tracking, "setup: a batch is being tracked")
+            self.assertTrue(tracking["more"], "setup: a part is still to be queued")
+            self.assertEqual((tracking["inputs"], tracking["answered"]), (10, 4))
+            before = json.dumps(tracking, default=sorted, sort_keys=True)
+            loop.outbox.append(reading(excess=1e300, nl=1e-300))
+            self.stopped(f"outbox {loop.outbox.path} element 1: \"tick\": ratio rule", restart=False)
+            self.assertIs(loop.delivery._tracking, tracking)
+            self.assertEqual(json.dumps(tracking, default=sorted, sort_keys=True), before)
+
+    def test_running_check_judges_each_copy_not_the_id(self):
+        for refused_copy in ("pending", "outbox"):
+            with self.subTest(refused_copy=refused_copy):
+                loop = self.started()
+                good, bad = reading(), reading(excess=1e300, nl=1e-300)
+                self.waiting(bad if refused_copy == "pending" else good)
+                loop.outbox.append(good if refused_copy == "pending" else bad)
+                where = f"pending {loop.pending.path}" if refused_copy == "pending" else \
+                    f"outbox {loop.outbox.path} element 1"
+                self.stopped(f"{where}: \"tick\": ratio rule")
+
+    def test_running_refusal_ignores_commitment_and_settlement(self):
+        for how in ("committed", "run-ended"):
+            with self.subTest(how=how):
+                loop = self.started()
+                entry = snapshot(excess=1e300, nl=1e-300)
+                if how == "committed":
+                    self.engine.decide(loop._envelope(entry, relay.read_engine_log(self.site.engine_log)))
+                else:
+                    loop.pending.record_run_ended(dict(input={"id": "settled"}, outbox=[snapshot()], unsent=[],
+                                                       refused=relay.RUN_ENDED, reason="a fresh run", run="earlier",
+                                                       at=AT, session_date=AT[:10]))
+                loop.outbox.append(entry)
+                self.stopped("daily", "ratio rule")
+
+    def test_running_check_never_applies_the_zero_rule(self):
+        # A genuine zero still reaches the engine while running; only the
+        # start refuses a saved zero (docs/manual/ibkr-adapter.md, "The
+        # margin ratio").
+        listed = [dict(unreadable=["excess-liquidity"], excess_liquidity=0, net_liquidation=0),
+                  dict(unreadable=["net-liquidation"], net_liquidation=0, excess_liquidity=0.0)]
+        for figures in [dict(excess_liquidity=z) for z in (0.0, -0.0, 0)] + listed:
+            with self.subTest(figures=figures):
+                loop = self.started()
+                entry = snapshot(version=1)
+                entry["payload"].update(figures)
+                loop.outbox.append(entry)
+                loop.step()
+                self.assertNotIn(entry, loop.outbox.load())
+                self.assertEqual([e["id"] for e in self.engine.received].count(entry["id"]), 1)
+
+    def test_running_check_passes_a_saved_zero_pending_reading(self):
+        # A current-run pending zero passes, is excluded from cleanup and is
+        # asked for again byte for byte.
+        loop = self.started()
+        entry = reading(excess=-0.0)
+        envelope = self.waiting(entry)
+        loop.outbox.append(entry)
+        loop.outbox.append(reading("old", excess=0.0))
+        with mock.patch.object(relay.PendingInput, "record_run") as record_run:
+            loop.step()
+        record_run.assert_not_called()
+        # Asked for once, exactly as saved, the signed zero included.
+        same = [e for e in self.engine.received if e["id"] == envelope["id"]]
+        self.assertEqual([json.dumps(e, sort_keys=True) for e in same], [json.dumps(envelope, sort_keys=True)])
+        self.assertIn('"excess_liquidity": -0.0', json.dumps(same[0]))
+        self.assertNotIn("old", [e["id"] for e in self.engine.received])
+
+    def test_start_still_applies_the_zero_rule(self):
+        for excess, nl in ZEROS:
+            with self.subTest(excess=excess, nl=nl):
+                loop = self.fresh()
+                loop.outbox.append(reading(excess=excess, nl=nl))
+                self.refused("tick", "zero rule")
+
+    def test_running_check_passes_nonpositive_net(self):
+        for nl in (0.0, -0.0, -100):
+            with self.subTest(nl=nl):
+                loop = self.started()
+                entry = snapshot(excess=40, nl=nl)
+                loop.outbox.append(entry)
+                loop.step()
+                self.assertEqual([e["id"] for e in self.engine.received].count(entry["id"]), 1)
+
+    def test_running_check_passes_entries_without_a_pair(self):
+        loop = self.started()
+        # The account.reconciliation the adapter writes carries no margin pair.
+        held = {TOTAL_CASH: Money(Decimal("2500.00"), "USD")}
+        reading = AccountReading(ACCOUNT, {"SPY": 3}, held, [], frozenset(),
+                                 datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc))
+        record = reconciliation_record(reading, "morning:2027-01-14")
+        entry = dict(id="r", event_type=record.event_type, schema_version=record.schema_version, event_time=AT,
+                     payload=record.payload)
+        loop.outbox.append(entry)
+        loop.step()
+        self.assertEqual([e["id"] for e in self.engine.received].count("r"), 1)
+        self.assertNotIn("r", [e["id"] for e in loop.outbox.load()])
+
+    def test_running_check_does_not_scan_staged_files(self):
+        loop = self.started()
+        with mock.patch.object(type(loop.delivery), "scan_staged_at_start") as scan:
+            loop.step()
+        scan.assert_not_called()
+
+    def test_running_refusal_is_a_stop_for_a_person(self):
+        loop = self.fresh()
+        calls = []
+
+        def should_stop():
+            # The fault arrives after start(), before the first step().
+            if not calls:
+                loop.outbox.append(reading(excess=1e300, nl=1e-300))
+            calls.append(None)
+            return len(calls) > 3
+        with self.assertRaises(relay.OutboxInvalid):
+            loop.run(should_stop)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(loop.relay.holds())
+        self.loop = self.site.loop()
+        self.refused("tick", "ratio rule")
+
+
+class StopForAPersonTests(unittest.TestCase):
+    """A running refusal ends an open incomplete-read episode and keeps the rest (docs/manual/ibkr-adapter.md)."""
+
+    setUp = loop_fixtures.LoopTests.setUp
+    gateway = loop_fixtures.LoopTests.gateway
+    loop = loop_fixtures.LoopTests.loop
+    incomplete_loop = loop_fixtures.LoopTests.incomplete_loop
+    episode = loop_fixtures.LoopTests.episode
+
+    def test_a_running_refusal_in_run_ends_the_episode_and_keeps_pending_and_outbox(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        seen = []
+
+        def should_stop():
+            if not seen:
+                seen.append(self.episode())
+                loop.outbox.append(reading(excess=1e300, nl=1e-300))
+                seen.append(evidence(loop))
+            return False
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            loop.run(should_stop)
+        self.assertIsNotNone(seen[0], "setup: an episode was open")
+        self.assertIn("ratio rule", str(caught.exception))
+        self.assertIsNone(self.episode(), "the stop for a person ended it")
+        self.assertEqual(evidence(loop), seen[1])
+
+
+class PassingTurnTests(unittest.TestCase):
+    """What a refused turn must not call, a passing turn calls (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+
+    setUp = margin_fixtures.ReadingTests.setUp
+    start_engine = margin_fixtures.ReadingTests.start_engine
+    loop = margin_fixtures.ReadingTests.loop
+    snapshot = margin_fixtures.ReadingTests.snapshot
+    started = margin_fixtures.ReadingTests.started
+    move = margin_fixtures.ReadingTests.move
+
+    def test_a_passing_turn_with_an_unsent_margin_reading_reaches_every_spied_call(self):
+        loop = self.started()
+        loop.outbox.append(reading("unsent"))
+        self.move(margin_fixtures.ny(margin_fixtures.WEDNESDAY, 9, 35, 2))
+        with contextlib.ExitStack() as patches:
+            spies = {name: patches.enter_context(mock.patch.object(owner, name, autospec=True,
+                                                                   side_effect=getattr(owner, name)))
+                     for owner, name in turn_effects()}
+            loop.step()
+        for name, spy in spies.items():
+            with self.subTest(name=name):
+                spy.assert_called()
+        self.assertNotIn("unsent", [e["id"] for e in loop.outbox.load()])
+        self.assertEqual(len(self.engine.inputs(MARGIN_READING_TYPE)), 1)
+
+
+    def test_delivery_written_batch_passes_start_and_turn(self):
+        # A batch the real writer staged, stream envelopes included, is not
+        # refused at start, in the outbox's key order or another
+        # (docs/manual/redelivery.md, "What can go wrong").
+        for reorder in (False, True):
+            with self.subTest(reorder=reorder):
+                site = fixtures.DeliveryTests()
+                self.addCleanup(site.doCleanups)
+                site.setUp()
+                written = fixtures.session_envelopes([fixtures.date(2027, 1, 12), fixtures.date(2027, 1, 13),
+                                                      fixtures.FRIDAY])
+                fixtures.write_stream(site.folder, fixtures.FRIDAY, written)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    loop = site.loop(engine=site.stopping(3, True))
+                    loop.start()
+                    with self.assertRaises(fixtures.EngineUnavailable):
+                        site.settle(loop)
+                    loop.close()
+                    staged = Path(loop.delivery.staged.path)
+                    self.assertTrue(staged.read_text(), "a part is left in the staged file")
+                    if reorder:
+                        path = Path(loop.outbox.path)
+                        entries = json.loads(path.read_text())
+                        self.assertTrue(entries)
+                        path.write_text(json.dumps([dict(reversed(list(e.items()))) for e in entries]))
+                    restarted = site.loop()
+                    self.assertEqual(outbox_guard.start_refusals(restarted.pending, restarted.outbox,
+                                                                 restarted.delivery)[0], [])
+                    restarted.start()
+                    site.settle(restarted)
+                site.assert_each_once_in_order(written)
+                restarted.close()
+
+
+class CheckWhileRunningTests(unittest.TestCase):
+    """The running check alone, without the loop."""
+
+    def setUp(self):
+        site = fixtures.DeliveryTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        self.pending = relay.PendingInput(site.pending)
+        self.outbox = relay.Outbox(site.pending + relay.OUTBOX_SUFFIX)
+
+    def test_passing_files_return_and_a_refused_entry_raises(self):
+        from outbox_guard import check_while_running
+        self.outbox.append(reading(excess=0))
+        self.assertIsNone(check_while_running(self.pending, self.outbox))
+        self.outbox.append(reading("bad", excess=1e300, nl=1e-300))
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        for word in (f"outbox {self.outbox.path} element 2: \"bad\": ratio rule", STOP):
+            self.assertIn(word, str(caught.exception))
+
+    def test_a_loader_error_keeps_its_type_and_names_the_file_and_the_stop(self):
+        from outbox_guard import check_while_running
+        Path(self.pending.path).write_text('{"id": ')
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            check_while_running(self.pending, self.outbox)
+        self.assertEqual(caught.exception.pos, 7)
+        for word in (f"pending {self.pending.path} is not JSON", "Expecting value", CHECK_PENDING, STOP):
+            self.assertIn(word, str(caught.exception))
+        Path(self.pending.path).unlink()
+        Path(self.outbox.path).write_text("{}")
+        with self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        for word in (f"{self.outbox.path} is not a list of inputs", STOP):
+            self.assertIn(word, str(caught.exception))
+        self.assertNotIn(CHECK_PENDING, str(caught.exception))
+
+    def test_every_loader_failure_keeps_its_type_and_carries_the_stop(self):
+        # A loader's own error, of any type, names the file, sends the person
+        # to IBKR when a pending file is there and ends with the do-not-edit
+        # line (docs/manual/ibkr-adapter.md, "The margin ratio").
+        from outbox_guard import check_while_running
+        denied = PermissionError(13, "Permission denied")
+        cases = [("pending", PermissionError, mock.patch.object(relay.PendingInput, "load", side_effect=denied)),
+                 ("outbox", PermissionError, mock.patch.object(relay.Outbox, "load", side_effect=denied)),
+                 ("pending", ValueError, contextlib.nullcontext())]
+        for name, kind, patch in cases:
+            with self.subTest(file=name, kind=kind.__name__):
+                if kind is ValueError:
+                    # Python's integer digit limit, a plain ValueError.
+                    Path(self.pending.path).write_text('{"id": ' + "1" * 5000 + "}")
+                else:
+                    Path(self.pending.path).write_text(json.dumps(reading()))
+                path = self.pending.path if name == "pending" else self.outbox.path
+                with patch, self.assertRaises(kind) as caught:
+                    check_while_running(self.pending, self.outbox)
+                self.assertIs(type(caught.exception), kind)
+                message = str(caught.exception)
+                for word in (path, CHECK_PENDING, STOP):
+                    self.assertIn(word, message)
+                assert_page_line(self, message, waiting=True)
+
+    def test_a_refusal_puts_the_check_ibkr_line_on_the_page(self):
+        # A failed-unit page reads the last journal line only, cut to
+        # PAGE_REASON characters (docs/manual/ibkr-adapter.md, "The margin ratio").
+        from outbox_guard import check_while_running
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting):
+                if waiting:
+                    Path(self.pending.path).write_text(json.dumps(reading("waiting")))
+                elif os.path.lexists(self.pending.path):
+                    os.unlink(self.pending.path)
+                if os.path.lexists(self.outbox.path):
+                    os.unlink(self.outbox.path)
+                self.outbox.append(reading("bad", excess=1e300, nl=1e-300))
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    check_while_running(self.pending, self.outbox)
+                assert_page_line(self, str(caught.exception), waiting)
+
+    def test_zero_rule_keyword_defaults_on(self):
+        from outbox_guard import _problem
+        entry = reading(excess=0)
+        self.assertIn("zero rule", _problem(entry, "outbox"))
+        self.assertIsNone(_problem(entry, "outbox", zero_rule=False))
+
+    def test_a_non_object_envelope_is_refused(self):
+        from outbox_guard import _problem
+        self.assertIn("envelope must be a JSON object", _problem(dict(id="x", envelope=[]), "staged", zero_rule=False))
+
+
+class NullPendingPresenceTests(unittest.TestCase):
+    """A pending file holding JSON null that cannot be looked at counts as there (fail closed, AGENTS.md)."""
+
+    setUp = CheckWhileRunningTests.setUp
+
+    def unlookable(self):
+        # An lstat of the pending file fails with EIO; every other path is looked at normally.
+        real = os.lstat
+        path = self.pending.path
+
+        def lstat(target, *args, **kwargs):
+            if os.fspath(target) == path:
+                raise OSError(5, "Input/output error", path)
+            return real(target, *args, **kwargs)
+        return mock.patch("os.lstat", side_effect=lstat)
+
+    def test_an_unlookable_pending_file_counts_as_there(self):
+        from outbox_guard import _pending_there
+        for error in (OSError(5, "Input/output error"), ValueError("embedded null byte")):
+            with self.subTest(error=type(error).__name__), mock.patch("os.lstat", side_effect=error):
+                self.assertIs(_pending_there(self.pending), True)
+        self.assertIs(_pending_there(self.pending), False)
+
+    def test_running_refuses_a_null_pending_file_whose_lookup_fails(self):
+        from outbox_guard import check_while_running
+        Path(self.pending.path).write_text("null")
+        self.outbox.append(reading())
+        before = (Path(self.pending.path).read_text(), Path(self.outbox.path).read_text())
+        with self.unlookable(), self.assertRaises(relay.OutboxInvalid) as caught:
+            check_while_running(self.pending, self.outbox)
+        message = str(caught.exception)
+        for word in (f"pending {self.pending.path}", "not an input object", CHECK_PENDING, STOP):
+            self.assertIn(word, message)
+        self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)
+
+    def test_start_refuses_a_null_pending_file_whose_lookup_fails(self):
+        from outbox_guard import check_at_start
+        Path(self.pending.path).write_text("null")
+        self.outbox.append(reading())
+        before = (Path(self.pending.path).read_text(), Path(self.outbox.path).read_text())
+        log = self.pending.path + ".no-engine-log"
+        with self.unlookable(), self.assertRaises(relay.OutboxInvalid) as caught:
+            check_at_start(self.pending, self.outbox, None, log)
+        message = str(caught.exception)
+        for word in (f"pending {self.pending.path}", "not an input object", STOP):
+            self.assertIn(word, message)
+        self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)
+
+
+class CopiesAtStartTests(unittest.TestCase):
+    """At start, saved copies of one input that differ are never resumed, struck or shown as the commit's
+    content (docs/manual/ibkr-adapter.md, "The margin ratio" and the stop table)."""
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+
+    def test_staged_and_outbox_copies_disagreeing_stop_before_resume(self):
+        # queued 1: a part put in the outbox but not yet counted, so its copy is in both files.
+        for queued, change in ((0, dict(excess=41)), (0, dict(close=True)), (None, dict(excess=41)),
+                               (1, dict(excess=41))):
+            with self.subTest(queued=queued, change=change):
+                loop = self.fresh()
+                tail = snapshot("tail")
+                stage(loop, [tail] if queued == 0 else [snapshot(), tail], queued)
+                loop.outbox.append(snapshot("tail", **change))
+                self.engine.decide(loop._envelope(tail, relay.read_engine_log(self.site.engine_log)))
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    message = self.refused('"tail"', loop.delivery.staged.path, "cannot be judged: its copies disagree")
+                resume.assert_not_called()
+                self.assertNotIn("committed, same content", message)
+                self.assertIn("could not be judged against the engine log", message)
+
+    def test_outbox_copies_differing_bool_and_number_stop_before_resume(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.fresh()
+                # Written directly: the outbox's own writer refuses it.
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
+
+    def test_identical_staged_and_outbox_copies_keep_resume_accounting(self):
+        # The move a stop left half made is finished first: the outbox copy is
+        # struck once, so the input is counted once and sent once
+        # (delivery.Deliverer.resume; docs/manual/redelivery.md, "What can go wrong").
+        loop = self.fresh()
+        tail = snapshot("tail")
+        stage(loop, [tail], queued=0)
+        loop.outbox.append(tail)
+        self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike, \
+                self.assertLogs("ibkr", level="INFO") as logs:
+            loop.start()
+            self.site.settle(loop)
+        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("tail",)])
+        self.assertEqual([e["id"] for e in self.engine.received], ["tail"])
+        self.assertEqual(loop.outbox.load(), [])
+        queued, = [line for line in logs.output if "stream queued" in line]
+        self.assertIn(" inputs=1 resumed=1", queued)
+        outcome, = [line for line in logs.output if "outcome=delivered" in line]
+        counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
+        self.assertEqual(counts, dict(inputs=1, answered=1, struck=0))
+        self.assertIn(" resumed=1", outcome)
+
+    def test_start_keeps_no_content_of_a_staged_line_no_other_copy_names(self):
+        # The staged file is read a line at a time so it is never held whole:
+        # only a staged line whose ID a pending or outbox copy names can
+        # differ from another copy (docs/manual/redelivery.md, "What can go wrong").
+        loop = self.fresh()
+        stage(loop, [snapshot("one"), snapshot("two"), snapshot("tail")], queued=0)
+        loop.outbox.append(snapshot("tail"))
+        with mock.patch.object(relay, "_canonical_json", wraps=relay._canonical_json) as canonical:
+            self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        kept = [c.args[0] for c in canonical.call_args_list if isinstance(c.args[0], list)]
+        self.assertEqual(len(kept), 2, "the outbox copy and its staged copy only")
+        self.assertTrue(all(k == kept[0] for k in kept))
+
+    def test_log_view_is_unjudged_when_copies_of_the_id_differ(self):
+        loop = self.fresh()
+        entry = snapshot(excess=0)
+        self.engine.decide(loop._envelope(entry, relay.read_engine_log(self.site.engine_log)))
+        self.waiting(snapshot(excess=40))
+        loop.outbox.append(entry)
+        message = self.refused('"daily"', "zero")
+        self.assertNotIn("committed, same content", message)
+        self.assertIn("could not be judged against the engine log", message)
+
+    def test_log_view_tells_a_boolean_from_a_number(self):
+        for saved, logged in ((False, 0), (True, 1)):
+            with self.subTest(saved=saved, logged=logged):
+                loop = self.fresh()
+                entry = snapshot(excess=0)
+                entry["payload"]["market_open"] = saved
+                committed = snapshot(excess=0)
+                committed["payload"]["market_open"] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                message = self.refused('"daily"', "committed, other content")
+                self.assertNotIn("committed, same content", message)
+
+
+class CommittedCopyTests(unittest.TestCase):
+    """A saved copy is struck as committed only when it is the committed input, type for type
+    (docs/manual/paper-trading.md)."""
+
+    fresh = StartTests.fresh
+    started = RunningTests.started
+
+    def test_drain_never_strikes_a_copy_differing_from_the_commit_by_type(self):
+        for field, saved, logged in (("market_open", False, 0), ("market_open", True, 1),
+                                     ("excess_liquidity", 40, 40.0)):
+            with self.subTest(field=field, saved=saved, logged=logged):
+                loop = self.started(streams=False)
+                entry = snapshot("typed")
+                entry["payload"][field] = saved
+                committed = snapshot("typed")
+                committed["payload"][field] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                before = Path(loop.outbox.path).read_bytes()
+                with mock.patch.object(relay.Outbox, "strike") as strike, \
+                        self.assertRaisesRegex(relay.OutboxInvalid, "carries other content than the input the engine "
+                                                                    "committed"):
+                    loop.step()
+                strike.assert_not_called()
+                self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+                loop.close()
+        with self.subTest("same content, type for type"):
+            loop = self.started(streams=False)
+            entry = snapshot("typed")
+            self.engine.decide(loop._envelope(snapshot("typed"), relay.read_engine_log(self.site.engine_log)))
+            loop.outbox.append(entry)
+            sent = list(self.engine.received)
+            with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike:
+                loop.step()
+            self.assertEqual([c.args[1:] for c in strike.call_args_list], [("typed",)])
+            self.assertEqual(loop.outbox.load(), [])
+            self.assertEqual(self.engine.received, sent)
+            loop.close()
+
+
+class StagedShapeAtStartTests(unittest.TestCase):
+    """At start every staged line is read by the staged batch's rules before resume
+    (docs/manual/market-data.md, "What happens to the file")."""
+
+    fresh = StartTests.fresh
+    refused = StartTests.refused
+
+    def test_classifiable_but_incomplete_staged_line_stops_before_resume(self):
+        whole = snapshot("tail")
+        no_version, no_time, no_run = dict(whole), dict(whole), dict(whole)
+        del no_version["schema_version"], no_time["event_time"], no_run["run"]
+        no_correlation = fixtures._stream_entry("bar")
+        del no_correlation["envelope"]["correlation_id"]
+        cases = {
+            "no schema_version": ([no_version], "line 2 is not an outbox entry"),
+            "no event_time": ([no_time], "line 2 is not an outbox entry"),
+            "an extra field": ([dict(whole, note="x")], "line 2 is not an outbox entry"),
+            "neither run nor envelope": ([no_run], "line 2 is not an outbox entry"),
+            "another run": ([dict(whole, run="other")], "line 2 is not an outbox entry"),
+            "an ID an earlier line names": ([whole, whole], "line 3 names an input an earlier line names"),
+            "an ID an earlier line names, other content": ([whole, snapshot("tail", excess=41)],
+                                                           "line 3 names an input an earlier line names"),
+            "a stream entry of another run": ([fixtures._stream_entry("bar", run="other")],
+                                              "line 2 is not an outbox entry"),
+            "a stream entry with no correlation_id": ([no_correlation], "line 2 is not an outbox entry"),
+        }
+        # Outer copy and envelope differing only as JSON types are two inputs, never one (relay._is_outbox_entry).
+        for name in ("as_of_close false, envelope 0", "market_open false, envelope 0"):
+            cases["a stream entry whose " + name] = ([differing_stream_copies()[name]], "line 2 is not an outbox entry")
+        for name, (tail, reason) in cases.items():
+            with self.subTest(name):
+                loop = self.fresh()
+                stage(loop, [snapshot()] + tail, 1)
+                self.refused(loop.delivery.staged.path, reason, exception=delivery.DeliveryRecordInvalid)
+
+    def test_non_finite_number_anywhere_in_staged_line_stops_before_resume(self):
+        for token in ("NaN", "Infinity", "1e400"):
+            with self.subTest(token=token):
+                loop = self.fresh()
+                entry = snapshot("tail")
+                entry["payload"]["unread"] = "TOKEN"
+                stage(loop, [snapshot(), entry], 1, encode=lambda e: json.dumps(e).replace('"TOKEN"', token))
+                self.refused(loop.delivery.staged.path, "line 2 holds a number the adapter never writes",
+                             exception=delivery.DeliveryRecordInvalid)
+
+
+
+def with_token(value, token):
+    """value's JSON with each "TOKEN" string written as the bare number token."""
+    return json.dumps(value).replace('"TOKEN"', token)
+
+
+def unreadable_snapshot(component, fields, ident="daily"):
+    """A broker snapshot listing component unreadable, its balance fields holding TOKEN (ADR 0019)."""
+    entry = snapshot(ident)
+    entry["payload"]["unreadable"] = [component]
+    entry["payload"].update({field: "TOKEN" for field in fields})
+    return entry
+
+
+class RawNumberGuardTests(unittest.TestCase):
+    """A saved nonzero number that reads as zero stops the start and the turn for a person, through the guard.
+
+    The loaders refuse it before anything judges, strikes, records or sends,
+    so the stop names the file and the token, never the zero rule, and the
+    next start stops on the same files (fail closed, AGENTS.md; ADR 0019;
+    docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+    started = RunningTests.started
+    stopped = RunningTests.stopped
+
+    def write(self, location, entry, token):
+        """Save entry with its "TOKEN" values written as token, in the outbox or as the pending input."""
+        if location == "outbox":
+            Path(self.loop.outbox.path).write_text(with_token([entry], token))
+            return self.loop.outbox.path
+        envelope = self.waiting(entry)
+        Path(self.loop.pending.path).write_text(with_token(envelope, token))
+        return self.loop.pending.path
+
+    def refused_at_start_and_running(self, location, entry, token):
+        """Each stops loader-first naming the file and the token; after the running stop a restart stops too."""
+        self.fresh()
+        said = f"{self.write(location, entry, token)} states the number {token}, which reads as zero"
+        message = self.refused(said)
+        self.assertTrue(message.startswith(said), message)
+        self.assertNotIn("zero rule", message)
+        if location == "pending":
+            # The handover check cannot read the input either, so the stop
+            # sends the person to IBKR for any order it released.
+            self.assertIn(f"pending input could not be read to check released orders: {said}; "
+                          + outbox_guard._CHECK_ANY, message)
+        self.loop.close()
+        self.started()
+        said = f"{self.write(location, entry, token)} states the number {token}, which reads as zero"
+        # stopped() restarts on the same files and requires the same stop, files unchanged.
+        message = self.stopped(said, "could not be read")
+        self.assertNotIn("zero rule", message)
+
+    def test_underflowing_amount_in_outbox_refused_at_start_and_while_running(self):
+        # A readable amount of a reading or a snapshot, either sign.
+        for token in ("1e-400", "-1e-400"):
+            for entry in (reading(excess="TOKEN"), snapshot(excess="TOKEN")):
+                with self.subTest(token=token, kind=entry["event_type"]):
+                    self.refused_at_start_and_running("outbox", entry, token)
+
+    def test_underflowing_amount_in_pending_refused_with_check_ibkr_line(self):
+        for token in ("1e-400", "-1e-400"):
+            for entry in (reading(nl="TOKEN"), snapshot(nl="TOKEN")):
+                with self.subTest(token=token, kind=entry["event_type"]):
+                    self.refused_at_start_and_running("pending", entry, token)
+
+    def test_underflowing_placeholder_in_outbox_refused_before_urgent_strike(self):
+        # An urgent snapshot is struck by its cleanup (urgent_snapshot.UrgentSnapshots.drop_unsent),
+        # which no_effects spies on, as it does every strike.
+        for token in ("1e-400", "-1e-400"):
+            for urgent in (True, False):
+                with self.subTest(token=token, urgent=urgent):
+                    entry = unreadable_snapshot("excess-liquidity", ["excess_liquidity"])
+                    if urgent:
+                        entry.pop("run")
+                        entry["id"] += ID_SUFFIX
+                    self.refused_at_start_and_running("outbox", entry, token)
+
+    def test_underflowing_placeholder_in_pending_refused(self):
+        for token in ("1e-400", "-1e-400"):
+            for close in (False, True):
+                with self.subTest(token=token, close=close):
+                    entry = unreadable_snapshot("net-liquidation", ["net_liquidation", "read_net_liquidation"])
+                    entry["payload"]["as_of_close"] = close
+                    self.refused_at_start_and_running("pending", entry, token)
+
+    def test_underflowing_account_figure_refused(self):
+        # A true zero is a balance for an account snapshot, so no zero rule could catch it.
+        for location in ("outbox", "pending"):
+            for field in ("net_liquidation", "settled_cash", "total_cash"):
+                with self.subTest(location=location, field=field):
+                    self.refused_at_start_and_running(location, account(version=4, **{field: "TOKEN"}), "1e-400")
+
+    def test_subnormal_overflow_and_nan_keep_their_named_refusals(self):
+        # Not numbers that read as zero: the loaders keep them and the guard names the entry.
+        for token in ("1e-320", "1e400", "NaN"):
+            for location in ("outbox", "pending"):
+                with self.subTest(token=token, location=location):
+                    entry = snapshot(excess="TOKEN")
+                    self.fresh()
+                    self.write(location, entry, token)
+                    message = self.refused("daily", location, "cannot be judged", "excess_liquidity")
+                    self.assertNotIn("reads as zero", message)
+                    self.loop.close()
+                    self.started()
+                    self.write(location, entry, token)
+                    message = self.stopped("daily", location, "cannot be judged", "excess_liquidity")
+                    self.assertNotIn("reads as zero", message)
+
+    def test_payload_case_variants_refused_in_each_file_kind(self):
+        variants = (("excess_liquidity", "Excess_Liquidity"), ("unreadable", "Unreadable"),
+                    ("excess_liquidity", "exce\u017f\u017f_liquidity"), ("as_of_close", "AS_OF_CLOSE"))
+        for name, variant in variants:
+            for location in ("outbox", "pending", "staged"):
+                with self.subTest(variant=variant, location=location):
+                    entry = snapshot()
+                    entry["payload"][variant] = entry["payload"].pop(name)
+                    said = f"{name} is stated in another case"
+                    self.fresh()
+                    if location == "staged":
+                        stage(self.loop, [entry])
+                    else:
+                        self.write(location, entry, "0")
+                    self.refused("daily", said)
+                    if location == "staged":
+                        # The running check reads the pending input and the outbox only.
+                        continue
+                    self.loop.close()
+                    self.started()
+                    self.write(location, entry, "0")
+                    self.stopped("daily", said)
+
+    def test_folded_envelope_names_stop_the_turn_and_the_restart(self):
+        # The engine matches a frame's names case-insensitively, so two envelope
+        # names that fold together are read as one field (relay._envelope_fault).
+        for name, variant in (("type", "Type"), ("payload", "Payload")):
+            with self.subTest(variant=variant):
+                entry = snapshot("stream")
+                entry.pop("run")
+                payload = json.loads(json.dumps(entry["payload"]))
+                entry["envelope"] = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT, payload, 1)
+                entry["envelope"][variant] = entry["envelope"][name]
+                self.started()
+                Path(self.loop.outbox.path).write_text(json.dumps([entry]))
+                self.stopped("element 1's envelope states", "more than once under the engine's case-insensitive "
+                             "match", "could not be read")

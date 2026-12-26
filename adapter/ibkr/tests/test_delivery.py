@@ -47,8 +47,10 @@ from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, 
 from loop import UNCHECKED, BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, ResolveRefused, read_engine_log
 from reports import FILL_TYPE, UnreportableOrder
-from snapshot import BROKER_SNAPSHOT_TYPE
+from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from sender import SESSION_ZONE
+import delivery
+import relay
 
 RUN = "engine"
 BAR = "market.bar.completed"
@@ -86,10 +88,12 @@ def _envelope(kind, version, ident, event_time, payload, sequence, run=RUN, conf
 
 
 def session_envelopes(sessions, **identity):
-    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close."""
+    """The Boost stream's envelopes for sessions, as the encoder writes them: each session's bar, then its close,
+    stamped at the session's NYSE close (engine_log.read_stream refuses a close anywhere else)."""
+    import delivery
     out = []
     for day in sessions:
-        closed = "{}T21:00:00Z".format(day.isoformat())
+        closed = delivery.nyse_calendar.session_close(day).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out.append((BAR, 2, "marketdata:bar:SPY:{}".format(day), closed,
                     {"instrument_id": "SPY", "period_end": closed, "raw": {"close": 400.5}}))
         out.append((CLOSED, 1, "marketdata:session-closed:{}".format(day), closed,
@@ -121,7 +125,9 @@ def commit_bar(engine, ident):
 
 
 def approve(engine, previous_log):
-    """The run's Run approval committed first, naming previous_log, as cmd/engine records a fresh run's."""
+    """The run's Run approval committed second, straight after its configuration, naming previous_log, as cmd/engine
+    records a fresh run's (ADR 0027, amended 2026-10-17)."""
+    assert engine.next_sequence == 2, "setup: the approval is the run's second record"
     lines = Path(previous_log).read_text(encoding="utf-8").splitlines()
     final = [json.loads(line)["commit"]["record_hash"] for line in lines if line.startswith('{"commit"')][-1]
     commit(engine, "operator-run-approved:" + final, kind="operator.run.approved", payload={
@@ -723,6 +729,19 @@ class DeliveryTests(unittest.TestCase):
             first[:1] + session_envelopes([FRIDAY]), 1)])
         refused = self.assert_refused_and_nothing_recorded(second)
         self.assertIn(first[0]["id"], str(refused))
+
+    def test_a_catch_up_batch_whose_earlier_file_has_a_bar_with_an_unreadable_period_end_is_refused(self):
+        # Only the last file's bars give the marks, so the check that a bar's session can be read is made on every
+        # file's own read (ADR 0015, fail closed).
+        thursday = date(2027, 1, 13)
+        first = session_envelopes([thursday])
+        bar = dict(first[0]["payload"], period_end="9999-12-31T23:59:59-23:59")
+        first[0] = dict(first[0], payload=bar, payload_hash=hashlib.sha256(
+            json.dumps(bar, separators=(",", ":")).encode()).hexdigest())
+        earlier = write_stream(self.folder, thursday, first)
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        refused = self.assert_refused_and_nothing_recorded(earlier)
+        self.assertIn("its bar {} has a period_end that cannot be read".format(first[0]["id"]), str(refused))
 
     def test_a_file_whose_name_is_not_the_session_its_content_closes_is_refused(self):
         cases = {
@@ -1832,6 +1851,226 @@ class DeliveryTests(unittest.TestCase):
                     self.assert_each_once_in_order(written)
                     self.assertEqual(len(self.brokers()), 1, "one snapshot: the batch goes on")
 
+    # -- a saved bar whose field names the engine folds together stops the restart --
+    # The stream reader refuses such a line (docs/manual/market-data.md, "What
+    # happens to the file"); one an earlier build already put in the pending
+    # input, the outbox or the staged file is refused at the restart before
+    # anything is resumed or sent (ADR 0015, fail closed).
+    def fold_close(self, item):
+        """item, a saved bar (an outbox or staged entry, or a pending envelope), stating raw.CLOSE beside raw.close,
+        with its payload hash made again, as a broken earlier build would have written it."""
+        envelope = item.get("envelope", item)
+        envelope["payload"]["raw"]["CLOSE"] = 1.25
+        if "envelope" in item:
+            item["payload"] = envelope["payload"]
+        raw = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False)
+        envelope["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
+        return item
+
+    def folded_bar_left_at(self, where, damage=None):
+        """A crashed run's batch, sent in parts of four, with one of its saved bars damaged where given: in the
+        pending input, in the outbox, or in the staged file (its record's digest made again to match).
+
+        damage(item) gives the saved bar's new JSON text; by default it is fold_close's."""
+        import delivery
+        if damage is None:
+            def damage(item):
+                return json.dumps(self.fold_close(item), separators=(",", ":"))
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            # Pending: the first bar is awaiting its reply. Otherwise the
+            # reconciliation committed and the first bar waits in the outbox.
+            loop = self.loop(engine=self.stopping(4, commits=False) if where == "pending" else self.stopping(3, True))
+            loop.start()
+            with self.assertRaises(EngineUnavailable):
+                self.settle(loop)
+            loop.close()
+        if where == "pending":
+            path = Path(self.pending)
+            waiting = json.loads(path.read_text())
+            self.assertEqual(waiting["type"], BAR)
+            path.write_text(damage(waiting))
+        elif where == "outbox":
+            path = Path(self.pending + ".outbox")
+            entries = json.loads(path.read_text())
+            n = next(n for n, e in enumerate(entries) if e["event_type"] == BAR)
+            texts = [json.dumps(e, separators=(",", ":")) for e in entries]
+            texts[n] = damage(entries[n])
+            path.write_text("[" + ",".join(texts) + "]")
+        else:
+            path = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            record_path = Path(self.pending + DELIVERED_SUFFIX)
+            record = json.loads(record_path.read_text())
+            staged = record["batches"][-1]["staged"]
+            self.assertLess(staged["queued"], staged["entries"], "a part is still to be put in the outbox")
+            n = next(n for n, e in enumerate(lines) if n >= staged["queued"] and e["event_type"] == BAR)
+            texts = [json.dumps(e, separators=(",", ":")) for e in lines]
+            texts[n] = damage(lines[n])
+            text = "".join(t + "\n" for t in texts)
+            path.write_text(text)
+            staged["sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            record_path.write_text(json.dumps(record, separators=(",", ":")))
+
+    def assert_restart_refused(self, where, pattern, damage=None, refusal=OutboxInvalid):
+        """A restart after folded_bar_left_at(where, damage) raises OutboxInvalid matching pattern, with the Gateway
+        unused, nothing replayed or sent and every file as it was."""
+        import delivery
+        self.folded_bar_left_at(where, damage)
+        files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
+                 Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
+        before = [f.read_bytes() if f.exists() else None for f in files]
+        received, sequence = len(self.engine.received), read_engine_log(self.engine_log).next_sequence
+        calls = len(self.fake.calls)
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            restarted = self.loop()
+            with self.assertRaisesRegex(refusal, pattern) as caught:
+                restarted.start()
+            restarted.close()
+        self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [], "the Gateway is not used")
+        self.assertEqual(len(self.engine.received), received, "nothing replayed or sent")
+        self.assertEqual(read_engine_log(self.engine_log).next_sequence, sequence)
+        self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before,
+                         "no evidence rewritten, nothing enqueued again")
+        return caught.exception
+
+    def test_a_saved_bar_whose_field_names_fold_together_stops_the_restart_before_anything_is_resumed(self):
+        folded = '{} [^\n]*states "CLOSE" more than once under the engine\'s case-insensitive match'
+        for where in ("pending", "outbox", "staged"):
+            with self.subTest(where=where):
+                self.setUp()
+                if where != "outbox":
+                    self.assert_restart_refused(where, folded.format(where))
+                    continue
+                # The damaged outbox bar is a part already queued, so its
+                # staged copy still holds it undamaged: copies that disagree
+                # stop the margin check first, which runs before the
+                # field-name check, and a person decides which copy is right
+                # (docs/manual/redelivery.md, "What can go wrong"). The
+                # field-name check still reads the outbox copy on its own.
+                self.assert_restart_refused(where, 'staged [^\n]*cannot be judged: its copies disagree[^\n]*'
+                                                   'also in outbox ')
+                self.assertRegex(self.saved_keys_refusal(), folded.format(where))
+
+    @staticmethod
+    def repeat_close(name):
+        """A damage for folded_bar_left_at: the saved bar's text with name, a JSON spelling of close, stated before
+        each raw.close it holds. A plain JSON reader keeps only the last, so the bar's hash still matches."""
+        def damage(item):
+            text = json.dumps(item, separators=(",", ":"))
+            return text.replace('"raw":{', '"raw":{"' + name + '":1.25,')
+        return damage
+
+    def test_a_saved_bar_stating_a_field_twice_exactly_stops_the_restart_before_anything_is_resumed(self):
+        # The pending input and staged lines are decoded with every pair kept,
+        # so a repeat a plain JSON reader would collapse is still refused
+        # (docs/manual/market-data.md, "What happens to the file").
+        for where in ("pending", "staged"):
+            for spelling in ("close", "\\u0063lose"):
+                with self.subTest(where=where, spelling=spelling):
+                    self.setUp()
+                    if where == "staged":
+                        # The staged reader is strict itself, so the line is refused as it is read.
+                        import delivery
+                        self.assert_restart_refused(where, 'line [0-9]+ states the field "close" twice',
+                                                    self.repeat_close(spelling), delivery.DeliveryRecordInvalid)
+                        continue
+                    self.assert_restart_refused(where, '{} [^\n]*states "close" more than once under the engine\'s '
+                                                       'case-insensitive match'.format(where),
+                                                self.repeat_close(spelling))
+
+    def test_a_saved_bar_whose_type_field_is_spelled_in_another_case_is_still_judged_at_the_restart(self):
+        # The engine matches the envelope's type field case-insensitively, so
+        # TYPE names the input's type there; and a type field folded beside
+        # another is refused before either is read (ADR 0015, fail closed).
+        # The margin check runs first and needs an exact text type of every
+        # pending input, so a renamed one stops there; the field-name check
+        # still reads TYPE as the type when given the same file
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
+        def renamed(item):
+            return json.dumps(self.fold_close(item), separators=(",", ":")).replace('"type":', '"TYPE":', 1)
+
+        def doubled(item):
+            return json.dumps(self.fold_close(item), separators=(",", ":")).replace(
+                '"type":"{}"'.format(BAR), '"type":"{}","Type":"{}"'.format(RECONCILIATION_TYPE, BAR), 1)
+
+        for damage, pattern in ((renamed, 'pending [^\n]*cannot be judged: the pending input states no event type'),
+                                (doubled, 'pending [^\n]*states "Type" more than once')):
+            with self.subTest(damage=damage.__name__):
+                self.setUp()
+                self.assert_restart_refused("pending", pattern, damage)
+                if damage is renamed:
+                    self.assertRegex(self.saved_keys_refusal(), 'pending [^\n]*states "CLOSE" more than once')
+
+    def saved_keys_refusal(self, pending=None, outbox=()):
+        """check_saved_keys' refusal for a pending text (none when None) and outbox entry texts, with no delivery."""
+        import delivery
+        if pending is not None:
+            Path(self.pending).write_text(pending)
+        if outbox:
+            Path(self.pending + ".outbox").write_text("[" + ",".join(outbox) + "]")
+        with self.assertRaises(OutboxInvalid) as caught:
+            delivery.check_saved_keys(PendingInput(self.pending), Outbox(self.pending + ".outbox"), None)
+        return str(caught.exception)
+
+    def test_a_saved_input_refusal_shows_each_field_name_masked_escaped_and_cut(self):
+        # A damaged name is shown as the margin stops show an ID (relay's
+        # _shown_name; ADR 0028): an account number inside it masked, a line
+        # break escaped so the refusal stays on one line, and cut to 64.
+        for name in ("xDU1234567", "xDU1234567\nNothing to see", "x" * 200 + "DU1234567"):
+            with self.subTest(name=name[:20]):
+                raw = '{{{},{}}}'.format(json.dumps(name) + ":1", json.dumps(name.upper()) + ":2")
+                bar = '{{"id":"bar-1","type":"{}","payload":{{"raw":{}}}}}'.format(BAR, raw)
+                message = self.saved_keys_refusal(pending=bar)
+                self.assertNotIn("DU1234567", message)
+                self.assertNotIn("1234567", message)
+                lines = message.split("\n")
+                self.assertEqual(len(lines), 3, "one refusal line between the heading and the stop line")
+                self.assertRegex(lines[1], r'^pending [^ ]+: "bar-1" states "[^"]*(\u2026)?"? more than once')
+                shown = lines[1].split(" states ", 1)[1].rsplit(" more than once", 1)[0]
+                self.assertLessEqual(len(shown), 64)
+
+    def test_a_saved_input_refusal_is_headed_for_saved_inputs_not_only_market_data(self):
+        # The own and envelope field names of any saved input are held to the
+        # rule (ADR 0015, fail closed), so a pending reconciliation with a
+        # folded envelope field stops under a heading that does not call it
+        # market data; a bar's heading is the same.
+        folded = ('{{"id":"rec-1","type":"{}","envelope":{{"id":"rec-1","source":"a","Source":"b"}}}}'
+                  .format(RECONCILIATION_TYPE))
+        bar = '{{"id":"bar-1","type":"{}","payload":{{"raw":{{"close":1,"CLOSE":2}}}}}}'.format(BAR)
+        for pending in (folded, bar):
+            with self.subTest(pending=pending[:20]):
+                self.setUp()
+                message = self.saved_keys_refusal(pending=pending)
+                self.assertTrue(message.startswith("Saved inputs refused at start: "), message)
+                self.assertNotIn("Saved market-data", message)
+                self.assertRegex(message, 'pending [^\n]*"(rec|bar)-1" states "[^"]*" more than once')
+
+    def test_a_saved_input_refusal_with_a_pending_input_waiting_says_to_check_ibkr_before_the_file_list(self):
+        # The last line, the one a failed-unit page shows, carries the
+        # margin stops' released-orders warning before their do-not-edit list
+        # whenever a pending file is there (docs/manual/ibkr-adapter.md,
+        # "The margin ratio").
+        folded = '{{"id":"bar-1","type":"{}","payload":{{"raw":{{"close":1,"CLOSE":2}}}}}}'.format(BAR)
+        clean = '{{"id":"bar-0","type":"{}","payload":{{"raw":{{"close":1}}}}}}'.format(BAR)
+        payload = '{"raw":{"close":1,"CLOSE":2}}'
+        entry = ('{{"id":"bar-2","event_type":"{0}","schema_version":1,"event_time":"2027-01-15T21:00:00Z",'
+                 '"payload":{1},"envelope":{{"id":"bar-2","type":"{0}","schema_version":1,'
+                 '"event_time":"2027-01-15T21:00:00Z","payload":{1}}}}}').format(BAR, payload)
+        for pending, outbox, warned in ((folded, (), True), (clean, (entry,), True), (None, (entry,), False)):
+            with self.subTest(pending=pending is not None, warned=warned):
+                self.setUp()
+                last = self.saved_keys_refusal(pending, outbox).split("\n")[-1]
+                self.assertTrue(last.startswith("Nothing is resumed or sent: "), last)
+                check = "a pending input was waiting and may already have released orders: check IBKR's open orders"
+                self.assertEqual(check in last, warned, last)
+                files = last.index("developer intervention required; do not edit the files: ")
+                if warned:
+                    self.assertLess(last.index(check), files)
+                for path in (self.pending, self.pending + ".outbox", self.pending + ".handover",
+                             self.pending + ".handover.decisions", self.pending + ".run-ended"):
+                    self.assertIn(path, last[files:])
+
     def test_a_stop_between_a_parts_outbox_write_and_its_record_sends_nothing_twice(self):
         import delivery
         for method in ("mark_queued", "advance"):
@@ -2430,9 +2669,13 @@ class StreamFolderRuleTests(unittest.TestCase):
             stream_run(str(self.streams), log)
         with self.assertRaises(tidata.Refused) as data:
             tidata.stream_run(str(self.streams), log, tidata.read_engine_log(log))
+        # The adapter's own refusal still names the restore; the data job's
+        # stops for the owner instead (market-data.md, "A crash resume").
+        self.assertIn("restore that run's log beside it", str(adapter.exception))
+        self.assertNotIn("restore that run's log beside it", str(data.exception))
+        self.assertIn("puts that run's own log back beside it as the engine wrote it", str(data.exception))
         for refusal in (str(adapter.exception), str(data.exception)):
             self.assertIn("crash resume of an earlier run", refusal)
-            self.assertIn("restore that run's log beside it", refusal)
             self.assertIn("committed delivered inputs beyond its configuration", refusal)
             self.assertIn(str(self.streams / "run-a"), refusal)
             self.assertIn("do not run a warm-up under this name", refusal)
@@ -2563,7 +2806,16 @@ class StreamFolderRuleTests(unittest.TestCase):
             self.assertIn("the engine's log folder {}".format(self.root), text)
         for refusal in (str(adapter.exception), str(data.exception)):
             self.assertTrue(refusal.startswith("nothing is "), refusal)
-            self.assertIn("once its run has ended, move the folder out of", refusal)
+        # Both readers stop for the owner and never name a backup restore
+        # (docs/manual/market-data.md, "A crash resume").
+        for text in (logs.output[0], warnings[0], str(adapter.exception), str(data.exception)):
+            self.assertIn("keep the logs and folders as they are and bring it to the owner, who decides what is "
+                          "done with them", text)
+            self.assertIn("only if a log is an old run's and its run has ended does the owner move the folder "
+                          "out of", text)
+            self.assertIn("never restore a server snapshot for it", text)
+            self.assertNotIn("from the backup", text)
+            self.assertNotIn("Once its run has ended", text)
 
 
 class LogChainTests(unittest.TestCase):
@@ -2848,3 +3100,169 @@ class OutboxExtendTests(unittest.TestCase):
             with self.assertRaises(OutboxInvalid):
                 outbox.extend([{"id": "b"}])
             self.assertEqual(outbox.load(), [entry])
+
+
+def _adapter_entry(ident, payload=None, run=RUN):
+    """A whole adapter entry of run, as the delivery writer records it."""
+    return {"id": ident, "event_type": "test.input", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+            "payload": {"x": 1} if payload is None else payload, "run": run}
+
+
+def _stream_entry(ident, payload=None, run=RUN):
+    """A whole stream entry of run: the envelope repeats the entry's five fields."""
+    payload = {"close": "1.5", "market_open": True} if payload is None else payload
+    outer = {"id": ident, "event_type": "market.bar", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+             "payload": payload}
+    envelope = {"id": ident, "type": "market.bar", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+                "payload": json.loads(json.dumps(payload)), "correlation_id": run, "sequence": 1}
+    return dict(outer, envelope=envelope)
+
+
+class StagedCopyTests(unittest.TestCase):
+    """A staged line is struck against or queued only when it is whole, of its batch, strictly encodable,
+    unrepeated and equal to its outbox copy (docs/manual/ibkr-adapter.md, the stop table's staged-batch row)."""
+
+    def _deliverer(self, d, outbox_entries, staged_texts, queued=0):
+        outbox = Outbox(str(Path(d) / "outbox"))
+        # Written directly, so a fixture the writer refuses still reaches the reader.
+        Path(outbox.path).write_text(json.dumps(outbox_entries), encoding="utf-8")
+        staged = delivery.StagedBatch(str(Path(d) / "staged"))
+        record = staged.write(staged_texts)
+        record["queued"] = queued
+        batch = {"run": RUN, "snapshot": "snap", "staged": record, "files": [{"name": "boost-2027-01-14.jsonl"}],
+                 "state": delivery.QUEUED}
+        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move"])
+        fake.staged, fake._outbox, fake.run, fake._tracking = staged, outbox, RUN, None
+        return fake, batch, outbox
+
+    def _assert_no_strike(self, d, outbox_entries, staged_texts, reason):
+        fake, batch, outbox = self._deliverer(d, outbox_entries, staged_texts)
+        before = Path(outbox.path).read_bytes()
+        with mock.patch.object(Outbox, "strike_all") as strike_all:
+            with self.assertRaises(DeliveryRecordInvalid) as caught:
+                delivery.Deliverer._finish_move(fake, batch)
+        strike_all.assert_not_called()
+        self.assertIn(reason, str(caught.exception))
+        self.assertEqual(Path(outbox.path).read_bytes(), before)
+        return str(caught.exception)
+
+    def test_finish_move_never_strikes_for_an_incomplete_staged_line(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        whole = _stream_entry("tail")
+        no_version = dict(whole)
+        del no_version["schema_version"]
+        other_type = _stream_entry("tail")
+        other_type["envelope"]["schema_version"] = 1.0
+        no_correlation = _stream_entry("tail")
+        del no_correlation["envelope"]["correlation_id"]
+        no_batch = dict(_adapter_entry("tail"))
+        del no_batch["run"]
+        cases = {
+            "ID only": ({"id": "tail"}, "line 3 is not an outbox entry"),
+            "envelope of the ID only": ({"id": "tail", "envelope": {"id": "tail"}}, "line 3 is not an outbox entry"),
+            "no schema_version": (no_version, "line 3 is not an outbox entry"),
+            "an extra field": (dict(whole, note="x"), "line 3 is not an outbox entry"),
+            "neither run nor envelope": (no_batch, "line 3 is not an outbox entry"),
+            "another run": (_adapter_entry("tail", run="other"), "line 3 is not an outbox entry"),
+            "another run's envelope": (_stream_entry("tail", run="other"), "line 3 is not an outbox entry"),
+            "no correlation_id": (no_correlation, "line 3 is not an outbox entry"),
+            "copies differing by type": (other_type, "line 3 is not an outbox entry"),
+            "an ID an earlier line names": (_adapter_entry("b"), "line 3 names an input an earlier line names"),
+            "an ID an earlier line names, other content": (_adapter_entry("b", {"x": 2}),
+                                                           "line 3 names an input an earlier line names"),
+        }
+        for name, (bad, reason) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self._assert_no_strike(d, [a, b], [delivery._text(a), delivery._text(b), json.dumps(bad)], reason)
+
+    def test_finish_move_never_strikes_for_a_non_finite_staged_line(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        for token in ("NaN", "Infinity", "-Infinity", "1e400"):
+            bad = '{"event_time":"2027-01-14T21:00:00Z","event_type":"test.input","id":"tail","payload":' \
+                  '{"unread":' + token + '},"run":"' + RUN + '","schema_version":1}'
+            with self.subTest(token), tempfile.TemporaryDirectory() as d:
+                self._assert_no_strike(d, [a, b], [delivery._text(a), delivery._text(b), bad],
+                                       "line 3 holds a number the adapter never writes")
+
+    def test_finish_move_never_strikes_when_copies_disagree(self):
+        a = _adapter_entry("a")
+        held = _adapter_entry("U1234567", {"excess_liquidity": False})
+        staged = _adapter_entry("U1234567", {"excess_liquidity": 0})
+        with tempfile.TemporaryDirectory() as d:
+            text = self._assert_no_strike(d, [a, held], [delivery._text(a), delivery._text(staged)],
+                                          "line 2 disagrees with the outbox copy of ")
+        self.assertNotIn("U1234567", text)
+        self.assertIn(relay._shown_name("U1234567"), text)
+        self.assertIn(str(Path(d) / "outbox"), text)
+
+    def test_finish_move_strikes_identical_copies_whatever_their_key_order(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b", {"x": 1, "y": 2})
+        reordered = json.dumps(dict(reversed(list(dict(b, payload={"y": 2, "x": 1}).items()))))
+        with tempfile.TemporaryDirectory() as d:
+            fake, batch, outbox = self._deliverer(d, [a, b], [delivery._text(a), reordered])
+            delivery.Deliverer._finish_move(fake, batch)
+            self.assertEqual(outbox.load(), [])
+
+    def test_next_part_never_queues_a_staged_line_of_no_batch(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        no_batch = dict(_adapter_entry("tail"))
+        del no_batch["run"]
+        no_correlation = _stream_entry("tail")
+        del no_correlation["envelope"]["correlation_id"]
+        cases = {
+            "neither run nor envelope": (json.dumps(no_batch), "line 3 is not an outbox entry"),
+            "another run": (json.dumps(_adapter_entry("tail", run="other")), "line 3 is not an outbox entry"),
+            "another run's envelope": (json.dumps(_stream_entry("tail", run="other")),
+                                       "line 3 is not an outbox entry"),
+            "no correlation_id": (json.dumps(no_correlation), "line 3 is not an outbox entry"),
+            # Which stop fires: the staged read's, before the outbox writer's own refusal.
+            "a non-finite number": (json.dumps(_adapter_entry("tail", {"unread": float("nan")})),
+                                    "line 3 holds a number the adapter never writes"),
+        }
+        for name, (bad, reason) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                fake, batch, outbox = self._deliverer(d, [], [delivery._text(a), delivery._text(b), bad], queued=2)
+                with self.assertRaises(DeliveryRecordInvalid) as caught:
+                    delivery.Deliverer._next_part(fake, batch)
+                self.assertIn(reason, str(caught.exception))
+                self.assertEqual(outbox.load(), [])
+                fake.record.advance.assert_not_called()
+
+
+class OutboxCopiesTests(unittest.TestCase):
+    """A stream entry's two copies agree exactly, as JSON (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+
+    def test_outbox_copies_differing_by_type_are_not_an_entry(self):
+        def differing(path, value):
+            entry = _stream_entry("m", {"excess_liquidity": False, "nested": {"v": 1}})
+            target = entry["envelope"]
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return entry
+
+        omitted = _stream_entry("m")
+        omitted["event_time"] = None
+        del omitted["envelope"]["event_time"]
+        cases = {
+            "false and 0": differing(("payload", "excess_liquidity"), 0),
+            "true and 1": dict(differing(("payload", "excess_liquidity"), 1), payload={"excess_liquidity": True,
+                                                                                    "nested": {"v": 1}}),
+            "1 and 1.0": differing(("schema_version",), 1.0),
+            "nested 1 and 1.0": differing(("payload", "nested", "v"), 1.0),
+            "envelope omits event_time": omitted,
+        }
+        for name, entry in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.assertFalse(relay._is_outbox_entry(entry))
+                outbox = Outbox(str(Path(d) / "outbox"))
+                Path(outbox.path).write_text(json.dumps([entry]), encoding="utf-8")
+                with self.assertRaisesRegex(OutboxInvalid, "not a list of inputs as the adapter records them"):
+                    outbox.load()
+
+    def test_agreeing_copies_are_an_entry(self):
+        self.assertTrue(relay._is_outbox_entry(_stream_entry("m")))
+        with self.subTest("NaN in both copies is not a disagreement"):
+            entry = json.loads(json.dumps(_stream_entry("m", {"v": float("nan")})))
+            entry["envelope"]["payload"] = entry["payload"]
+            self.assertTrue(relay._is_outbox_entry(json.loads(json.dumps(entry))))

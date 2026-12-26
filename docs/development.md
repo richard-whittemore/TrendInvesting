@@ -603,7 +603,9 @@ library only. Each process discovers its module as `python3 -m unittest
 discover` does, has its own temporary folder under `TMPDIR`, removed when it
 ends. The run prints its name when it starts, so a log cut short still names a
 hung one, and its time and test and skip counts when it ends; a failing one, or
-one still running when the run is interrupted, prints its whole output.
+one still running when the run is interrupted, prints its whole output. The
+interrupt is checked after each finished process's output is read and before
+its result is printed, so once it is recorded no further `ok` line is printed.
 
 The run fails closed. It passes only when every process exited 0 and reported
 at least one test, and the ids of the tests that started are exactly those
@@ -627,7 +629,11 @@ The `Makefile` names the exceptions:
   `test_bounded_read`), rather than loosening the bound.
 
 Interrupted by a TERM, HUP or INT, the runner ends only the processes it
-started ("Ending processes", below). `make parallel-tests-test` runs its tests.
+started ("Ending processes", below), even while it is blocked writing to a
+full pipe: a child ignoring TERM is sent KILL by a one-shot timer `GRACE`
+seconds (10) after the first interrupting signal. The runner itself stays
+blocked until the reader drains or closes, and its temporary folders linger
+until then. `make parallel-tests-test` runs its tests.
 
 ## The uncovered-branch audit
 
@@ -730,7 +736,9 @@ session):
   below, so its target is never -1 (every process) or 0 (the caller's own
   group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
   narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
-  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers.
+  the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers in Go
+  (run.py's `send`, below, is the one Python exception: TERM from its
+  interrupt handler, a timed KILL from its SIGALRM handler).
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one
@@ -755,9 +763,90 @@ session):
   whether that `sleep` still runs, and KILL to stand for a crash, where the
   command left running ends on a go-ahead file, never on a signal.
 - `scripts/parallel-tests/run.py` signals only the test processes it started
-  and has not reaped, each through its own `Popen` handle, and only when it is
-  itself interrupted: TERM, then KILL after ten seconds. Its test sends TERM
-  to one run it started, the same way.
+  and still holds, and only when it is itself interrupted. Its `send`
+  function makes the one direct `os.kill` call outside a `Popen` handle in
+  this repository's non-test Python (a test driver may record or forward it),
+  and a source test pins it as run.py's only kill call site: `send` is
+  defined once at module level and called only as `send(signal.SIGTERM)` from
+  the interrupt handler and `send(signal.SIGKILL)` from the SIGALRM handler;
+  no other use of the `kill` or `send` name (the one `os.kill` mention must be
+  the module-level `kill = os.kill`, and neither name is otherwise bound by a
+  def, argument, import, `global` or store, or used as a value),
+  `getattr` of a signalling name, `terminate` or
+  `kill` on any object but the two `Popen` handles of its ending, `killpg`,
+  `send_signal`, `pidfd_send_signal`, `pidfd_open`, `os.wait`, `os.waitpid`,
+  and any string that runs `kill`, `pkill` or `killall`. The interrupt
+  handler records the first signal and the clock's reading then, then sends
+  TERM, by its exact pid, to each child
+  it started whose "may be reaped" flag is clear, and only when the pid is an
+  exact `int` with 1 < pid <= 2^31 - 1, so never -1, 0, 1 or a pid kill(2)
+  would narrow to one; it swallows any error and raises nothing. On the first
+  signal only, after that TERM round, it arms a one-shot `setitimer` of
+  `GRACE` seconds (10); a later signal sends TERM again but neither re-arms the
+  timer nor moves the deadline, and a failing clock or timer stops no TERM.
+  The SIGALRM handler does nothing unless the run was interrupted; then it
+  sends KILL through `send`, with the same guards, so a child ignoring TERM
+  dies even while the run is blocked writing to a pipe nobody reads. SIGALRM's
+  handler is installed before the interrupt handlers and is never ignored
+  (later children would inherit that across exec) or set back to its default
+  (a pending timer would then end the run). The timer is cancelled
+  unconditionally at the end of each run of children, in `main`'s `finally`
+  before anything else, and again just after `main` puts the default actions
+  back, after which nothing can arm it. The flag is
+  set just before every `Popen` call that can reap the child (poll, wait,
+  terminate, kill) and cleared only when a poll says the child still runs, so
+  a pid the run may have reaped is never a target. The handler avoids `Popen`
+  itself: CPython's poll reaps the child before it sets `returncode`, and a
+  handler run in between would see a running child whose pid is already free.
+  This relies on SIGCHLD's default action, under which an ended child stays a
+  zombie, its pid not reusable, until the run reaps it; an ignored SIGCHLD
+  (inherited across exec on Linux) would let the kernel reap it, free its
+  pid and lose its status, so the run sets SIGCHLD to its default before it
+  installs its handlers. The run itself ends at its own check between one
+  `Popen` call and the next, never from inside the handler: an exception
+  raised there can land just after a poll has taken a handle's waitpid lock,
+  and the later wait on that child then never returns. It checks right after
+  each sweep of polls, before any result is printed, so a child the handler
+  skipped because it was being polled is never left behind a write; again
+  just before each child's `Popen`, so a signal recorded since the start
+  loop's check, up to that check, launches no child; and before its summary,
+  so a signal recorded as the last child is read prints no success summary.
+  Its ending ignores the signals, sends TERM to every child through its
+  `Popen` handle, waits for them to one shared deadline, `GRACE` after the
+  first signal (or after the ending began, when no signal was recorded), sends
+  KILL to any still running, and only then prints each one's output, so no
+  KILL waits behind a print that blocks.
+  Before its last check it flushes its output and puts back each signal's
+  default action, so a signal after that check ends the run as that signal
+  rather than letting it return success. Its tests send TERM, or once
+  SIGALRM, to one run or driver process they started, by that process's own
+  handle, or raise TERM inside a driver process they started: at exactly that
+  point, during the start loop, as a start line is printed, inside a poll,
+  between a reap and its status, as the last child is read, after the last
+  child ends, during the "discovered but not run" print, during the summary
+  print, as the default actions are put back and just after the last check.
+  Some leave the run's stdout pipe unread until it is full, so the run is
+  blocked writing when the TERM arrives. In a driver, run.py's kill is a
+  recorder that records `[name, signal]` and forwards a TERM or KILL only to a
+  child that run started and has neither reaped nor is reaping; the
+  in-process tests replace run.py's kill, its timer (`arm`) and, where time
+  matters, its clock with recorders and fakes, so no real timer is set in the
+  test process, and one of them, of the pid bounds, also replaces `os.kill`
+  itself; and one driver ignores SIGCHLD and sends no signal at all.
+  Known limits: the run itself, blocked in a write, ends only once the
+  reader drains or closes (its temporary folders linger until then), or by
+  KILL while blocked in its ending's print, where the other
+  signals are ignored (every reader here drains: `make`, CI and the factory's
+  `mc.sh` logs; a closed reader fails the write and the run ends its
+  children). A signal that arrives while the summary itself is being printed
+  still lets that line show before the run fails. A signal that arrives
+  after the check before a child's `Popen` (while its arguments are built or
+  during the call) is only recorded, so that child still starts; the next
+  check ends it. A signal that arrives inside one of the `signal.signal`
+  calls that put the default actions back, after that call has run any
+  pending handler and before the system's action is swapped, can be dropped
+  by Python, and the run then returns its own status. Grandchildren are
+  never signalled.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that wrapper
@@ -798,7 +887,7 @@ folder.
 - `internal/orderplan/` owns the strategy-independent order planner (ADR 0026, point 2): it turns a target decision, the account snapshot and configuration into `strategy.order.planned` orders, and knows no strategy rule.
 - `internal/risklimit/` owns the hard-limit gate outside the strategy (ADR 0026, points 3 and 4): each planned order is released or refused, and a breach moves the account to Degraded or Halted. It also holds the engine state and its scope, the kill switch, the latest broker snapshot and the margin-cushion alarm, and decides when the sale back to 98% goes; the sale's sizing is `internal/orderplan`'s.
 - `internal/reconcile/` owns the reconciliation classifier (ADR 0019, "Explain changes by causing events"): the journal's book, the fills and corporate actions since it, and IBKR's observation give each position and the cash a residual, classified matched, explained, unexplained or unverifiable, with the scope an unexplained result degrades. It is pure and never adopts a broker figure; `internal/risklimit` holds the book and moves the engine state from its result.
-- `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. It also lists a directory's logs in run order (`ListLogs`, which reads only the directory's entries). Its other functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) read the logs.
+- `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. It also lists a directory's logs in run order (`ListLogs`) and the quarantine folder's entries that refuse a Boost start (`QuarantineBlockers`), both reading only a directory's entries, never a log's contents. Its other functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) read the logs.
 - `internal/targetweight/momentum/` owns the IRAs' momentum combination rule (ADR 0026 point 1): universe ranking, 12-1 scores, the sector cap, inverse-volatility weights and risk-off, as plain inputs and outputs with no events, sharing no rule with Boost (AGENTS.md rule 4).
 - Future strategy packages must not import LEAN, database, or transport implementations.
 - `adapter/ibkr/` and `adapter/marketdata/` are the deliberately thin Python boundaries; the LEAN adapter that was `adapter/lean/` is kept at the `turtle-final` tag (ADR 0029).

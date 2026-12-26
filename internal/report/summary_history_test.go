@@ -152,6 +152,61 @@ func TestHistoryUnavailableAlertIsOneIncidentPerBreak(t *testing.T) {
 	}
 }
 
+// TestARepeatedKeyBreakIsANewIncidentAtTheSameLink: an earlier log that
+// repeats a key shares its cause with an ordinary unreadable one, but its
+// remedy is the opposite (leave it, never restore over it: AGENTS.md rule 6),
+// so a break whose reason becomes a repeated key is told afresh, not dropped
+// as the incident already delivered with the restore advice.
+func TestARepeatedKeyBreakIsANewIncidentAtTheSameLink(t *testing.T) {
+	unreadable := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read (torn line)"}
+	repeats := *unreadable
+	repeats.Reason = restart.RepeatedKeyReason + " (line 2, at envelope): it must be left exactly as it is"
+	first := report.HistoryUnavailableAlert("joint", report.History{Broken: unreadable}, day(1))
+	later := report.HistoryUnavailableAlert("joint", report.History{Broken: &repeats}, day(2))
+	if later.Key == first.Key {
+		t.Fatalf("a repeated-key break shares the unreadable break's key %q", first.Key)
+	}
+	if !strings.HasPrefix(later.Key, report.HistoryUnavailableKeyPrefix("joint")) {
+		t.Fatalf("key %q does not begin with the account's prefix", later.Key)
+	}
+	seen := map[string]bool{first.Key: true}
+	if fresh := report.Fresh([]report.Alert{later}, seen); len(fresh) != 1 {
+		t.Fatalf("the repeated-key break after the unreadable one is not fresh: %+v", fresh)
+	}
+	again := report.HistoryUnavailableAlert("joint", report.History{Broken: &repeats}, day(3))
+	if again.Key != later.Key {
+		t.Fatalf("the same repeated-key break changed key: %q then %q", later.Key, again.Key)
+	}
+}
+
+// TestARepeatedKeyBreakGivesOnlyTheLeaveItRemedy: a break the chain tells
+// as an earlier log that repeats a key carries no restore advice at all, as
+// that log is evidence never restored over (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key"); an ordinary
+// unreadable earlier log keeps the remedy that tells the cases apart.
+func TestARepeatedKeyBreakGivesOnlyTheLeaveItRemedy(t *testing.T) {
+	repeats := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason + " (line 2, at envelope): it must be left exactly as it is"}
+	a := report.HistoryUnavailableAlert("joint", report.History{Broken: repeats}, day(1))
+	for _, w := range []string{"leave it exactly as it is and stop for a person", "never restore over it", `docs/runbooks/durable-log.md, "A log that repeats a key"`} {
+		if !strings.Contains(a.Body, w) {
+			t.Errorf("the repeated-key body lacks %q: %s", w, a.Body)
+		}
+	}
+	for _, never := range []string{"from a backup", "rsync", "cp -p", "chown", "If the reason says", "otherwise restore"} {
+		if strings.Contains(a.Body, never) {
+			t.Errorf("the repeated-key body says %q: %s", never, a.Body)
+		}
+	}
+	unreadable := *repeats
+	unreadable.Reason = "that log cannot be read (torn line)"
+	b := report.HistoryUnavailableAlert("joint", report.History{Broken: &unreadable}, day(1))
+	for _, w := range []string{"If the reason says the earlier log repeats a key, leave it exactly as it is", "otherwise restore the named earlier log from a backup", "sudo rsync -a --chown=ti-trader:ti-trader", "Never put back a log moved into quarantine."} {
+		if !strings.Contains(b.Body, w) {
+			t.Errorf("the unreadable body lacks %q: %s", w, b.Body)
+		}
+	}
+}
+
 // TestTheModeBoundaryIsNamedInTheComparison: a history that starts at the
 // first run of the current mode says so on the page and in the summary.
 func TestTheModeBoundaryIsNamedInTheComparison(t *testing.T) {
@@ -198,5 +253,57 @@ func TestAStartInProgressIsNamedInTheComparison(t *testing.T) {
 	}
 	if text := report.RenderText(got); !strings.Contains(text, "Equity vs SPY: "+want+"\n") {
 		t.Fatalf("text:\n%s", text)
+	}
+}
+
+// TestHistoryUnavailablePutsTheRepeatedKeyCaseBeforeAnyRestoreAdvice: the
+// what-to-do and Pushover lines, fixed per title, put the repeated-key case
+// first, with the same forbidden list as the alert for a log in the engine's
+// folder that repeats a key, before the restore advice, which is only for a
+// log that does not repeat a key; the alert itself, which knows the case,
+// gives that forbidden list and no restore advice (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key"). The reason for
+// that log begins restart.RepeatedKeyReason (the reporter's case table
+// checks the real chain's reason).
+func TestHistoryUnavailablePutsTheRepeatedKeyCaseBeforeAnyRestoreAdvice(t *testing.T) {
+	broken := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log repeats a key (line 2, at envelope.id)"}
+	a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1))
+	const guard = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it"
+	for what, text := range map[string]string{"alert": a.Body, "what to do": report.WhatToDo(a.Title), "pushover": report.WhatToDoAbout(a)} {
+		remedy, opens, otherwise := text, guard, true
+		if what == "alert" {
+			// The reason, quoted before the remedy, is not advice.
+			_, remedy, _ = strings.Cut(text, "unaffected. ")
+			opens, otherwise = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it", false
+		}
+		at := strings.Index(remedy, opens)
+		if at != 0 || !strings.Contains(remedy, `docs/runbooks/durable-log.md, "A log that repeats a key"`) || strings.Contains(remedy, "otherwise") != otherwise {
+			t.Errorf("%s does not open with the repeated-key case and its full forbidden list: %s", what, text)
+		}
+	}
+}
+
+// TestHistoryUnavailableAtALogItselfNeverAdvisesARestore: a break at a log
+// itself (its own approval misplaced, its identity, no approval, a current
+// log that does not read) names no earlier log, so the alert gives no
+// restore advice at all: keep that log unchanged and stop for a person
+// (docs/manual/restart.md; AGENTS.md rule 6), except an IRA log whose run
+// refused its approval and accepted none, which takes restart.md's row for
+// that refusal (alerts-and-dashboard.md, "The history across restarts").
+// The what-to-do and Pushover lines, fixed per title, say so before any
+// restore advice.
+func TestHistoryUnavailableAtALogItselfNeverAdvisesARestore(t *testing.T) {
+	for _, cause := range []string{restart.CauseApproval, restart.CauseIdentity, restart.CauseUnapproved, restart.CauseUnreadable} {
+		broken := &restart.ChainError{Run: "run2.log", Cause: cause, Reason: "keep the log unchanged and stop for a person (docs/manual/restart.md)"}
+		a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1))
+		if strings.Contains(strings.ToLower(a.Body), "restore") || !strings.Contains(a.Body, "keep run2.log unchanged and stop for a person (docs/manual/restart.md), unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal") {
+			t.Errorf("%s: alert at the log itself advises a restore or no stop: %s", cause, a.Body)
+		}
+		for what, text := range map[string]string{"what to do": report.WhatToDo(a.Title), "pushover": report.WhatToDoAbout(a)} {
+			stop := strings.Index(text, "if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal")
+			if stop < 0 || strings.Index(text, "restore the earlier log") < stop {
+				t.Errorf("%s: %s does not put the break at a log itself before restore advice: %s", cause, what, text)
+			}
+		}
 	}
 }

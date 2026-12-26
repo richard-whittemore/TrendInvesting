@@ -117,8 +117,9 @@ import re
 from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
-from relay import (LOG_INPUT, ResolveRefused, _committed_groups, _is_count, _is_text, head_identity, read_engine_log,
-                   run_identity)
+from relay import (_ReadsAsZero, _StatedTwice, _envelope_fault, _stated_float, _stated_once,
+                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
+                   _same_json, _shown_id, _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
 
@@ -210,21 +211,28 @@ def market_open(at):
 def _settle(path):
     """How a person settles the refused file at path (docs/manual/market-data.md, "What happens to the file").
 
-    Boost's data job writes a file moved out again from its recordings. An
-    IRA's never writes one its manifest lists again, and stops while one is
-    gone (ADR 0027: an input the engine may have read is never rewritten). A
-    run of it still going may list the file only when it ends, so the message
-    gives no step that moves it: the manual's steps stop the job's timer and
-    wait for a running job before the manifest is read. Those steps name the
-    Traditional IRA's units, so another IRA's message gives the name to put in
-    them.
+    Boost's data job writes a file moved out again from its recordings. A
+    run of it still going lists the run's files when it starts and writes
+    the next from the session after the last it listed, and this adapter
+    checks only that a file starts after the last session it delivered; so
+    Boost's steps stop the job's timer and wait for a running job to end
+    before the move, else the next file could skip the moved one's sessions
+    and be delivered. An IRA's never writes one its manifest lists again,
+    and stops while one is gone (ADR 0027: an input the engine may have read
+    is never rewritten). A run of it still going may list the file only
+    when it ends, so the message gives no step that moves it: the manual's
+    steps stop the job's timer and wait for a running job before the
+    manifest is read. Those steps name the Traditional IRA's units, so
+    another IRA's message gives the name to put in them.
     """
     manual = " (docs/manual/market-data.md, \"What happens to the file\")"
     instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
     if instance == BOOST:
-        return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
-                "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
-                "again (sudo systemctl start ti-adapter-boost)" + manual)
+        return ("with the adapter stopped, stop the data job's timer (sudo systemctl stop ti-data.timer) and wait "
+                "until a running job has ended (repeat systemctl is-active ti-data.service until it says inactive or "
+                "failed), then move the file out of the run's stream folder (keep it: it is evidence, never edit it), "
+                "run the data job again (sudo systemctl start ti-data.service), start its timer again (sudo systemctl "
+                "start ti-data.timer), and start the adapter again (sudo systemctl start ti-adapter-boost)" + manual)
     rename = "" if instance == MANUAL_IRA else ", with this account's name ({}) in place of {}".format(
         instance, MANUAL_IRA)
     return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
@@ -246,7 +254,7 @@ def read_stream(path, run, configuration_hash, strategy_version):
     envelopes = []
     try:
         read = engine_log.read_stream(path, os.path.basename(path), run, configuration_hash, strategy_version, kinds,
-                                      nyse_calendar.NEW_YORK, envelopes.append)
+                                      nyse_calendar, envelopes.append)
     except engine_log.StreamFault as err:
         raise _refused(path, str(err)) from None
     return Stream(read.name, read.session, read.first, read.sha256, envelopes)
@@ -427,29 +435,57 @@ class StagedBatch:
             os.close(fd)
         return {"entries": count, "queued": 0, "sha256": digest.hexdigest()}
 
-    def read(self, staged, start, count):
-        """The entries start .. start+count-1 of the staged file staged names (fewer at its end)."""
-        return self._scan(staged, lambda n: start <= n < start + count, lambda entry: entry)
+    def read(self, staged, run, start, count):
+        """The entries start .. start+count-1 of the staged file staged names (fewer at its end), run its batch's."""
+        return self._scan(staged, run, lambda n: start <= n < start + count, lambda entry: entry)
 
-    def ids(self, staged):
+    def ids(self, staged, run):
         """The input ID of every entry of the staged file staged names, in order, holding only the IDs."""
-        return self._scan(staged, lambda n: True, lambda entry: entry["id"])
+        return self._scan(staged, run, lambda n: True, lambda entry: entry["id"])
 
-    def _scan(self, staged, wanted, keep):
-        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file."""
-        digest, lines, out = hashlib.sha256(), 0, []
+    def _scan(self, staged, run, wanted, keep, texts=False):
+        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file.
+
+        With texts, keep(entry, text), text the line as decoded. A wanted
+        line is kept only when it is exactly what the adapter stages (fail
+        closed, AGENTS.md; docs/manual/market-data.md, "What happens to the
+        file"): a whole outbox entry of the batch's run, one the outbox's
+        strict writer can encode, naming no input an earlier wanted line
+        names: repeats are checked among the lines the call reads only, so
+        a full scan (every line, as at start) sees every repeat. Anything
+        else raises before keep sees it, so nothing is struck
+        against or queued from it."""
+        digest, lines, out, seen = hashlib.sha256(), 0, [], set()
         try:
             with open(self.path, "rb") as f:
                 for line in f:
                     digest.update(line)
                     if wanted(lines):
                         try:
-                            entry = json.loads(line.decode("utf-8"))
+                            text = line.decode("utf-8")
+                            entry = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
+                        except _StatedTwice as err:
+                            raise self._invalid("line {} states the field {} twice in one object".format(
+                                lines + 1, err.name)) from None
+                        except _ReadsAsZero as err:
+                            raise self._invalid("line {} states the number {}, which reads as zero".format(
+                                lines + 1, err.token)) from None
                         except ValueError:
                             raise self._invalid("line {} is not JSON".format(lines + 1)) from None
-                        if not isinstance(entry, dict) or not _is_text(entry.get("id")):
+                        if not _is_outbox_entry(entry) or _entry_run(entry) != run:
                             raise self._invalid("line {} is not an outbox entry".format(lines + 1))
-                        out.append(keep(entry))
+                        fault = _envelope_fault(entry)
+                        if fault is not None:
+                            raise self._invalid("line {}'s envelope {}".format(lines + 1, fault))
+                        try:
+                            _text(entry)
+                        except ValueError:
+                            raise self._invalid("line {} holds a number the adapter never writes".format(
+                                lines + 1)) from None
+                        if entry["id"] in seen:
+                            raise self._invalid("line {} names an input an earlier line names".format(lines + 1))
+                        seen.add(entry["id"])
+                        out.append(keep(entry, text) if texts else keep(entry))
                     lines += 1
         except FileNotFoundError:
             raise self._invalid("it does not exist") from None
@@ -467,6 +503,109 @@ class StagedBatch:
 def _text(entry):
     """An outbox entry's JSON text, as the outbox writes it."""
     return json.dumps(entry, separators=(",", ":"), allow_nan=False)
+
+
+# The event types the data job writes (kinds.py): a saved input of one is held to its stream line's field-name rule.
+_STREAM_TYPES = frozenset(kind for kind, _ in kinds.KINDS)
+
+
+def _named(pairs, name):
+    """The value of the field of pairs (an engine_log._Pairs) the engine's case-insensitive match reads as name."""
+    return next((value for key, value in pairs if key.casefold() == name), None)
+
+
+def _saved_key_fault(item):
+    """Why the engine could read a saved input's field names differently from the adapter, else None.
+
+    item is a pending envelope or an outbox or staged entry, decoded with
+    every pair it states kept (engine_log._Pairs): a plain JSON reader keeps
+    only the last of two exact repeats, so the check would never see them.
+    The rule is the stream reader's (engine_log._key_fault,
+    docs/manual/market-data.md, "What happens to the file"), applied to every
+    object item holds: the engine keeps the last of two fields it matches
+    case-insensitively, so it could read a different close from the one the
+    adapter marks. item and its envelope are judged before their type is
+    read, and the type is read as the engine reads it, case-insensitively,
+    so no spelling of the type field can class a bar as another input. Any
+    other input's own objects are not judged here. Each name is quoted as the
+    margin stops quote an ID (relay._shown_name; ADR 0028).
+    """
+    envelope = _named(item, "envelope")
+    heads = [item] + ([envelope] if isinstance(envelope, engine_log._Pairs) else [])
+    for head in heads:
+        fault = engine_log._key_fault(head, _shown_name)
+        if fault is not None:
+            return fault
+    named = [_named(item, "type"), _named(item, "event_type")] + [_named(h, "type") for h in heads[1:]]
+    if not any(isinstance(kind, str) and kind in _STREAM_TYPES for kind in named):
+        return None
+    objects = [item]
+    while objects:
+        value = objects.pop()
+        if isinstance(value, engine_log._Pairs):
+            fault = engine_log._key_fault(value, _shown_name)
+            if fault is not None:
+                return fault
+            objects.extend(v for _, v in value)
+        elif isinstance(value, list):
+            objects.extend(value)
+    return None
+
+
+def _pending_text(pending):
+    """The pending file's text, or None when there is none; check_at_start has already refused one not UTF-8."""
+    try:
+        with open(pending.path, "rb") as f:
+            return f.read().decode("utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def check_saved_keys(pending, outbox, delivery):
+    """At start, before anything is resumed or sent: OutboxInvalid when a saved input breaks the field-name
+    rule the stream reader holds its lines to (_saved_key_fault).
+
+    Reads the pending input, every outbox entry and, through the start scan
+    (Deliverer.scan_staged_at_start), every staged line the run could
+    resume, after check_at_start has read each strictly, each from its own
+    text. A line the data job wrote always passes; one an earlier build or a
+    hand edit saved may not. Nothing is written: a refusal stops for a
+    person, the files kept as evidence (ADR 0015, fail closed; AGENTS.md
+    rule 6). Its last line, the one a failed-unit page shows, says first
+    that a pending input may already have released orders whenever a pending
+    file is there, then names every file the next start reads, as the
+    margin stops do (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    # Imported here: outbox_guard imports this module.
+    import outbox_guard
+
+    refusals = []
+
+    def judge(text, where):
+        try:
+            item = json.loads(text, object_pairs_hook=engine_log._Pairs)
+        except ValueError:
+            refusals.append("{}: cannot be read as JSON".format(where))
+            return
+        if isinstance(item, engine_log._Pairs):
+            fault = _saved_key_fault(item)
+            if fault is not None:
+                refusals.append("{}: {} {}".format(where, _shown_id(dict(item).get("id")), fault))
+
+    text = _pending_text(pending)
+    if text is not None:
+        judge(text, "pending {}".format(pending.path))
+    for n, (_, text) in enumerate(outbox.load_texts(), 1):
+        judge(text, "outbox {} element {}".format(outbox.path, n))
+    if delivery is not None:
+        delivery.scan_staged_at_start(
+            lambda entry, path, line, text: judge(text, "staged {} line {}".format(path, line)), texts=True)
+    if refusals:
+        check = outbox_guard._CHECK_PENDING + " " if outbox_guard._pending_there(pending) else ""
+        raise OutboxInvalid("\n".join(
+            ["Saved inputs refused at start: the engine could read a field other than the adapter "
+             "marks (docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
+             "Nothing is resumed or sent: " + check + outbox_guard._do_not_edit(pending, outbox, delivery)]))
 
 
 def run_name(engine_log_path):
@@ -551,8 +690,8 @@ def stream_run(streams, engine_log_path):
         except ResolveRefused as err:
             skipped.append(name)
             log.warning("ibkr stream folder %s skipped: its log's first records cannot be read, so it cannot be "
-                        "matched to any run (%s). Once its run has ended, %s", os.path.join(streams, name), err,
-                        move_aside(streams, logs))
+                        "matched to any run (%s): %s", os.path.join(streams, name), err,
+                        unmatched_remedy(streams, logs))
             continue
         if head != identity:
             continue
@@ -576,9 +715,9 @@ def stream_run(streams, engine_log_path):
         raise StreamRefused(
             "nothing is delivered for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, restore its first "
-            "run's log from the backup as the engine wrote it; if a log is an old run's, once its run has ended, {}".format(
-                engine_log_path, ", ".join(os.path.join(streams, n) for n in skipped), move_aside(streams, logs)))
+            "and no warm-up is to be run for this run's name; {}".format(
+                engine_log_path, ", ".join(os.path.join(streams, n) for n in skipped),
+                unmatched_remedy(streams, logs)))
     if found == [own]:
         return own
     if not found:
@@ -605,11 +744,23 @@ def stream_run(streams, engine_log_path):
                                       os.path.join(streams, found[0]), why))
 
 
+def unmatched_remedy(streams, logs):
+    """The remedy for a stream folder whose log cannot be matched to any run, in the warning that names it and in the
+    refusal that follows: the adapter stops for the owner, who alone moves an old run's folder aside. The data job
+    gives the same remedy (tidata._unmatched_remedy). The only backup is a whole-server snapshot, which rolls back
+    both accounts (docs/manual/server.md, "Backups"), so it is never the remedy."""
+    return ("send nothing, stop every data timer, keep the logs and folders as they are and bring it to the owner, "
+            "who decides what is done with them: if this run is a crash resume, the owner finds its first run's log "
+            "as the engine wrote it; only if a log is an old run's and its run has ended does the owner {}; never "
+            "restore a server snapshot for it (docs/manual/market-data.md, \"A crash resume\")".format(
+                move_aside(streams, logs)))
+
+
 def move_aside(streams, logs):
-    """The remedy for a log that cannot be matched to any run: the data job's warning says the same (tidata.py)."""
+    """The last step of the owner's remedy for a log that cannot be matched to any run (unmatched_remedy); the data
+    job words it the same way (tidata._move_aside)."""
     return ("move the folder out of {} and its log out of the engine's log folder {}, "
-            "keeping both as evidence in a folder outside both (docs/manual/market-data.md, \"A crash "
-            "resume\")".format(streams, logs))
+            "keeping both as evidence in a folder outside both".format(streams, logs))
 
 
 def _own_or_resume(streams, logs, engine_log_path, own):
@@ -709,8 +860,11 @@ class Deliverer:
                     self.folder, self.run))
         self.record.load()
 
-    def scan_staged_at_start(self, visit):
+    def scan_staged_at_start(self, visit, texts=False):
         """Visit every line this run could resume, before a move can strike copies (ADR 0027).
+
+        visit(entry, path, line), or with texts visit(entry, path, line, text),
+        text the line as decoded, for a check that reads every pair it states.
 
         _finish can queue a QUEUING file again from zero. For a QUEUED
         file with more to deliver, check its prefix as well as its rest.
@@ -727,13 +881,13 @@ class Deliverer:
 
         line = 0
 
-        def keep(entry):
+        def keep(entry, *text):
             nonlocal line
             line += 1
-            visit(entry, self.staged.path, line)
+            visit(entry, self.staged.path, line, *text)
 
         try:
-            self.staged._scan(batch["staged"], lambda n: True, keep)
+            self.staged._scan(batch["staged"], batch["run"], lambda n: True, keep, texts)
         except OSError as err:
             raise self.staged._invalid(str(err)) from None
 
@@ -843,7 +997,7 @@ class Deliverer:
         if any(_entry_run(e) is not None for e in self._outbox.load()):
             return  # a part is still being sent
         staged = batch["staged"]
-        part = self.staged.read(staged, staged["queued"], CHUNK_ENTRIES)
+        part = self.staged.read(staged, batch["run"], staged["queued"], CHUNK_ENTRIES)
         self._outbox.extend(part)
         queued = staged["queued"] + len(part)
         self.record.advance(queued)
@@ -868,15 +1022,28 @@ class Deliverer:
         staged = batch["staged"]
         if staged["queued"] != 0:
             return
-        first = self.staged.read(staged, 0, 1)[0]
+        first = self.staged.read(staged, batch["run"], 0, 1)[0]
         head = {batch["snapshot"], _derived(batch["snapshot"], ACCOUNT_SNAPSHOT_TYPE),
                 _derived(batch["snapshot"], RECONCILIATION_TYPE)}
         if first["id"] in head:
             return
-        held = {e["id"] for e in self._outbox.load()}
+        held = {e["id"]: e for e in self._outbox.load()}
         if first["id"] not in held:
             return
-        moved = [i for i in self.staged.ids(staged) if i in held]
+        line = 0
+
+        def moved_id(entry):
+            # A copy is struck as moved only when it is the staged one, as
+            # JSON: otherwise which copy is right is a person's to decide.
+            nonlocal line
+            line += 1
+            ident = entry["id"]
+            if ident in held and not _same_json(entry, held[ident]):
+                raise self.staged._invalid("line {} disagrees with the outbox copy of {} in {}; check both".format(
+                    line, _shown_name(ident), self._outbox.path))
+            return ident
+
+        moved = [i for i in self.staged._scan(staged, batch["run"], lambda n: True, moved_id) if i in held]
         self._outbox.strike_all(moved)
         log.info("ibkr stream batch files=%s: %d of its inputs a stop left in the outbox and its staged file struck "
                  "off the outbox, to go a part at a time", ",".join(f["name"] for f in batch["files"]), len(moved))

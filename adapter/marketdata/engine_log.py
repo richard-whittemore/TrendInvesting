@@ -29,12 +29,14 @@ The data job (tidata.py) imports this module from its package; the IBKR
 adapter (adapter/ibkr/relay.py) loads it by its path, installed beside it by
 provision.sh adapter, as it loads kinds.py. Standard library only, and no
 imports of the package: the adapter loads it on its own, so each caller
-hands the stream file's checks the kinds table and the New York zone.
+hands the stream file's checks the kinds table and the New York zone, and
+read_stream the NYSE calendar module (nyse_calendar.py).
 """
 import hashlib
 import json
 import os
 import re
+import unicodedata
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -84,13 +86,57 @@ class _Pairs(list):
     """A JSON object as its (key, value) pairs, every copy of a repeated key kept."""
 
 
+def _duplicate_key(pairs, *, fold=False):
+    """A repeated key in one JSON object, else None.
+
+    Without fold it matches exact spellings only (the durable-log scan). With fold it refuses every pair
+    Go's encoding/json matches case-insensitively. Python's casefold is a superset of Go's simple folding,
+    so it may refuse a pair the engine keeps apart but never accepts one it folds together (ADR 0015, fail
+    closed).
+    """
+    seen = set()
+    for key, _ in pairs:
+        name = key.casefold() if fold else key
+        if len(name) != len(key):
+            # Go's EqualFold compares one rune at a time. Keep character boundaries when Python expands
+            # a fold, so e.g. a single sharp s cannot match two ASCII letters.
+            name = tuple(c.casefold() for c in key)
+        if name in seen:
+            return key
+        seen.add(name)
+    return None
+
+
+def _key_fault(pairs, shown=repr):
+    """Why the engine could read one JSON object's field names differently from this reader, else None.
+
+    A lone surrogate escape is refused: Go's decoder reads each one as U+FFFD, so names distinct here can be
+    one name there. So is a character this Python's Unicode tables do not know: the engine's Go may carry a
+    newer Unicode version that folds it onto another name. Unicode's case folding stability policy keeps
+    assigned characters' folds fixed, so the rest is the case-insensitive match _duplicate_key makes (ADR
+    0015, fail closed). shown(name) is how the reason quotes the offending name; a caller whose reason can
+    reach a stop the owner reads passes one that masks and bounds it (ADR 0028).
+    """
+    for key, _ in pairs:
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            return "has a field name {} that is not valid UTF-8 text".format(shown(key))
+        if any(unicodedata.category(c) == "Cn" for c in key):
+            return "has a field name {} holding a character this reader's Unicode tables do not know".format(
+                shown(key))
+    repeated = _duplicate_key(pairs, fold=True)
+    if repeated is not None:
+        return "states {} more than once under the engine's case-insensitive match".format(shown(repeated))
+    return None
+
+
 def _repeated_key(raw):
     """Why the line raw states a key twice at a level the start scans read, else None (Repeated)."""
     def first(pairs, what, within):
-        keys = [key for key, _ in pairs]
-        for key in keys:
-            if keys.count(key) > 1:
-                return "{} states {!r} more than once".format(what, key)
+        repeated = _duplicate_key(pairs)
+        if repeated is not None:
+            return "{} states {!r} more than once".format(what, repeated)
         for key, value in pairs:
             if key in within and isinstance(value, _Pairs):
                 why = first(value, key, within[key])
@@ -537,6 +583,9 @@ STREAM_FILE = re.compile(r"[a-z][a-z0-9-]*-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
 STREAM_FIELDS = ("configuration_hash", "correlation_id", "envelope_version", "event_time", "id", "payload",
                  "payload_hash", "recorded_at", "schema_version", "sequence", "source", "strategy_version", "type")
 
+# The fields of a session close's payload as the data job writes it (encode.py; the engine's SessionClosedPayload).
+CLOSE_FIELDS = ("instrument_ids", "period_end")
+
 StreamRead = namedtuple("StreamRead", "name session first sha256")
 """One stream file read_stream accepts: its name, its last session (which its name gives and its last line closes),
 the first session it closes and the SHA-256 of its bytes."""
@@ -558,8 +607,25 @@ def stream_session(name):
     return session
 
 
-def read_stream(path, name, run, configuration_hash, strategy_version, kinds, new_york, keep):
+def read_stream(path, name, run, configuration_hash, strategy_version, kinds, calendar, keep):
     """The stream file at path, named name, read strictly against the run it is for: a StreamRead, or StreamFault.
+
+    calendar is the nyse_calendar module. Each session close must sit at its
+    New York session's NYSE close instant (early closes included), with that
+    instant as its event_time (ADR 0021: a close's event_time is its
+    period_end). The engine reads a close's session from its period_end's
+    UTC date. Holding each close to its scheduled NYSE close guarantees its
+    New York and UTC dates are the same day; an arbitrary instant can fall
+    on the far side of UTC midnight, so it could name a session the engine
+    reads as another, or two sessions it reads as one
+    (docs/manual/market-data.md, "What happens to the file"). No object in
+    the line may repeat a field under the engine's case-insensitive match.
+    The engine keeps the last copy, so it could read a different close
+    from the one the adapter marks. A session close's payload carries
+    exactly its period_end and instrument_ids, spelled exactly. Its
+    instrument_ids are a non-empty list of non-empty IDs, strictly
+    ascending, as the engine requires (internal/event/session.go). A bar's
+    period_end must be one a session can be read from, in every file.
 
     keep is called with each envelope, in order, once its own line is
     checked; the file is accepted only when this returns. One line is held
@@ -588,15 +654,22 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ne
                                 n, field, envelope[field], want))
                 closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
                 if closes:
-                    previous, closed = closed, closed_session(envelope["payload"], new_york)
+                    _check_close_instruments(n, envelope["payload"]["instrument_ids"])
+                    previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
                     if closed is None:
                         raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
+                    _check_close_instant(n, envelope, closed, calendar)
                     # A file's sessions close strictly in order; a gap between closes is not refused here
                     # (docs/manual/market-data.md, "What happens to the file").
                     if previous is not None and closed <= previous:
                         raise StreamFault("line {} closes session {}, which is not after the session {} an earlier "
                                           "line closes".format(n, closed, previous))
                     first = first or closed
+                elif (envelope["type"], envelope["schema_version"]) == kinds.BAR:
+                    # Every file's bars, not only the last file's that LastCloses marks from: a bar whose session
+                    # cannot be read is refused wherever it sits in a batch (ADR 0015, fail closed).
+                    if closed_session(envelope["payload"], calendar.NEW_YORK) is None:
+                        raise StreamFault("its bar {} has a period_end that cannot be read".format(envelope["id"]))
                 keep(envelope)
     except OSError as err:
         raise StreamFault("it cannot be read ({})".format(err.strerror or err)) from None
@@ -611,21 +684,93 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ne
 
 
 def closed_session(payload, new_york):
-    """The New York date of a session close's period_end, or None if it is not a time with its zone."""
+    """The New York date of a session close's period_end, or None if it is not a time with its zone or its instant
+    (in UTC or New York) falls outside the years datetime holds."""
     text = payload.get("period_end")
     if not is_time(text, TIME):
         return None
+    try:
+        at = _instant(text)
+        return None if at is None else at.astimezone(new_york).date()
+    except OverflowError:
+        return None
+
+
+def _instant(text):
+    """An RFC 3339 time with its zone (TIME) as an aware UTC datetime of its whole second, or None when its offset
+    takes it outside the years datetime holds (1 to 9999)."""
     zone = TIME.fullmatch(text).group(2)
     offset = timedelta(0) if zone == "Z" else (1 if zone[0] == "+" else -1) * timedelta(
         hours=int(zone[1:3]), minutes=int(zone[4:6]))
-    at = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
-    return at.astimezone(new_york).date()
+    try:
+        return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
+    except OverflowError:
+        return None
+
+
+def _exact(text):
+    """An RFC 3339 time with its zone (TIME) as (its whole second, its nanoseconds), so instants compare exactly."""
+    fraction = TIME.fullmatch(text).group(1)
+    return _instant(text), int((fraction[1:] + "0" * 9)[:9]) if fraction else 0
+
+
+def _check_close_instruments(n, ids):
+    """StreamFault unless line n's close names a non-empty list of non-empty instrument IDs in strictly ascending
+    order, the engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate;
+    ADR 0015, fail closed). Each ID must be valid UTF-8 text: Go's decoder reads a lone surrogate escape as U+FFFD,
+    so two IDs distinct here could be one ID, or out of order, to the engine. Python orders valid text by code
+    point, as Go orders its UTF-8 bytes."""
+    if not isinstance(ids, list) or not ids:
+        raise StreamFault("line {} closes a session whose instrument_ids is not a non-empty list".format(n))
+    for k, instrument in enumerate(ids):
+        if not isinstance(instrument, str) or not instrument:
+            raise StreamFault("line {} closes a session whose instrument id {} is not a non-empty string".format(
+                n, k + 1))
+        try:
+            instrument.encode("utf-8")
+        except UnicodeEncodeError:
+            raise StreamFault("line {} closes a session whose instrument id {} is not valid UTF-8 text".format(
+                n, k + 1)) from None
+        if k and instrument <= ids[k - 1]:
+            raise StreamFault("line {} closes a session whose instrument ids are not strictly ascending: {!r} "
+                              "follows {!r}".format(n, instrument, ids[k - 1]))
+
+
+def _check_close_instant(n, envelope, session, calendar):
+    """StreamFault unless line n's close, of New York session session, is at that session's NYSE close and its
+    event_time is that same instant (read_stream states the rule)."""
+    try:
+        close = calendar.session_close(session)
+    except calendar.OutOfRange:
+        raise StreamFault("line {} closes session {}, in a year the NYSE calendar does not cover".format(
+            n, session)) from None
+    except ValueError:
+        raise StreamFault("line {} closes session {}, which is not an NYSE trading day".format(n, session)) from None
+    end = envelope["payload"]["period_end"]
+    if _exact(end) != (close, 0):
+        raise StreamFault("line {} closes session {} at {}, which is not that session's NYSE close {}".format(
+            n, session, end, close.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    at = envelope["event_time"]
+    if _instant(at) is None:
+        raise StreamFault("line {} closes session {} with event time {}, which cannot be read as an instant".format(
+            n, session, at))
+    if _exact(at) != _exact(end):
+        raise StreamFault("line {} closes session {} with event time {}, which is not its period_end {} "
+                          "(ADR 0021)".format(n, session, envelope["event_time"], end))
 
 
 def _stream_envelope(raw, n, kinds):
     """Line n's envelope; StreamFault when it is not one the data job writes."""
+    fault = None
+
+    def checked_object(pairs):
+        nonlocal fault
+        if fault is None:
+            fault = _key_fault(pairs)
+        return dict(pairs)
+
     try:
-        envelope = json.loads(raw.decode("utf-8"))
+        envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=checked_object)
     except ValueError:
         raise StreamFault("line {} is not JSON".format(n)) from None
     if not isinstance(envelope, dict):
@@ -639,7 +784,8 @@ def _stream_envelope(raw, n, kinds):
         raise StreamFault("line {} is not envelope version {}".format(n, ENVELOPE_VERSION))
     if not is_count(envelope["schema_version"]):
         raise StreamFault("line {} has no schema version".format(n))
-    if (envelope["type"], envelope["schema_version"]) not in kinds.KINDS:
+    kind = (envelope["type"], envelope["schema_version"])
+    if kind not in kinds.KINDS:
         raise StreamFault("line {} is {} version {}, which the data job does not write".format(
             n, envelope["type"], envelope["schema_version"]))
     if envelope["source"] != kinds.SOURCE:
@@ -652,6 +798,11 @@ def _stream_envelope(raw, n, kinds):
             n, envelope["sequence"]))
     if not isinstance(envelope["payload"], dict):
         raise StreamFault("line {} has a payload that is not a JSON object".format(n))
+    if kind == kinds.SESSION_CLOSED and tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
+        raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
+                          "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
+    if fault is not None:
+        raise StreamFault("line {} {}".format(n, fault))
     try:
         payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
     except ValueError:
@@ -682,7 +833,14 @@ class LastCloses:
             rows = payload.get("rows")
             self._universe = {r["instrument_id"]: r.get("close") for r in (rows if isinstance(rows, list) else [])
                               if isinstance(r, dict) and is_text(r.get("instrument_id"))}
-        elif kind == kinds.BAR and closed_session(payload, self._new_york) == self._session:
+        elif kind == kinds.BAR:
+            # A bar whose period_end cannot be read is refused rather than skipped: its session is unknown, so
+            # skipping it could drop a last-session mark (ADR 0015, fail closed). read_stream refuses it first.
+            session = closed_session(payload, self._new_york)
+            if session is None:
+                raise StreamFault("its bar {} has a period_end that cannot be read".format(envelope["id"]))
+            if session != self._session:
+                return
             raw = payload.get("raw")
             price = raw.get("close") if isinstance(raw, dict) else None
             if not _is_price(price) or not is_text(payload.get("instrument_id")):

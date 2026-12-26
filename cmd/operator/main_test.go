@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -222,11 +223,13 @@ func previousLog(t *testing.T, path string, decisions ...event.Envelope) journal
 // previousLogOf is previousLog for a Boost run of account.
 func previousLogOf(t *testing.T, path, account string, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
-	return previousLogFrom(t, path, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": account}, decisions...)
+	return previousLogFrom(t, path, "boost/1.6.0+test", derived(validOpening(t, event.TargetWeightStrategyBoost, account)), decisions...)
 }
 
-// previousLogFrom is previousLog with the opening configuration's payload
-// and the strategy version the header and every stamp name.
+// previousLogFrom is previousLog with the opening configuration and the
+// strategy version the header and every stamp name. An opening is recorded
+// as given; any other value is the payload alone, stamped at schema 7 under
+// "sha256:cfg", for a log refused before its configuration is hashed.
 func previousLogFrom(t *testing.T, path, strategyVersion string, configuration any, decisions ...event.Envelope) journal.Recovery {
 	t.Helper()
 	return previousLogThen(t, path, strategyVersion, configuration, nil, decisions...)
@@ -241,7 +244,11 @@ func previousLogThen(t *testing.T, path, strategyVersion string, configuration a
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", strategyVersion))
+	open := opening{payload: configuration, schema: event.TargetWeightConfigurationSchemaVersion, hash: "sha256:cfg"}
+	if o, ok := configuration.(opening); ok {
+		open = o
+	}
+	log, err := journal.CreateLog(file, journal.NewLogHeader(open.hash, strategyVersion))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,9 +260,9 @@ func previousLogThen(t *testing.T, path, strategyVersion string, configuration a
 		when := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
 		return event.Envelope{ID: id, Type: eventType, SchemaVersion: uint32(version), EnvelopeVersion: event.CurrentEnvelopeVersion,
 			EventTime: when, RecordedAt: when, Sequence: sequence, Source: "engine", StrategyVersion: strategyVersion,
-			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
+			ConfigurationHash: open.hash, PayloadHash: event.HashPayload(raw), Payload: raw}
 	}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, 5, 1, configuration)}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: stamp("configuration", event.TargetWeightConfigurationEventType, uint64(open.schema), 1, open.payload)}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(decisions) > 0 {
@@ -313,8 +320,24 @@ func snapshotInput(t *testing.T, env event.Envelope, account string) event.Envel
 }
 
 // approvalOnlyLog records a configuration, first-run approval and any
-// readings as inputs without decisions (docs/manual/reconciliation.md).
+// readings as inputs, each reconciliation with the result of its own the
+// engine records (docs/manual/reconciliation.md).
 func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Envelope) {
+	t.Helper()
+	groups := make([][]journal.Entry, 0, len(readings))
+	for _, env := range readings {
+		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
+		if env.Type == event.ReconciliationEventType {
+			group = append(group, ownReconciliationResult(t, env))
+		}
+		groups = append(groups, group)
+	}
+	approvalOnlyGroups(t, path, strategy, groups...)
+}
+
+// approvalOnlyGroups records a configuration, first-run approval and groups
+// as given, each an input and the decisions after it.
+func approvalOnlyGroups(t *testing.T, path, strategy string, groups ...[]journal.Entry) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -322,7 +345,8 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 	}
 	defer func() { _ = file.Close() }()
 	version := event.ComposeStrategyVersion(strategy, targetweight.RulesVersion, "test")
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", version))
+	open := derived(validOpening(t, strategy, "joint"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader(open.hash, version))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,32 +367,54 @@ func approvalOnlyLog(t *testing.T, path, strategy string, readings ...event.Enve
 		version  uint32
 		payload  any
 	}{
-		{"configuration", event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, map[string]string{"account_id": "joint", "strategy_id": strategy}},
+		{"configuration", event.TargetWeightConfigurationEventType, open.schema, open.payload},
 		{"approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, approval},
 	} {
 		raw := encoded(t, input.payload)
 		env := event.Envelope{ID: input.id, Type: input.kind, SchemaVersion: input.version, EnvelopeVersion: event.CurrentEnvelopeVersion,
 			EventTime: when, RecordedAt: when, Sequence: uint64(i + 1), Source: testSource(input.kind), StrategyVersion: version,
-			ConfigurationHash: "sha256:cfg", PayloadHash: event.HashPayload(raw), Payload: raw}
+			ConfigurationHash: open.hash, PayloadHash: event.HashPayload(raw), Payload: raw}
 		group := []journal.Entry{{Kind: journal.KindInput, Envelope: env}}
 		if input.id == "approval" && strategy == event.TargetWeightStrategyMomentum {
 			raw := encoded(t, event.RunApprovalAcceptedPayload{AccountID: "joint", ApprovalID: env.ID, ApprovalSequence: env.Sequence})
 			accepted := env
 			accepted.ID, accepted.Type, accepted.SchemaVersion, accepted.Sequence = "accepted", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, 1
-			accepted.Payload, accepted.PayloadHash = raw, event.HashPayload(raw)
+			accepted.Payload, accepted.PayloadHash, accepted.CausationID = raw, event.HashPayload(raw), env.ID
 			group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: accepted})
 		}
 		if err := log.Append(group); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for i, env := range readings {
-		env.Sequence = uint64(i + 3)
-		env.StrategyVersion = version
-		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+	for i, group := range groups {
+		group = slices.Clone(group)
+		for j := range group {
+			group[j].Envelope.Sequence = uint64(i + 3)
+			group[j].Envelope.StrategyVersion, group[j].Envelope.ConfigurationHash = version, open.hash
+		}
+		if err := log.Append(group); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// ownReconciliationResult is the result the engine records of reading,
+// explained: a reconciliation with none of its own refuses the approval
+// (ADR 0019, note of 2026-12-25).
+func ownReconciliationResult(t *testing.T, reading event.Envelope) journal.Entry {
+	t.Helper()
+	var r event.ReconciliationPayload
+	if err := json.Unmarshal(reading.Payload, &r); err != nil {
+		t.Fatal(err)
+	}
+	raw := encoded(t, event.ReconciliationResultPayload{AccountID: r.AccountID, ReconciliationID: r.ReconciliationID, InputID: reading.ID,
+		Classification: event.ReconciliationExplained, Action: event.ReconciliationActionContinue, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Explained: true, Explanations: []string{"cash-movement:x"}}},
+		Detail:     "explained: x"})
+	result := reading
+	result.ID, result.Type, result.SchemaVersion, result.CausationID = "reconciliation-result:"+r.AccountID+":"+reading.ID, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, reading.ID
+	result.Payload, result.PayloadHash = raw, event.HashPayload(raw)
+	return journal.Entry{Kind: journal.KindDecision, Envelope: result}
 }
 
 func approvalReading(t *testing.T, reading string, reconciliation bool, unreadable ...string) event.Envelope {
@@ -558,7 +604,8 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.6.0+test"))
+	open := derived(validOpening(t, event.TargetWeightStrategyBoost, "joint"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader(open.hash, "boost/1.6.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,11 +613,11 @@ func TestTheApprovalWarnsOfAKillSwitchLeftEngaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.6.0+test", "sha256:cfg")
-	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg := r.Envelope(1, "boost/1.6.0+test", open.hash)
+	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, open.schema, "engine"
+	cfg.Payload = encoded(t, open.payload)
 	cfg.PayloadHash = event.HashPayload(cfg.Payload)
-	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0+test", "sha256:cfg")} {
+	for _, e := range []event.Envelope{cfg, r.Envelope(2, "boost/1.6.0+test", open.hash)} {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
 			t.Fatal(err)
 		}
@@ -634,7 +681,8 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	log, err := journal.CreateLog(file, journal.NewLogHeader("sha256:cfg", "boost/1.12.0+test"))
+	open := derived(validOpening(t, event.TargetWeightStrategyBoost, "joint"))
+	log, err := journal.CreateLog(file, journal.NewLogHeader(open.hash, "boost/1.12.0+test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,13 +690,13 @@ func killSwitchLog(t *testing.T, dir, account string, more ...operator.Record) s
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := r.Envelope(1, "boost/1.12.0+test", "sha256:cfg")
-	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, 5, "engine"
-	cfg.Payload = encoded(t, map[string]string{"strategy_id": "boost", "account_id": "joint"})
+	cfg := r.Envelope(1, "boost/1.12.0+test", open.hash)
+	cfg.ID, cfg.Type, cfg.SchemaVersion, cfg.Source = "configuration", event.TargetWeightConfigurationEventType, open.schema, "engine"
+	cfg.Payload = encoded(t, open.payload)
 	cfg.PayloadHash = event.HashPayload(cfg.Payload)
-	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0+test", "sha256:cfg")}
+	inputs := []event.Envelope{cfg, r.Envelope(2, "boost/1.12.0+test", open.hash)}
 	for i, m := range more {
-		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0+test", "sha256:cfg"))
+		inputs = append(inputs, m.Envelope(uint64(3+i), "boost/1.12.0+test", open.hash))
 	}
 	for _, e := range inputs {
 		if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: e}}); err != nil {
@@ -727,8 +775,11 @@ func TestARecordTheEngineCouldNotReadIsRefused(t *testing.T) {
 // TestARecordIsReadableThroughTheInboxsGroup: the engine reads the inbox
 // through its group and runs as a user other than the record's writer
 // (ADR 0026, kill-switch amendment; docs/manual/operator.md, "Who can write
-// an instruction"), so each record is mode 0640 in the inbox's group: the
-// engine can read it, and only its writer can change it.
+// an instruction"), so each record is mode 0440 in the inbox's group: the
+// engine can read it, and nobody changes it by mistake; the engine's hash
+// of a settled record is the guarantee, the mode a courtesy (ADR 0026, note
+// of 2026-12-26). The record is written whole through the descriptor the
+// mode was set on.
 func TestARecordIsReadableThroughTheInboxsGroup(t *testing.T) {
 	inbox := t.TempDir()
 	if _, err := invoke(t, "kill-switch", "-inbox", inbox, "-account", "joint", "-state", "engaged", "-by", "owner", "-detail", "x", "-at", at); err != nil {
@@ -746,8 +797,15 @@ func TestARecordIsReadableThroughTheInboxsGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o640 {
-		t.Errorf("the record is mode %o, want 0640", info.Mode().Perm())
+	if info.Mode().Perm() != 0o440 {
+		t.Errorf("the record is mode %o, want 0440", info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(filepath.Join(inbox, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := operator.Decode(raw); err != nil {
+		t.Errorf("the record is not complete: %v", err)
 	}
 	if got, want := info.Sys().(*syscall.Stat_t).Gid, dir.Sys().(*syscall.Stat_t).Gid; got != want {
 		t.Errorf("the record's group is %d, want the inbox's %d", got, want)
@@ -819,7 +877,7 @@ func TestTheApprovalPrintsTheOrderScopeInForce(t *testing.T) {
 func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 	dir := t.TempDir()
 	first := filepath.Join(dir, "first.json")
-	out, err := invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "SPY=147,IEF=3", "-cash", "-4211.37", "-currency", "USD", "-out", first, "-at", at)
+	out, err := invoke(t, "approve", "-first-run", "-state-dir", dir, "-account", "joint", "-by", "owner", "-positions", "SPY=147,IEF=3", "-cash", "-4211.37", "-currency", "USD", "-out", first, "-at", at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +900,7 @@ func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 		}
 	}
 	empty := filepath.Join(dir, "empty.json")
-	if _, err := invoke(t, "approve", "-first-run", "-account", "joint", "-by", "owner", "-positions", "", "-cash", "4000", "-currency", "USD", "-out", empty, "-at", at); err != nil {
+	if _, err := invoke(t, "approve", "-first-run", "-state-dir", dir, "-account", "joint", "-by", "owner", "-positions", "", "-cash", "4000", "-currency", "USD", "-out", empty, "-at", at); err != nil {
 		t.Fatalf("a first run holding nothing: %v", err)
 	}
 
@@ -1226,7 +1284,7 @@ func momentumLog(t *testing.T, path string) []string {
 		Type: event.ReconciliationEventType, SchemaVersion: event.ReconciliationSchemaVersion, EnvelopeVersion: event.CurrentEnvelopeVersion,
 		EventTime: lastSnapshot.AsOf, RecordedAt: lastSnapshot.AsOf, Sequence: sequence + 1, Source: "test", StrategyVersion: version,
 		ConfigurationHash: h.ConfigurationHash(), PayloadHash: event.HashPayload(rawReading), Payload: rawReading}
-	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}}); err != nil {
+	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: env}, ownReconciliationResult(t, env)}); err != nil {
 		t.Fatal(err)
 	}
 	var orders []string
@@ -1459,10 +1517,16 @@ func TestAnUnreadableIdentityIsNeverApproved(t *testing.T) {
 		configuration   any
 		refusal         string
 	}{
-		{name: "its own run", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}},
+		{name: "its own run", strategyVersion: "boost/1.6.0+test", configuration: derived(validOpening(t, event.TargetWeightStrategyBoost, "joint"))},
 		{name: "no account_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "boost"}, refusal: `"account_id"`},
 		{name: "an empty strategy_id", strategyVersion: "boost/1.6.0+test", configuration: map[string]string{"strategy_id": "", "account_id": "joint"}, refusal: `"strategy_id"`},
-		{name: "a stamp naming another strategy", strategyVersion: "momentum/1.6.0+test", configuration: map[string]string{"strategy_id": "boost", "account_id": "joint"}, refusal: "momentum"},
+		{name: "a stamp naming another strategy", strategyVersion: "momentum/1.6.0+test", configuration: derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")), refusal: "momentum"},
+		{name: "another account's configuration hash", strategyVersion: "boost/1.6.0+test", configuration: underHash(validOpening(t, event.TargetWeightStrategyBoost, "joint"), derived(validOpening(t, event.TargetWeightStrategyBoost, "other")).hash), refusal: "not the configuration hash"},
+		{name: "a hash over another mode", strategyVersion: "boost/1.6.0+test", configuration: underHash(validOpening(t, event.TargetWeightStrategyBoost, "joint"), derived(withMode(validOpening(t, event.TargetWeightStrategyBoost, "joint"), event.TradingModeDryRun)).hash), refusal: "not the configuration hash"},
+		{name: "schema 6", strategyVersion: "boost/1.6.0+test", configuration: atSchema(derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")), 6), refusal: "schema version 6"},
+		{name: "a placeholder hash", strategyVersion: "boost/1.6.0+test", configuration: underHash(validOpening(t, event.TargetWeightStrategyBoost, "joint"), "sha256:cfg"), refusal: "not the configuration hash"},
+		{name: "identity only", strategyVersion: "boost/1.6.0+test", configuration: opening{payload: map[string]string{"strategy_id": "boost", "account_id": "joint"}, schema: 7, hash: derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")).hash}, refusal: "not the configuration hash"},
+		{name: "an unknown field", strategyVersion: "boost/1.6.0+test", configuration: withExtra(t, derived(validOpening(t, event.TargetWeightStrategyBoost, "joint"))), refusal: "does not decode strictly"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1524,7 +1588,7 @@ func TestApproveAmbiguousListing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			logPath := filepath.Join(dir, "run-1.log")
-			previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, inputs, halted, sale, released)
+			previousLogThen(t, logPath, "boost/1.6.0+test", derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")), inputs, halted, sale, released)
 			settled := filepath.Join(dir, "pending.json.never-sent")
 			if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
 				t.Fatal(err)
@@ -1551,7 +1615,7 @@ func TestApproveAmbiguousListing(t *testing.T) {
 	t.Run("a clear listing", func(t *testing.T) {
 		dir := t.TempDir()
 		logPath := filepath.Join(dir, "run-1.log")
-		previousLogThen(t, logPath, "boost/1.6.0+test", map[string]string{"strategy_id": "boost", "account_id": "joint"}, []event.Envelope{cleared}, halted, sale, released)
+		previousLogThen(t, logPath, "boost/1.6.0+test", derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")), []event.Envelope{cleared}, halted, sale, released)
 		settled := filepath.Join(dir, "pending.json.never-sent")
 		if err := os.WriteFile(settled, append(encoded(t, settlement), '\n'), 0o600); err != nil {
 			t.Fatal(err)

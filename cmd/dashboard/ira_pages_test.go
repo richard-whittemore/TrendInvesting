@@ -383,6 +383,8 @@ func TestDashboardDropsAnEndedSellOnceTheNextRebalanceDecides(t *testing.T) {
 	later := sessions.Add(48 * time.Hour)
 	decided.Outcome, decided.WithheldReason, decided.Detail = event.TargetsOutcomeDecided, "", ""
 	decided.DecisionTime, decided.SessionPeriodEnd = later, later
+	decided.Momentum.CloseSession = later.Format(time.DateOnly)
+	decided.Glide.RebalanceSession = later.AddDate(0, 0, 1).Format(time.DateOnly)
 	decided.Targets = []event.TargetWeight{{InstrumentID: "AAA", Weight: 0.49, Shares: []event.SleeveShare{{Sleeve: event.SleeveMomentum, Weight: 0.49}}}}
 	entries = append(entries,
 		journal.Entry{Kind: journal.KindInput, Envelope: iraEnvelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)},

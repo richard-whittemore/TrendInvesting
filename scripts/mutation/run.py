@@ -69,6 +69,8 @@ PY_NOT_COVERED = {
         "the rest reads the cash and costs ledgers once a day and sends no order; not mutated yet",
     "ibapi_pin.py": "checks the installed ibapi build before the start; decides no order",
     "incomplete_read.py": "waits and reads again; sends nothing while it waits",
+    "json_names.py": "on the send path: its repeated-name refusal binds the engine reply's decision payload to its "
+        "hash, so the relay reads the payload the hash names; also reads the Flex ledgers; not mutated yet",
     "late_reading.py": "judges whether a late account reading stands for the close; nothing calls it yet, so it decides no order",
     "loop.py": "on the send path: wires the sender, the limit check and the relay together and decides when they run; "
                "left out for its size and its waits, and the whole-day scenarios that test it are too slow per mutant",
@@ -578,12 +580,43 @@ def def_lines(source):
     return out
 
 
+WORKSPACE_MARKER = ".mutation-workspace"
+
+
+def claim_workspace(out):
+    """Mark out as this tool's when the tool is the one making it, or stop the run (SystemExit).
+
+    The run deletes and rebuilds out/venv and out/py, so it must never do
+    that to a directory of someone else's. The marker is written only when
+    out does not exist yet or exists empty; a non-empty directory without
+    the marker is left unclaimed and refused here, and the delete paths
+    refuse it again (refuse_unowned), whatever it holds by then.
+    """
+    marker = out / WORKSPACE_MARKER
+    if marker.exists():
+        return
+    if not out.exists() or not any(out.iterdir()):
+        out.mkdir(parents=True, exist_ok=True)
+        marker.write_text("made by scripts/mutation/run.py; its venv and py directories are rebuilt\n")
+        return
+    refuse_unowned(out)
+
+
+def refuse_unowned(out):
+    """Stop the run (SystemExit) when out is a non-empty directory without the workspace marker: its contents are not this tool's to delete."""
+    if (out / WORKSPACE_MARKER).exists() or not out.is_dir() or not any(out.iterdir()):
+        return
+    raise SystemExit("{} holds files not created by this tool (no {} file); refusing to delete anything in it. "
+                     "Choose another --out, or empty it yourself.".format(out, WORKSPACE_MARKER))
+
+
 def venv_python(out, python, log):
     """A virtual environment with the pinned mutmut, rebuilt when requirements.txt changes."""
     venv = out / "venv"
     stamp = venv / "requirements.sha256"
     want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     if not (stamp.exists() and stamp.read_text().strip() == want):
+        refuse_unowned(out)
         shutil.rmtree(venv, ignore_errors=True)
         log("mutmut: creating its environment with " + python)
         subprocess.run([python, "-m", "venv", str(venv)], check=True)
@@ -602,6 +635,7 @@ def venv_python(out, python, log):
 
 
 def run_py(out, workers, python, log):
+    refuse_unowned(out)
     bin_dir = venv_python(out, python, log)
     work = out / "py" / "ibkr"
     shutil.rmtree(work.parent, ignore_errors=True)
@@ -701,7 +735,7 @@ def main(argv=None):
     p.add_argument("--only", choices=["go", "python"])
     args = p.parse_args(argv)
     out = Path(args.out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    claim_workspace(out)
     started = time.monotonic()
 
     def log(msg):

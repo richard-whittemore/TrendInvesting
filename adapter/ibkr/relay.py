@@ -156,6 +156,7 @@ import fcntl
 import json
 import math
 import os
+import stat
 import re
 import sys
 import threading
@@ -164,17 +165,29 @@ from zoneinfo import ZoneInfo
 
 from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
-from quantities import INT64_MAX, shares, valid_scale
+from quantities import INT64_MAX, SCALE, shares, valid_scale
 import report_versions
 from wire import kinds, marketdata_module
 
 engine_log = marketdata_module("engine_log")
 
 RELEASED = "risk.order.released"
+# The versions of a release the engine writes and reads (internal/event
+# OrderReleasedVersions; ADR 0015): 1 to 3 in whole shares
+# (OrderReleasedInstrumentVersion, OrderReleasedSchemaVersion,
+# OrderReleasedSafetyVersion) and 4 with quantity_scale 10000
+# (OrderReleasedFractionalVersion; ADR 0026, D7-F).
+RELEASED_WHOLE_VERSIONS = (1, 2, 3)
+RELEASED_FRACTIONAL_VERSION = 4
 # The owner's Run approval, a fresh run's second input: its previous_log
 # names, without a directory, the durable log of the run before it, beside
 # the fresh run's own (internal/event.OperatorRunApprovedPayload).
 RUN_APPROVED = engine_log.RUN_APPROVED
+# The input every target-weight run's log opens with, the record its Run
+# approval comes straight after (ADR 0027, amended 2026-10-17). Only this
+# configuration opens a chain the adapter follows: it serves only
+# target-weight runs (margin_reading.py names the same type for its own use).
+CONFIGURATION_TYPE = "strategy.target-weight.configuration"
 # The write-ahead record holds one of five marks for a client order ID:
 # HANDING_OVER, SENT, NEVER_SENT, AT_BROKER, or a resend permission
 # "resend:YYYY-MM-DD".
@@ -578,12 +591,50 @@ class OutboxInvalid(ValueError):
     """The outbox file is not as the adapter writes it; the adapter stops before sending anything."""
 
 
+class FileNotEncodable(ValueError):
+    """The adapter refused to write NaN or an infinity, which JSON cannot carry, to one of its own files.
+
+    It names the file and, where there is one, the input; the file is as it
+    was. It is a stop (fail closed, AGENTS.md) and never says nothing was
+    sent: an order may have gone out earlier in the session
+    (docs/manual/ibkr-adapter.md, "Every stop, and the command that settles
+    it").
+    """
+
+    def __init__(self, path, input_id=None):
+        what = "" if input_id is None else "input {} holds it, and ".format(_shown_id(input_id))
+        super().__init__(
+            "cannot encode {}: it holds or would hold NaN or an infinity, which JSON cannot carry; {}the file is "
+            "as it was; orders sent earlier in the session are not undone".format(path, what))
+
+
 class _StatedTwice(ValueError):
     """An object in saved evidence states one name twice; name is the name, masked, escaped and cut."""
 
     def __init__(self, name):
         super().__init__(name)
         self.name = name
+
+
+def _encoded(value, path, input_id=None, ids=None, **options):
+    """value as JSON text, or FileNotEncodable naming path and the input, before anything is opened or written.
+
+    ids, when value is a list, is each item's input ID: the first item that
+    cannot be encoded alone is the input named.
+    """
+    try:
+        return json.dumps(value, allow_nan=False, **options)
+    except ValueError as err:
+        if "not JSON compliant" not in str(err):
+            raise
+    if ids is not None:
+        for item, ident in zip(value, ids):
+            try:
+                json.dumps(item, allow_nan=False)
+            except ValueError:
+                input_id = ident
+                break
+    raise FileNotEncodable(path, input_id) from None
 
 
 # Scan each maximal token once, even in a very long damaged name. Unlike
@@ -623,6 +674,18 @@ def _shown_name(name):
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 
 
+def _shown_id(ident):
+    """An input's ID as a stop message shows it (_shown_name), or "no usable ID" when it is not nonempty text.
+
+    A saved or logged ID is damage-prone text, and a refusal naming it can
+    reach the start's stop whole, so it is shown masked (ADR 0028), quoted,
+    escaped and cut: it can never break the stop into extra lines, bury its
+    reason in an unbounded line or carry an account number past the stop's
+    masking (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    return _shown_name(ident) if _is_text(ident) else "no usable ID"
+
+
 def _stated_once(pairs):
     """json's object_pairs_hook: the object as a dict, unless it states one name twice (_StatedTwice).
 
@@ -641,6 +704,46 @@ def _stated_once(pairs):
             raise _StatedTwice(_shown_name(name))
         entry[name] = value
     return entry
+
+
+class _ReadsAsZero(ValueError):
+    """A number token states a nonzero digit but reads as zero; token is the text, cut to 40 characters and marked with its full length when longer."""
+
+    def __init__(self, token):
+        super().__init__(token)
+        self.token = token if len(token) <= 40 else "{}\u2026 ({} characters)".format(token[:40], len(token))
+
+
+def _stated_float(text):
+    """json's parse_float for saved inputs: the float text states, unless a nonzero number reads as zero.
+
+    1e-400 reads as 0.0, and every check after the load would judge it a
+    stated zero, or a zero placeholder for a balance that could not be read
+    (fail closed, AGENTS.md; ADR 0019, "An unavailable balance is not zero";
+    docs/manual/ibkr-adapter.md, "The margin ratio"). No writer of these files
+    writes such a token: json.dumps writes a float's shortest text.
+    """
+    value = float(text)
+    if value == 0 and any(c in "123456789" for c in re.split("[eE]", text, maxsplit=1)[0]):
+        raise _ReadsAsZero(text)
+    return value
+
+
+def _reads_as_zero(path, err):
+    return "{} states the number {}, which reads as zero".format(path, err.token)
+
+
+def _envelope_fault(entry):
+    """Why a stream entry's envelope names could be read as other fields by the engine, else None.
+
+    The engine matches a frame's field names case-insensitively and refuses
+    a frame stating one name twice under that match, which stops the run;
+    the adapter refuses the entry first (fail closed, AGENTS.md; ADR 0015).
+    """
+    envelope = entry.get("envelope") if isinstance(entry, dict) else None
+    if not isinstance(envelope, dict):
+        return None
+    return engine_log._key_fault(list(envelope.items()), _shown_name)
 
 
 def _strict_loads(text):
@@ -699,13 +802,16 @@ class Outbox:
             return [], None
         try:
             text = data.decode("utf-8")
-            entries = _strict_loads(text)
+            entries = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.path, err)) from None
         if not isinstance(entries, list) or not all(_is_outbox_entry(e) for e in entries):
             raise OutboxInvalid("{} is not a list of inputs as the adapter records them".format(self.path))
+        _refuse_folded_envelopes(self.path, entries)
         if len({e["id"] for e in entries}) != len(entries):
             raise OutboxInvalid("{} names one input twice".format(self.path))
         return entries, text
@@ -721,10 +827,16 @@ class Outbox:
         with is never recorded.
         """
         with self._locked():
-            merged = self.load() + list(entries)
+            new = list(entries)
+            merged = self.load() + new
             if not all(_is_outbox_entry(e) for e in merged):
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
+            for entry in new:
+                fault = _envelope_fault(entry)
+                if fault is not None:
+                    raise OutboxInvalid("an input for {} has an envelope that {}; nothing was recorded".format(
+                        self.path, fault))
             if len({e["id"] for e in merged}) != len(merged):
                 raise OutboxInvalid("an input for {} names an input the outbox or the same write already names; "
                                     "nothing was recorded".format(self.path))
@@ -740,7 +852,7 @@ class Outbox:
             entries = self.load()
             if any(e["id"] == entry["id"] for e in entries):
                 return False
-            if not _is_outbox_entry(entry):
+            if not _is_outbox_entry(entry) or _envelope_fault(entry) is not None:
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
             self._write(entries + [entry])
@@ -823,7 +935,8 @@ class Outbox:
             os.close(fd)
 
     def _write(self, entries):
-        self._write_text(json.dumps(entries, separators=(",", ":"), allow_nan=False), self.path)
+        self._write_text(_encoded(entries, self.path, ids=[e.get("id") if isinstance(e, dict) else None
+                                                           for e in entries], separators=(",", ":")), self.path)
 
     def _write_text(self, text, path):
         tmp = path + ".tmp"
@@ -865,9 +978,11 @@ class PendingInput:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                return json.load(f, parse_float=_stated_float)
         except FileNotFoundError:
             return None
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
     def save(self, envelope):
         # No fallback encoder: the input is asked for again exactly as it was
@@ -1121,8 +1236,10 @@ class PendingInput:
 
     def record_run_ended(self, entry):
         """Append one settled input durably; never removed, so it is never sent or journalled again."""
+        text = _encoded(entry, self.run_ended_path, entry["input"].get("id"), sort_keys=True,
+                        separators=(",", ":"))
         with open(self.run_ended_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
+            f.write(text + "\n")
             f.flush()
             os.fsync(f.fileno())
         self._sync_dir()
@@ -1185,7 +1302,8 @@ class PendingInput:
         A stop mid-write leaves the file as it was, never a torn line
         (fail closed, AGENTS.md).
         """
-        text = "".join(json.dumps(e, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n" for e in entries)
+        text = "".join(_encoded(e, self.never_sent_path, e.get("input_id"), sort_keys=True,
+                                separators=(",", ":")) + "\n" for e in entries)
         tmp = self.never_sent_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1345,9 +1463,11 @@ class PendingInput:
             self._sync_dir()
 
     def _write(self, path, value):
+        ident = value.get("input_id", value.get("id")) if isinstance(value, dict) else None
+        text = _encoded(value, path, ident if isinstance(ident, str) else None, separators=(",", ":"))
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(value, f, separators=(",", ":"), allow_nan=False)
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -1493,7 +1613,8 @@ class Relay:
         if waiting is not None:
             if waiting.get("id") != envelope.get("id"):
                 self._settle(waiting)
-            elif _canonical(waiting) != _canonical(envelope):
+            elif (_canonical(waiting, self._pending.path)
+                  != _canonical(envelope, self._pending.path)):
                 self._settle(waiting)
                 raise InputChanged("input {} was retried with other content; the saved original was settled and "
                                    "this copy is refused".format(envelope.get("id")))
@@ -1755,16 +1876,90 @@ def _tags(broker):
     return {r.client_order_id for r in list(broker.open_orders) + list(broker.executions)}
 
 
-def _canonical(envelope):
-    """An input's content, independent of key order, for telling a retry from a changed input."""
-    return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+def _canonical(envelope, path=None):
+    """An input's content, independent of key order, for telling a retry from a changed input.
+
+    With path, the file the input was read from, an input holding NaN or an
+    infinity (a pending file edited by hand) is FileNotEncodable, naming path
+    and the input; without it, the ValueError the encoder raises.
+    """
+    if path is None:
+        return json.dumps(envelope, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _encoded(envelope, path, envelope.get("id"), sort_keys=True, separators=(",", ":"))
 
 
 def released_orders(reply):
-    """The released orders a reply carries that are to be sent, in emission order."""
-    for decision in reply["payload"]["decisions"]:
-        if decision.get("type") == RELEASED and decision["payload"].get("send") is True:
-            yield decision["payload"]
+    """The released orders a reply carries that are to be sent, in emission order, as a list.
+
+    The whole reply is checked first: its payload is an object holding a
+    decisions list, each decision is a JSON object, and each release, the
+    dry-run ones too, passes _release_fault. Anything else raises
+    EngineUnavailable, naming the input and the decision, before any order
+    is returned, so no order of a reply is handed over unless every release
+    in it passes, and the input stays awaiting its reply (fail closed,
+    AGENTS.md; docs/manual/ibkr-adapter.md, "Every stop, and the command that
+    settles it").
+    """
+    payload = reply.get("payload")
+    decisions = payload.get("decisions") if isinstance(payload, dict) else None
+    if not isinstance(decisions, list):
+        raise EngineUnavailable(
+            "the engine's reply to input {} carries no decisions list the adapter can read. No order of this reply "
+            "is sent and the input stays awaiting its reply (docs/manual/ibkr-adapter.md)".format(
+                reply.get("causation_id")))
+    for n, decision in enumerate(decisions, 1):
+        if not isinstance(decision, dict):
+            raise EngineUnavailable(
+                "the engine's reply to input {}: decision {} of {} is not a JSON object ({}). No order of this "
+                "reply is sent and the input stays awaiting its reply: the engine and the adapter must be builds "
+                "of the same release (docs/manual/ibkr-adapter.md)".format(
+                    reply.get("causation_id"), n, len(decisions), type(decision).__name__))
+        if decision.get("type") != RELEASED:
+            continue
+        fault = _release_fault(decision)
+        if fault is not None:
+            raise EngineUnavailable(
+                "the engine's reply to input {} holds a {} decision {!r} (decision {} of {}) the adapter cannot read: "
+                "{}. No order of this reply is sent and the input stays awaiting its reply: the engine and the "
+                "adapter must be builds of the same release (docs/manual/ibkr-adapter.md)".format(
+                    reply.get("causation_id"), RELEASED, decision.get("id"), n, len(decisions), fault))
+    return [d["payload"] for d in decisions if d.get("type") == RELEASED and d["payload"]["send"] is True]
+
+
+def _release_fault(decision):
+    """Why a risk.order.released decision fails the relay's check before any hand-over, or None when it passes.
+
+    Only these are checked, the rest of the release being left to the
+    sender's and the limit check's own checks: its payload is a JSON
+    object; its schema version is a whole number (never a bool) among the
+    versions the engine reads (RELEASED_WHOLE_VERSIONS,
+    RELEASED_FRACTIONAL_VERSION); its quantity_scale agrees with that
+    version as internal/event quantitySchema requires (version 4 exactly
+    when the scale is 10000; an unknown scale never falls back to whole
+    shares); send is a boolean; and a release to be sent names its client
+    order ID in non-empty text. A quantity_scale of null is refused, though
+    Go's decoder reads it as 0: the engine never writes one (it omits a
+    zero scale), so it is taken as no reply of the engine's (fail closed,
+    AGENTS.md).
+    """
+    version, payload = decision.get("schema_version"), decision.get("payload")
+    if not isinstance(payload, dict):
+        return "its payload is not a JSON object"
+    if type(version) is not int or version not in RELEASED_WHOLE_VERSIONS + (RELEASED_FRACTIONAL_VERSION,):
+        return "its schema version {!r} is none the adapter reads (versions {} in whole shares, {} with " \
+               "quantity_scale {})".format(version, ", ".join(map(str, RELEASED_WHOLE_VERSIONS)),
+                                           RELEASED_FRACTIONAL_VERSION, SCALE)
+    scale = payload.get("quantity_scale", 0)
+    if not valid_scale(scale) or (version == RELEASED_FRACTIONAL_VERSION) != (scale != 0):
+        return "its schema version {} and quantity_scale {!r} disagree (version {} exactly when the scale is " \
+               "{})".format(version, scale, RELEASED_FRACTIONAL_VERSION, SCALE)
+    if "send" not in payload:
+        return "it states no send"
+    if type(payload["send"]) is not bool:
+        return "its send is {!r}, not true or false".format(payload["send"])
+    if payload["send"] and not _is_text(payload.get("client_order_id")):
+        return "it is to be sent but its client order ID {!r} is not text".format(payload.get("client_order_id"))
+    return None
 
 
 def resolve(pending, client_order_id, decision, reason, today=None, engine_log_path=None):
@@ -1787,7 +1982,9 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     passes over the order while IBKR shows nothing under its tag. A
     never-sent order IBKR shows after all may be marked sent.
 
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an order the record does not hold or does not mark
     HANDING_OVER or a resend permission (a SENT mark cannot be undone),
     an unknown decision, an empty reason, a resend of
@@ -1811,9 +2008,7 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
         raise ResolveRefused("decision {!r} is not one of {}".format(decision, ", ".join(map(repr, DECISIONS))))
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the decision")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "resolves an order")
     try:
         _resolve(pending, client_order_id, decision, reason, today or _session_today(), engine_log_path)
     finally:
@@ -2247,6 +2442,55 @@ def _refuse_unless_owner(user, owner, what):
                                  what, owner, user))
 
 
+def _lock_for_owner(pending, what):
+    """Check ownership before _lock can create a file (docs/manual/redelivery.md, "Who runs the commands").
+
+    After the pending input is cleared, the lock remains. Before either
+    exists, the adapter's directory identifies the owner. The pending file
+    and the lock are read as they are, never through a symbolic link: an
+    entry there that is not a regular file (a link, dangling or not, or a
+    folder) is refused, and so is a lock that, opened without following a
+    link, is not a regular file held by the owner found first: a lock owned
+    by another user than the pending file is refused, never overruled, and
+    a lock that cannot be opened is refused (fail closed, AGENTS.md rule 5).
+    """
+    owner = None
+    for path, regular in ((pending.path, True), (pending.lock_path, True),
+                          (os.path.dirname(pending.path) or ".", False)):
+        try:
+            found = os.lstat(path) if regular else os.stat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            raise ResolveRefused("cannot determine the owner of {}: {}".format(path, err)) from err
+        if regular and not stat.S_ISREG(found.st_mode):
+            raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are never "
+                                 "links; check the adapter's folder".format(path))
+        if owner is None:
+            owner = found.st_uid
+    if owner is None:
+        raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
+    _refuse_unless_owner(_effective_user(), owner, what)
+    try:
+        held = os.open(pending.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as err:
+        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
+                             "folder".format(pending.lock_path, err)) from err
+    try:
+        opened = os.fstat(held)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
+            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
+                                 "check the adapter's folder".format(pending.lock_path))
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(held)
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
+    except BaseException:
+        os.close(held)
+        raise
+    return held
+
+
 def retire(pending, client_order_id, by, reason, now=None, today=None):
     """The owner's retirement of the order the adapter stopped at because IBKR can never accept it as it stands.
 
@@ -2424,7 +2668,8 @@ def _earlier_logs(pending, engine_log_path, waiting):
         raise ResolveRefused(
             "the input awaiting its reply in {} ({}) has no recorded_at that can be read (a time with its zone), "
             "so the session it was recorded in, and the earlier run it may belong to, cannot be found: the pending "
-            "file is not as the adapter writes it; check it before starting".format(pending.path, waiting.get("id")))
+            "file is not as the adapter writes it; check it before starting".format(pending.path,
+                                                                                   _shown_id(waiting.get("id"))))
     return run_logs(engine_log_path, since, settled=pending.settled_orders())[1:]
 
 
@@ -2454,7 +2699,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     stopped, and an input that may be the running run's is never discarded
     (fail closed, AGENTS.md rule 5). The pending file is then cleared, so
     the adapter goes on with the fresh run's own inputs. Refuses (ResolveRefused,
-    nothing changed) while an adapter holds the pending file, an empty
+    nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the pending file, an empty
     reason, no input awaiting its reply, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
@@ -2488,9 +2735,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the settlement")
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "settles an earlier run's input")
     try:
         waiting = pending.load()
         if waiting is None:
@@ -2582,13 +2827,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             unread = report_versions.problem(*report)
             if unread:
                 raise ResolveRefused("nothing is settled: {}".format(unread))
-        # Set aside first, then recorded, then struck: a stop after any step
-        # leaves each entry in the outbox or the set-aside file, never in
-        # neither, and the rerun copies none twice (fail closed, AGENTS.md).
-        if malformed:
-            outbox.set_aside(malformed_texts)
         named = [t for e in settled if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
+        settlement = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
@@ -2597,6 +2838,19 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "session_date": (today or _session_today()).isoformat()}
             if unnamed:
                 settlement["set_aside"] = unnamed
+            # Encoded before anything is set aside, recorded or struck, so a
+            # pending file holding NaN or an infinity refuses the settlement
+            # with nothing changed (fail closed, AGENTS.md).
+            for report in behind:
+                _encoded(report, outbox.path, report["id"])
+            _encoded(waiting, pending.path, input_id)
+            _encoded(settlement, pending.run_ended_path)
+        # Set aside first, then recorded, then struck: a stop after any step
+        # leaves each entry in the outbox or the set-aside file, never in
+        # neither, and the rerun copies none twice (fail closed, AGENTS.md).
+        if malformed:
+            outbox.set_aside(malformed_texts)
+        if settlement is not None:
             pending.record_run_ended(settlement)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
@@ -3029,7 +3283,7 @@ def _mark(path, group, conflict_stops=False):
             detail = "invalid {} mark for this group's input".format(REFUSED_TYPE)
         elif source["type"] in OBSERVATIONS:
             detail = ("the engine counted {} {} and then failed" if failed else "the engine refused {} {}").format(
-                source["type"], source["id"])
+                source["type"], _shown_id(source["id"]))
         else:
             marks.append((at, failed, payload["reason"]))
             continue
@@ -3049,7 +3303,7 @@ def _mark(path, group, conflict_stops=False):
     if failed:
         return None, str(_unreadable(path, at, "its state needs investigation: the engine counted {} {} and then "
                                      'failed: {} (docs/manual/engine.md, "A report counted before the engine failed")'
-                                     .format(source["type"], source["id"], reason)))
+                                     .format(source["type"], _shown_id(source["id"]), reason)))
     return reason, None
 
 
@@ -3136,7 +3390,11 @@ def run_logs(path, today=None, settled=None):
     order ("no order the engine released explains"), never sends past it
     (docs/manual/paper-trading.md). today defaults to today in New York.
     Fail closed (ResolveRefused): a log that cannot be
-    read, more than one Run approval in a log, a previous_log that is not a
+    read, a log whose Run approval is not its second record, straight after
+    its configuration (ADR 0027, amended 2026-10-17: the engine applies only
+    that one, so any other names no earlier run; cmd/engine's
+    checkRecordedApproval and internal/report's appliedApproval hold the same
+    rule), more than one Run approval in a log, a previous_log that is not a
     bare file name, a previous_log_final_hash that is not the named log's
     last committed record hash (the engine checks the same at the fresh
     run's start; a log that differs is not the one approved), a named log
@@ -3177,16 +3435,17 @@ def run_chain(path):
     (book_basis), and run_logs, so the start reconciliation's order matching
     and the report journal it seeds, which run at every adapter start long
     after the engine checked the chain at the run's own start (AGENTS.md:
-    fail closed).
+    fail closed). A log's approval is followed only when it is the one the
+    engine applies, its second record straight after its configuration
+    (_placed); any other is refused before the log is given and before the
+    log it names is opened. Because the walk is lazy, a misplaced approval
+    in a log older than a reader asks for is never met, as with every other
+    fault in an older log; and book_basis.previous_close without fresh may
+    take its kept bases in place of the earlier logs, unchecked by this rule
+    (docs/manual/ibkr-adapter.md, "The book basis").
     """
     def read(log):
-        found = _committed_groups(log)
-        if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
-            raise ResolveRefused(
-                "the engine's durable log {} breaks its record hash chain at sequence {}: a record there is not "
-                "the one the engine wrote, so its history is not read as approved (docs/runbooks/durable-log.md)"
-                .format(log, found.chain_break))
-        return found
+        return _chain_held(log, _committed_groups(log))
 
     seen = {os.path.realpath(path)}
     current, groups = path, read(path).groups
@@ -3200,6 +3459,7 @@ def run_chain(path):
         # processing failure stays counted.
         for group in groups:
             _mark(current, group, conflict_stops=True)
+        _placed(current, groups, path)
         approvals = [envelope for group in groups for _, kind, envelope in group
                      if kind == LOG_INPUT and envelope["type"] == RUN_APPROVED]
         if len(approvals) > 1:
@@ -3241,6 +3501,36 @@ def run_chain(path):
                                                                  earlier.final_hash or "none (it holds no commit)"))
         seen.add(os.path.realpath(previous))
         current, groups = previous, earlier.groups
+
+
+def _placed(current, groups, started):
+    """Refuse (ResolveRefused) the log at current when its first Run approval is not its second record, straight after
+    its configuration: the engine applies only that approval, so any other names no earlier run (ADR 0027, amended
+    2026-10-17).
+
+    Records are counted as the engine's recovery counts them, every committed
+    record, inputs and decisions alike, so a decision in the configuration's
+    group moves the approval off its place. The first approval input decides,
+    as the engine's resume check meets it; a second one, after a placed
+    approval, is the caller's "holds N Run approvals" refusal. started is the
+    log the walk began at, so a refusal in an earlier log says which run's
+    chain reaches it.
+    """
+    records = [(kind, envelope) for group in groups for _, kind, envelope in group]
+    for i, (kind, envelope) in enumerate(records):
+        if kind != LOG_INPUT or envelope["type"] != RUN_APPROVED:
+            continue
+        if i == 1 and records[0][0] == LOG_INPUT and records[0][1]["type"] == CONFIGURATION_TYPE:
+            return
+        where = ("do not start on this log" if current == started else
+                 "do not start the adapter on a run whose chain reaches this log, as the chain from {} does"
+                 .format(started))
+        raise ResolveRefused(
+            "the engine's durable log {} holds its Run approval {} as record {}, not as its second record straight "
+            "after its configuration, so the engine did not apply it and it names no earlier run (ADR 0027, amended "
+            "2026-10-17). The run stopped for a person: keep the log unchanged, do not restore or move the log it "
+            "names, and {} (docs/manual/restart.md, \"Investigating a Boost approval\"; for an IRA, \"Resuming after "
+            "a crash\")".format(current, _shown_id(envelope.get("id")), i + 1, where))
 
 
 def _yesterdays_session(today):
@@ -3394,7 +3684,7 @@ def _released_contracts(groups):
     return contracts
 
 
-def read_engine_log(path):
+def read_engine_log(path, verify_chain=False):
     """The run's identity and every committed input in the engine's durable log at path, read as journalled_reports reads it.
 
     An EngineLog: the header's configuration hash and strategy version,
@@ -3410,8 +3700,13 @@ def read_engine_log(path):
     carries the engine's mark that it refused it (docs/manual/engine.md, "A
     venue report the engine refuses"); a log of rules before 1.43.0 marks
     none, whatever its engine refused, so no mark never means counted.
+    verify_chain also refuses a log whose committed records break their
+    record hash chain, as run_logs does (ADR 0027); off by default.
     """
-    header, groups = _committed_groups(path)[:2]
+    found = _committed_groups(path)
+    if verify_chain:
+        _chain_held(path, found)
+    header, groups = found[:2]
     inputs, released = [], []
     for group in groups:
         envelope = group[0][2]
@@ -3508,6 +3803,16 @@ def _committed_groups(path):
         return engine_log.read(path)
     except engine_log.LogUnreadable as err:
         raise _refused(err) from None
+
+
+def _chain_held(path, found):
+    """found, _committed_groups(path)'s, unless a committed record breaks its record hash chain (ADR 0027)."""
+    if found.chain_break is not None and found.chain_break <= len(found.record_hashes):
+        raise ResolveRefused(
+            "the engine's durable log {} breaks its record hash chain at sequence {}: a record there is not "
+            "the one the engine wrote, so its history is not read as approved (docs/runbooks/durable-log.md)"
+            .format(path, found.chain_break))
+    return found
 
 
 def _refused(err):
@@ -3612,7 +3917,10 @@ def _is_outbox_entry(entry):
     """Whether entry is one outbox entry as Outbox writes it.
 
     A stream entry's envelope must name the same input as the entry itself:
-    its ID, type, schema version, event time and payload.
+    its ID, type, schema version, event time and payload, each stated in the
+    envelope and equal to the entry's own as JSON (_same_json): false is
+    never 0 and 1 is never 1.0 (docs/manual/ibkr-adapter.md, "The margin
+    ratio").
     """
     if not isinstance(entry, dict) or tuple(sorted(entry)) not in (OUTBOX_FIELDS, OUTBOX_STREAM_FIELDS,
                                                                    OUTBOX_RUN_FIELDS):
@@ -3625,9 +3933,32 @@ def _is_outbox_entry(entry):
         return True
     envelope = entry["envelope"]
     return isinstance(envelope, dict) and all(
-        envelope.get(k) == entry[f] for k, f in (("id", "id"), ("type", "event_type"),
-                                                  ("schema_version", "schema_version"),
-                                                  ("event_time", "event_time"), ("payload", "payload")))
+        k in envelope and _same_json(envelope[k], entry[f]) for k, f in (
+            ("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
+            ("event_time", "event_time"), ("payload", "payload")))
+
+
+def _refuse_folded_envelopes(path, entries):
+    """OutboxInvalid naming the first of entries (element N, from 1) whose envelope names fold (_envelope_fault)."""
+    for n, entry in enumerate(entries, 1):
+        fault = _envelope_fault(entry)
+        if fault is not None:
+            raise OutboxInvalid("{} element {}'s envelope {}".format(path, n, fault))
+
+
+def _same_json(a, b):
+    """Whether a and b are the same JSON value: type for type (false is never 0, 1 never 1.0), key order aside.
+
+    Every "as JSON" comparison of saved copies goes through this one helper,
+    so no two drift. It takes decoded JSON values only (a Decimal or other
+    non-JSON value raises TypeError); a NaN in both copies is equal here and
+    refused where amounts are judged.
+    """
+    return _canonical_json(a) == _canonical_json(b)
+
+
+def _canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def _is_entry_text(text):
@@ -3685,7 +4016,9 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
     """Record the owner's acknowledgement that IBKR's execution exec_id corrects execution corrects.
 
     fills holds the fill IDs the engine's durable log holds (journalled_fills).
-    Refuses (ResolveRefused, nothing changed) while an adapter holds the
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an adapter holds the
     pending file, an empty reason, a pair that is not a correction (the same
     execId base, another last segment: reports.check_acknowledged), a
     correction of an execution the journal does not hold as a fill (the
@@ -3707,9 +4040,7 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
             "execution {} was never recorded as a fill in the engine's durable log, so there is no original fill for "
             "the engine to keep: the correction is not acknowledged. Reconcile the order's shares by hand "
             "(docs/runbooks/reconciliation.md) before the adapter starts again".format(corrects))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a correction")
     try:
         known = pending.acknowledged_corrections().get(exec_id)
         if known is not None and known != corrects:
@@ -3730,7 +4061,9 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     in no book and what does end it, with the engine's reason, its account
     numbers masked (ADR 0028); in a log whose rules do not record
     refusals, only that the log cannot say (docs/manual/redelivery.md).
-    Refuses (ResolveRefused, nothing changed) while an
+    Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
+    that owns the adapter's files (`sudo -u ti-trader` on the server),
+    while an
     adapter holds the pending file, an empty reason, an execId without the
     base and last segment IBKR's have or an empty order
     (reports.check_late_fills), a trade the log holds as a fill, an order
@@ -3769,9 +4102,7 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     if exec_id in fills:
         raise ResolveRefused("execution {} is recorded as a fill in the engine's durable log: it is not a trade "
                              "after its order ended, so there is nothing to acknowledge".format(exec_id))
-    held = _lock(pending.lock_path)
-    if held is None:
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
+    held = _lock_for_owner(pending, "acknowledges a late fill")
     try:
         if after not in ended and not _ends(pending.load(), after):
             raise ResolveRefused(
@@ -4053,7 +4384,7 @@ def main(argv=None, today=None):
         if args.set_aside_malformed:
             raise ResolveRefused("--set-aside-malformed is only for --run-ended")
         resolve(pending, args.client_order_id, args.decision, args.reason, today=today, engine_log_path=args.journal)
-    except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid) as err:
+    except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid, FileNotEncodable) as err:
         print("refused: {}".format(err), file=sys.stderr)
         return 1
     print("order {} resolved: {}".format(args.client_order_id, args.decision))

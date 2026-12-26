@@ -72,6 +72,9 @@ seal "$work/dist"
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 export work
+# The installers need flock(1); a machine without it (the Mac the tests run
+# on) gets the stand-in beside this file.
+if ! command -v flock >/dev/null 2>&1; then PATH=$here/stubs:$PATH; export PATH; fi
 export TI_UNIT_DIR=$work/root/etc/systemd/system TI_LINK_DIR=$work/root/usr/local/bin TI_PROC=$work/proc
 cat >"$work/scenario.sh" <<'SCENARIO'
   # shellcheck source=/dev/null
@@ -152,6 +155,14 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   }
   sync() {
     record sync "$@"
+    # The installer pauses in the sync of its staged operator while the
+    # runbook's stale-lock takeover runs: the folder is removed, a second
+    # installer tries its luck, and another holder's pid is recorded. The
+    # sync then returns successfully (docs/manual/server.md, Installing a build).
+    # TAKEOVER_SYNC is a pattern for the last path synced instead.
+    if test "${TAKEOVER:-0}" = 1 && [[ ${*: -1} = "$bin"/.operator.* ]]; then take_over
+    elif test -n "${TAKEOVER_SYNC:-}" && [[ ${*: -1} == $TAKEOVER_SYNC ]]; then take_over
+    fi
     case ${FAIL_SYNC:-} in
       operator) [[ ${*: -1} != "$bin"/.operator.* ]] ;;
       backup)
@@ -161,9 +172,32 @@ cat >"$work/scenario.sh" <<'SCENARIO'
           grep -Fxq "mv -f $bin/.BUILD.new $bin/BUILD" "$work/calls"; then return 1; fi ;;
     esac
   }
+  take_over() {
+    command rm -r "$lock"
+    if TAKEOVER=0 TAKEOVER_SYNC= TAKEOVER_MV= bash -e "$work/scenario.sh" >"$work/takeover-out" 2>&1; then echo ran >"$work/takeover-ran"; fi
+    command mkdir "$lock"
+    printf '999999\n' >"$lock/pid"
+    find "$bin" -print0 | xargs -0 ls -di | sort >"$work/takeover-tree"
+  }
+  # With FAIL_STAMP_SORT=1 the second sort -u (the operator's stamp check, after
+  # the engine's) fails without printing anything.
+  sort() {
+    if test "${FAIL_STAMP_SORT:-0}" = 1 && test "$*" = -u; then
+      echo x >>"$work/sort-calls"
+      if test "$(wc -l <"$work/sort-calls")" -eq 2; then return 1; fi
+    fi
+    command sort "$@"
+  }
   date() { echo 20261115T120000Z; }
   mv() {
     record mv "$@"; guard "$@"
+    # The installer pauses just after the rename onto the path TAKEOVER_MV
+    # matches, while the same takeover runs.
+    if test -n "${TAKEOVER_MV:-}" && [[ ${*: -1} == $TAKEOVER_MV ]]; then
+      command mv "$@" || return
+      take_over
+      return 0
+    fi
     if test "${*: -1}" = "$bin/operator"; then
       if test "${FAIL_OPERATOR_RENAME:-0}" = 1; then return 1; fi
       # Try both competing installers at the last program rename, with no
@@ -518,7 +552,8 @@ run_scenario
 test "$status" != 0 || fail 'services installed a staged reporter that refuses its own unit'
 if grep -q '^install ' "$work/calls"; then fail 'services wrote files for an older staged reporter'; fi
 mv "$work/saved-program" "$work/dist/ti-reporter"
-if test -d "$releases"; then rmdir "$releases"; fi
+# The install lock file outlives every run, so its inode stays stable.
+if test -d "$releases"; then rm -f "$releases/.install.flock"; rmdir "$releases"; fi
 mv "$work/kept-releases" "$releases"
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A current release whose checksums are missing is refused loudly.
@@ -864,6 +899,39 @@ for sync_target in backup directory; do
   unset FAIL_SYNC
 done
 
+# A takeover between the changed engine's publish renames: each rename checks
+# ownership again first, so the run stops at the next one and changes nothing
+# more in bin (server.md, Installing a build). takeover_case NAME VAR=PATTERN.
+takeover_case() {
+  local name=$1
+  printf 'taken engine\n' >"$bin/ti-engine"
+  printf 'taken-%s\n' "${name// /-}" >"$bin/BUILD"
+  rm -f "$work/takeover-ran" "$work/takeover-tree"
+  case $2 in
+    TAKEOVER_SYNC=*) TAKEOVER_SYNC=${2#*=} run_scenario ;;
+    TAKEOVER_MV=*) TAKEOVER_MV=${2#*=} run_scenario ;;
+  esac
+  test "$status" != 0 || fail "a run that lost the lock before $name succeeded"
+  test -e "$work/takeover-tree" || fail "the pause before $name was never reached: $(cat "$work/out")"
+  test ! -e "$work/takeover-ran" || fail "a second installer ran during the pause before $name: $(cat "$work/takeover-out")"
+  grep -Fq "lost the install lock before publishing $name; $name unchanged" "$work/out" || fail "missing lost-ownership diagnostic for $name: $(cat "$work/out")"
+  grep -Fq 'nothing further was changed' "$work/out" || fail "lost ownership before $name did not say nothing further changed: $(cat "$work/out")"
+  find "$bin" -print0 | xargs -0 ls -di | sort >"$work/takeover-after"
+  diff "$work/takeover-tree" "$work/takeover-after" >"$work/takeover-diff" || fail "the run changed bin after the takeover before $name: $(cat "$work/takeover-diff")"
+  grep -qx 999999 "$lock/pid" || fail "the paused installer disturbed the new holder before $name"
+  rm -rf "$lock"
+  rm -f "$bin/.ti-engine.new" "$bin/.BUILD.new" "$bin/.ti-engine.bak.new"
+}
+takeover_case 'the ti-engine backup' "TAKEOVER_SYNC=$bin/.BUILD.new"
+takeover_case ti-engine "TAKEOVER_MV=$bin/ti-engine.*.bak"
+grep -qx 'taken engine' "$bin/ti-engine" || fail 'a run that lost the lock replaced ti-engine'
+takeover_case BUILD "TAKEOVER_MV=$bin/ti-engine"
+grep -qx 'taken-BUILD' "$bin/BUILD" || fail 'a run that lost the lock between the engine and BUILD replaced BUILD'
+# A retry repairs the interrupted installation.
+run_services
+cmp -s "$work/dist/ti-engine" "$bin/ti-engine" || fail 'the retry after a takeover did not install ti-engine'
+grep -qx new-build "$bin/BUILD" || fail "the retry after a takeover did not install BUILD: $(cat "$bin/BUILD")"
+
 # A retry in the same second preserves an existing timestamped backup too.
 printf 'another engine\n' >"$bin/ti-engine"
 printf 'keep-build\n' >"$bin/BUILD"
@@ -958,6 +1026,28 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+# f2. The skip log names why the stamp was refused, not only that it was.
+reset_operator
+stage_operator 'bad/stamp'
+run_services
+operator_kept 'operator with a malformed build stamp'
+grep -Fq 'operator in '"$work/dist"' is a malformed build stamp, but' "$work/out" || fail "missing malformed-stamp diagnostic: $(cat "$work/out")"
+reset_operator
+stage_operator 'one-build'
+printf '\000buildinfo.Version=two-build\000' >>"$work/dist/operator"
+run_services
+operator_kept 'operator with two distinct build stamps'
+grep -Fq 'operator in '"$work/dist"' is more than one distinct build stamp, but' "$work/out" || fail "missing two-stamp diagnostic: $(cat "$work/out")"
+# f3. A stamp check that fails without a reason is not reported as no stamp:
+# the engine's check passes, the operator's sort step fails silently.
+reset_operator
+export FAIL_STAMP_SORT=1
+rm -f "$work/sort-calls"
+run_services
+unset FAIL_STAMP_SORT
+operator_kept 'operator whose build stamp could not be checked'
+grep -Fq 'operator in '"$work/dist"' is a build stamp that could not be checked, but' "$work/out" || fail "missing unchecked-stamp diagnostic: $(cat "$work/out")"
+if grep -Fq 'is no build stamp' "$work/out"; then fail "a failed stamp check was reported as no build stamp: $(cat "$work/out")"; fi
 # g. If BUILD is only a stamp prefix, services must leave both programs alone
 # (docs/manual/server.md, "Installing a build").
 mv "$work/dist/ti-engine" "$work/staged-engine"
@@ -1029,6 +1119,22 @@ run_services
 test ! -e "$first_stage" || fail 'retry leaked interrupted operator stage'
 grep -qx unrelated "$bin/.operator.other" || fail 'retry disturbed an unrelated file'
 rm -f "$first_stage" "$bin/.operator.other"
+# A takeover while the installer is paused: the kernel lock it still holds
+# refuses the second installer, and once the paused command returns the
+# installer finds its pid record gone and publishes nothing (server.md,
+# Installing a build).
+reset_operator
+rm -f "$work/takeover-ran"
+TAKEOVER=1 run_scenario
+test "$status" != 0 || fail 'an installer that lost the lock while paused succeeded'
+test ! -e "$work/takeover-ran" || fail "a second installer ran while the paused one held the kernel lock: $(cat "$work/takeover-out")"
+grep -Fq "$releases/.install.flock" "$work/takeover-out" || fail "the second installer did not name the kernel lock: $(cat "$work/takeover-out")"
+operator_kept 'operator after a takeover while paused'
+grep -Fq 'cannot confirm ownership' "$work/out" || fail "missing lost-ownership diagnostic: $(cat "$work/out")"
+grep -Fq 'operator unchanged' "$work/out" || fail "lost ownership did not say operator is unchanged: $(cat "$work/out")"
+grep -qx 999999 "$lock/pid" || fail 'the paused installer disturbed the new holder'
+rm -rf "$lock"
+rm -f "$(cat "$work/staged-path")"
 for failure in sync rename; do
   reset_operator
   printf 'unrelated\n' >"$bin/.operator.new"
@@ -1164,6 +1270,35 @@ test "$(awk '{ print $2 }' "$dist/checksums.txt" | sort | paste -sd ' ' -)" = "$
 '''
 subprocess.run(['bash', '-c', script, 'rehearsal-build', str(work), str(work / 'rehearsal-dist'), '', str(work / 'programs')], check=True)
 PYCODE
+
+# A lock file that is not a regular file is refused before it is opened, so a
+# FIFO cannot block the run; the reader held here keeps a wrong open from
+# blocking this test. A flock failure other than contention is reported as
+# such (server.md, Installing a build).
+rm -f "$releases/.install.flock"
+mkfifo "$releases/.install.flock"
+python3 -c 'import os, subprocess, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK)
+code = subprocess.run(["bash", "-e", sys.argv[2]], stdout=open(sys.argv[3], "w"), stderr=subprocess.STDOUT).returncode
+os.close(fd)
+sys.exit(code)' "$releases/.install.flock" "$work/scenario.sh" "$work/out" && fail 'services ran with a FIFO for its lock file'
+grep -Fq "$releases/.install.flock exists but is not a regular file" "$work/out" || fail "a FIFO lock file was not refused before it was opened: $(cat "$work/out")"
+rm -f "$releases/.install.flock"
+mkdir -p "$work/flock-error"
+printf '#!/bin/sh\nexit 71\n' >"$work/flock-error/flock"
+chmod +x "$work/flock-error/flock"
+PATH=$work/flock-error:$PATH run_scenario
+test "$status" != 0 || fail 'services ran when flock failed'
+grep -Fq "cannot take the kernel lock on $releases/.install.flock (flock exit 71); nothing installed" "$work/out" || fail "a flock error was not reported as one: $(cat "$work/out")"
+if grep -Fq 'another installer holds' "$work/out"; then fail "a flock error was reported as another installer: $(cat "$work/out")"; fi
+rm -rf "$lock"
+
+# Both installers take the same kernel lock, word for word (server.md,
+# Installing a build).
+lock_fn() { sed -n '/^take_install_flock() {/,/^}/p' "$1"; }
+test -n "$(lock_fn "$here/../provision.sh")" || fail 'provision.sh has no take_install_flock'
+test "$(lock_fn "$here/../provision.sh")" = "$(lock_fn "$here/../release.sh")" ||
+  fail 'take_install_flock differs between provision.sh and release.sh'
 
 if test "$failures" -gt 0; then echo "$failures provisioning program test(s) failed" >&2; exit 1; fi
 echo 'provision programs tests passed'

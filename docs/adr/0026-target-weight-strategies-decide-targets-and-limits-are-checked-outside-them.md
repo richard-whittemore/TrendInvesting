@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3. Note ratified by the supervisor on 2026-12-24 for points 2 and 5, unexplained Momentum listings, rules version 1.48.0)
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3. Note ratified by the supervisor on 2026-12-24 for points 2 and 5, unexplained Momentum listings, rules version 1.48.0; noted 2026-12-26, ratified by the supervisor under the owner's standing permission: a settled operator record carries its hash, and records are written 0440, amending the amendment of 2026-10-18 "the operator inbox has a writer of its own"; noted 2026-12-26, ratified by the supervisor under the owner's standing permission: cash-account is D7-F only, amending the amendment of 2026-12-25)
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -2674,3 +2674,146 @@ decodable snapshot of the account in log order by the same checks, even
 under earlier rules and even without a refusal mark. No IDs are copied
 between runs. This cannot detect an omitted listing or distinguish an old
 order if the run has already released the same ID.
+
+## Amendment (2026-12-25, ratified by the supervisor): the cash-account budget source for a Cash-type IRA
+
+Ratified 2026-12-25 by the supervisor under the owner's standing permission to
+record stricter, fail-closed notes. The owner approved the target design
+(design B, with a recorded settlement calendar) the same day. This amendment
+is its first slice. Under ADR 0016 Momentum moves to **1.52.0** (1.49.0 and
+1.50.0 are Boost's, and 1.51.0 is already used). Boost stays at **1.50.0**.
+
+**Configuration.** `execution.cash_rule` gains the value `cash-account`, and
+`execution` gains the field `account_type`, `cash` or `margin`. The engine and
+the adapter's reading of the hashed configuration accept only these
+combinations: `cash` with `cash-account`; `margin` with `total-cash` or
+`settled-cash`; no `account_type` with `total-cash` or `settled-cash` (every
+configuration recorded before this amendment). Anything else is refused at
+load with the combination named, and so is an `account_type` on a Boost
+configuration. `account_type` enters the configuration hash only when it is
+set, so every earlier configuration hashes byte for byte as before.
+
+**Live refusals.** A `mode: live` Momentum configuration that states no
+`account_type` is refused at load. A `mode: live` configuration with
+`cash-account` is also refused, until sales the run cannot see are covered.
+Those are a previous run's sales before a fresh run, a hand sale, and a sale
+seen only in IBKR's Flex statement. No paper or dry-run configuration is
+affected.
+
+**The rule (point 2, "IRA execution" and "Budget", for `cash-account` only).**
+
+- A rebalance whose plan has any sell, or that meets a sell still working or
+  skipped as held by working sells, never plans its buy phase. Its sells run
+  as before. Each planned buy is recorded as `strategy.order.skipped` with
+  reason `cash-account-sold`, and its weight stays in cash until the next
+  monthly decision. No sale proceeds are credited to any budget. Two selling
+  months in a row therefore each buy nothing. That cash drag appears in no
+  backtest or parity run.
+- A decision snapshot that reads negative total cash, or a settled cash that
+  is present and negative, plans no buy. Each planned buy is skipped with
+  reason `negative-cash`, which takes precedence. Sells are never held back.
+- A buy phase (only a plan with no sells) is budgeted from
+  min(total cash − U, settled cash), with the settled cash used only when the
+  snapshot carries it. The existing deductions then apply: the unexplained
+  cash drop, the pending cash increase and the 1% buffer. U is the sum, over
+  every sell fill this run has journalled that is inside the settlement
+  window, of the fill's gross value rounded **up** to the cent with no
+  commission netted. That is an upper bound on any credit IBKR could post for
+  the sale. The budget is never above the `total-cash` budget for the same
+  inputs.
+
+**Settlement window (stand-in).** Proceeds from a sell fill whose `FilledAt`
+is within the 7 calendar days before the snapshot's as-of, inclusive, count as
+unsettled. A fill whose `FilledAt` is zero or after the as-of also counts as
+unsettled. Primary sources: IBKR's cash-account documentation (in a cash
+account, buying with unsettled sale proceeds and selling before they settle
+can be a free-riding violation), and SEC Rule 15c6-1 as amended
+(Release No. 34-96930, compliance date 2024-05-28), which sets regular-way
+settlement at T+1. Seven calendar days covers T+1 plus a weekend and market
+holidays, so it excludes more cash than IBKR does, never less. The recorded
+settlement calendar of a later slice replaces it.
+
+**Determinism.** U, the skips and the negative-cash outcome are read only from
+journalled fills and snapshots, never the wall clock, so a replay or a resumed
+run derives the same state (point 5).
+
+**The adapter.** In this slice the adapter's own cash limit has no column for
+`cash-account`, so it refuses every buy under it (`cash` unreadable, fail
+closed). Mapping it is a later slice.
+
+**The paper IRA is not switched.** `deploy/etc/engines/trad-ira.config` and the
+Roth example keep `total-cash`, with their bytes and their hashes unchanged.
+They switch only after the slices that cover unseen sales and the settlement
+calendar land. Installing 1.52.0 waits until the month-end rebalance's orders
+are terminal, and the IRA needs a fresh-run approval at install, as with every
+Momentum rules boundary.
+
+## Note (2026-12-26, ratified by the supervisor): a settled record carries its hash, and records are written 0440
+
+The supervisor ratified this stricter rule under the owner's standing
+permission (#1441, decision of 2026-12-25 23:50Z: "detect it, and stop ...
+re-hash every settled file against the hash recorded when it settled. On
+any change, stop for a person, naming the file and both hashes, and never
+re-read or re-apply it ... the hash check is the guarantee"; #1945, decision
+of 2026-12-26 01:00Z). It amends the amendment of 2026-10-18 ("the operator
+inbox has a writer of its own") in two places.
+
+**Records are written `0440`.** The operator tool writes each record `0440`
+in the inbox's group (it was `0640`). The engine never changes a record's
+mode: it cannot write the inbox, and it refuses to run as root. A record
+written `0640` by an earlier tool is still read through the group. The mode
+is a courtesy; the hash is the guarantee.
+
+**A settled record carries its hash.** Every note the engine writes in
+`<inbox>-notes` (`.delivered`, `.refused`) begins with the line
+`sha256:<hex>`, the SHA-256 of the bytes it decoded when it settled the
+record. At every scan, before it delivers anything, and at every start, the
+engine hashes each settled record again without decoding it. The run stops
+for a person, or the start is refused, naming the record and both hashes,
+when the bytes differ or the record is missing, is not a regular file, or
+cannot be read. The same applies when a note holds no valid hash or two
+notes disagree. The first start of the build that adds the hash is refused,
+listing every note without one, so a record possibly edited before that
+build is never blessed by hashing it then.
+
+**Recovery: the record first, then its notes.** A refusal for a record
+that changed ends with the recovery a person follows: stop the adapter, then the
+engine; as root, move the record, unchanged, out of the inbox into the
+folder beside it named `<inbox>-old`, overwriting nothing; confirm it is no
+longer in the inbox; only then move its notes there. A note is never
+deleted, edited, or moved alone while its record is in the inbox (the
+record would then be read again, and one refused for a time ahead delivered
+once that time passed), and the notes folder is never moved aside to clear
+a refusal. Interrupted between the two moves, the record is gone and its
+note stays, which the check refuses again. A record that is missing is
+already out of the inbox: a copy renamed within the inbox moves into
+`<inbox>-old` first, then its notes. A record that cannot be read first
+gets back its owner and mode (`ti-operator:ti-trader`, `0440`) without its
+bytes changing; if the next check still fails, the record moves first, then
+its notes.
+
+Nothing is journalled differently, so no rules version changes.
+
+Implementation follows in steps. The manual's "Built today and not built
+yet" table and `docs/manual/operator.md`, "When a settled record fails its
+check", say which parts are built.
+
+## Note (2026-12-26, ratified by the supervisor): cash-account is D7-F only
+
+The supervisor ratified this stricter rule under the owner's standing
+permission (decision of 2026-12-26 07:56Z). It adds one refusal to the
+amendment of 2026-12-25, whose "Configuration" paragraph lists the accepted
+pairs by account type and cash rule only.
+
+**cash-account is D7-F only.** A configuration with `execution.cash_rule:
+cash-account` and `execution.share_quantity: minimum-lot` (D7-L) is
+refused, fail closed, by the engine's configuration check and by the
+adapter's account-type check, both live and replayed. The note of
+2026-12-23 still composes a recorded configuration "as recorded, D7-L
+included" for the cash rules it names; this pair is refused on a recorded
+configuration too.
+
+**No recorded run can hold the pair, so the rules version is kept.** D7-L
+was refused at start from 2026-12-23, before `cash-account` existed
+(2026-12-25), and no recorded log or server copy names `cash-account`.
+Momentum stays at rules version 1.52.0.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -140,7 +141,7 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		return EndState{}, err
 	}
 	end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, end.SaleSettlements = sale.attempted, sale.clientOrderID, sale.retired, sale.settled
-	if end.PendingCash, err = pendingCashAtEnd(entries, logName); err != nil {
+	if end.PendingCash, err = pendingCashAtEnd(entries, accountID, logName); err != nil {
 		return EndState{}, err
 	}
 	if end.LatestSnapshotMissingCash, err = latestSnapshotMissingCash(entries, logName); err != nil {
@@ -173,7 +174,8 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 // latestSnapshotMissingCash reads the previous close's paired cash evidence
 // (docs/manual/reconciliation.md; ADR 0019 and ADR 0027). Pairing replaces
 // only the final :account.snapshot suffix with :account.reconciliation;
-// inputs count even without decisions, and only total-cash unread blocks it.
+// inputs count even without decisions, and only total-cash unread blocks it;
+// a paired input of another type refuses.
 // The latest snapshot is taken whatever account it names, as the adapter's
 // book basis takes it: a log is one account's.
 func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, error) {
@@ -199,6 +201,13 @@ func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, e
 	reading, ok := byID[paired]
 	if !ok {
 		return true, nil
+	}
+	// An input of another type under the paired ID is a log whose IDs and
+	// types disagree; it is never read as cash evidence (ADR 0019, note of
+	// 2026-12-25). Invariant: only an account.reconciliation reaches the
+	// cash reader.
+	if reading.Type != event.ReconciliationEventType {
+		return false, brokenGroup(logName, reading.ID, fmt.Sprintf("the latest snapshot %s pairs with it, and it is a %s input, not %s", latest.ID, reading.Type, event.ReconciliationEventType))
 	}
 	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
 		return false, err
@@ -466,9 +475,17 @@ func runIdentity(entries []journal.Entry) (string, bool) {
 // "a refused venue report is marked in the log"). A mark is misplaced
 // before any input or in another input's group, where the ID or type it
 // names differs from that of the input it follows. An unreadable or missing
-// type counts as a mismatch. A later misplaced mark for the same ID
-// replaces the earlier one. The second result names the last mark whose
-// input ID cannot be read, if any.
+// type counts as a mismatch. A mark stating input_id or input_type more than
+// once, in any case, has no readable identity: encoding/json matches keys
+// case-insensitively and keeps the last copy, so which input it names would
+// depend on the reader. It is misplaced for every input ID any copy names,
+// its own group's included, and never matches its group's input. It has
+// no readable input ID when no copy of input_id reads, none stated included,
+// or any copy does not read as a non-empty string, though it stays
+// misplaced for every copy that does read (ADR 0015, fail closed;
+// docs/manual/engine.md, "A venue report the engine refuses").
+// A later misplaced mark for the same ID replaces the earlier one. The
+// second result names the last mark whose input ID cannot be read, if any.
 func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 	misplaced := map[string]error{}
 	var unreadableID error
@@ -480,6 +497,15 @@ func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 		}
 		mark := entry.Envelope
 		if mark.Type != event.InputRefusedEventType {
+			continue
+		}
+		if ids, unreadable, repeated := statedIdentity(mark.Payload); repeated {
+			for _, id := range ids {
+				misplaced[id] = fmt.Errorf("%s %s states its input ID or type more than once, so which input it names is unknown (one copy names %s)", mark.Type, mark.ID, id)
+			}
+			if unreadable {
+				unreadableID = fmt.Errorf("%s %s has no readable input ID", mark.Type, mark.ID)
+			}
 			continue
 		}
 		var fields map[string]json.RawMessage
@@ -499,6 +525,50 @@ func MisplacedRefusalMarks(entries []journal.Entry) (map[string]error, error) {
 		}
 	}
 	return misplaced, unreadableID
+}
+
+// statedIdentity reads payload, a mark's, as one JSON object and returns the
+// value of every key matching input_id case-insensitively (strings.EqualFold,
+// as encoding/json matches a field), whether any of those values is not a
+// non-empty string, and whether input_id or input_type is stated more than
+// once in any case. A repeated payload with no readable input_id copy, none
+// stated included, is unreadable, so a repeated input_type alone never
+// leaves a mark with no ID unflagged (ADR 0015, fail closed). A payload that
+// is not one valid object is not repeated: MisplacedRefusalMarks reads it as
+// it reads any other mark.
+func statedIdentity(payload json.RawMessage) (ids []string, unreadable, repeated bool) {
+	if !json.Valid(payload) {
+		return nil, false, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false, false
+	}
+	var idKeys, typeKeys int
+	for dec.More() {
+		// payload is one valid object, so each member reads as a string key
+		// and a value; this guard only fails closed should that ever not hold.
+		tok, err := dec.Token()
+		key, isKey := tok.(string)
+		var raw json.RawMessage
+		if err != nil || !isKey || dec.Decode(&raw) != nil {
+			return ids, true, true
+		}
+		switch {
+		case strings.EqualFold(key, "input_type"):
+			typeKeys++
+		case strings.EqualFold(key, "input_id"):
+			idKeys++
+			var id string
+			if json.Unmarshal(raw, &id) != nil || id == "" {
+				unreadable = true
+				continue
+			}
+			ids = append(ids, id)
+		}
+	}
+	repeated = idKeys > 1 || typeKeys > 1
+	return ids, unreadable || (repeated && len(ids) == 0), repeated
 }
 
 // refuse records that the log or this build refuses a retirement of the
@@ -841,12 +911,28 @@ func NewSaleRetirements(account string) SaleRetirements {
 // identifying it, may name every order released before it,
 // so none of their retirements is applied (ADR 0019, amended 2026-10-17,
 // reading 4); the approval's own reading refuses the log over it.
-func (s SaleRetirements) Observe(env event.Envelope) {
+//
+// For such a listing Observe returns the client order IDs released before
+// it, which it may name, in lexical order, and nil for any other record. It
+// keeps nothing new: the approval's reading refuses the log when one of them
+// is a sale of the incident it reads (saleAttemptAtEnd), so a caller giving
+// advice from the same log treats that history as blocked from that record
+// on (docs/manual/restart.md, "A listing that could name the sale").
+func (s SaleRetirements) Observe(env event.Envelope) []string {
 	kind := journal.KindInput
 	if env.Type == event.OrderReleasedEventType {
 		kind = journal.KindDecision
 	}
-	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	err := s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+	if ambiguous := (*ambiguousListing)(nil); !errors.As(err, &ambiguous) {
+		return nil
+	}
+	var could []string
+	for id := range s.r.released {
+		could = append(could, id)
+	}
+	slices.Sort(could)
+	return could
 }
 
 // Retire reports whether the engine applies retirement p, journalled as input
@@ -987,9 +1073,81 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // pending-cash-read) with no later result deciding it: one for the same
 // reconciliation input, explained or unexplained (risklimit's settlement).
 // A result that cannot be read at its schema version refuses, naming it in
-// logName (readDecision).
-func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
+// logName (readDecision), and so does a result outside its group (inGroup),
+// a settlement of a pending difference
+// classified other than explained or unexplained, or naming no pending
+// difference still open earlier in the log, or standing out of order
+// (settlementInOrder), or breaking its repeat family (familyInOrder,
+// opensInFamily), and so does a reconciliation input with no result of its
+// own or more than one (ADR 0019, note of 2026-12-25), and so does a snapshot
+// group's result outside the two shapes such a group holds
+// (inSnapshotShape). accountID is the account the approval names, which
+// every result names; a result naming another refuses (otherAccountResult).
+func pendingCashAtEnd(entries []journal.Entry, accountID, logName string) ([]PendingCashRead, error) {
+	// A committed reconciliation input has its own result after it, not only
+	// settlements; checked before any settlement applies (ADR 0019, note of
+	// 2026-12-25).
+	own := map[string]bool{}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind == journal.KindDecision && env.Type == event.ReconciliationResultEventType && !strings.Contains(env.ID, pendingCashSettlementMark) {
+			own[env.CausationID] = true
+		}
+	}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind != journal.KindInput || env.Type != event.ReconciliationEventType || own[env.ID] {
+			continue
+		}
+		// Read at its recorded version before it is named a group with no
+		// result of its own (ADR 0015).
+		if err := checkVersion(env, event.ReconciliationVersions(), logName); err != nil {
+			return nil, err
+		}
+		var r event.ReconciliationPayload
+		if err := json.Unmarshal(env.Payload, &r); err != nil {
+			return nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+		}
+		return nil, brokenGroup(logName, env.ID, "the reconciliation input has no result of its own")
+	}
+	inputs := map[string]event.Envelope{}
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput {
+			inputs[entry.Envelope.ID] = entry.Envelope
+		}
+	}
+	// shapes holds, by group, the snapshot shapes its own results name
+	// (snapshot-cash: or close-snapshot:), read before any of them applies.
+	shapes := map[string]map[string]bool{}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType || strings.Contains(env.ID, pendingCashSettlementMark) {
+			continue
+		}
+		var p struct {
+			ReconciliationID string `json:"reconciliation_id"`
+		}
+		if json.Unmarshal(env.Payload, &p) != nil {
+			// readDecision refuses it in log order.
+			continue
+		}
+		for _, prefix := range []string{snapshotCashPrefix, reconcile.CloseSnapshotPrefix} {
+			if strings.HasPrefix(p.ReconciliationID, prefix) {
+				if shapes[env.CausationID] == nil {
+					shapes[env.CausationID] = map[string]bool{}
+				}
+				shapes[env.CausationID][prefix] = true
+			}
+		}
+	}
 	var pending []PendingCashRead
+	// open holds, by pending input, the group each open pending difference
+	// stands in and its family original's reading time; ownSeen the groups
+	// whose own result has been read; ownInput the inputs given one.
+	open, ownSeen, ownInput := map[string]openPending{}, map[string]bool{}, map[string]bool{}
+	// expect holds the settlements of a family's repeats still owed, at once
+	// and in the same group, after its original's settlement.
+	var expect []repeatSettlement
 	for _, entry := range entries {
 		env := entry.Envelope
 		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType {
@@ -999,10 +1157,63 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if err != nil {
 			return nil, err
 		}
+		settles := strings.Contains(env.ID, pendingCashSettlementMark)
+		if err := inGroup(env, p, settles, inputs, accountID, logName); err != nil {
+			return nil, err
+		}
+		if err := inSnapshotShape(env, p, settles, inputs[env.CausationID], shapes[env.CausationID], logName); err != nil {
+			return nil, err
+		}
+		// One result of its own per reconciliation input, whatever its group:
+		// a second would leave the reader to pick first or last (ADR 0019,
+		// note of 2026-12-25).
+		if !settles && ownInput[p.InputID] {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("input %s has more than one result of its own", p.InputID))
+		}
+		if !settles {
+			ownInput[p.InputID] = true
+		}
+		if strings.Contains(env.ID, pendingCashSettlementMark) && p.Classification != event.ReconciliationExplained && p.Classification != event.ReconciliationUnexplained {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles a pending cash difference only explained or unexplained, and it is %s", p.Classification))
+		}
+		if strings.Contains(env.ID, pendingCashSettlementMark) && !slices.ContainsFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID }) {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles no open pending cash difference earlier in this log (input %s)", p.InputID))
+		}
+		if settles {
+			if err := settlementInOrder(env, open[p.InputID], ownSeen, inputs, logName); err != nil {
+				return nil, err
+			}
+		}
+		if expect, err = familyInOrder(env, p, settles, expect, open, pending, logName); err != nil {
+			return nil, err
+		}
+		if !settles {
+			ownSeen[env.CausationID] = true
+		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })
+			delete(open, p.InputID)
 			continue
 		}
+		if err := opensInFamily(env, p, open, logName); err != nil {
+			return nil, err
+		}
+		o := openPending{group: env.CausationID}
+		if in, ok := inputs[env.CausationID]; ok {
+			if o.asOf, err = inputAsOf(in, logName); err != nil {
+				return nil, err
+			}
+			o.known = true
+		}
+		// A repeat leaves its family original's reading time as it is
+		// (risklimit's gate compares a settlement with the original's).
+		for _, orig := range open {
+			if p.RepeatOf != "" && orig.reconciliationID == p.RepeatOf && orig.repeatOf == "" {
+				o.asOf, o.known = orig.asOf, orig.known
+			}
+		}
+		o.reconciliationID, o.repeatOf = p.ReconciliationID, p.RepeatOf
+		open[p.InputID] = o
 		pc := PendingCashRead{InputID: p.InputID, ReconciliationID: p.ReconciliationID, Currency: p.Currency}
 		for _, c := range p.Components {
 			if c.Component == event.ReconciliationComponentCash {
@@ -1011,7 +1222,246 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		}
 		pending = append(pending, pc)
 	}
+	if len(expect) > 0 {
+		return nil, brokenGroup(logName, expect[0].original, fmt.Sprintf("repeat %s of its family is not settled with its original", expect[0].inputID))
+	}
 	return pending, nil
+}
+
+// inGroup refuses a reconciliation result env (payload p) that names no
+// causing input, or one not in the log, or one neither an
+// account.reconciliation nor an account.snapshot, or that names another
+// account than the log's, accountID, or carries another ID than risklimit
+// gives it in its group (reconciliation-result:<account>:<input>, and for a
+// settlement that ID, ":pending-cash:" and the pending input) or, as the
+// group's own result, names another input or, in a reconciliation's group,
+// another reconciliation ID than the input's (ADR 0019, note of 2026-12-25).
+func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bool, inputs map[string]event.Envelope, accountID, logName string) error {
+	if env.CausationID == "" {
+		return brokenGroup(logName, env.ID, "it names no reconciliation input that caused it")
+	}
+	in, ok := inputs[env.CausationID]
+	if !ok {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input %s is not in this log", env.CausationID))
+	}
+	if in.Type != event.ReconciliationEventType && in.Type != event.AccountSnapshotEventType {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("a reconciliation result stands in the group of a %s input", in.Type))
+	}
+	if p.AccountID != accountID {
+		return otherAccountResult(logName, env.ID, p.AccountID, accountID)
+	}
+	want := "reconciliation-result:" + p.AccountID + ":" + in.ID
+	if settles {
+		want += pendingCashSettlementMark + p.InputID
+	}
+	if env.ID != want {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its ID is not %s", want))
+	}
+	if !settles && p.InputID != in.ID {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("it names input %s, not its group's %s", p.InputID, in.ID))
+	}
+	if settles || in.Type != event.ReconciliationEventType {
+		return nil
+	}
+	// A reconciliation's own result carries the reading's reconciliation ID
+	// (reconcile.Reconcile copies it); the input is read at its recorded
+	// version first (ADR 0015).
+	if err := checkVersion(in, event.ReconciliationVersions(), logName); err != nil {
+		return err
+	}
+	var r event.ReconciliationPayload
+	if err := json.Unmarshal(in.Payload, &r); err != nil {
+		return fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+	}
+	if p.ReconciliationID != r.ReconciliationID {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its reconciliation ID %s is not its input's %s", p.ReconciliationID, r.ReconciliationID))
+	}
+	return nil
+}
+
+// snapshotCashPrefix begins the reconciliation ID of targetweight's reading
+// of a Momentum settled-cash snapshot stating no settled cash, followed by
+// the snapshot's ID.
+const snapshotCashPrefix = "snapshot-cash:"
+
+// inSnapshotShape refuses a reconciliation result env (payload p) in the
+// group of the account.snapshot in, whose own results name shapes, unless it
+// stands in one of the two shapes a snapshot group holds: a snapshot-cash:
+// reading of a cash snapshot stating no settled cash, never pending, with
+// settlements allowed before it; or a close-snapshot: holdings check, never
+// pending and with no settlement; never both in one group (ADR 0019, note
+// of 2026-12-25).
+func inSnapshotShape(env event.Envelope, p event.ReconciliationResultPayload, settles bool, in event.Envelope, shapes map[string]bool, logName string) error {
+	if in.Type != event.AccountSnapshotEventType {
+		return nil
+	}
+	if shapes[snapshotCashPrefix] && shapes[reconcile.CloseSnapshotPrefix] {
+		return brokenGroup(logName, env.ID, "its snapshot group holds both a snapshot-cash: and a close-snapshot: result")
+	}
+	if settles {
+		if shapes[reconcile.CloseSnapshotPrefix] {
+			return brokenGroup(logName, env.ID, "it settles a pending cash difference in a close-snapshot: group, which settles none")
+		}
+		return nil
+	}
+	cash, check := snapshotCashPrefix+in.ID, reconcile.CloseSnapshotPrefix+in.ID
+	if p.ReconciliationID != cash && p.ReconciliationID != check {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its reconciliation ID %s is neither %s nor %s", p.ReconciliationID, cash, check))
+	}
+	if p.Classification == event.ReconciliationPendingCashRead {
+		return brokenGroup(logName, env.ID, "a snapshot-cash: or close-snapshot: result is never pending-cash-read")
+	}
+	if p.ReconciliationID == check {
+		return nil
+	}
+	if !slices.Contains(event.AccountCashSnapshotVersions(), in.SchemaVersion) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its snapshot is not a cash snapshot (account.snapshot version %d)", in.SchemaVersion))
+	}
+	r, err := readDecision[event.AccountCashSnapshotPayload](in, event.AccountCashSnapshotVersions(), logName)
+	if err != nil {
+		return err
+	}
+	if r.SettledCash != nil {
+		return brokenGroup(logName, env.ID, "its snapshot states settled cash, which a snapshot-cash: result is never read from")
+	}
+	return nil
+}
+
+// repeatSettlement is a settlement a family's original settlement owes next:
+// of the repeat inputID, in group, classified as the original's settlement,
+// naming the original's reconciliation ID as repeat_of.
+type repeatSettlement struct {
+	original, group, inputID, classification, repeatOf string
+}
+
+// familyInOrder checks the result env (payload p) against the repeat
+// settlements still owed, expect, and returns those owed after it: a family
+// is settled as one, the original's settlement (with no repeat_of) followed
+// at once, in its group, by one settlement of each repeat in pending order,
+// classified the same and naming the original (risklimit settles the
+// repeats with their original; ADR 0019, note of 2026-12-25).
+func familyInOrder(env event.Envelope, p event.ReconciliationResultPayload, settles bool, expect []repeatSettlement, open map[string]openPending, pending []PendingCashRead, logName string) ([]repeatSettlement, error) {
+	if len(expect) > 0 {
+		e := expect[0]
+		if !settles || env.CausationID != e.group || p.InputID != e.inputID || p.Classification != e.classification || p.RepeatOf != e.repeatOf {
+			return nil, brokenGroup(logName, e.original, fmt.Sprintf("repeat %s of its family is not settled with its original", e.inputID))
+		}
+		return expect[1:], nil
+	}
+	if !settles {
+		return nil, nil
+	}
+	o := open[p.InputID]
+	if o.repeatOf != "" {
+		return nil, brokenGroup(logName, env.ID, "it settles a repeat apart from its original")
+	}
+	if p.RepeatOf != "" {
+		return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles an original pending difference and names a repeat_of (%s)", p.RepeatOf))
+	}
+	var owed []repeatSettlement
+	for _, pc := range pending {
+		if r := open[pc.InputID]; r.repeatOf != "" && r.repeatOf == o.reconciliationID {
+			owed = append(owed, repeatSettlement{original: env.ID, group: env.CausationID, inputID: pc.InputID, classification: p.Classification, repeatOf: o.reconciliationID})
+		}
+	}
+	return owed, nil
+}
+
+// opensInFamily refuses a pending difference env (payload p) whose
+// repeat_of names no open original pending difference earlier in the log
+// (a pending with no repeat_of: risklimit records repeats one deep), or
+// whose reconciliation ID an open pending difference already holds, which
+// would make its family ambiguous (ADR 0019, note of 2026-12-25).
+func opensInFamily(env event.Envelope, p event.ReconciliationResultPayload, open map[string]openPending, logName string) error {
+	if p.RepeatOf != "" && !slices.ContainsFunc(slices.Collect(maps.Values(open)), func(o openPending) bool { return o.repeatOf == "" && o.reconciliationID == p.RepeatOf }) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its repeat_of %s names no open original pending difference earlier in this log", p.RepeatOf))
+	}
+	if slices.ContainsFunc(slices.Collect(maps.Values(open)), func(o openPending) bool { return o.reconciliationID == p.ReconciliationID }) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("an open pending difference already holds reconciliation ID %s", p.ReconciliationID))
+	}
+	return nil
+}
+
+// openPending is what a fresh run's reading keeps of an open pending cash
+// difference to check a settlement's order: the group (causing input) it
+// stands in, its reconciliation ID and repeat_of, and its family original's
+// reading time, known when that group's input is in the log.
+type openPending struct {
+	group, reconciliationID, repeatOf string
+	asOf                              time.Time
+	known                             bool
+}
+
+// settlementInOrder refuses a settlement env of the pending difference o
+// that stands in o's own group, after its group's own result, or in a group
+// whose input, read at its recorded version, is not
+// read after the family original's pending reading (ADR 0019, note of 2026-12-25; ADR 0015).
+func settlementInOrder(env event.Envelope, o openPending, ownSeen map[string]bool, inputs map[string]event.Envelope, logName string) error {
+	if env.CausationID == o.group {
+		return brokenGroup(logName, env.ID, "it stands in the group of the pending difference it settles")
+	}
+	if ownSeen[env.CausationID] {
+		return brokenGroup(logName, env.ID, "it stands after its group's own result")
+	}
+	// inGroup has found the group's input in the log.
+	asOf, err := inputAsOf(inputs[env.CausationID], logName)
+	if err != nil {
+		return err
+	}
+	if o.known && !asOf.After(o.asOf) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input is not read after the pending reading (%s, pending %s)", asOf.Format(time.RFC3339), o.asOf.Format(time.RFC3339)))
+	}
+	return nil
+}
+
+// inputAsOf reads the reading time of a reconciliation group's causing input,
+// an account.reconciliation or an account.snapshot, at its recorded
+// version (ADR 0015), a snapshot also validated at it as the engine reads
+// it; any other input type has none and refuses.
+func inputAsOf(in event.Envelope, logName string) (time.Time, error) {
+	switch in.Type {
+	case event.ReconciliationEventType:
+		if err := checkVersion(in, event.ReconciliationVersions(), logName); err != nil {
+			return time.Time{}, err
+		}
+		var r event.ReconciliationPayload
+		if err := json.Unmarshal(in.Payload, &r); err != nil {
+			return time.Time{}, fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+		}
+		return r.AsOf, nil
+	case event.AccountSnapshotEventType:
+		// A Momentum settled-cash snapshot with no settled cash is
+		// reconciled as a reading (targetweight's snapshot-cash: result).
+		r, err := readDecision[event.AccountCashSnapshotPayload](in, event.AccountCashSnapshotVersions(), logName)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return r.AsOf, nil
+	}
+	return time.Time{}, brokenGroup(logName, in.ID, fmt.Sprintf("a reconciliation result stands in the group of a %s input", in.Type))
+}
+
+// pendingCashSettlementMark is the part of a reconciliation result's ID that
+// names it a settlement of an earlier pending cash difference: risklimit
+// names it the triggering result's ID, this mark and the pending input's ID.
+const pendingCashSettlementMark = ":pending-cash:"
+
+// brokenGroup refuses a fresh run's approval past a reconciliation group in
+// logName that does not validate whole, or past an input of another type
+// under the latest snapshot's paired ID, naming id (the result's or the
+// input's) and the check it failed. A book stated beside it does not make it
+// safe (ADR 0019, note of 2026-12-25).
+func brokenGroup(logName, id, failed string) error {
+	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
+}
+
+// otherAccountResult refuses a fresh run's approval past reconciliation
+// result id in logName whose account_id is not accountID, the account the
+// approval names: for a log other than a Momentum one that is the caller's
+// stated account, so a mistyped -account is checked before the log is taken
+// as broken (ADR 0019, note of 2026-12-25).
+func otherAccountResult(logName, id, resultAccount, accountID string) error {
+	return fmt.Errorf("restart: %s holds reconciliation result %s: its account_id %s is not the account %s the approval names: check the -account value first; if it names this log's account, the log's group is broken and stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, resultAccount, accountID)
 }
 
 // pendingRefusal states why a fresh run's approval without a starting book
@@ -1032,15 +1482,28 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // the owner checked in IBKR supersedes it (ADR 0019, amended 2026-10-21).
 // Before any cash reading, and whether or not a starting book is stated,
 // the log's own approval must be identifiable and readable at its recorded
-// schema (ADR 0027, ADR 0015).
+// schema (ADR 0027, ADR 0015). A starting book supersedes a pending
+// difference except that a broken reconciliation group, or an input of
+// another type under the latest snapshot's paired ID, refuses whether or
+// not a book is stated (ADR 0019, note of 2026-12-25): the engine's start
+// refuses what the operator tool's reading (ReadEndState) refuses there.
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	if _, _, err := approvalIndex(entries, logName); err != nil {
 		return err
 	}
-	pending, err := pendingCashAtEnd(entries, logName)
-	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
+	pending, err := pendingCashAtEnd(entries, approval.AccountID, logName)
+	if err != nil {
 		return err
+	}
+	// Only the refusal is taken here: whether the latest snapshot's cash
+	// reading is missing is the operator tool's question before approving
+	// (docs/manual/restart.md).
+	if _, err := latestSnapshotMissingCash(entries, logName); err != nil {
+		return err
+	}
+	if len(pending) == 0 || approval.StartingBook != nil {
+		return nil
 	}
 	return pendingRefusal(logName, pending)
 }

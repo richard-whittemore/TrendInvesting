@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,7 +10,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / 'cmd/engine/testdata'
-MONTH = max((p for p in (DATA / 'shadow-replay').glob('momentum-*.log') if not p.stem.endswith('-held')),
+# The plain month log only: a variant (a held book, a refused order) carries a
+# suffix after its rules version (docs/manual/shadow-replay.md).
+MONTH = max((p for p in (DATA / 'shadow-replay').glob('momentum-*.log')
+             if re.fullmatch(r'momentum-\d+\.\d+\.\d+', p.stem)),
             key=lambda p: tuple(map(int, p.stem.removeprefix('momentum-').split('.'))))
 # The configuration the latest committed log was recorded with: D7-F, since a
 # D7-L configuration is refused at start (ADR 0026, point 2 "D7-L").

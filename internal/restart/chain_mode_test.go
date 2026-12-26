@@ -248,3 +248,22 @@ func TestChainHeadIsAResumedRunStoppedBeforeAnyNewInput(t *testing.T) {
 		}
 	}
 }
+
+// TestChainHeadCountsNoPreviousLogForAnUnreadableApproval: a log whose
+// approval does not read names no log when the chain head is found, so the
+// log it would have named is not hidden by it; following the chain from it
+// is what refuses it (ADR 0027, amended 2026-10-17).
+func TestChainHeadCountsNoPreviousLogForAnUnreadableApproval(t *testing.T) {
+	at := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	b := run(t, "b.log", "a.log")
+	b.Entries[1].Envelope.Payload = []byte(`{}`)
+	logs := map[string]journal.Recovery{"a.log": run(t, "a.log", ""), "b.log": b, "c.log": run(t, "c.log", "b.log")}
+	// a.log is the newest by time: had b.log's approval named it, c.log
+	// would be the head with a.log newer; named by no log, a.log is the
+	// newest unnamed log and the head.
+	files := []restart.LoggedFile{{Name: "a.log", Modified: at.Add(3 * time.Minute)}, {Name: "b.log", Modified: at.Add(time.Minute)}, {Name: "c.log", Modified: at.Add(2 * time.Minute)}}
+	head, newer, err := restart.ChainHead(files, starts(t, logs, map[string]int{}), noFullRead(t))
+	if err != nil || head != "a.log" || newer != "" {
+		t.Fatalf("head = %q, newer = %q, err = %v; want a.log, named by no log", head, newer, err)
+	}
+}

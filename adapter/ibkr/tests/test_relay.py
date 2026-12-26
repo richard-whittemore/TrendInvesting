@@ -42,10 +42,30 @@ TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 
 def released(client_order_id, send=True):
-    return {"type": "risk.order.released", "payload": {
+    return {"type": "risk.order.released", "schema_version": 3, "payload": {
         "account_id": "DU1234567", "client_order_id": client_order_id, "instrument_id": "SPY",
         "side": "buy", "quantity": 9, "limit_price": Decimal("401.5"), "mode": "paper" if send else "dry-run",
         "send": send}}
+
+
+MISSING = object()
+
+
+def go_release(client_order_id, version=3, send=True, **changes):
+    """A risk.order.released decision as the engine's reply carries one: an envelope with every field Go writes.
+
+    internal/event Envelope and OrderReleasedPayload, as cmd/engine's
+    decisions payload holds them (synthetic account, order and figures).
+    """
+    payload = dict(released(client_order_id, send)["payload"], plan_id="order-planned:" + client_order_id,
+                   tag="targets-decided:DU1234567:2026-10-16", limit_price=401.5,
+                   figures={"net_liquidation": 4000, "reference_price": 400, "orders_in_decision": 1})
+    payload.update(changes)
+    return {"id": "session:0:decision:{}".format(client_order_id[len("tw-"):]), "type": "risk.order.released",
+            "envelope_version": 1, "schema_version": version, "event_time": "2026-10-16T20:00:00Z",
+            "recorded_at": "2026-10-16T20:00:01Z", "sequence": 2, "source": "engine",
+            "strategy_version": LOG_STRATEGY, "configuration_hash": LOG_CONFIGURATION, "causation_id": "session:0",
+            "payload_hash": "sha256:" + "1" * 64, "payload": payload}
 
 
 class FakeEngine:
@@ -165,6 +185,11 @@ LOG_CONFIGURATION = "sha256:" + "0" * 64
 LOG_STRATEGY = "target-weight-ira/1.0.0+test"
 # The session the run-chain tests are read against (New York date).
 TODAY = date(2026, 10, 17)
+# A run's opening configuration and another input, for the hand-built logs of
+# the chain of runs: the engine records the Run approval it applies straight
+# after the configuration (ADR 0027, amended 2026-10-17).
+CONFIGURATION = ("input", "strategy.target-weight.configuration", 7, {})
+BAR = ("input", "market.session.closed", 1, {"session": "2026-10-16"})
 
 
 def log_header():
@@ -308,6 +333,101 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"])
         self.assertEqual(len(connect.engines), 2, "the adapter reconnects to the restarted engine")
         self.assertEqual(connect.engines[1].asked, ["session:0"], "it asks again for the same input, by its ID")
+        self.assertIsNone(self.pending.load())
+
+    def test_every_release_of_a_reply_is_read_as_go_writes_one_before_any_is_handed_over(self):
+        # Each release of a reply is checked for internal/event
+        # quantitySchema's rule (version 1 to 3 in whole shares, version 4
+        # with quantity_scale 10000), a boolean send and, when send is
+        # true, a client order ID in text. One that fails stops the whole
+        # reply before its first order is handed over, and the input stays
+        # awaiting its reply (fail closed, AGENTS.md;
+        # docs/manual/ibkr-adapter.md).
+        def edited(**changes):
+            release = go_release("tw-2")
+            payload = release["payload"]
+            for key, value in changes.items():
+                if key == "payload":
+                    release["payload"] = value
+                elif key in ("schema_version",):
+                    if value is MISSING:
+                        release.pop(key)
+                    else:
+                        release[key] = value
+                elif value is MISSING:
+                    payload.pop(key)
+                else:
+                    payload[key] = value
+            return release
+
+        cases = {
+            "no schema version": edited(schema_version=MISSING),
+            "a future schema version": edited(schema_version=99),
+            "schema version 0": edited(schema_version=0),
+            "a boolean schema version": edited(schema_version=True),
+            "a text schema version": edited(schema_version="3"),
+            "a fractional version in whole shares": edited(schema_version=4),
+            "a whole-share version in a fraction of a share": edited(quantity=35000, quantity_scale=10000),
+            "an unknown quantity scale": edited(schema_version=4, quantity=35000, quantity_scale=100),
+            "send as text": edited(send="true"),
+            "send as a number": edited(send=1),
+            "no send": edited(send=MISSING),
+            "a dry-run release at a future version": edited(schema_version=99, send=False, mode="dry-run"),
+            "a payload that is no object": edited(payload=["tw-2"]),
+            "a null quantity scale": edited(quantity_scale=None),
+            "no client order ID": edited(client_order_id=MISSING),
+            "an empty client order ID": edited(client_order_id=""),
+            "a client order ID that is no text": edited(client_order_id=7),
+        }
+        for why, bad in cases.items():
+            with self.subTest(why):
+                self.sent.clear()
+                self.pending.clear()
+                connect = Restarts({}, {"session:0": [go_release("tw-1"), bad]})
+                relay = self.relay(connect)
+                try:
+                    with self.assertRaisesRegex(EngineUnavailable, "risk.order.released.*session:0:decision:2"):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(self.sent, [], "the valid first release is never handed over")
+                self.assertEqual(self.pending.handovers(), {})
+                self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_decision_that_is_no_object_stops_the_whole_reply_before_any_hand_over(self):
+        # Fail closed (AGENTS.md): an entry of the reply's decisions that is
+        # not a JSON object is refused by name, as a release that cannot be
+        # read is, and nothing of the reply is handed over.
+        for bad in ("risk.order.released", ["tw-2"], None):
+            with self.subTest(bad=bad):
+                self.sent.clear()
+                self.pending.clear()
+                relay = self.relay(Restarts({}, {"session:0": [go_release("tw-1"), bad]}))
+                try:
+                    with self.assertRaisesRegex(EngineUnavailable, "decision 2 of 2 is not a JSON object"):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual((self.sent, self.pending.handovers()), ([], {}))
+                self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_reply_without_a_decisions_list_is_refused_by_name(self):
+        for reply in ({"causation_id": "session:0", "payload": ["x"]},
+                      {"causation_id": "session:0", "payload": {"decisions": {"0": go_release("tw-1")}}},
+                      {"causation_id": "session:0", "payload": {}}):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(EngineUnavailable, "reply to input session:0 carries no decisions list"):
+                    relay_module.released_orders(reply)
+
+    def test_every_release_version_go_writes_is_handed_over(self):
+        # internal/event OrderReleasedVersions: 1 to 3 in whole shares, 4
+        # (OrderReleasedFractionalVersion) with quantity_scale 10000.
+        releases = [go_release("tw-1", version=1), go_release("tw-2", version=2), go_release("tw-3"),
+                    go_release("tw-4", version=4, quantity=35000, quantity_scale=10000),
+                    go_release("tw-5", send=False)]
+        relay = self.relay(Restarts({}, {"session:0": releases}))
+        relay.exchange(envelope(0))
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1", "tw-2", "tw-3", "tw-4"])
         self.assertIsNone(self.pending.load())
 
     def recorded_session_relay(self, connect, today, now=None, checked=True, harness=None, **options):
@@ -551,7 +671,7 @@ class RelayTests(unittest.TestCase):
 
         def basket_release(cid, instrument, quantity, limit):
             payload = figures.release(cid, instrument=instrument, quantity=quantity, reference=limit / 1.05)
-            return {"type": "risk.order.released", "payload": dict(payload, limit_price=limit)}
+            return {"type": "risk.order.released", "schema_version": 3, "payload": dict(payload, limit_price=limit)}
 
         releases = [basket_release("tw-1", "AAA", 23, 121.43), basket_release("tw-2", "BBB", 18, 187.20)]
         close = dict(envelope(0), sequence=4, event_time=figures.TRIGGER_AT, recorded_at=figures.TRIGGER_AT)
@@ -1019,12 +1139,14 @@ class RelayTests(unittest.TestCase):
         connect = Restarts({}, {})
         relay = self.relay(connect)
         bad = dict(envelope(0), payload={"price": float("nan")})
-        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+        with self.assertRaisesRegex(relay_module.FileNotEncodable,
+                                    "cannot encode .*pending.json: it holds or would hold NaN or an infinity"):
             relay.exchange(bad)
         self.assertIsNone(self.pending.load())
         held = json.dumps(bad)
         Path(self.pending.path).write_text(held, encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+        with self.assertRaisesRegex(relay_module.FileNotEncodable,
+                                    "cannot encode .*pending.json: it holds or would hold NaN or an infinity"):
             relay.exchange(self.pending.load())
         self.assertEqual(Path(self.pending.path).read_text(encoding="utf-8"), held)
         self.assertEqual([e.asked for e in connect.engines], [])
@@ -1223,6 +1345,32 @@ class RelayTests(unittest.TestCase):
             self.relay(Restarts(log, decisions)).exchange(envelope(1))
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "an unknown mark never sends the order again")
         self.assertEqual(self.pending.load(), envelope(0))
+
+    @unittest.skipIf(os.geteuid() == 0, "file modes do not deny root")
+    def test_start_reads_and_replaces_readable_records_but_stops_if_either_is_unreadable(self):
+        """Another owner's files need not block startup (docs/manual/redelivery.md).
+
+        Without root we reproduce the other user's access with file modes,
+        which root ignores, so the test is skipped when run as root. The
+        startup read raises PermissionError if either record is unreadable.
+        Read-only records work because the adapter replaces them in its writable directory.
+        """
+        pending = self.pending
+        pending.mark("tw-1", "never-sent")
+        pending.record_decision({"client_order_id": "tw-1", "decision": "never-sent"})
+        for path in (Path(pending.handover_path), Path(pending.decisions_path)):
+            with self.subTest(path=path):
+                path.chmod(0o000)
+                with self.assertRaises(PermissionError) as denied:
+                    pending.settled_orders()
+                self.assertEqual(denied.exception.filename, str(path))
+                path.chmod(0o444)
+        self.assertEqual(pending.settled_orders().ended, {"tw-1"})
+        pending.mark("tw-1", "sent")
+        pending.record_decision({"client_order_id": "tw-1", "decision": "sent"})
+        self.assertEqual(pending.handovers(), {"tw-1": "sent"})
+        self.assertEqual([d["decision"] for d in pending.decisions()], ["never-sent", "sent"])
+        self.assertEqual(pending.settled_orders().ended, set())
 
     def test_resolving_a_handover_as_sent_lets_the_relay_go_on_without_sending_it(self):
         decisions = {"session:0": [released("tw-1")]}
@@ -2656,6 +2804,182 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
 
 
+@unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+class OwnerCommandTests(unittest.TestCase):
+    """Only the adapter's file owner can settle or acknowledge (docs/manual/redelivery.md)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.pending = PendingInput(str(self.folder / "pending.json"))
+        self.today = date(2026, 10, 16)
+
+    def files(self):
+        return {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.folder.iterdir()}
+
+    def check_owner(self, args, owner_path):
+        owner = os.stat(owner_path).st_uid
+        before = self.files()
+        for user in (0, owner + 1, owner):
+            with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                status = main(args + ["--reason", "checked IBKR"], today=self.today)
+                if user == owner:
+                    self.assertEqual(status, 0, error.getvalue())
+                else:
+                    self.assertEqual(status, 1)
+                    self.assertIn("only the owner", error.getvalue())
+                    self.assertIn("sudo -u ti-trader", error.getvalue())
+                    self.assertEqual(self.files(), before, "not even a lock file is created")
+
+    def test_resolve_requires_the_owner_for_every_decision(self):
+        for decision, mark in (("sent", "sent"), ("resend", "resend:2026-10-16"),
+                               ("never-sent", "never-sent"), ("not-handed-over", "never-sent")):
+            with self.subTest(decision=decision):
+                pending = PendingInput(str(self.folder / decision))
+                pending.save(dict(envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z"))
+                if decision == "never-sent":
+                    pending.record_refusal("session:0", "tw-1", "no session")
+                else:
+                    pending.mark("tw-1", "handing-over")
+                if decision == "not-handed-over":
+                    pending.record_not_handed_over("session:0", "tw-1", "socket closed")
+                self.check_owner(["resolve", pending.path, "tw-1", "--" + decision], pending.path)
+                self.assertEqual(pending.handovers(), {"tw-1": mark})
+                self.assertEqual([d["decision"] for d in pending.decisions()], [decision])
+
+    def test_resolve_run_ended_requires_the_owner(self):
+        journal = self.folder / "fresh.log"
+        journal.write_text(chained([log_header()] + log_group(1, [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})])))
+        self.pending.record_run("session:0", "earlier", "earlier.log")
+        self.pending.save(dict(envelope(0), recorded_at="2026-10-16T20:00:00Z"))
+        self.check_owner(["resolve", "--run-ended", self.pending.path, "session:0", "--journal", str(journal)],
+                         self.pending.path)
+        self.assertIsNone(self.pending.load())
+        self.assertEqual([e["input"]["id"] for e in self.pending.run_ended()], ["session:0"])
+
+    def test_acknowledge_correction_requires_the_owner_without_a_waiting_input(self):
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,
+                          "e.1.02", "--corrects", "e.1.01"], self.folder)
+        self.assertEqual(self.pending.acknowledged_corrections(), {"e.1.02": "e.1.01"})
+
+    def test_acknowledge_late_fill_requires_the_owner(self):
+        journal = write_ended_journal(self.folder / "engine.log", [], [("tw-1", "canceled")])
+        self.pending.save(envelope(0))
+        self.check_owner(["acknowledge-late-fill", self.pending.path, "--journal", journal,
+                          "e.5.01", "--after", "tw-1"], self.pending.path)
+        self.assertEqual(self.pending.acknowledged_late_fills(), {"e.5.01": "tw-1"})
+
+    def test_the_lock_identifies_the_owner_after_the_pending_input_is_cleared(self):
+        Path(self.pending.lock_path).touch()
+        owner = os.stat(self.pending.lock_path).st_uid
+        stat = os.stat
+
+        def different_directory_owner(path, *args, **kwargs):
+            if path == str(self.folder):
+                return mock.Mock(st_uid=owner + 1)
+            return stat(path, *args, **kwargs)
+
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        with mock.patch.object(os, "stat", side_effect=different_directory_owner):
+            self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,
+                              "e.1.02", "--corrects", "e.1.01"], self.pending.lock_path)
+
+    def test_the_pending_file_owner_comes_before_the_lock_and_the_directory(self):
+        journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        uid = os.stat(self.pending.path).st_uid
+        owners = {self.pending.path: uid, str(self.folder): uid + 2}
+
+        def owned(real):
+            def look(path, *args, **kwargs):
+                result = real(path, *args, **kwargs)
+                if str(path) in owners:
+                    return mock.Mock(st_uid=owners[str(path)], st_mode=result.st_mode)
+                return result
+            return look
+
+        with mock.patch.object(os, "lstat", side_effect=owned(os.lstat)), \
+                mock.patch.object(os, "stat", side_effect=owned(os.stat)):
+            for user in (uid + 1, uid + 2):
+                with self.subTest(user=user), mock.patch.object(relay_module, "_effective_user", return_value=user), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                    before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+                    status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                                   "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                    self.assertEqual(status, 1)
+                    self.assertIn("only the owner", error.getvalue())
+                    self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
+            with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                status = main(["acknowledge-correction", self.pending.path, "--journal", journal, "e.1.02",
+                               "--corrects", "e.1.01", "--reason", "checked IBKR"], today=self.today)
+                self.assertEqual(status, 0, error.getvalue())
+
+    def test_a_lock_another_user_holds_is_refused_and_closed(self):
+        self.pending.save(envelope(0))
+        Path(self.pending.lock_path).touch()
+        uid = os.stat(self.pending.path).st_uid
+        real_fstat, real_close = os.fstat, os.close
+        opened, closed = [], []
+
+        def other_owner(fd):
+            opened.append(fd)
+            result = real_fstat(fd)
+            return mock.Mock(st_uid=uid + 1, st_mode=result.st_mode)
+
+        def close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        before = self.files()
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "fstat", side_effect=other_owner), mock.patch.object(os, "close", side_effect=close):
+            with self.assertRaisesRegex(ResolveRefused, "not a regular file the owner"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
+        self.assertEqual(closed, opened, "the lock is closed on refusal")
+        self.assertEqual(self.files(), before)
+
+    def test_a_lock_that_cannot_be_opened_is_refused(self):
+        self.pending.save(envelope(0))
+        uid = os.stat(self.pending.path).st_uid
+        with mock.patch.object(relay_module, "_effective_user", return_value=uid), \
+                mock.patch.object(os, "open", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(ResolveRefused, "cannot open the lock"):
+                resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1")
+
+    def test_a_symbolic_link_or_other_file_type_is_refused_before_creating_the_lock(self):
+        target = self.folder / "elsewhere"
+        cases = {
+            "dangling lock link": lambda p: os.symlink(str(target), p.lock_path),
+            "pending file link": lambda p: (target.write_text("{}"), os.symlink(str(target), p.path)),
+            "pending file is a folder": lambda p: os.mkdir(p.path),
+        }
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                folder = self.folder / name.replace(" ", "-")
+                folder.mkdir()
+                pending = PendingInput(str(folder / "pending.json"))
+                make(pending)
+                before = sorted(q.name for q in folder.iterdir())
+                with self.assertRaisesRegex(ResolveRefused, "not a regular file"):
+                    resolve(pending, "tw-1", "sent", "IBKR shows tw-1")
+                self.assertEqual(sorted(q.name for q in folder.iterdir()), before, "nothing is created")
+                self.assertFalse(target.exists() and target.read_text() != "{}")
+                if target.exists():
+                    target.unlink()
+
+    def test_an_unknown_owner_is_refused_before_creating_the_lock(self):
+        pending = PendingInput(str(self.folder / "missing" / "pending.json"))
+        with self.assertRaisesRegex(ResolveRefused, "owner"):
+            resolve(pending, "tw-1", "sent", "IBKR shows tw-1")
+        self.assertEqual(self.files(), {})
+
+
 # When the relay retires an order itself, and when the owner does.
 RETIRED_AT = datetime(2026, 10, 17, 13, 30, 0, tzinfo=timezone.utc)
 
@@ -3280,11 +3604,19 @@ class RunLogsTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
 
     def write(self, name, previous=(), at="2026-10-17T13:30:00Z", final_hash=None):
-        """A run's log: one Run approval per name in previous, each with that log's final record hash, else one input."""
-        lines = [log_header()]
-        lines += log_group(1, [("input", "operator.run.approved", 2, {
-            "previous_log": p, "previous_log_final_hash": final_hash or self.final_hash(p)}) for p in previous]
-                           or [("input", "market.session.closed", 1, {"session": "2026-10-16"})], at=at)
+        """A run's log: its configuration, then one Run approval per name in previous, each in its own group with that
+        log's final record hash, else one input.
+
+        Every log opens with its configuration, as the engine writes one, so
+        the first approval is the run's second record, the one the engine
+        applies (ADR 0027, amended 2026-10-17); each is recorded at at.
+        """
+        lines = [log_header()] + log_group(1, [CONFIGURATION], at=at)
+        entries = [("input", "operator.run.approved", 2, {
+            "previous_log": p, "previous_log_final_hash": final_hash or self.final_hash(p)}) for p in previous] or [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})]
+        for n, entry in enumerate(entries, 2):
+            lines += log_group(n, [entry], at=at)
         path = Path(self.dir.name) / name
         path.write_text(chained(lines), encoding="utf-8")
         return str(path)
@@ -3331,24 +3663,28 @@ class RunLogsTests(unittest.TestCase):
         # states the starting book; the comparison of a fresh run's first
         # reading walks back however old the runs are (ADR 0019 and ADR
         # 0027, amended 2026-10-18), where run_logs stops at IBKR's lists.
-        lines = [log_header()] + log_group(1, [("input", "operator.run.approved", 3, {
-            "previous_log": "", "previous_log_final_hash": "",
-            "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})], at="2026-10-01T13:30:00Z")
+        lines = [log_header()] + log_group(1, [CONFIGURATION], at="2026-10-01T13:30:00Z") + log_group(
+            2, [("input", "operator.run.approved", 3, {
+                "previous_log": "", "previous_log_final_hash": "",
+                "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})], at="2026-10-01T13:30:00Z")
         first = Path(self.dir.name) / "a.log"
         first.write_text(chained(lines), encoding="utf-8")
         second = self.write("b.log", ["a.log"])
         self.assertEqual(run_logs(second, today=date(2026, 10, 20)), [second])
         walked = [(path, approval["previous_log"] if approval else None) for path, _, approval in run_chain(second)]
         self.assertEqual(walked, [(second, "a.log"), (str(first), "")])
-        self.assertEqual(run_identity(str(first)), "e:1", "the first run is named by its approval")
+        self.assertEqual(run_identity(str(first)), "e:2", "the first run is named by its approval")
 
     def test_an_approval_naming_no_log_and_no_starting_book_is_refused(self):
-        lines = [log_header()] + log_group(1, [("input", "operator.run.approved", 3, {
+        lines = [log_header()] + log_group(1, [CONFIGURATION]) + log_group(2, [("input", "operator.run.approved", 3, {
             "previous_log": "", "previous_log_final_hash": "", "starting_book": None})])
         path = Path(self.dir.name) / "a.log"
         path.write_text(chained(lines), encoding="utf-8")
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             list(run_chain(str(path)))
+        self.assertIn("names previous_log ''", str(caught.exception))
+        self.assertIn("not a log file name", str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_the_chain_stops_at_a_run_that_ended_before_yesterdays_session(self):
         # IBKR's lists reach back only to today's session (the day's DAY
@@ -3390,7 +3726,7 @@ class RunLogsTests(unittest.TestCase):
                                     ("decision", "risk.order.released", 1, {"client_order_id": "tw-1", "quantity": 9,
                                                                              "send": True})]],
                          at="2026-10-16T21:00:00Z")
-        second = self.log("b.log", [[("input", "operator.run.approved", 2, {
+        second = self.log("b.log", [[CONFIGURATION], [("input", "operator.run.approved", 2, {
             "previous_log": "a.log", "previous_log_final_hash": self.final_hash("a.log")})]],
             at="2026-10-16T23:00:00Z")
         third = self.write("c.log", ["b.log"])
@@ -3634,12 +3970,12 @@ class RunLogsTests(unittest.TestCase):
         for name, b_reports, kept in (("still open", [], True),
                                       ("ended in the later run", [("execution.order.lifecycle", 2, canceled)], False)):
             with self.subTest(name):
-                lines = [log_header()]
-                lines += log_group(1, [("input", "operator.run.approved", 2, {
+                lines = [log_header()] + log_group(1, [CONFIGURATION], at="2026-10-16T21:00:00Z")
+                lines += log_group(2, [("input", "operator.run.approved", 2, {
                     "previous_log": "a.log", "previous_log_final_hash": self.final_hash("a.log")}),
                     ("decision", "risk.order.released", 1, {"client_order_id": "tw-2", "quantity": 1,
                                                              "send": True})], at="2026-10-16T21:00:00Z")
-                for n, (event_type, version, payload) in enumerate(b_reports, 3):
+                for n, (event_type, version, payload) in enumerate(b_reports, 4):
                     lines += log_group(n, [("input", event_type, version, payload)], at="2026-10-16T21:00:00Z")
                 second = Path(self.dir.name) / "b.log"
                 second.write_text(chained(lines), encoding="utf-8")
@@ -3656,29 +3992,228 @@ class RunLogsTests(unittest.TestCase):
         for bad in ("", "f" * 64, 7, None):
             with self.subTest(final_hash=bad):
                 path = Path(self.dir.name) / "bad.log"
-                path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 2, {
-                    "previous_log": "a.log", "previous_log_final_hash": bad})])), encoding="utf-8")
-                with self.assertRaises(ResolveRefused):
+                path.write_text(chained([log_header()] + log_group(1, [CONFIGURATION]) + log_group(
+                    2, [("input", "operator.run.approved", 2, {"previous_log": "a.log", "previous_log_final_hash": bad})])),
+                    encoding="utf-8")
+                with self.assertRaises(ResolveRefused) as caught:
                     run_logs(str(path), today=TODAY)
+                self.assertIn("final record hash", str(caught.exception))
+                self.assertNotIn("second record", str(caught.exception))
         # A named log with no committed group has no final record to match.
         Path(self.dir.name, "empty.log").write_text(log_header(), encoding="utf-8")
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             run_logs(self.write("e.log", ["empty.log"]), today=TODAY)
+        for part in ("final record hash", "it holds no commit"):
+            self.assertIn(part, str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_a_log_with_two_approvals_or_a_chain_that_loops_is_refused(self):
         self.write("a.log")
-        for name, previous in (("two.log", ["a.log", "a.log"]), ("self.log", ["self.log"])):
-            with self.subTest(name), self.assertRaises(ResolveRefused):
+        for name, previous, said in (("two.log", ["a.log", "a.log"], "holds 2 Run approvals"),
+                                     ("self.log", ["self.log"], "name self.log twice")):
+            with self.subTest(name), self.assertRaises(ResolveRefused) as caught:
                 run_logs(self.write(name, previous), today=TODAY)
+            self.assertIn(said, str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
         self.write("x.log", ["y.log"])
-        with self.assertRaises(ResolveRefused):
+        with self.assertRaises(ResolveRefused) as caught:
             run_logs(self.write("y.log", ["x.log"]), today=TODAY)
+        self.assertIn("name y.log twice", str(caught.exception))
+        self.assertNotIn("second record", str(caught.exception))
 
     def test_an_approval_naming_no_log_file_name_is_refused(self):
         for previous in ("", ".", "..", "../a.log", "d/a.log", 7):
-            with self.subTest(previous=previous), self.assertRaises(ResolveRefused):
+            with self.subTest(previous=previous), self.assertRaises(ResolveRefused) as caught:
                 run_logs(self.write("n.log", [previous]), today=TODAY)
+            self.assertIn("not a log file name", str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
 
+
+class PlacedApprovalTests(unittest.TestCase):
+    """The chain walk follows only the approval the engine applies: the log's second record, straight after its
+    configuration (ADR 0027, amended 2026-10-17)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def log(self, name, groups, at="2026-10-17T13:30:00Z"):
+        """A run's log of the given groups of (kind, type, schema version, payload), each recorded at at."""
+        lines = [log_header()]
+        n = 1
+        for entries in groups:
+            lines += log_group(n, entries, at=at)
+            n += len(entries)
+        path = Path(self.dir.name) / name
+        path.write_text(chained(lines), encoding="utf-8")
+        return str(path)
+
+    def final_hash(self, name):
+        commits = [json.loads(line)["commit"] for line in (Path(self.dir.name) / name).read_text(
+            encoding="utf-8").splitlines() if line.startswith('{"commit"')]
+        return commits[-1]["record_hash"]
+
+    def approval(self, previous, payload=None):
+        """A Run approval input naming the log called previous, with its final record hash, or of payload given."""
+        return ("input", "operator.run.approved", 2, payload if payload is not None else {
+            "previous_log": previous, "previous_log_final_hash": self.final_hash(previous)})
+
+    def first_run(self, name="a.log"):
+        """A first run's placed log: its configuration, then its approval stating the starting book."""
+        return self.log(name, [[CONFIGURATION], [self.first_approval()]])
+
+    @staticmethod
+    def first_approval():
+        return ("input", "operator.run.approved", 3, {
+            "previous_log": "", "previous_log_final_hash": "", "approved_at": "2026-10-17T13:30:00Z",
+            "starting_book": {"positions": [], "total_cash": 1000.0, "currency": "USD"}})
+
+    def opened(self, read):
+        """(the exception read raised or None, the paths of every log the walk opened)."""
+        paths = []
+        real = relay_module._committed_groups
+
+        def spy(path):
+            paths.append(os.path.basename(path))
+            return real(path)
+        with mock.patch.object(relay_module, "_committed_groups", side_effect=spy):
+            try:
+                read()
+            except ResolveRefused as err:
+                return err, paths
+        return None, paths
+
+    def bytes_of(self):
+        return {p.name: p.read_bytes() for p in Path(self.dir.name).iterdir()}
+
+    def assert_misplaced(self, current, read, never=("a.log",)):
+        before = self.bytes_of()
+        err, paths = self.opened(read)
+        self.assertIsNotNone(err, "the walk refuses the misplaced approval")
+        self.assertIn(current, str(err))
+        self.assertIn("second record", str(err))
+        for name in never:
+            self.assertNotIn(name, paths, "the log the misplaced approval names is never opened")
+        self.assertEqual(self.bytes_of(), before, "every log stays as it was")
+        return err
+
+    def test_a_misplaced_approval_stops_the_walk_before_the_log_it_names_is_read(self):
+        self.first_run()
+        current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("a.log")]])
+        for name, read in (("run_chain", lambda: list(run_chain(current))),
+                           ("run_logs", lambda: run_logs(current, today=TODAY))):
+            with self.subTest(name):
+                self.assert_misplaced("b.log", read)
+
+    def test_an_approval_anywhere_but_straight_after_the_configuration_is_refused(self):
+        self.first_run()
+        look_alike = ("decision", "operator.run.approved", 2, {"previous_log": "z.log"})
+        shapes = {
+            "two inputs before it": [[CONFIGURATION], [BAR], [BAR], [self.approval("a.log")]],
+            "first, no configuration": [[self.approval("a.log")]],
+            "after another input": [[BAR], [self.approval("a.log")]],
+            "after the configuration's decision": [[CONFIGURATION, ("decision", "strategy.x", 1, {})],
+                                                   [self.approval("a.log")]],
+            "after an approval-type decision": [[CONFIGURATION, look_alike], [self.approval("a.log")]],
+            "a list payload": [[CONFIGURATION], [BAR], [self.approval("a.log", payload=["a.log"])]],
+            "a null payload": [[CONFIGURATION], [BAR], [("input", "operator.run.approved", 2, None)]],
+        }
+        for name, groups in shapes.items():
+            with self.subTest(name):
+                current = self.log("b.log", groups)
+                self.assert_misplaced("b.log", lambda: list(run_chain(current)))
+
+    def test_a_misplaced_first_runs_approval_is_refused_by_every_reader_of_its_book(self):
+        # Taken as placed, it would end the chain with its starting book.
+        import book_basis
+        import flex
+        current = self.log("a.log", [[CONFIGURATION], [BAR], [self.first_approval()]])
+        for name, read in (("run_chain", lambda: list(run_chain(current))),
+                           ("flex.read_chain", lambda: flex.read_chain(current)),
+                           ("book_basis.previous_close",
+                            lambda: book_basis.previous_close(current, fresh=True, account_id="DU1234567"))):
+            with self.subTest(name):
+                self.assert_misplaced("a.log", read, never=())
+
+    def test_a_run_with_no_committed_approval_still_ends_the_chain(self):
+        for name, groups in (("configuration alone", [[CONFIGURATION]]),
+                             ("a dry-run first run", [[CONFIGURATION], [BAR]])):
+            with self.subTest(name):
+                current = self.log("a.log", groups)
+                walked = [(path, approval) for path, _, approval in run_chain(current)]
+                self.assertEqual(walked, [(current, None)])
+        with self.subTest("a torn approval after the configuration"):
+            current = self.log("a.log", [[CONFIGURATION]])
+            with open(current, "a", encoding="utf-8") as f:
+                f.write(log_group(2, [self.first_approval()], committed=False)[0])
+            self.assertEqual([(path, approval) for path, _, approval in run_chain(current)], [(current, None)])
+
+    def test_a_misplaced_approval_is_refused_as_misplaced_whatever_it_names(self):
+        self.first_run()
+        self.log("other.log", [[CONFIGURATION], [BAR]])
+        named = {
+            "a missing log": {"previous_log": "gone.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "another final hash": {"previous_log": "a.log", "previous_log_final_hash": "sha256:" + "f" * 64},
+            "a path": {"previous_log": "../a.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "a NUL": {"previous_log": "a\x00.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+            "itself": {"previous_log": "b.log", "previous_log_final_hash": "sha256:" + "2" * 64},
+        }
+        for name, payload in named.items():
+            with self.subTest(name):
+                current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("", payload=payload)]])
+                err = self.assert_misplaced("b.log", lambda: list(run_chain(current)), never=("a.log", "gone.log"))
+                for wrong in ("put it back", "final record hash", "not a log file name", "twice"):
+                    self.assertNotIn(wrong, str(err))
+
+    def test_a_misplaced_approval_in_an_earlier_log_stops_the_walk_there(self):
+        self.first_run("z.log")
+        self.log("a.log", [[CONFIGURATION], [BAR], [self.approval("z.log")]])
+        self.log("b.log", [[CONFIGURATION], [self.approval("a.log")]])
+        current = self.log("c.log", [[CONFIGURATION], [self.approval("b.log")]])
+        walked = []
+
+        def walk():
+            for path, _, _ in run_chain(current):
+                walked.append(os.path.basename(path))
+        err = self.assert_misplaced("a.log", walk, never=("z.log",))
+        self.assertIn("whose chain reaches this log", str(err))
+        self.assertEqual(walked, ["c.log", "b.log"])
+
+    def test_approvals_are_checked_in_the_engines_order(self):
+        self.first_run()
+        with self.subTest("a second approval beside a placed one (a pin)"):
+            current = self.log("b.log", [[CONFIGURATION], [self.approval("a.log")], [BAR], [self.approval("a.log")]])
+            with self.assertRaises(ResolveRefused) as caught:
+                list(run_chain(current))
+            self.assertIn("holds 2 Run approvals", str(caught.exception))
+            self.assertNotIn("second record", str(caught.exception))
+        with self.subTest("two approvals, the first misplaced"):
+            current = self.log("b.log", [[CONFIGURATION], [BAR], [self.approval("a.log")], [self.approval("a.log")]])
+            err = self.assert_misplaced("b.log", lambda: list(run_chain(current)))
+            self.assertNotIn("holds 2", str(err))
+        with self.subTest("an approval-type decision after a placed approval (a pin)"):
+            look_alike = ("decision", "operator.run.approved", 2, {"previous_log": "z.log"})
+            current = self.log("b.log", [[CONFIGURATION], [self.approval("a.log"), look_alike]])
+            self.assertEqual([os.path.basename(p) for p, _, _ in run_chain(current)], ["b.log", "a.log"])
+
+    def test_a_logs_marks_are_checked_before_its_approvals_place(self):
+        # A mark that stops the reader is met first, so a log holding one
+        # and a misplaced approval is refused for the mark (docs/manual/
+        # restart.md): the person is sent to the mark, not the approval.
+        self.first_run()
+        fill = ("input", "execution.fill", 5, fill_payload("e.2.01"))
+        marked = {
+            "an invalid mark": ([BAR, refusal("e:2", input_type=BAR[1])], "invalid strategy.input.refused mark"),
+            "a report marked twice": ([fill, refusal("e:2"), refusal("e:2")], "more than one strategy.input.refused"),
+        }
+        for name, (group, words) in marked.items():
+            with self.subTest(name):
+                current = self.log("b.log", [[CONFIGURATION], group, [self.approval("a.log")]])
+                err, paths = self.opened(lambda: list(run_chain(current)))
+                self.assertIsNotNone(err, "the walk refuses the mark")
+                self.assertIn(words, str(err))
+                self.assertNotIn("second record", str(err))
+                self.assertNotIn("a.log", paths, "the log the approval names is never opened")
 
 
 class RunIdentityTests(unittest.TestCase):

@@ -260,8 +260,15 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	if held < 6 {
 		t.Fatalf("only %d sell-by-hand clauses held to the guard: the test checks too little", held)
 	}
-	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
+	if got := WhatToDo("joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
+	}
+	// The unreadable sale's attempt is spent (ADR 0019, amended 2026-10-17:
+	// a withheld sale that was attempted is the owner's to make), so its page
+	// says so, which tells it apart from the not-positive page whose title is
+	// the same and whose sale the program may still make.
+	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (broker-values-unreadable)"); !strings.Contains(got, "broker-values-unreadable: no retry; ") {
+		t.Errorf("broker-values-unreadable does not say the program will not retry: %q", got)
 	}
 }
 
@@ -456,9 +463,11 @@ func TestAValueCannotSelectAnotherFormat(t *testing.T) {
 // guard and CONTAINMENT REQUIRED of a sale to make by hand included.
 func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
 	titles := []string{
-		"joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
 		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
 		"joint: sale back to 98% refused, sell by hand (SPY)",
+		blockedRefusedTitle,
+		"joint: sale of SPY withheld, check IBKR by orderRef first (unknown-working-sell)",
 		"joint: margin cushion urgent",
 		"host: IB Gateway (trad-ira) is logged out",
 	}
@@ -476,7 +485,7 @@ func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
 			t.Errorf("%q: %q, want its own %q", StateAtStartTitle+title, got, want)
 		}
 	}
-	if got := WhatToDo(StateAtStartTitle + "joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") || !strings.Contains(got, "stop the adapter, then the engine") {
+	if got := WhatToDo(StateAtStartTitle + "joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") || !strings.Contains(got, "stop the adapter, then the engine") {
 		t.Errorf("the marked unknown-working-sell page lacks the guard: %q", got)
 	}
 }
@@ -540,5 +549,160 @@ func TestPhoneAcknowledgementOnlyChangesHiddenKeys(t *testing.T) {
 		if got := WithPhoneAcknowledgement(line); got != line {
 			t.Errorf("changed %q to %q", line, got)
 		}
+	}
+}
+
+// TestARetiredOrdersPhoneInstructionChecksIBKRFirst: the retirement title is
+// shared by Boost, Momentum and every IRA, Pushover sends only this sentence
+// (never the notice's body), and a retired order may have reached IBKR (a
+// broker listing the notice does not read may have named it). So the phone
+// never says there is nothing to do and never makes the check conditional on
+// the notice: it opens with the IBKR check of open orders and executions by
+// orderRef, says never to approve a fresh run from this notice alone, tells
+// the owner to heed any page saying approval from this history is blocked,
+// and asks why the order could not go out only when its session was over,
+// since owner retirements share the title (fail closed, AGENTS.md;
+// docs/manual/order-lifecycle.md).
+func TestARetiredOrdersPhoneInstructionChecksIBKRFirst(t *testing.T) {
+	for _, title := range []string{"joint: order tw-1 retired (session over)", "joint: order tw-1 retired (owner retired)", "trad-ira: order tw-2 retired (session over)"} {
+		got := WhatToDo(title)
+		if strings.HasPrefix(got, "Nothing") || strings.Contains(got, "operator approve") {
+			t.Errorf("%s: %q, want no all-clear and no fresh-start step", title, got)
+		}
+		if !strings.HasPrefix(got, "Before acting, check IBKR open orders and executions by orderRef") {
+			t.Errorf("%s: %q, want it to open with the IBKR check by orderRef", title, got)
+		}
+		if strings.Contains(got, "unless the notice") {
+			t.Errorf("%s: %q, want the IBKR check unconditional: the phone does not show the notice", title, got)
+		}
+		if !strings.Contains(got, "never approve a fresh run from this notice alone") {
+			t.Errorf("%s: %q, want it to forbid approving a fresh run from this notice alone", title, got)
+		}
+		if !strings.Contains(got, "approval from this history is blocked") {
+			t.Errorf("%s: %q, want it to say to heed a blocked-history page", title, got)
+		}
+		if !strings.Contains(got, "if it was retired because its session was over, find out why") {
+			t.Errorf("%s: %q, want the why-it-could-not-go-out step limited to a session-over retirement", title, got)
+		}
+	}
+}
+
+// The phone texts of a blocked history, restated so a change to them is seen
+// here (docs/manual/states-and-kill-switch.md, "Selling by hand safely").
+const (
+	wantOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
+	wantFallback        = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says; until then read the full alert on the reporter's other channels, place no order, start no fresh run and never resume a stopped run."
+	wantBlockedWithheld = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+	wantNoResume        = "never resume the stopped run; the full alert says how to start again"
+	blockedRefusedTitle = "joint: sale back to 98% refused, check IBKR by orderRef first (SPY)"
+)
+
+// checkedPart is a phone line with the Opener and the fallback cut out: what
+// it says once the owner has read the full alert and it is not blocked.
+func checkedPart(line string) string {
+	return strings.NewReplacer(wantOpener, "", wantFallback, "").Replace(line)
+}
+
+// TestABlockedTitleTakesItsOwnFormat: a blocked history's sale titles take
+// their own formats, not the "sell by hand" ones nor the stale withheld one,
+// so the phone gives the blocked line (ADR 0019, amended 2026-10-17,
+// reading 4).
+func TestABlockedTitleTakesItsOwnFormat(t *testing.T) {
+	for title, want := range map[string]string{
+		blockedRefusedTitle: "%s: sale back to 98%% refused, check IBKR by orderRef first (%s)",
+		"joint: sale of SPY withheld, check IBKR by orderRef first (broker-values-unreadable)": "%s: sale of %s withheld, check IBKR by orderRef first (%s)",
+	} {
+		if got := matchFormat(title); got != want {
+			t.Errorf("%q selects %q, want %q", title, got, want)
+		}
+	}
+}
+
+// TestAStateAtStartBlockedTitleTakesTheBlockedLine: a blocked page re-sent
+// at the reporter's start keeps the blocked line (alerts-and-dashboard.md,
+// the state at reporter start row).
+func TestAStateAtStartBlockedTitleTakesTheBlockedLine(t *testing.T) {
+	for _, title := range []string{blockedRefusedTitle, "joint: sale of SPY withheld, check IBKR by orderRef first (unknown-working-sell)"} {
+		got := WhatToDo(StateAtStartTitle + title)
+		if !strings.HasPrefix(got, "Approval from this history is blocked: ") || got != WhatToDo(title) {
+			t.Errorf("%q: %q", title, got)
+		}
+	}
+}
+
+// TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked: where the
+// owner cannot check IBKR's executions and holding after the cancel, the
+// line keeps both stopped and has them raise it, with no fresh run
+// (states-and-kill-switch.md, "Selling by hand safely", steps 5 and 6; fail
+// closed, AGENTS.md).
+func TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked(t *testing.T) {
+	for _, title := range []string{"joint: sale back to 98% refused, sell by hand (SPY)", "joint: sale of SPY withheld, sell by hand (broker-values-unreadable)"} {
+		got := checkedPart(WhatToDo(title))
+		if !strings.Contains(got, "if you cannot check them, keep both stopped and raise it") || strings.Contains(got, "fresh run") {
+			t.Errorf("%q: %q", title, got)
+		}
+	}
+}
+
+// TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel: every
+// listed sell, which may be the program's own, is cancelled, never left to
+// fill, until none is open, then the fills and holding are checked and the sale
+// recalculated before any sale (ADR 0019, note of 2026-12-25, rule 2;
+// states-and-kill-switch.md, "Selling by hand safely", step 5).
+func TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel(t *testing.T) {
+	got := WhatToDo("joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)")
+	if !strings.Contains(got, "cancel each until none is open, check fills and holding, recalculate") {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestACheckedHandSalePhoneLineNeverResumesTheStoppedRun: once IBKR is
+// checked the hand-sale lines end with the no-resume tail and name no fresh
+// run or approval; the full alert keeps the approval command
+// (states-and-kill-switch.md, "Selling by hand safely", step 6).
+func TestACheckedHandSalePhoneLineNeverResumesTheStoppedRun(t *testing.T) {
+	for _, title := range []string{
+		"joint: sale back to 98% refused, sell by hand (SPY)",
+		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+		"joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
+	} {
+		got := checkedPart(WhatToDo(title))
+		for _, bad := range []string{"fresh run", "operator approve", "approval states"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%q says %q: %q", title, bad, got)
+			}
+		}
+		if !strings.Contains(got, wantNoResume) {
+			t.Errorf("%q lacks the no-resume tail: %q", title, got)
+		}
+	}
+}
+
+// TestTheStoppedRejectionPhoneLineGivesNoApprovalStep: the rejection while
+// Boost's buys are stopped sends the owner to the full alert for how to
+// start again, never to an approval (docs/manual/boost.md).
+func TestTheStoppedRejectionPhoneLineGivesNoApprovalStep(t *testing.T) {
+	got := checkedPart(WhatToDo("joint: order tw-8 rejected: another rejection while Boost's buys are stopped (1 since the stop)"))
+	if strings.Contains(got, "approve") || strings.Contains(got, "fresh run") || !strings.HasSuffix(got, "then read the full alert for how to start again.") {
+		t.Errorf("%q", got)
+	}
+}
+
+// TestAnUnknownTitlesLineSendsToNoOrderOrFreshRun: the fallback reads the
+// full alert and places no order, starts no fresh run and resumes nothing,
+// with no stop command (fail closed, AGENTS.md).
+func TestAnUnknownTitlesLineSendsToNoOrderOrFreshRun(t *testing.T) {
+	if got := WhatToDo("joint: a title no table knows"); got != wantFallback {
+		t.Errorf("WhatToDo = %q, want %q", got, wantFallback)
+	}
+}
+
+// TestABlockedWithheldTitlesUnknownReasonKeepsTheFallback: a reason the
+// table does not know takes the blocked sentence and the fallback, which
+// gives no stop: the line sends to the full alert and resumes nothing.
+func TestABlockedWithheldTitlesUnknownReasonKeepsTheFallback(t *testing.T) {
+	got := WhatToDo("joint: sale of SPY withheld, check IBKR by orderRef first (a-new-reason)")
+	if got != wantBlockedWithheld+" "+wantFallback || strings.Contains(got, handSaleGuard) {
+		t.Errorf("%q", got)
 	}
 }

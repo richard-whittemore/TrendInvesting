@@ -12,6 +12,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
 // Severity is how loudly an alert is delivered.
@@ -368,11 +369,12 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// cash difference still pends, by the input that found it, and
 	// decreases each undecided pending decrease, while any of which the gate
 	// withholds every buy (risklimit.Gate.withheldOnCash). A log starts with
-	// none of either: a fresh run begins a new log. killed holds
-	// while the kill switch is engaged, or its latest record does not read.
+	// none of either: a fresh run begins a new log. killed is the kill
+	// switch as its latest record leaves it: engaged, off, or unread when
+	// that record does not read.
 	pendingInfo := map[string]int{}
 	decreases := map[string]bool{}
-	killed := false
+	killed := killOff
 	var kills killSwitchOrder
 	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
@@ -381,7 +383,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
-		incident.retirements.Observe(e)
+		incident.listed(incident.retirements.Observe(e))
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			decided = !marks.names(e.ID)
@@ -392,7 +394,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				engine.refusedReport(e)
 				engineReads = false
 			} else {
-				engineReads = engine.readsFill(e) || e.Type == event.OrderLifecycleEventType
+				applied, err := appliedApproval(envelopes, i)
+				if err != nil {
+					return nil, err
+				}
+				engineReads = engine.readsFill(e, applied) || e.Type == event.OrderLifecycleEventType
 			}
 		}
 		switch e.Type {
@@ -421,12 +427,35 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if (e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion) && !p.AsOfClose {
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
-			out = unread.observe(out, e, p)
-			out = readings.observe(out, e, p)
+			// A snapshot the log marks (refused, failed in processing or
+			// damaged), or one whose mark cannot be ruled out because a mark
+			// in the log does not read, ends no page (fail toward paging;
+			// ADR 0027; docs/manual/alerts-and-dashboard.md, "What triggers
+			// an alert"). The marks are read as for a retirement below. On the
+			// journal path one mark anywhere in the log whose input ID does
+			// not read (unreadableID) counts every broker snapshot as marked,
+			// on purpose: no snapshot's refusal can then be ruled out, so no
+			// snapshot or close-reading page ends on that log and it repeats
+			// rather than withholds. A log written before target-weight
+			// rules 1.46.0 marks none.
+			refused := marks.names(e.ID)
+			if reports.accepted != nil {
+				_, refused = reports.refusals[i]
+				refused = refused || reports.misplaced[e.ID] != nil || reports.unreadableID != nil
+			}
+			out = unread.observe(out, e, p, refused)
+			out = readings.observe(out, e, p, refused)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {
 				return nil, err
+			}
+			// Only the approval the engine applies (appliedApproval) sets
+			// the state a page's advice names; any other leaves it as it is.
+			if applied, err := appliedApproval(envelopes, i); err != nil {
+				return nil, err
+			} else if !applied {
+				continue
 			}
 			// An approval with no incident in force starts the run clear.
 			inForce, ordersUnknown = nil, false
@@ -471,7 +500,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 					if !found {
 						at = e.EventTime
 					}
-					a := pendingCashAlert(account, e, p, at, after, stays, killed, len(decreases) > 0)
+					a := pendingCashAlert(account, isBoost(strategy), e, p, at, after, stays, killed, len(decreases) > 0)
 					if cashResidual(p) < 0 {
 						decreases[p.InputID] = true
 					}
@@ -489,9 +518,12 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		case event.KillSwitchEventType:
 			var p event.KillSwitchPayload
 			if err := read(e, killSwitchVersions, &p); err != nil {
-				killed = true
+				killed = killUnread
 			} else if kills.applies(account, p) {
-				killed = p.Engaged
+				killed = killOff
+				if p.Engaged {
+					killed = killEngaged
+				}
 			}
 		case event.AlertAcknowledgedEventType:
 			// Only an acknowledgement for this account stops the repeats
@@ -1012,30 +1044,67 @@ func (d *stateDetails) of(detail string) string {
 // figure (owner decision 2026-10-17, docs/live-trading/plan.md section 7).
 //
 // withheld reports an earlier decrease still undecided, which goes on
-// withholding every buy whatever this reading found. An increase on a Normal
-// account with none, and the kill switch off (killed false), withholds and
+// withholding every buy whatever this reading found. Outside Normal, or with
+// the kill switch engaged or unread, what buys do is what the gate refuses
+// (refusedOutsideNormal), whichever way the cash moved. An increase on a
+// Normal account with none, and the kill switch off (killOff), withholds and
 // stops nothing, so it is for information: sent once, Standing
 // so that a new channel is told while it pends. Every other pending read
 // needs action and repeats (alerts-and-dashboard.md, "Action needed or for
 // information").
-func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays, killed, withheld bool) Alert {
+func pendingCashAlert(account string, boost bool, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays bool, killed killSwitch, withheld bool) Alert {
 	key := "reconciliation:" + e.ID + "@" + account
 	residual := cashResidual(p)
-	direction, buys := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it"
+	// withholds is what the cash read refuses for certain whatever the kill
+	// switch is: every buy while a decrease is undecided.
+	direction, buys, withholds := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it", ""
 	if withheld {
-		buys = "buys are withheld while an earlier cash decrease is undecided, and sells and exits continue"
+		withholds = "buys are withheld while an earlier cash decrease is undecided"
 	}
 	if residual < 0 {
-		direction, buys = "a decrease, like a withdrawal", "buys are withheld until the reader explains it, and sells and exits continue"
+		direction, withholds = "a decrease, like a withdrawal", "buys are withheld until the reader explains it"
+	}
+	if withholds != "" {
+		buys = withholds + ", and sells and exits continue"
+	}
+	detail := p.Detail
+	if refused := refusedOutsideNormal(boost, after, killed, withholds); refused != "" {
+		// The gate's detail states the cash read's effect on buys as if
+		// nothing else refused them, so only its figures are kept.
+		buys, detail = refused, withoutBuyEffect(detail)
+	}
+	if after.state == event.EngineStateHalted {
+		// Halted overrides Degraded (ADR 0019), so the gate's closing words
+		// on turning Degraded on cash do not hold: the detail keeps its
+		// figures and the reader's coverage only.
+		detail, _, _ = strings.Cut(detail, ", or it is Degraded on cash once ")
 	}
 	day := at.In(nysecalendar.NewYork).Format(time.DateOnly)
 	verb := "is"
 	if stays {
 		verb = "stays"
 	}
-	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; it becomes Degraded if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
-		direction, day, verb, after.name(), buys, day, event.PendingCashReadSessions)
-	noAction := residual > 0 && !withheld && !killed && (after.state == "" || after.state == event.EngineStateNormal)
+	// An unexplained difference is Degraded on cash: it widens a Degraded
+	// scope to cash, leaves one already on cash as it is, and Halted
+	// overrides it (ADR 0019; risklimit.Gate.tighten).
+	becomes := "it becomes Degraded"
+	switch {
+	case after.state == event.EngineStateHalted:
+		becomes = "it stays Halted"
+	case after.state == event.EngineStateDegraded && slices.Contains(after.cash, event.ReconciliationComponentCash):
+		becomes = "it remains Degraded on cash"
+	case after.state == event.EngineStateDegraded:
+		becomes = "its Degraded scope takes in cash"
+	}
+	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; %s if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
+		direction, day, verb, after.name(), buys, becomes, day, event.PendingCashReadSessions)
+	if after.state == event.EngineStateDegraded && killed != killEngaged {
+		// The gate was told no unknown order, so the advice to treat their
+		// instruments as frozen comes with what stops them (unknownOrdersNote),
+		// unless the kill switch already does.
+		rest += after.unknownOrdersNote(boost)
+	}
+	noAction := residual > 0 && !withheld && killed == killOff && (after.state == "" || after.state == event.EngineStateNormal)
 	how := acknowledgeLine(key)
 	if noAction {
 		how = informationLine(key)
@@ -1044,9 +1113,87 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	return Alert{
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
-		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, event.FormatCents(abs(residual)), p.Currency, rest, p.ReconciliationID, p.Detail, end),
+		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
+}
+
+// killSwitch is the kill switch as the account's latest record of it leaves
+// it: off, engaged, or unread when that record does not read, so it may be
+// engaged.
+type killSwitch int
+
+const (
+	killOff killSwitch = iota
+	killEngaged
+	killUnread
+)
+
+// refusedOutsideNormal states what the gate refuses in after's state with the
+// kill switch as killed, in the gate's order of checks (risklimit.Gate.Check;
+// ADR 0026, points 3 and 4): Halted refuses every order, then the kill switch
+// every order, both passing only the margin account's one sale back to 98%
+// (boost; ADR 0019, amended 2026-10-15 and 2026-10-16); then Degraded refuses
+// every buy and the orders of the instruments its scope freezes (ADR 0019,
+// amended 2026-09-24), every sell sized from IBKR's latest holding. When the
+// kill-switch record does not read, the switch may be engaged: the text gives
+// first what is refused for certain (Degraded's refusals, or on a Normal
+// account withholds, the cash read's refusal of buys, "" when it refuses
+// none), then what an engaged switch would refuse. An engaged switch on an
+// account not Degraded likewise follows withholds when it is not "", as
+// Degraded already refuses every buy. It is "" on a
+// Normal account with the kill switch off, where the cash read alone decides.
+func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withholds string) string {
+	all := "every order is refused: buys, sells and exits"
+	if boost {
+		all = "every order is refused but the one sale back to 98%: buys and every other sell"
+	}
+	certain := withholds
+	switch {
+	case after.state == event.EngineStateHalted:
+		return "while it is Halted " + all
+	case killed == killEngaged:
+		engaged := "the kill switch is engaged, so " + all
+		if withholds == "" || after.state == event.EngineStateDegraded {
+			return engaged
+		}
+		return withholds + "; " + engaged
+	case after.state == event.EngineStateDegraded && after.cashOnly():
+		certain = "while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding"
+	case after.state == event.EngineStateDegraded:
+		certain = "while it is Degraded every buy is refused; " + after.frozen() + degradedSale(boost, "; ") + strings.TrimSuffix(after.otherSells(), ".")
+	}
+	if killed != killUnread {
+		if after.state == event.EngineStateDegraded {
+			return certain
+		}
+		return ""
+	}
+	unread := "the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + all
+	if certain == "" {
+		return unread
+	}
+	return certain + "; " + unread
+}
+
+// withoutBuyEffect is the risk gate's pending-cash-read detail without the
+// effect on buys it gives after the direction, which holds only on a Normal
+// account with the kill switch off (risklimit.PendingCashDirection). It cuts
+// the gate's own effect texts; a detail carrying neither is cut to its first
+// clause, the figures of the difference, when it has the gate's
+// "pending-cash-read: " lead-in and a "; " after them, and is otherwise
+// replaced by a fixed text pointing to the journal, so an effect worded
+// otherwise is never kept (AGENTS.md, fail closed on unknown).
+func withoutBuyEffect(detail string) string {
+	for _, effect := range []string{risklimit.PendingCashIncreaseEffect, risklimit.PendingCashDecreaseEffect} {
+		if strings.Contains(detail, ": "+effect) {
+			return strings.Replace(detail, ": "+effect, "", 1)
+		}
+	}
+	if first, _, found := strings.Cut(detail, "; "); found && strings.HasPrefix(first, "pending-cash-read: ") {
+		return first
+	}
+	return "pending-cash-read (detail in the journal)"
 }
 
 // cashResidual is the cash p found unexplained, in cents.
@@ -1150,19 +1297,30 @@ func (g gateState) frozen() string {
 		parts = append(parts, treat)
 	}
 	if len(parts) == 0 {
-		return "the instruments its scope names are frozen"
+		// A scope that names nothing freezes every instrument, as freezes
+		// fails closed.
+		return "every instrument is to be treated as frozen, since its scope names none"
 	}
 	return strings.Join(parts, "; ")
 }
 
 // otherSells states what the sells outside the frozen instruments do: they
 // continue, unless its orders freeze every instrument
-// (everyInstrumentFrozen), so no other sell goes.
+// (everyInstrumentFrozen) or its scope names nothing (freezes), so no other
+// sell goes.
 func (g gateState) otherSells() string {
-	if g.everyInstrumentFrozen() {
+	if g.everyInstrumentFrozen() || g.scopeless() {
 		return "no other sell goes."
 	}
 	return "sells of other instruments continue."
+}
+
+// scopeless reports that the state names no instrument, order or cash
+// component and its orders are neither unstated nor unknown, a Degraded
+// record that should not occur (name), which freezes treats as freezing
+// every instrument.
+func (g gateState) scopeless() bool {
+	return len(g.instruments)+len(g.orders)+len(g.cash) == 0 && !g.ordersUnstated && !g.ordersUnknown
 }
 
 // unknownOrdersNote is the sentence that follows the effect when the
@@ -1202,7 +1360,13 @@ func (g gateState) unknownOrdersNote(boost bool) string {
 		"journal-query operator on this run's log shows the incident's ID."
 }
 
-func abs(c int64) int64 { return max(c, -c) }
+// formatSize prints cents as their size in dollars, without a sign. It drops
+// event.FormatCents' minus sign rather than negating first, so math.MinInt64,
+// whose negation overflows back to itself, prints its true size rather than a
+// negative "decrease" (docs/manual/reconciliation.md, "A deposit or
+// withdrawal you make"). Every other value prints exactly as event.FormatCents
+// of its absolute value.
+func formatSize(cents int64) string { return strings.TrimPrefix(event.FormatCents(cents), "-") }
 
 func slicesConcat(a, b []string) []string { return append(append([]string{}, a...), b...) }
 
@@ -1236,12 +1400,18 @@ func refusalAlerts(account string, e event.Envelope, p event.OrderRefusedPayload
 // attempt is unspent, so the program can still sell from the next good
 // snapshot, and the page gives the stops before any hand sale
 // (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 1).
+// On a blocked history it gives the sale-pending tail in place of the stops,
+// since a stop would strand the sale still to be decided.
 func staleSaleAlert(account, instance string, e event.Envelope, p event.SaleWithheldPayload, attempt attemptAdvice) Alert {
+	steps := handSaleSteps(account, instance, attempt)
+	if attempt.blocked() {
+		steps = salePendingTail(attempt.checkRefs)
+	}
 	return Alert{
 		Key: "missing-data:sale-withheld:" + e.ID, Kind: KindMissingData, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. Later stale refusals of this episode send nothing more; check the Gateway and the adapter. It is not an attempt: the program can still sell, from the next good IBKR snapshot, while what fired the sale is in force. %s",
-			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Reason, p.Detail, handSaleSteps(account, instance, attempt)),
+			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Reason, p.Detail, steps),
 	}
 }
 
@@ -1409,12 +1579,37 @@ func adapterUnitOf(instance string) string {
 // account, and attempt says whether it takes -sale-attempted. It runs as
 // ti-trader, the only user that reads the engine's folder (docs/manual/
 // operator.md).
+//
+// On a blocked history (attemptAdvice.blocked) the steps are the refusal
+// alone (refusalSteps): no cancel, sale, approval or restart step.
 func handSaleSteps(account, instance string, attempt attemptAdvice) string {
+	if attempt.blocked() {
+		return refusalSteps(instance, attempt.checkRefs)
+	}
 	if instance == "" {
 		return unknownInstance + ". Before selling by hand, follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded (docs/manual/states-and-kill-switch.md, 'Selling by hand safely')."
 	}
 	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
-	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt)
+	return fmt.Sprintf("Before you sell anything by hand, stop the adapter, then the engine: sudo systemctl stop %[2]s, then sudo systemctl stop %[3]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[2]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. Then cancel every open order on the instrument, the program's and any of your own, in IBKR's app, and confirm there that none is open, cancel-pending included; only then sell. Start the fresh run you approve only once your sale has filled or been cancelled; its approval states the book as it is after your sale (sudo -u ti-trader operator approve -log <previous run's log> -account %[1]s -by <you> -positions SYM=shares,... -cash <IBKR's TotalCashValue> -currency USD -out <approval>), typed right after reading the book in IBKR, or the fresh run's first reading is not the book it is compared with and the account halts as unverifiable. %[4]s Then start the adapter only after the fresh run's engine is running; never resume the stopped run: a resumed engine hands the adapter an order it had released but never sent, and the adapter sends it beside your sale.", account, adapter, engine, attempt.text)
+}
+
+// refusalSteps is what a page says to do on a blocked history where the
+// program will not make the sale: a listing after an earlier sale of the
+// incident could name it, so that sale may have reached IBKR and the
+// operator tool refuses approval from the log (ADR 0019, amended 2026-10-17,
+// reading 4). The owner stops the adapter, then the engine, as in "Selling
+// by hand safely", step 1, keeps both stopped, checks IBKR by orderRef for
+// the earlier sales refs before touching any order, since a cancel could hit
+// that sale or the evidence of it, and raises it (docs/manual/restart.md, "A
+// listing that could name the sale"). With no instance the stops come from
+// the reporter, and the refusal and check need no unit names.
+func refusalSteps(instance string, refs []string) string {
+	tail := "An earlier sale may have reached IBKR, so treat the attempt as spent: approval from this history is blocked. Keep the adapter and engine stopped, check IBKR open orders and executions by orderRef for " + strings.Join(refs, ", ") + ", and raise it (docs/manual/restart.md, \"A listing that could name the sale\"). Do not resume the stopped run: a resumed engine hands the adapter any order it had released but never sent, and the adapter sends it."
+	if instance == "" {
+		return unknownInstance + ". Follow the reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded. " + tail
+	}
+	adapter, engine := adapterUnitOf(instance), "ti-engine@"+instance
+	return fmt.Sprintf("Stop the adapter, then the engine: sudo systemctl stop %[1]s, then sudo systemctl stop %[2]s (two commands, so a failed adapter stop ends the procedure before the engine is stopped); if the first fails, stop there and read journalctl -u %[1]s before going on. The kill switch is not enough, because it does not stop the sale back to 98%%. %[3]s", adapter, engine, tail)
 }
 
 // rejectionAlert states the rejection that brought the account's Boost
@@ -1424,7 +1619,9 @@ func handSaleSteps(account, instance string, attempt attemptAdvice) string {
 // the account until the owner finds the reason and approves a fresh run,
 // while its sells, Boost's exit and the margin alarm's sale back to 98%,
 // still go (ADR 0026, point 4), so a sale by hand follows the hand-sale
-// procedure.
+// procedure. On a blocked history no fresh run can start from the log and
+// those sells may still go out, so the page gives no stop and no approval,
+// only the sale-pending tail (ADR 0019, amended 2026-10-17, reading 4).
 func rejectionAlert(account, instance string, e event.Envelope, w event.BoostReplan, inARow []event.BoostRejectedOrder, attempt attemptAdvice) Alert {
 	after := ""
 	for _, o := range inARow {
@@ -1432,19 +1629,32 @@ func rejectionAlert(account, instance string, e event.Envelope, w event.BoostRep
 			after = " after order " + orderName(o)
 		}
 	}
-	return Alert{
+	a := Alert{
 		Key: "replan-withheld:" + w.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected, two orders in a row; Boost buys stopped", account, w.ClientOrderID),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			w.ClientOrderID, w.Filled, w.Released, after, handSaleSteps(account, instance, attempt)),
 	}
+	if attempt.blocked() {
+		a.Body = fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s",
+			w.ClientOrderID, w.Filled, w.Released, after, noFreshRun(attempt.checkRefs))
+	}
+	return a
+}
+
+// noFreshRun closes a rejection page on a blocked history: the rejections
+// are still found and fixed, but no fresh run can start from the log, and
+// the program's sells still go, so the page ends with the sale-pending tail.
+func noFreshRun(refs []string) string {
+	return "Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections) and fix it. No fresh run can start from this log. " + salePendingTail(refs)
 }
 
 // stoppedRejectionAlert states an order the venue rejected after the stop,
 // the nth since it: a sell sent while buys are stopped, which is planned
 // again at each decided session while it is due, or an order released
 // before the stop; it names the two rejections that stopped buys (ADR 0026,
-// points 2, "Boost", amended 2026-10-18, and 4).
+// points 2, "Boost", amended 2026-10-18, and 4). On a blocked history it
+// closes as rejectionAlert does.
 func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.BoostReplan, nth int, inARow []event.BoostRejectedOrder, attempt attemptAdvice) Alert {
 	stoppedBy := ""
 	if len(inARow) > 0 {
@@ -1454,12 +1664,17 @@ func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.B
 		}
 		stoppedBy = " Buys were stopped by the rejections of orders " + strings.Join(names, " and ") + "."
 	}
-	return Alert{
+	a := Alert{
 		Key: "rejected-while-stopped:" + r.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)", account, r.ClientOrderID, ordinal(nth)),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, handSaleSteps(account, instance, attempt)),
 	}
+	if attempt.blocked() {
+		a.Body = fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s",
+			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, noFreshRun(attempt.checkRefs))
+	}
+	return a
 }
 
 // orderName writes a Boost order rejected in a row by its client order ID
@@ -1598,7 +1813,8 @@ func HeartbeatUncheckedAlert(account string, err error, at time.Time) Alert {
 }
 
 // ChannelRefusedAlert reports that the reporter set a delivery channel aside,
-// for an empty or malformed secret or setting, and sends this run's alerts on
+// for an empty or malformed secret or setting (refused records in the state
+// file are ChannelRecordsRefusedAlert's), and sends this run's alerts on
 // the other channels: one channel's configuration must never silence the
 // rest (ADR 0019, "Alerting": an alert is a safety requirement). err never
 // carries a secret's value. The key is the account, the channel and the
@@ -1609,6 +1825,18 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 		Title: fmt.Sprintf("%s: the reporter cannot deliver to %s", account, channel),
 		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (`sudo ti-secrets edit secrets.env`; on disk it is encrypted, /etc/trend-investing/secrets.env.gpg) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
 	}
+}
+
+// ChannelRecordsRefusedAlert reports that the reporter set a delivery channel
+// aside because its records in the state file are refused. Its title is the
+// set-aside alert's, so the same manual row is found, but the secrets are not
+// at fault: the owner keeps the state file and has the record corrected
+// (ADR 0019, "Alerting": fail closed, a page is never withheld; alerts and
+// dashboard, "What can go wrong"). The key is the set-aside alert's.
+func ChannelRecordsRefusedAlert(account, channel string, err error, at time.Time) Alert {
+	a := ChannelRefusedAlert(account, channel, err, at)
+	a.Body = fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels. The secrets are not at fault: keep the state file as it is (do not move or edit it yourself) and see the manual's alerts and dashboard chapter, \"What can go wrong\", for the refused repeat counts, and journalctl -u ti-reporter@<instance>.", channel, err)
+	return a
 }
 
 // ChannelRepeatedAlert reports that -channel names a channel again. Only the
@@ -1643,19 +1871,53 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // broken, so the equity comparison runs over the intact runs alone. The key
 // is the account, the break's link and its cause, so one break is one
 // incident and the same link broken for another reason (a restored log that
-// is not the one approved) is another; the reporter forgets the account's
+// is not the one approved) is another. An earlier log that repeats a key
+// shares its cause with one that cannot be read but takes the opposite
+// remedy, so its key also carries historyRepeatsKeyMarker: a break whose
+// reason becomes a repeated key is a new alert, carrying only the leave-it
+// advice (AGENTS.md rule 6; restart.RepeatsKey). It does not withdraw an
+// earlier alert for the same link: that one stays until the chain is found
+// whole. The reporter forgets the account's
 // keys when a later firing finds the chain whole, so a break after a repair
 // alerts again. It is routine: no figure the engine trades by depends on
 // the history.
+//
+// The remedy's wording is fixed per kind of break. An earlier log that
+// repeats a key (restart.RepeatsKey) gets only the advice to leave it
+// exactly as it is, a stop for a person, and no restore advice at all
+// (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Any other break at an earlier log gets the remedy that first says
+// to read the reason for a repeated key, then the restore advice for any
+// other earlier log. A break at a log itself
+// (Previous empty) names no earlier log, so it gets no restore advice: keep
+// that log unchanged and stop for a person (docs/manual/restart.md), except
+// an IRA log whose run refused its approval and accepted none, which takes
+// restart.md's row for that refusal (alerts-and-dashboard.md, "The history
+// across restarts").
 func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	broken := h.Broken
+	remedy := fmt.Sprintf("The break is at %s itself, so no earlier log is named: keep %s unchanged and stop for a person (docs/manual/restart.md), unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal; no backup mends a break at a log itself, and a log is never edited, deleted or put back from quarantine.", broken.Run, broken.Run)
+	switch {
+	case restart.RepeatsKey(broken):
+		remedy = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\")."
+	case broken.Previous != "":
+		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
+	}
+	key := HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause
+	if restart.RepeatsKey(broken) {
+		key += historyRepeatsKeyMarker
+	}
 	return Alert{
-		Key: HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
+		Key: key, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the history of earlier runs is unavailable", account),
-		Body: fmt.Sprintf("%s (%v). The equity comparison, on the dashboard and in the daily summary, runs from %s, the first intact run it includes, until the chain is whole; the incident alerts, the engine state and the day's figures are the current run's and are unaffected. Restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine.",
-			HistoryUnavailable(broken), broken, historyStartsAt(h)),
+		Body: fmt.Sprintf("%s (%v). The equity comparison, on the dashboard and in the daily summary, runs from %s, the first intact run it includes, until the chain is whole; the incident alerts, the engine state and the day's figures are the current run's and are unaffected. %s",
+			HistoryUnavailable(broken), broken, historyStartsAt(h), remedy),
 	}
 }
+
+// historyRepeatsKeyMarker ends the key of a history-unavailable alert whose
+// break is an earlier log that repeats a key (restart.RepeatsKey).
+const historyRepeatsKeyMarker = ":repeats-key"
 
 // HistoryUnavailableKeyPrefix begins the key of every history-unavailable
 // alert of account, so the reporter can forget them once the chain is whole.

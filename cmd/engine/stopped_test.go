@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // stoppedMarkStart begins the mark a clean stop leaves at the end of a
@@ -264,7 +266,7 @@ func TestNoRefusalSuggestsResumingACleanlyStoppedRun(t *testing.T) {
 		if !stopped {
 			asCrashed(t, first.logPath)
 		}
-		old := committedPrefix(t, first.logPath, dir, "elsewhere", 2, time.Now())
+		old := committedPrefix(t, first.logPath, t.TempDir(), "elsewhere.log", 2, time.Now())
 		empty := committedPrefix(t, first.logPath, dir, "empty.log", 0, time.Now().Add(time.Hour))
 		attempt := committedPrefix(t, first.logPath, dir, "attempt.log", 2, time.Now().Add(2*time.Hour))
 		resume := func(path string) options {
@@ -331,6 +333,9 @@ type holdingSink struct {
 	journal.SyncWriter
 	hold             *atomic.Bool
 	entered, release chan struct{}
+	// fail, when set and true, fails every write from the held one on, as
+	// a failing disk does.
+	fail *atomic.Bool
 }
 
 func (s holdingSink) Write(p []byte) (int, error) {
@@ -338,7 +343,76 @@ func (s holdingSink) Write(p []byte) (int, error) {
 		close(s.entered)
 		<-s.release
 	}
+	if s.fail != nil && s.fail.Load() {
+		return 0, errors.New("disk failed")
+	}
 	return s.SyncWriter.Write(p)
+}
+
+// TestTheRunEndsNamingALaterRecordingFailureOfTheAbandonedDecision: a
+// decision passes its deadline while its group is being written, the next
+// frame on that connection repeats a top-level key, and the disk then fails
+// that group. The run ends with an error that names the refusal first and
+// the recording failure after it, in the manual's words (ADR 0014; ADR 0027,
+// sections 4 and 5; docs/manual/engine.md, "What can go wrong, and what the
+// program does then").
+func TestTheRunEndsNamingALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
+	sink := holdingSink{hold: &atomic.Bool{}, entered: make(chan struct{}), release: make(chan struct{}), fail: &atomic.Bool{}}
+	original := durableLogSink
+	durableLogSink = func(file *os.File) journal.SyncWriter { sink.SyncWriter = file; return sink }
+	t.Cleanup(func() { durableLogSink = original })
+	var once sync.Once
+	release := func() { once.Do(func() { close(sink.release) }) }
+	t.Cleanup(release)
+
+	opts := nextRun(t, t.TempDir(), "1")
+	opts.decisionTimeout = 2 * time.Second
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.sessions(0, 1)
+	held, err := json.Marshal(identityBar(t, feed, 1, sourceMarketData, feed.sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = feed.client.Close()
+	conn, replies := dialAfterClose(t, opts.socketPath)
+	defer func() { _ = conn.Close() }()
+	reply := func(what string) transport.Response {
+		t.Helper()
+		line, err := replies.ReadBytes('\n')
+		var r transport.Response
+		if err != nil || json.Unmarshal(line, &r) != nil || r.Error == nil {
+			t.Fatalf("the reply to %s is %.300s (%v), want an error", what, line, err)
+		}
+		return r
+	}
+	sink.fail.Store(true)
+	sink.hold.Store(true)
+	if _, err := conn.Write(append(held, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sink.entered:
+	case <-time.After(testWaitBound(t)):
+		t.Fatal("the held bar never reached the durable log")
+	}
+	if r := reply("the held bar"); r.Error.Code != transport.CodeTimeout {
+		t.Fatalf("the held bar was answered %+v, want its timeout", r.Error)
+	}
+	if _, err := conn.Write([]byte(`{"id":"a","id":"b"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if r := reply("the duplicate frame"); r.Error.Code != transport.CodeInvalidFrame {
+		t.Fatalf("the duplicate frame was answered %+v, want the duplicate-key refusal", r.Error)
+	}
+	release()
+	err = stop()
+	if err == nil || !errors.Is(err, errRefusedDuringDecision) || !errors.As(err, new(*journal.DurabilityError)) {
+		t.Fatalf("run = %v, want the refusal and the abandoned decision's durability failure", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "the decision still running then failed to record: engine: recording failed, so the run stops; recover the log to see where it ends") {
+		t.Fatalf("run = %v, want the recording failure in the manual's words", err)
+	}
 }
 
 // TestAStopDuringAnInputMarksTheLogAfterItsGroup: an input the engine had

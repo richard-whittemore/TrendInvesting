@@ -64,6 +64,35 @@ The key comes from `MASSIVE_API_KEY` in the environment, else
 Mac Keychain item `MASSIVE_API_KEY`. It is sent only as a request header and
 only to `https://api.massive.com`. It is never printed, logged or written.
 
+The secrets file may be laid out one of two ways. It may hold the key alone,
+on one line. Or it may hold `NAME=VALUE` lines, like the server's
+`secrets.env`: then only the one `MASSIVE_API_KEY=` line is read, and every
+other entry is ignored. Blank lines and `#` comment lines are ignored in both
+layouts, spaces and tabs around a line and Windows line endings are dropped,
+and so is a UTF-8 byte-order mark. Only a newline ends a line: a form feed,
+a Unicode line or paragraph separator or a no-break space inside the key is
+not a line end or padding, so the key is refused, never cut short. Anything
+else is refused, and nothing is fetched: a file that is not UTF-8 text; a
+file with any line, a comment line included, that holds a line break other
+than the newline (a carriage return not just before it, a form feed, a
+Unicode line or paragraph separator and the like), since such a break could
+hide the key line inside a comment; a
+file of more than one line with no `=` in it; a `NAME=VALUE` file with a line
+whose part before the first `=` is not a variable name (letters, digits and
+`_`, not starting with a digit: a value wrapped onto a second line, say, or
+`=value` or `two words=1`), or with no `MASSIVE_API_KEY=` line, an empty one,
+or two of them, or whose line right after the `MASSIVE_API_KEY=` line is an
+entry with an empty value or one made only of `=` (the shape of a key's tail
+wrapped onto a second line, such as `abcd==`; put a blank line or a comment
+between the key and an entry left empty); or a key that is not one run of printable ASCII characters
+with no space, quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
+contains `=` must be given in the `MASSIVE_API_KEY=` form, which keeps
+everything after the first `=`. The refusal names the file but never shows
+anything in it. A file with nothing but blank and comment lines counts as no
+key, so the Keychain is tried next. (The daily data job,
+`ti-data`, always reads the `MASSIVE_API_KEY=` line; see "The daily data
+job".)
+
 ## Recording
 
 Each answer becomes `DIR/<kind>_<session>.json` (splits and dividends also
@@ -87,12 +116,51 @@ for how diagnostics display them.
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
 name unchanged. Earlier files from the same run stay in place.
-After the link the whole file is visible. The job syncs the directory
-and, for recordings, the parent of each directory it created. If a sync
-fails, the command reports `NotDurable` and exits 1. The file is already
-installed but its name may not survive a power cut. Check that it reads,
-keep it in place and resolve the disk fault. A second write to that name
-will be refused.
+After the link the whole file is visible. For a recording, the job syncs
+the file's directory, then the parent of each directory it created to
+reach it, innermost first. The standalone `marketdata encode` command
+syncs only the stream's existing destination directory.
+
+Every time `ti-data` installs or reuses a stream, it syncs the run folder,
+then the instance folder (`boost` or the Momentum instance), then the
+streams root and finally the root's parent (ADR 0018). This includes
+folders left by a refused or interrupted firing, even if Momentum wrote
+only the lock file and an empty manifest.
+The folder holding the streams root must already exist. The job
+creates at most the streams root itself, so the last folder it syncs
+already holds every name it creates. Otherwise it refuses and exits 1
+before making any folder: create that folder, then run it again.
+
+If any of these directory syncs fails, the command reports `NotDurable`
+and exits 1. The file is already installed but its name may not survive
+a power cut. Check that it reads, keep it in place and resolve the disk
+fault. A second write to that name will be refused.
+
+If all syncs succeed but the temporary file (`<random>.part` in the same
+folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
+The message names the installed file first and the temporary file after it.
+The installed recording or stream is durable by then. Keep it in place
+and do not record or re-fetch it again. Fix the fault (a full disk or
+wrong permissions, say), then delete the named `.part` file by hand.
+The next run reuses the installed file.
+If both a directory sync and cleanup fail, the job reports `NotDurable`.
+
+After a power cut, check that the stream and its run folder are still
+there. If either is gone, write nothing and stop: stop every data timer
+(`ti-data.timer` and each `ti-data@*.timer`), do not run `provision.sh` or
+restart the server (either one starts the timers again) while it waits,
+and alert the owner. Do not restore the server snapshot for it, since that
+rolls back both accounts.
+
+If the whole run folder is gone, a firing that runs anyway writes nothing
+and refuses. A timer firing cannot start a run's stream over, because only
+the warm-up (`--backfill-from`) does. If the engine's log holds no committed
+delivered input (market data, or the adapter's snapshots and marks), the
+message says the run has no stream yet and tells you to run the warm-up.
+If it holds any, the message says to bring it to the owner, who puts an
+earlier run's log back. Do not run the warm-up, and do not put any log back
+yourself: the message does not know the folder was lost, so leave it for
+the owner.
 
 Massive request logs and errors use fixed endpoint names such as
 `grouped bars` and `tickers`. The error for a failed request or page of one
@@ -946,11 +1014,11 @@ approval and the configuration never count) holds copied history, which a
 fresh run's log cannot, so the message says "the log <path> already holds
 N committed delivered inputs beyond its configuration", N counting delivered
 inputs only (market data and the adapter's snapshots and marks), that if it is a crash resume
-of an earlier run you restore that run's log beside it and start again, and
-that you do not run a warm-up under this name; if a stream folder with no
-log beside it exists, the message names it as the likely first run's.
-Restore the log from the backup rather than running a warm-up for the new
-name. A fresh run's log holds nothing but its configuration and approval,
+of an earlier run you do not run a warm-up under this name, and that
+the job writes nothing, stops for the owner, who puts that run's own log back
+beside it as the engine wrote it; if a stream folder with no log beside it
+exists, the message names it as the likely first run's. Never restore a
+server snapshot for it, and never run a warm-up for the new name. A fresh run's log holds nothing but its configuration and approval,
 and only that gets the "No warm-up yet" instruction (below). While the
 first log is there, a warm-up run for the resumed `TI_RUN` makes no second
 folder: it writes the next day into the first run's folder like any day. If
@@ -973,16 +1041,21 @@ warning) naming its folder, and both stop, naming the skipped folders
 ("cannot be matched to any run"), whether or not a folder of the running
 run's own name exists: the skipped log may be this resumed run's own first
 log with a damaged head, and a warm-up for the new name would deliver the
-whole warm-up again to a run whose log already holds it. If this run is a
-crash resume, restore its first run's log from the backup as the engine
-wrote it; if the log is an old run's, once that run has ended move its
-folder out of `streams/boost/` and its log out of the engine's log folder
+whole warm-up again to a run whose log already holds it. Whatever the
+logs turn out to be, the job writes nothing and stops: stop every data
+timer, keep the logs and folders as they are and bring it to the owner;
+never restore a server snapshot for it. What is then done with them is the
+owner's decision. If this run is a crash resume, the owner finds the first
+run's log, as the engine wrote it. Only if a log is an old run's and that
+run has ended does the owner move its folder out of `streams/boost/` and
+its log out of the engine's log folder
 (`/var/lib/trend-investing/engines/<instance>/`, beside the running log),
-and keep both as evidence in a folder outside both: a durable log is never
+keeping both as evidence in a folder outside both: a durable log is never
 edited or deleted. A log whose first records name this run is read
 whole: if it cannot be read, both stop, naming it ("names this run in its
-first records but cannot be read"); restore it from the backup as the
-engine wrote it.
+first records but cannot be read"); keep that log as the engine wrote it and
+bring it to the owner, with every data timer stopped and nothing written;
+never restore a server snapshot for it.
 
 A run is taken for a resume of the run whose folder it finds only when its
 log begins with that run's records, copied exactly: `-resume` writes the
@@ -993,8 +1066,9 @@ The data job and the adapter recompute the hashes of the copied records
 in both logs, chaining them as the engine does. A mismatch between a
 stored hash and the recomputed hash stops both. The data job also checks
 every record the resumed run committed after the copy. If it reports
-"does not follow its record hash chain", restore the named log from the
-backup as the engine wrote it. Never edit it.
+"does not follow its record hash chain", keep the named log as the engine
+wrote it, stop every data timer, write nothing and bring it to the owner;
+never restore a server snapshot for it. Never edit it.
 
 The first run must also have committed more
 than its configuration: the hash chain cannot tell a resume of a run that
@@ -1068,14 +1142,15 @@ in place. Follow [Recording](#recording) before retrying.
   command's date. It is given only to a fresh run, whose log holds nothing
   but its configuration, approval and any operator inputs; a log that
   already holds committed delivered inputs is a crash resume whose first log is missing, and the
-  message says to restore that log instead (next but one, below).
+  message says to bring it to the owner instead (next, below).
 - **A log that already holds committed delivered inputs, with no stream folder of its
   run** (a crash resume whose first run's log is missing from the engine's
   folder: "A crash resume", above): the data job and the adapter refuse,
   naming the log and its count of committed delivered inputs, and the stream folder with no
-  log beside it as the likely first run's. Restore the first run's log
-  from the backup, unchanged, and start again; do not run a warm-up under
-  the new name.
+  log beside it as the likely first run's. Write nothing,
+  stop every data timer and bring it to the owner, who puts the first run's
+  log back, unchanged, and starts again; never restore a server snapshot
+  for it, and do not run a warm-up under the new name.
 - **The engine's durable log cannot be read** or its first input is not a Boost configuration.
 - **The configuration file and the engine's log disagree**: the file was
   edited after the engine started. Put the file back as the engine started
@@ -1117,8 +1192,8 @@ in place. Follow [Recording](#recording) before retrying.
   history is wrong from that date on: stop the engine, and start a new run
   (a fresh `TI_RUN`, `docs/runbooks/durable-log.md`) with its own warm-up,
   which builds the whole history with the action in it. If a file was edited
-  or removed, restore it from the backup, unchanged ([server](server.md),
-  "Backups"). If it began after a new
+  or removed, keep the run's files exactly as they are, stop every data
+  timer and bring it to the owner; never restore a server snapshot. If it began after a new
   ti-data build was installed, put the previous build back
   (`/opt/trend-investing/bin/ti-data`) and the job carries on; install a new
   build only together with a fresh engine run and its warm-up, or check it
@@ -1426,6 +1501,15 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   only.
 - "the momentum configuration ... is not the one the engine's durable log
   ... holds": the file was edited after the engine started; put it back.
+- `NotDurable` or `NotCleanedUp` naming a `sectors-iwv_` or
+  `sectors-nasdaq_` file: the labels are recorded and the file is in place,
+  but its folder sync or the removal of its temporary file failed. The job
+  stops before any request to Massive and publishes no new
+  stream; it never reports such labels as not recorded. Settle it as in
+  "When a file is installed" ([Recording](#recording)), then start the job
+  again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
+  labels and fetches only the sector sources still missing for that
+  session, possibly none.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows
@@ -1444,26 +1528,80 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "cannot read holdings: account.snapshot version ..." (or a fill's or an
   approval's), or "does not follow its record hash chain": the engine's log
   holds an input this build does not read, or was changed after the engine
-  wrote it. Nothing is written; restore the log from the backup, or install
-  the build that reads that version.
+  wrote it. Nothing is written. For a version this build does not read,
+  install the build that reads it; for a log changed after the engine wrote it,
+  keep it as it is, stop every data timer and bring it to the owner (never
+  restore a server snapshot for it).
 - "the run's files are not one unbroken chain", "... is missing: the job
   published it", or "... changed since it was published": a file the job
-  wrote for the run is gone or changed. Restore it from the backup,
-  unchanged; never write it again.
+  wrote for the run is gone or changed. Write nothing and stop: stop every
+  data timer (`ti-data.timer` and each `ti-data@*.timer`), run neither
+  `provision.sh` nor a server restart while it waits (either one starts
+  the timers again), keep the file as it is if it is there, and bring it
+  to the owner. The message says the same: "write nothing, stop every data
+  timer, keep ... and bring it to the owner; never restore a server
+  snapshot for it". The backup is the whole-server snapshot ("Backups" in
+  the server chapter), so a restore rolls back both accounts' records.
+  Never write the file again.
 - "the IBKR adapter would refuse ...": the job checked a new file as the
   adapter would and did not list it. "A file the adapter would refuse",
   below, says what is left on disk and what to do.
 - "holds stream files but no manifest" or "the run's manifest ... cannot
-  be read": restore `manifest.json` from the backup, unchanged. Without
-  one, rebuild it by hand: the warm-up command above with
-  `--rebuild-manifest` in place of `--backfill-from ...` takes in every
-  file in chain order, each only if it encodes again byte for byte and the
-  adapter would not refuse it, and
+  be read": never restore `manifest.json` from the backup (the
+  whole-server snapshot, which rolls back both accounts); the message
+  says so too. Write nothing and stop the data timers as the
+  "... is missing: the job published it" entry above says, and bring it
+  to the owner. The owner rebuilds the manifest and starts the timers
+  again only once the rebuild succeeds. The rebuild is the warm-up command
+  above with `--rebuild-manifest` in place of `--backfill-from ...`. It
+  takes in every file in chain order, each only if it encodes again byte
+  for byte and the adapter would not refuse it, and
   refuses, writing no manifest, if any differs (then the run's history no
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
-  It refuses while the manifest can be read: a file the manifest lists that
-  is gone is restored from the backup, never forgotten by a rebuild.
+  Before it writes the manifest it reads the engine's log again and checks
+  the files against it: if the newest file was lost with the manifest, the
+  files left still form an unbroken chain, and a manifest rebuilt from them
+  would end one file early and let the next firing write that session
+  again. So it refuses, writing no manifest, unless the newest stream file
+  ends at or after the last session the engine's log has read (the newest
+  session of any bar, universe, history or session close it has committed,
+  so a session whose bars it read but whose close it did not still counts;
+  the adapter may not have delivered the newest files yet, so a file the log has not
+  read is taken in): "--rebuild-manifest refused: the run's newest stream
+  file ... ends at ..., before ..., the last session the engine's log ...
+  has read, so a file the job published is gone; write nothing, stop every
+  data timer, keep the run's files as they are and bring it to the owner;
+  never restore a server snapshot for it". It also refuses unless every
+  market-data input the log has committed is in a file left: a file opens
+  with its calendar, and a retraction may be the first thing the engine
+  reads from it, so an engine that committed only those from the newest
+  file before it was lost has read no session past the files left
+  ("--rebuild-manifest refused: the engine's log ... has read the input
+  ..., which no stream file of the run holds, so a file the job published
+  is gone", with the same remedy). A log it cannot read refuses
+  the same way ("--rebuild-manifest refused: the engine's log cannot be
+  read to check the run's files against it: ..."), and so does a log
+  holding a market-data input whose session cannot be read ("... whose
+  session cannot be read") or one of a kind this job does not write ("...
+  of a kind this job does not write, so the session it belongs to is not
+  known": an input kind from a newer build, say, which may belong to a
+  session it cannot see). If every stream file was lost with the manifest,
+  the run's folder is empty but its log has read sessions, or only a
+  calendar or retraction: both the rebuild
+  and the warm-up refuse, writing nothing ("--rebuild-manifest refused: the
+  run has no stream file, but the engine's log ... has read sessions
+  through ... (or "has read the input ..."), so the files the job
+  published are gone and no warm-up is
+  to be run for the run", or the same after "nothing is written for the run
+  ..." for the warm-up), since a warm-up would write again the history the
+  engine has read; keep the run's folder and the engine's log as they are.
+  Either way the timers stay stopped and the owner decides; usually the run
+  is replaced by a fresh run with its own warm-up.
+  It refuses while the manifest can be read ("--rebuild-manifest refused:
+  the run's manifest ... can be read"): a file the manifest lists that
+  is gone is never forgotten by a rebuild: write nothing, stop the data
+  timers, and bring it to the owner, as the message says.
 - "the run's manifest lists ... which is not that file's name or a span of
   sessions", "the run's manifest ... does not list one unbroken chain of
   files", "ends at ..., not at the ... its manifest lists", or "manifest
@@ -1515,8 +1653,17 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   retraction is moved to `/var/lib/trend-investing/data/quarantine/` as for
   a wrong action recording.
 - "cannot read holdings: ... previous log ...": the fresh run took the
-  previous run's book, and that log is missing or not the one its approval
-  names. Restore it beside the run's log, as the engine wrote it.
+  previous run's book, and that log is missing, present but unreadable, or
+  not the one its approval names. If the log is there but is not the one
+  the approval names ("the previous log ... is not the one the Run approval
+  in ... names"), keep it as it is, stop every data timer and bring it to
+  the owner; never restore a server snapshot for it. If it is missing or
+  cannot be read ("cannot read holdings: the run of ... takes the book of
+  the previous run, whose log cannot be read: ...; write nothing, stop
+  every data timer, keep the logs as the engine wrote them and bring it to
+  the owner; never restore a server snapshot for it"), never edit it: keep
+  everything as it is and bring it to the owner. Only a log you moved
+  aside unchanged may be put back beside the run's log.
 - "the ranker refused" or "did not answer within 60 s": `universe-rank` is
   missing, from another build, or given another configuration
   ([momentum universe](momentum-universe.md), "What can go wrong").
@@ -1610,9 +1757,9 @@ If the new file fails, the job fails (exit status 1, and it pages) with
 - **"No manifest is written ... do not move it"**: a rebuild by hand
   (`--rebuild-manifest`) reads every file of the run this way, and one
   failed. Without the list, the job can't tell a leftover from a file the
-  engine has already read, so leave every file where it is. Restore
-  `manifest.json` from the backup if there is one; otherwise keep the message
-  and get help.
+  engine has already read, so leave every file where it is. Never restore a
+  server snapshot for it (it rolls back both accounts); keep the message
+  and bring it to the owner.
 
 Apart from that rebuild, a file the list already holds is not read this way
 again: the job checks its length and checksum, as before. What to do with one the adapter refuses is
@@ -1716,7 +1863,8 @@ adapter was stopped for some days), it takes them all, oldest first.
      `reading after the close could not stand for the close`, urgent, at the
      first failed reading. It comes once, with no reminder: later failures
      in a row, for whatever reason, send nothing more, until a reading
-     stands for the close. Only a run still open pages: once a later reading
+     stands for the close. A reading the log marks as refused by the engine
+     (from rules 1.46.0) does not end it. Only a run still open pages: once a later reading
      stands for the close, a channel that was never sent the page is not sent
      it, so a reporter reading an old log for the first time (after an
      upgrade, for example) pages nothing for a run that is over, and pages
@@ -1727,7 +1875,9 @@ adapter was stopped for some days), it takes them all, oldest first.
      came, the failure pages only if the next reading fails too, and not at
      all if the next one stands. A failed reading never sends both pages, and a
      run of failures that began with a withheld rebalance sends no second
-     one. A fresh run's first failed reading pages again. The page is the
+     one. Such a run ends at a later reading that stands for the close even
+     if the log marks that reading as refused, so the next failed reading on
+     a day with no decision pages again. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
 
    The daily summary of the session whose reading failed says "Cash drift:
@@ -1890,6 +2040,11 @@ every other input does ([re-delivery](redelivery.md)). So:
   restart, a reconnect, or a later file;
 - if it stops partway through a file, the next start carries on from the
   next line; the lines already sent are not sent again;
+- it reads a staged line only when it is exactly what it wrote: a whole
+  input of this batch's run, holding no number it never writes (`NaN`,
+  `Infinity`), naming no input an earlier line names, and the same as any
+  outbox copy under its ID. Anything else stops with "the staged batch ...
+  cannot be read", naming the line; nothing is struck or queued from it;
 - if it stops between writing down the files and the outbox write, the next
   start finds nothing of them in the outbox or in the engine's log, takes a
   fresh snapshot and hands them over then; if it stops just after the
@@ -1944,11 +2099,30 @@ it strictly and stops on anything it did not write.
 
 **What can go wrong, and what the adapter does.** In every case below it
 sends nothing from the file (or from any file after it), and stops for you
-with a message naming the file. To settle a refused file of **Boost's**: with
-the adapter stopped, move the file out of the run's folder (keep it, it is
-evidence; never edit it), run the data job again (`sudo systemctl start
-ti-data`), which writes the sessions again from its recordings, and start the
-adapter (`sudo systemctl start ti-adapter-boost`).
+with a message naming the file. To settle a refused file of **Boost's**, leave
+the adapter stopped and follow these steps in order. Boost's job keeps no list
+and writes the sessions of a moved file again, but a run of it already going
+listed the run's files when it started: a file moved out under it leaves the
+next file it writes starting after the moved one's sessions, and the adapter,
+which checks only that a file starts after the last session it delivered,
+would send it, so the engine would never read those sessions. Hence the timer
+is stopped and a running job waited for first, as for an IRA below. Do not
+run `provision.sh` or restart the server until you have finished: either one
+starts the timer again.
+
+1. `sudo systemctl stop ti-data.timer`. Do not stop the job itself.
+2. `systemctl is-active ti-data.service`. Repeat it until it says `inactive`
+   or `failed`: both mean the job is not running. `activating` means it still
+   is; it can take up to an hour.
+3. Move the file out of the run's folder (keep it, it is evidence; never edit
+   it).
+4. Run the data job again (`sudo systemctl start ti-data.service`, which
+   returns when the job has ended). It writes the sessions again from its
+   recordings.
+5. **Always:** `sudo systemctl start ti-data.timer`, and check that
+   `systemctl is-active ti-data.timer` says `active`. Until it runs again,
+   Boost gets no new prices.
+6. Start the adapter (`sudo systemctl start ti-adapter-boost`).
 
 **For an IRA, do not move the file yet.** Its job keeps a list of
 the files it published (`manifest.json`) and never writes one again: with a
@@ -2041,13 +2215,52 @@ Choose between them only with help.
   session the file's name gives. Something other than the data job wrote or
   changed it. Every waiting file is checked before anything is written down,
   so a refused file leaves nothing behind in the outbox.
-  One case of this: "line <n> closes session <date>, which is not after the
+  The reader refuses the file and names the line if any JSON object states
+  a field more than once, even with a matching checksum. This applies to
+  every input, including objects inside arrays such as universe rows. The
+  engine treats `close`, `CLOSE` and `cloſe` (long s) as the same field.
+  It also treats the Kelvin sign (`K`) as `K`. With both `close` and `CLOSE`
+  in a bar's `raw` object, the adapter could mark one price while the engine
+  reads another. It also refuses a field name holding a broken escape (a
+  lone surrogate, which the engine reads as a replacement character):
+  "line <n> has a field name '<name>' that is not valid UTF-8 text". And it
+  refuses a field name holding a character the adapter's Python does not
+  know (unassigned, or a noncharacter such as U+FFFE or U+FDD0 to U+FDEF):
+  "line <n> has a field name '<name>' holding a character this reader's
+  Unicode tables do not know". Either way the engine could match the name
+  onto another field. The name is shown in Python's quoted form, with such
+  a character written as an escape (`'close\ufffe'`, say). Keep the file
+  unchanged and ask the developer.
+  A different refusal is "line <n> closes session <date>, which is not after the
   session <date> an earlier line closes". The file's session closes go back
   or close one session twice: the data job wrote it wrongly or someone
   edited it. Keep the file as it is (it is evidence) and ask the developer;
   the IRA's job refuses such a new file before it lists it ("A file the
   adapter would refuse", above). A gap between closes is not refused by this
   check.
+  Another: "line <n> closes session <date> at <time>, which is not that
+  session's NYSE close <time>", "line <n> closes session <date> with event
+  time <time>, which is not its period_end <time> (ADR 0021)", "line <n>
+  closes session <date>, which is not an NYSE trading day", "line <n>
+  closes session <date>, in a year the NYSE calendar does not cover", "line
+  <n> closes session <date> with event time <time>, which cannot be read as
+  an instant", "line <n> closes a session with no period_end that can be
+  read", or "line <n> closes a session with a payload that does not carry
+  exactly the fields instrument_ids, period_end". Every session close must
+  sit exactly at its New York session's close by the NYSE calendar the data
+  job uses (4 p.m. New York, 1 p.m. on an early close), its event time must
+  be that same instant, and its payload must carry just those two fields,
+  spelled exactly (the engine does not tell `period_end` from `PERIOD_END`,
+  and would read the last one). The engine reads a close's session from its
+  UTC date. A close at the NYSE close always falls on the same date in New
+  York and in UTC, but a close at an arbitrary time need not: a close at
+  8 p.m. New York, say, is the next day in UTC, so the engine could read two
+  sessions as one. The data job writes every close at the NYSE close, so the
+  file was written wrongly or edited: keep it as it is and ask the
+  developer, as above. The calendar-year message
+  also comes when the calendar has not yet been extended to a new year
+  (`adapter/marketdata/nyse_calendar.py` covers 2022 to 2030); that needs a
+  new build.
 - **Two waiting files overlap**: a second file for the same session (a copy
   under another name, say), a file whose first session is not after the
   last session of the file before it, or two files naming the same input.
@@ -2078,8 +2291,13 @@ Choose between them only with help.
   stops and nothing is logged. The adapter never reads the file: every start
   and reading walks the earlier runs again, and a walk for both historical
   bases overwrites it. An earlier run's log that cannot be read, or whose record
-  hash chain is broken, does stop it, naming the log: restore it from the
-  backup as the engine wrote it.
+  hash chain is broken, does stop it, naming the log. Keep that log exactly
+  as it is, stop every data timer and bring it to the owner, as the data
+  job's own refusal of a damaged log says ("A crash resume", above); never
+  restore a server snapshot for it, since the only backup is the whole
+  server and restoring it rolls back both accounts ([server](server.md),
+  "Backups"). If the adapter's message still says to restore the log from
+  the backup, do not follow that part.
 - **The `.delivered` file cannot be read**: something other than the adapter
   changed it. The adapter stops before delivering anything. Restore it from
   the backup as it was ([server](server.md), "Backups"); never edit it.
@@ -2090,6 +2308,31 @@ Choose between them only with help.
   anything, even a part already in the outbox. Check IBKR first for any
   orders named in the stop. Leave the adapter stopped and involve the
   developer to restore both files together from backup. Never edit either.
+- **Saved inputs refused at start**: at startup, before it
+  resumes a batch or asks for a pending input again, the adapter holds every
+  saved input's own field names and its envelope's, whatever its type, and
+  the nested fields of every saved bar, session close and other data-job
+  input, to the same field-name
+  rule as a stream line (above: no field stated twice, whether spelled
+  exactly alike, written with an escape such as `\u0063lose`, or matched
+  only by the engine's case-insensitive match; no broken escape; no
+  character too new for its Python). It reads every field each input
+  states, so an exact repeat is refused too, and it reads the input's type
+  as the engine does, whatever its case (`TYPE` is the type; a pending
+  input that states its type only in another case is stopped first by the
+  margin check, as one that cannot be classified: [the IBKR
+  adapter](ibkr-adapter.md), "The margin ratio"). It checks the
+  pending input, every outbox entry and every line of the staged file this
+  run could resume. The data job never writes such an input, so a refusal
+  means an earlier build or a hand edit saved it. The stop names each
+  location, the input and the field, each name shown as the margin stops
+  show an ID (quoted, account numbers masked, control characters escaped,
+  cut to 64 characters), and nothing is resumed, rewritten or sent. With a
+  pending file there, its last line, the one a failed-unit page shows, says
+  the pending input may already have released orders, before the list of
+  files not to edit. Check IBKR first for any orders a pending input may
+  have released. Leave the adapter stopped, keep every file it names
+  unchanged and ask the developer.
 - **The link to IB Gateway drops while the snapshot is read**: nothing is
   written down or sent. Once the link is back and matched, the adapter takes
   a fresh snapshot and hands the file over then.
@@ -2162,15 +2405,28 @@ Choose between them only with help.
 - **A log beside a stream folder that cannot be read**: one whose first
   records cannot be read cannot be matched to any run. The adapter warns,
   naming its folder, and refuses to start ("cannot be matched to any run"),
-  whether or not a folder of the running run's own name exists: after a
-  crash resume, restore the first run's log from the backup; for an old
-  run's log, once its run has ended, move the folder out of `streams/boost/`
-  and its log out of the engine's log folder, beside the running log,
-  keeping both as evidence. One whose first records name this run but whose later
-  records cannot be read stops the adapter ("names this run in its first
-  records but cannot be read"), and one whose stated record hashes are not
-  the ones its records give stops it too ("does not follow its record hash
-  chain"): restore that log from the backup as the engine wrote it.
+  whether or not a folder of the running run's own name exists. After a
+  crash resume, keep the logs and folders exactly as they are, stop every
+  data timer and bring it to the owner, who finds the first run's log as
+  the engine wrote it; for an old run's log, once its run has ended, the
+  owner (not the operator) moves the folder out of `streams/boost/` and its
+  log out of the engine's log folder, keeping both as evidence in a folder
+  outside both. One whose first
+  records name this run but whose later records cannot be read stops the
+  adapter ("names this run in its first records but cannot be read"), and
+  one whose stated record hashes are not the ones its records give stops it
+  too ("does not follow its record hash chain"): keep that log exactly as it
+  is, stop every data timer and bring it to the owner. The market-data jobs
+  refuse the same logs, and for the unmatched log the adapter's message
+  gives this same remedy ("A crash resume", above); its messages for the
+  other two cases may still say to restore the log from the backup. Never
+  restore a server snapshot for any of these logs: the only backup is the
+  whole server, and restoring it rolls back both accounts
+  ([server](server.md), "Backups"). If the adapter's message says to restore
+  a log from the backup, do not follow that part; stop for the owner as this
+  chapter says.
+
+The adapter reads each staged line strictly. A line that states one field twice, states a number whose digits are not all zero but which reads as zero (`1e-400`), or holds an envelope with two field names that differ only in case stops delivery at that line, naming it, before anything of it is queued. Such a stop is raised at the line, so a damaged file may stop with the line's reason and not the digest check's.
 
 ## Dividend currencies
 
@@ -2451,11 +2707,15 @@ Recover the original listing from evidence.
    `the grouped and universe recordings of <date> hold different bars`,
    the new answer disagrees with the surviving universe. Keep that file
    too and stop for a person.
-   One failure is different: if the output says the file is recorded but its
-   folder could not be synced, the new grouped file is already in place.
-   Keep it, never quarantine it, and run the command again only after the
-   folder's disk is healthy: the retry then refuses because the file exists,
-   which is expected. Go on to step 3.
+   Two failures are different, because the new grouped file is already in
+   place. If the output reports `NotDurable` (the file is recorded but its
+   folder could not be synced), keep it, never quarantine it, and run the
+   command again only after the folder's disk is healthy: the retry then
+   refuses because the file exists, which is expected. If it reports
+   `NotCleanedUp` (the file is recorded and synced, but its temporary
+   `.part` file could not be removed), keep the new file, never quarantine
+   it, and do not re-fetch again: fix the fault, delete only the `.part`
+   file the message names, and go on. In both cases go on to step 3.
    Success prints the new path. No stream is written by this command.
 
 3. Only after the grouped file is safely installed, restart the timers
@@ -2597,13 +2857,18 @@ for the recording and encoding steps.
 | `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker> at reference rows N and M (expected one type per ticker)`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
 | `ti-data refused:` "run ... has no stream yet: run the warm-up once first" | No file is written | Run the one-time warm-up with the date it names ("The one-time warm-up") |
-| `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and restore a log that cannot be read from the backup as the engine wrote it; never edit it |
+| `ti-data refused:` "the run has no stream file, but the engine's log ... has read sessions through ..." (an IRA) | No file is written | Do not run the warm-up: the run's files are gone and the engine has read them. Stop every data timer, keep the run's folder and the engine's log as they are and bring it to the owner (never restore a server snapshot) ("A job for the IRAs") |
+| `ti-data refused:` the engine's durable log "cannot be read", "is not an engine durable log", "holds no committed configuration input: start the engine first", "holds no committed input, so it names no run", or the run's first input "is not its configuration" | No file is written | Start the engine once (so `run.env` and its log exist), check `TI_RUN`, and keep a log that cannot be read as the engine wrote it, stop every data timer and bring it to the owner (never restore a server snapshot for it); never edit it |
 | `ti-data refused:` "it is not a Boost configuration", "warm_up_start ... is not an NYSE session", "--backfill-from ... is not the configuration's warm_up_start", "session ... precedes the warm-up start", or "the Boost configuration ... is not the one the engine's durable log ... holds" | No file is written | Correct the date or put the configuration back as the engine started with it; an edited configuration is a new run |
 | `ti-data refused:` "the history ... holds N sessions; the indicators need M", or Massive returns nothing for a trading day | No new stream is published. Recordings already made stay. | For a history that is too short, choose an earlier `warm_up_start` (more sessions) inside Massive's two-year window; once the engine has started, a changed `warm_up_start` changes the recorded configuration, so it needs a new run. For an empty answer, follow the Massive grouped response row above. |
 | `ti-data refused:` "... differs from the stream its recordings and the engine log ... give now", or "cannot be encoded again from their recordings" (Boost) or "from its recordings" (the IRA) | No stream file is written at this firing, and the old file is not rewritten: the engine may already have read it. Boost checks every file at every firing, so its refusal repeats. The IRA checks a published file again only at some firings: the refusal repeats after a changed split or dividend recording or during manifest recovery, but if the file was checked only because it was requested, a later firing may go on publishing, so stop the IRA's job yourself until this is settled | For a failed grouped bar check, see [Re-fetching one grouped file](#re-fetching-one-grouped-file). For `Malformed: universe <date> has fetch time ...` or `Malformed: universe <date> has conflicting reference types ...`, follow the matching row above. For a moved or replaced retraction, [stop for a person](#a-recorded-retraction-with-a-bad-fetch-time). If the bracketed reason is `Conflict: dividends <id> differs between recordings` (or `splits`), copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Quarantine the wrong recordings ("Two recordings give different figures for one dividend"). Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Otherwise "A file already written differs" under "The daily data job": usually a new run with its own warm-up |
 | `ti-data refused: Conflict: dividends <id> differs between recordings` (or `ti-data refused: Conflict: splits <id> differs between recordings`) | No file is written when copies with the same Massive id differ in a dividend's ticker, ex-dividend date, cash amount, currency or dividend type, or a split's ticker, execution date, split-from or split-to amounts. Other field revisions, such as the declaration, record or pay date, are recorded and kept but do not stop the job; the first copy read stands. Boost checks SPY. Momentum checks required and optional instruments and every listed universe member with a bar during the stream's sessions, including later joiners. | Check the figure against the issuer's notice and quarantine the recordings that hold the wrong one ("Two recordings give different figures for one dividend") |
 | `ti-data refused: Conflict: dividends row without an id in the window <from> to <to> (ticker <ticker>)` (or `splits row without an id ...`) | No file is written when a recorded split or dividend has no usable Massive id, unless a ticker filter is given and the row's ticker is a non-blank string outside that set. A usable id is a string containing at least one non-whitespace character. Without one, the row cannot be told from a second copy of the same action, and a dividend counted twice would give a wrong adjusted history. The message names the kind, ticker and recorded window the row came from. Massive's feed has not done this so far | Look at the named recording (`ti-data` keeps one file per kind and window). Do not edit it: quarantine it as for a wrong figure ("Two recordings give different figures for one dividend") and record the window again once Massive gives ids; if Massive's feed has changed for good, tell the orchestrator |
-| `ti-data refused:` "has more than one stream folder", "cannot be matched to any run", "names this run in its first records but cannot be read", "does not follow its record hash chain", or "a second start of a first run" | No file is written | Restore or move aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "cannot be matched to any run", "names this run in its first records but cannot be read", or "does not follow its record hash chain" | No file is written | Write nothing, stop every data timer, keep the logs and folders as they are and bring it to the owner (never restore a server snapshot), who decides what is done with them: only for an old run's log, once its run has ended, does the owner move its folder and log aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "has more than one stream folder" | No file is written | As "A crash resume" and the message say: move the folder made by a warm-up for the new name out of `streams/boost/` (keep it, it is evidence) and start the jobs again. Never run a warm-up for a resumed run's new name |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a second start of a first run without a Run approval" | No file is written | Stop it and start a fresh run with its approval and its own warm-up ("A crash resume") |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a resume of a first run that committed only its configuration" | No file is written | Nothing of that run is kept: start a fresh run with its approval and its own warm-up ("A crash resume") |
+| `ti-data refused:` "nothing shows it is that run's crash resume", case "a log that is not a copy of that run's records" | No file is written | It is not the crashed run's resume: resume the crashed run's own log with `engine -resume`; while the engine is still copying, run the job again once it listens. Never run a warm-up for a resumed run's new name ("A crash resume") |
 | The adapter stops: "the stream file ... is refused", "the run's stream folder ... does not exist", the same folder and log messages as the row above, or "the delivery record ... cannot be read" | Nothing from any file is sent | "What happens to the file", "What can go wrong, and what the adapter does" |
 | The adapter stops: "could not be read in full for the broker snapshot", or "the reconciliation owed ... could not be read" (this one only with an order due; with none, or during the Gateway's nightly restart, it waits: "What it sends, in order", step 2) | Nothing is written down or sent; the file stays | Check IB Gateway's link and the account's currency, then start the adapter again |
 | `<account>: reading after the close could not stand for the close`, urgent, for the Traditional IRA only | Both snapshots are stamped at the read time with the reason. No decision was due, so nothing is withheld or ordered. If it lasts to the month's last session, that month's rebalance is withheld | Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session. The reasons are in "The reading cannot stand for the close" under "What happens to the file". No message says it has ended: the dashboard stops listing it once a reading stands |
@@ -2627,7 +2892,16 @@ including a file whose directory sync failed after the hard link.
   (Massive 64 MB and 300 seconds; the two sector sources 32 MB and 180 seconds;
   the ECB's as above), so a response dripped slowly or far larger than
   expected is refused by name ("download exceeded overall deadline" or
-  "download exceeded byte limit"), not left to hang the unit.
+  "download exceeded byte limit"), not left to hang the unit. When a source
+  redirects, the redirect's own body is closed without being read, so no
+  hop is read outside those limits; only the final answer is read.
+- **The secrets file given to `python3 -m marketdata` is not a bare key or
+  has no single `MASSIVE_API_KEY=` line.** Refused before any request, naming
+  the file and never its contents ("is not readable text", "has more than
+  one line and no MASSIVE_API_KEY= line", "has a line that is not
+  NAME=VALUE", "needs exactly one nonblank MASSIVE_API_KEY= line" or "holds a
+  key that is not one printable token"). Put the key alone on one line, or on
+  one `MASSIVE_API_KEY=` line, with no quotes or spaces.
 - **A Massive, ECB or sector-source download is cut short.** A body that ends
   before the length its response stated (the connection closed part-way) is
   refused ("download ended before its stated length"), not read as whole: a
@@ -2745,7 +3019,8 @@ including a file whose directory sync failed after the hard link.
   every month, each adding under 1 MiB), and with the real Go ranker the Go validators and
   `tests/testdata/decision_equivalence.go`, which feeds the full and the
   compact stream of the same recordings through two fresh momentum engines
-  and requires identical decisions. The engine side is in the momentum
+  and requires identical records: each record's id, type, schema version,
+  payload, event time and recorded-at. The engine side is in the momentum
   universe chapter, [momentum-universe](momentum-universe.md).
 - The IRAs' data job: `test_tidata_momentum.py` (the job's warm-up and its
   next morning's file byte for byte what `encode --ranker` writes, the

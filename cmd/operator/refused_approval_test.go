@@ -64,7 +64,7 @@ func endedLogReleasing(t *testing.T, path, strategy string, decisions []event.En
 			sequence++
 		}
 		e.EnvelopeVersion, e.EventTime, e.RecordedAt, e.Sequence = event.CurrentEnvelopeVersion, saleClock(0), saleClock(0), sequence
-		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), runVersion(strategy), "sha256:cfg", event.HashPayload(e.Payload)
+		e.Source, e.StrategyVersion, e.ConfigurationHash, e.PayloadHash = testSource(e.Type), runVersion(strategy), recovery.Header.ConfigurationHash, event.HashPayload(e.Payload)
 		return journal.Entry{Kind: kind, Envelope: e}
 	}
 	var groups [][]journal.Entry
@@ -90,7 +90,7 @@ func endedLogReleasing(t *testing.T, path, strategy string, decisions []event.En
 			groups[len(groups)-1][1].Envelope.Sequence = 1
 		}
 	}
-	writeGroups(t, path, "sha256:cfg", groups)
+	writeGroups(t, path, recovery.Header.ConfigurationHash, groups)
 }
 
 // releasedOrder is the decision that released o.
@@ -324,7 +324,11 @@ func TestAFillBeforeItsOrderWasReleasedCompletesNoSale(t *testing.T) {
 func TestARefusedSaleHidesNoOtherRefusal(t *testing.T) {
 	sale := heldSale()
 	refused := saleFill(t, sale, "e1", 21)
-	pending := event.Envelope{ID: "reconciliation-result:joint:reconciliation:7", Type: event.ReconciliationResultEventType, SchemaVersion: event.ReconciliationResultSchemaVersion,
+	// The pending result stands in the group of the reconciliation that
+	// caused it, as the engine records it.
+	reading := event.Envelope{ID: "reconciliation:7", Type: event.ReconciliationEventType, SchemaVersion: event.ReconciliationSchemaVersion,
+		Payload: encoded(t, event.ReconciliationPayload{AccountID: "joint", ReconciliationID: "r7", AsOf: saleClock(0), Unreadable: []string{}})}
+	pending := event.Envelope{ID: "reconciliation-result:joint:reconciliation:7", CausationID: reading.ID, Type: event.ReconciliationResultEventType, SchemaVersion: event.ReconciliationResultSchemaVersion,
 		Payload: encoded(t, event.ReconciliationResultPayload{AccountID: "joint", InputID: "reconciliation:7", ReconciliationID: "r7",
 			Classification: event.ReconciliationPendingCashRead, Action: event.ReconciliationActionAlert, CashCompared: true, Currency: "USD",
 			Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 1000, Expected: 1000, Observed: 1500, Residual: 500}}, Detail: "test"})}
@@ -335,17 +339,17 @@ func TestARefusedSaleHidesNoOtherRefusal(t *testing.T) {
 		also      []string
 	}{
 		"the last close's cash not recorded": {nil, []event.Envelope{approvalReading(t, "a", false), refused}, nil, []string{"its total cash is not recorded"}},
-		"the last close's cash not recorded and a pending cash difference": {[]event.Envelope{pending}, []event.Envelope{approvalReading(t, "a", false), refused}, nil,
+		"the last close's cash not recorded and a pending cash difference": {nil, []event.Envelope{reading, approvalReading(t, "a", false), refused}, nil,
 			[]string{"its total cash is not recorded", "cash difference pending a reading of IBKR's statement"}},
-		"both cash refusals and no refused report": {[]event.Envelope{pending}, []event.Envelope{approvalReading(t, "a", false)}, nil,
+		"both cash refusals and no refused report": {nil, []event.Envelope{reading, approvalReading(t, "a", false)}, nil,
 			[]string{"its total cash is not recorded", "cash difference pending a reading of IBKR's statement"}},
-		"a pending cash difference":         {[]event.Envelope{pending}, []event.Envelope{refused}, nil, []string{"cash difference pending a reading of IBKR's statement"}},
+		"a pending cash difference":         {nil, []event.Envelope{reading, refused}, nil, []string{"cash difference pending a reading of IBKR's statement"}},
 		"an incident that is not the log's": {nil, []event.Envelope{refused}, []string{"-clear-incident", "other"}, []string{"records no incident, so there is none to clear"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
-			endedLog(t, path, event.TargetWeightStrategyBoost, append([]event.Envelope{releasedOrder(t, sale)}, c.decisions...), c.inputs...)
+			endedLogReleasing(t, path, event.TargetWeightStrategyBoost, append([]event.Envelope{releasedOrder(t, sale)}, c.decisions...), map[string]event.Envelope{reading.ID: pending}, c.inputs...)
 			args := append([]string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, c.args...)
 			_, err := invoke(t, args...)
 			if err == nil {

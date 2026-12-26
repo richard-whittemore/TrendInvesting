@@ -44,14 +44,26 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 		ScopeInstrumentIDs: []string{instrument}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
 		Detail: "unexplained: total cash: expected -4700.00 USD, broker -4712.30 (residual -12.30); " + instrument + ": book 147, expected 147, broker 140 (residual -7)",
 	}
-	res := envelope(t, 4, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
-	res.CausationID = "r"
-	return []event.Envelope{
-		cfg,
-		envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion-1, "operator-run-approved:x", t0, approved),
-		envelope(t, 3, event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input),
-		res,
+	_, strategy, err := report.AccountOf([]event.Envelope{cfg})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if strategy == event.TargetWeightStrategyMomentum {
+		// An IRA makes no sale back to 98% (ADR 0026, point 4).
+		approved.Boost, approved.Momentum = event.BoostStateInForce{}, &event.MomentumStateInForce{}
+		approved.IncidentInForce.SaleAttempted = new(false)
+	}
+	log := []event.Envelope{cfg, envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion-1, "operator-run-approved:x", t0, approved)}
+	if strategy == event.TargetWeightStrategyMomentum {
+		// A momentum run records that it accepted the approval, the only
+		// evidence it did (ADR 0027, note of 2026-10-28).
+		log = append(log, envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
+			AccountID: account, ApprovalID: "operator-run-approved:x", ApprovalSequence: 2,
+		}))
+	}
+	res := envelope(t, uint64(len(log)+2), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
+	res.CausationID = "r"
+	return append(log, envelope(t, uint64(len(log)+1), event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input), res)
 }
 
 // TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo: Pushover cuts a message
@@ -246,5 +258,59 @@ func TestAPagesKeyThatFitsIsKeptWhole(t *testing.T) {
 	}
 	if n := utf8.RuneCountInString(msg); n > pushoverMessageLimit {
 		t.Errorf("page is %d characters", n)
+	}
+}
+
+// TestEverySaleToMakeByHandKeepsItsAlertKeyWhole: the longest phone lines,
+// those of the refused and withheld sales with or without a blocked history,
+// leave room on the page for the title and the whole key, which the owner
+// needs for operator acknowledge (docs/manual/alerts-and-dashboard.md,
+// "Pushover details"). The keys are the longest the code forms: a withheld
+// sale's event ID is "sale-withheld:" with the client order ID ("tw-" and 24
+// hex digits) and the triggering input's ID, whose longest form is the IBKR
+// adapter's in-session broker snapshot: its source, the event type, 32 hex
+// digits and the ":urgent-snapshot" suffix (adapter/ibkr/urgent_snapshot.py).
+// The account is the longest the engines run ("trad-ira", deploy/etc/engines)
+// and the instrument a five-letter ticker; the not-positive key and the
+// refused key are given a generous tag. Each page keeps keyMargin characters
+// spare, so a word added to a phone line fails here before it cuts a key.
+func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
+	const account = "trad-ira"
+	const keyMargin = 10
+	clientID := "tw-" + strings.Repeat("a", 24)
+	input := "ibkr:" + event.BrokerSnapshotEventType + ":" + strings.Repeat("b", 32) + ":urgent-snapshot"
+	withheld := "sale-by-hand:sale-withheld:" + clientID + ":" + input + "@" + account
+	instrument := strings.Repeat("I", 5)
+	keys := map[string]string{
+		"broker-values-unreadable":   withheld,
+		"unknown-working-sell":       withheld,
+		"non-positive-broker-values": "sale-by-hand:non-positive-broker-values:" + strings.Repeat("t", 64) + ":" + instrument + "@" + account,
+	}
+	var pages []report.Alert
+	for reason, key := range keys {
+		hand := "sell by hand"
+		if reason == "unknown-working-sell" {
+			hand = "check IBKR before any sale"
+		}
+		for _, how := range []string{hand, "check IBKR by orderRef first"} {
+			pages = append(pages, report.Alert{Key: key, Kind: report.KindSaleByHand, AccountID: account,
+				Title: account + ": sale of " + instrument + " withheld, " + how + " (" + reason + ")", Body: strings.Repeat("b", 5000)})
+		}
+	}
+	for _, how := range []string{"sell by hand", "check IBKR by orderRef first"} {
+		pages = append(pages, report.Alert{Key: "sale-refused:" + clientID + "@" + account, Kind: report.KindSaleByHand, AccountID: account,
+			Title: account + ": sale back to 98% refused, " + how + " (" + instrument + ")", Body: strings.Repeat("b", 5000)})
+	}
+	for _, a := range pages {
+		if strings.HasPrefix(report.WhatToDoAbout(a), "Find this alert's title") {
+			t.Fatalf("%q takes no format", a.Title)
+		}
+		msg := pushoverMessage(a)
+		if want := "\n\nAlert: " + a.Key + " (" + account + ")"; !strings.HasSuffix(msg, want) {
+			t.Errorf("%s: the key is cut (%d characters, line %d):\n%s", a.Title, utf8.RuneCountInString(msg), utf8.RuneCountInString(report.WhatToDoAbout(a)), msg)
+		}
+		if spare := pushoverMessageLimit - utf8.RuneCountInString(msg); spare < keyMargin {
+			t.Errorf("%s: %d characters spare on the page, want at least %d (line %d)", a.Title, spare, keyMargin, utf8.RuneCountInString(report.WhatToDoAbout(a)))
+		}
 	}
 }

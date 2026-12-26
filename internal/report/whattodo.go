@@ -43,6 +43,49 @@ type allowance struct {
 // key (alerts-and-dashboard.md, "Account numbers on the phone").
 const acknowledgeAlert = `Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone")`
 
+// readFullAlertFirst opens the phone line of every page whose body can say
+// approval from this history is blocked: Pushover sends only the title, one
+// line, where the full text is and the key, so the line names no stop,
+// order, resume or fresh run before the owner reads the full alert, and the
+// orderRef check only once it can be read (ADR 0019, amended 2026-10-17,
+// reading 4; docs/manual/alerts-and-dashboard.md, "Pushover details").
+const readFullAlertFirst = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
+
+// handSaleStop is the guard a hand sale waits for (states-and-kill-switch.md,
+// "Selling by hand safely", step 1).
+const handSaleStop = "stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard)"
+
+// recheckAfterCancel follows a cancel: the earlier sale may have filled, so
+// the executions are checked by orderRef before any sale, and where they
+// cannot be, both stay stopped (states-and-kill-switch.md, "Selling by hand
+// safely", step 5; fail closed, AGENTS.md).
+const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only the part over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
+
+// recheckListed follows the cancel of every sell listed beside a withheld
+// sale (unknown-working-sell), never left to fill, since its fill on a flat
+// or short holding, or past the excess, oversells ("Selling by hand safely",
+// step 3): a listed sell, perhaps the program's own, may have filled first, and the withhold is decided before the holding is looked at,
+// so the account may be flat or short; the owner checks IBKR's fills and
+// holding and recalculates before any hand sale, and sells nothing at or
+// under 98%, which a flat or short holding is too (ADR 0019, note of
+// 2026-12-25, rules 1 and 2; states-and-kill-switch.md, "Selling by hand
+// safely", step 5; fail closed, AGENTS.md). The phone line has no room for
+// more: the page's full text says it in full.
+const recheckListed = "check fills and holding, recalculate: at or under 98%, sell nothing, else sell by hand only the excess; if you cannot check, keep both stopped, raise it"
+
+// noResumeTail ends a hand sale's line: the full alert gives the approval
+// command, the phone does not (states-and-kill-switch.md, "Selling by hand
+// safely", step 6).
+const noResumeTail = "never resume the stopped run; the full alert says how to start again"
+
+// blockedAdvice is the end of both blocked lines: the full alert and the
+// orderRef check, then the hand-off (docs/manual/restart.md).
+const blockedAdvice = "place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+
+// blockedStopFirst is the stop of a blocked page whose sale the program will
+// not make, as the refusal orders it (ADR 0019, amended 2026-10-17, reading 4).
+const blockedStopFirst = "first " + handSaleStop + ", and keep both stopped."
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -65,19 +108,19 @@ var whatToDo = []whatToDoEntry{
 	{"%s: no recorded mark for %s",
 		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); then the runbook.", nil, nil},
 	{"%s: sale of %s withheld (%s)",
-		"Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
+		readFullAlertFirst + "; otherwise check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
 	{"%s: engine %s (%s)",
 		acknowledgeAlert + ", then follow the halted-account runbook.", nil, nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
-		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
+		readFullAlertFirst + "; otherwise find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
-		"Find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, and start a fresh run you approve.", nil, nil},
+		readFullAlertFirst + "; otherwise find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, then read the full alert for how to start again.", nil, nil},
 	{"%s: decision withheld (%s)",
 		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil, nil},
 	{"%s: no engine heartbeat",
 		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>.", nil, nil},
 	{"%s: the orders in the journal cannot be read",
-		"Check all open orders and executions at IBKR, and each order reference the warning names.", nil, nil},
+		readFullAlertFirst + "; otherwise check all open orders and executions at IBKR, and each order reference the warning names.", nil, nil},
 	{"%s: the reporter cannot read the journal",
 		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it.", nil, nil},
 	{"%s: the run's settings file is missing",
@@ -88,8 +131,12 @@ var whatToDo = []whatToDoEntry{
 		"Fix that channel's line in secrets.env (alerts and dashboard, \"Where alerts go\", names each channel's), or the unit's -channel; the next firing delivers to it everything it missed.", nil, nil},
 	{"%s: the reporter's -channel names %s more than once",
 		"Remove the extra entry from the unit's -channel; the first entry is the one used.", nil, nil},
+	{"%s: Flex token expiry date %s",
+		"Record the expiry date from this account's paper login in reporter.env as YYYY-MM-DD.", nil, nil},
+	{"%s: Flex token %s on %s",
+		"Generate a new token with this account's paper login and update the expiry date in reporter.env.", nil, nil},
 	{"%s: the history of earlier runs is unavailable",
-		"Before any restart, restore the earlier log the full text names from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil, nil},
+		"If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal (docs/manual/restart.md); otherwise, before any restart, restore the earlier log the full text names from a backup as the engine wrote it, keeping its modification time and owned by ti-trader, and check that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: a restored log looks newer than the current run",
 		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: rebalance withheld (%s)",
@@ -104,14 +151,16 @@ var whatToDo = []whatToDoEntry{
 		"Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
 		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
+	{"%s: sell of %s released for sending, state unverified (latest session read ending %s)",
+		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
 	{"%s: operator clearance %s refused",
 		"Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance.", nil, nil},
 	{"%s: operator clearance %s not read",
 		"Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance.", nil, nil},
 	{"%s: venue report %s not read",
-		"Look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty.", nil, nil},
+		readFullAlertFirst + "; otherwise look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty.", nil, nil},
 	{"%s: order %s retired (%s)",
-		"Nothing for session over, beyond finding out why the order could not go out on its day (usually the link to IBKR was down; see paper trading).", nil, nil},
+		"Before acting, check IBKR open orders and executions by orderRef (the client order ID), since the order may have reached IBKR, and never approve a fresh run from this notice alone; heed any page saying approval from this history is blocked, and if it was retired because its session was over, find out why it could not go out on its day (usually the link to IBKR was down; see paper trading).", nil, nil},
 	{"%s: order %s acknowledged",
 		"Nothing.", nil, nil},
 	{"%s: order %s not acknowledged",
@@ -120,7 +169,7 @@ var whatToDo = []whatToDoEntry{
 		"Let the bounded reset wait finish.", nil, nil},
 	{"%s: margin cushion %s", "", map[string]string{
 		"warning": "Warning: check the account at IBKR the same day.",
-		"urgent":  "Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand.",
+		"urgent":  "Urgent: " + strings.ToLower(readFullAlertFirst[:1]) + readFullAlertFirst[1:] + "; otherwise the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand.",
 		"clear":   "Clear: nothing (docs/runbooks/margin-warning.md).",
 	}, &byHand{exempt: map[string]allowance{
 		"":        {"an unknown level takes the fallback, which names no sale", nil},
@@ -141,22 +190,42 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale back to 98%% filled %s of %s (%s)",
 		"Check IBKR for this order and its executions before acting: a fill after IBKR ended the order, or one whose count is in doubt, may bring no further alert.", nil, nil},
 	{"%s: sale back to 98%% failed (%s, %s)",
-		"Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil, &byHand{}},
+		readFullAlertFirst + "; otherwise check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil, &byHand{}},
 	{"%s: sale back to 98%% complete after IBKR reported %s (%s)",
 		"Check IBKR's executions and do not place another order.", nil, nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
-		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale.", nil, &byHand{}},
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + "; then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".", nil, &byHand{}},
+	{"%s: sale back to 98%% refused, check IBKR by orderRef first (%s)",
+		"Approval from this history is blocked: " + handSaleStop + ", keep both stopped, " + blockedAdvice, nil, nil},
 	{"%s: sale of %s withheld, sell by hand (%s)",
-		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
-			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, sell back to 98% of net liquidation at IBKR, and start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
+			"broker-values-unreadable":   "broker-values-unreadable: no retry; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},
+	{"%s: sale of %s withheld, check IBKR before any sale (%s)",
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
+			"unknown-working-sell": "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
+		}, &byHand{}},
+	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",
+		"Approval from this history is blocked: " + blockedAdvice, map[string]string{
+			"broker-values-unreadable":   "broker-values-unreadable: " + blockedStopFirst,
+			"unknown-working-sell":       "unknown-working-sell: " + blockedStopFirst,
+			"non-positive-broker-values": "non-positive-broker-values: do not stop the program and place no order: it may still act on the next positive IBKR snapshot.",
+		}, &byHand{exempt: map[string]allowance{
+			"":                           {"an unknown reason takes the fallback, which names no sale", nil},
+			"non-positive-broker-values": {"the program's own sale may still go, so the page gives no stop and no sale", nil},
+		}, describes: map[string]allowance{
+			"unknown-working-sell": {"the reason's own name, which orders no sale, comes before the guard", []string{"unknown-working-sell"}},
+		}}},
 	{"%s: sell of %s ended %s, %s shares still held",
 		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{}},
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
 		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
+		}}},
+	{"%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told",
+		"Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+			"": {"it tells that a later decision may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
 		}}},
 	{"%s: sell of %s held back, %s of its %s shares counted as already being sold",
 		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, &byHand{exempt: map[string]allowance{
@@ -177,7 +246,8 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil, nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
-	// with no channel, and the Gateway's session and reachability.
+	// with no channel, the Gateway's session and reachability, and a log of the
+	// engine's folder that repeats a key.
 	{"%s: account changed",
 		"Nothing, if the account changed as intended.", nil, nil},
 	{"%s: the daily summary has no channel: name your own ntfy server",
@@ -186,11 +256,18 @@ var whatToDo = []whatToDoEntry{
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
+	{"%s: a log in the engine's folder repeats a key",
+		"Stop for a person. Keep the log unchanged: do not quarantine, edit, delete, resume or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\").", nil, nil},
+	{"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
+		"Do not restart the Gateway or start its adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service) for diagnosis only, then stop and tell the developer (give them the healer's row, if any).", nil, nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find
-// its row in the manual's index of alerts.
-const whatToDoFallback = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says."
+// its row in the manual's index of alerts, and until then read the full alert
+// and act on nothing, with no stop, since the page may be one whose own sale
+// may still go (fail closed, AGENTS.md; alerts-and-dashboard.md, "Pushover
+// details").
+const whatToDoFallback = "Find this alert's title in the manual, \"Which chapter explains each alert\" (docs/manual/alerts-and-dashboard.md), and do what its row says; until then read the full alert on the reporter's other channels, place no order, start no fresh run and never resume a stopped run."
 
 // titleVerb matches one fmt verb in a title's format.
 var titleVerb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)

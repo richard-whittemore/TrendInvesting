@@ -407,6 +407,25 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		return recorded(t, journal.KindDecision, "refused:unreadable", event.InputRefusedEventType, event.InputRefusedSchemaVersion, payload)
 	}
 	numericID := unreadable(map[string]any{"input_id": 7, "input_type": event.OrderRetiredEventType, "reason": "refused by the gate"})
+	// twice states a mark's input ID twice, first under key first with value
+	// firstID and then under second with secondID; encoding/json keeps one
+	// copy, so a reader could take either for the mark's input.
+	twice := func(id, first, firstID, second, secondID string) journal.Entry {
+		raw := fmt.Sprintf(`{%q:%q,%q:%q,"input_type":%q,"reason":"refused by the gate"}`, first, firstID, second, secondID, unrelated.Envelope.Type)
+		return recorded(t, journal.KindDecision, id, event.InputRefusedEventType, event.InputRefusedSchemaVersion, json.RawMessage(raw))
+	}
+	saleIDFirst := twice("refused:sale-first", "input_id", retired.Envelope.ID, "input_id", unrelated.Envelope.ID)
+	ownIDFirst := twice("refused:own-first", "input_id", unrelated.Envelope.ID, "input_id", retired.Envelope.ID)
+	caseVariant := twice("refused:case-variant", "Input_ID", retired.Envelope.ID, "input_id", unrelated.Envelope.ID)
+	upperVariant := twice("refused:upper-variant", "input_id", unrelated.Envelope.ID, "INPUT_ID", retired.Envelope.ID)
+	// typeTwice states a mark's input type twice, in two cases, and names
+	// idMember, a raw member, as its input ID (no member when empty).
+	typeTwice := func(id, idMember string) journal.Entry {
+		raw := fmt.Sprintf(`{%s"input_type":%q,"Input_Type":%q,"reason":"refused by the gate"}`, idMember, unrelated.Envelope.Type, event.OrderRetiredEventType)
+		return recorded(t, journal.KindDecision, id, event.InputRefusedEventType, event.InputRefusedSchemaVersion, json.RawMessage(raw))
+	}
+	typeTwiceNoID := typeTwice("refused:type-twice-no-id", "")
+	typeTwiceSaleID := typeTwice("refused:type-twice-sale-id", fmt.Sprintf(`"input_id":%q,`, retired.Envelope.ID))
 	wrongType := retired
 	wrongType.Envelope.Type = fill.Envelope.Type
 	for _, c := range []struct {
@@ -433,6 +452,13 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 		{"right ID but wrong type", afterRelease(retired), refusalMark(t, wrongType), nil, nil},
 		{"before any input", nil, refusalMark(t, retired), afterRelease(retired), nil},
 		{"settlement release", afterRelease(unrelated), refusalMark(t, released[0]), nil, []event.NeverSentSettlement{neverSent(sale)}},
+		{"input ID twice, sale's first", afterRelease(retired, unrelated), saleIDFirst, nil, nil},
+		{"input ID twice, own first", afterRelease(retired, unrelated), ownIDFirst, nil, nil},
+		{"input ID in another case before its own", afterRelease(retired, unrelated), caseVariant, nil, nil},
+		{"input ID in another case after its own", afterRelease(retired, unrelated), upperVariant, nil, nil},
+		{"input ID twice, before the retirement", afterRelease(unrelated), saleIDFirst, []journal.Entry{retired}, nil},
+		{"input type twice, no input ID, before sale", []journal.Entry{unrelated}, typeTwiceNoID, released, nil},
+		{"input type twice, the sale's input ID", afterRelease(retired, unrelated), typeTwiceSaleID, nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			entries := slices.Concat(c.before, []journal.Entry{c.mark}, c.after)
@@ -458,6 +484,46 @@ func TestMisplacedMarkNamesSaleEvidence(t *testing.T) {
 				check("spent", restart.CheckSaleAttempt(entries, saleApproval(true, 0), "run-1.log"))
 				cleared := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentID: incidentID}
 				check("clear", restart.CheckSaleAttempt(entries, cleared, "run-1.log"))
+			}
+		})
+	}
+}
+
+// A mark stating its input ID or type more than once, in any case, has no
+// readable identity, so it is misplaced for every input any copy names and
+// matches no group's input (ADR 0015, fail closed; docs/manual/engine.md, "A
+// venue report the engine refuses").
+func TestRepeatedMarkIdentityIsMisplacedForEveryInput(t *testing.T) {
+	own := sessionInput(t, "session:2")
+	for _, c := range []struct {
+		name       string
+		payload    string
+		want       []string
+		unreadable bool // the second result names the mark
+	}{
+		{"ID twice", fmt.Sprintf(`{"input_id":"sale","input_id":%q,"input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{"sale", own.Envelope.ID}, false},
+		{"ID in three cases", fmt.Sprintf(`{"Input_ID":"sale","input_id":%q,"INPUT_ID":"fill","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{"sale", own.Envelope.ID, "fill"}, false},
+		{"type in two cases", fmt.Sprintf(`{"input_id":%q,"Input_Type":"order.retired","input_type":%q,"reason":"r"}`, own.Envelope.ID, own.Envelope.Type), []string{own.Envelope.ID}, false},
+		{"ID twice, one copy unreadable", fmt.Sprintf(`{"input_id":7,"input_id":"sale","input_type":%q,"reason":"r"}`, own.Envelope.Type), []string{"sale"}, true},
+		{"type twice, no ID", `{"input_type":"a","Input_Type":"b","reason":"r"}`, nil, true},
+		{"type twice, ID unreadable", fmt.Sprintf(`{"input_id":7,"input_type":%q,"INPUT_TYPE":"b","reason":"r"}`, own.Envelope.Type), nil, true},
+		{"payload not JSON", `{"input_id":"sale","input_id":`, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Built by hand: json.Marshal refuses a payload that is not JSON.
+			m := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "refused:repeated", Type: event.InputRefusedEventType,
+				SchemaVersion: event.InputRefusedSchemaVersion, Payload: json.RawMessage(c.payload)}}
+			misplaced, unreadableID := restart.MisplacedRefusalMarks([]journal.Entry{own, m})
+			for _, id := range c.want {
+				if err := misplaced[id]; err == nil || !strings.Contains(err.Error(), m.Envelope.ID) {
+					t.Errorf("misplaced[%s] = %v, want an error naming %s", id, err, m.Envelope.ID)
+				}
+			}
+			if len(misplaced) != len(c.want) {
+				t.Errorf("misplaced = %v, want exactly %v", misplaced, c.want)
+			}
+			if named := unreadableID != nil && strings.Contains(unreadableID.Error(), m.Envelope.ID); named != c.unreadable {
+				t.Errorf("unreadable ID = %v, want one naming %s: %v", unreadableID, m.Envelope.ID, c.unreadable)
 			}
 		})
 	}
@@ -849,7 +915,10 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 			map[string]string{"account_id": account})
 	}
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
+	// Its own result: a reconciliation with none refuses (ADR 0019, note of
+	// 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for _, tc := range []struct {
 		name    string
 		entries []journal.Entry
@@ -858,9 +927,9 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 		{"none", nil, false},
 		{"other account", []journal.Entry{snapshot("a:account.snapshot", "other")}, true},
 		{"unpaired", []journal.Entry{snapshot("a:account.snapshot", "joint")}, true},
-		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading}, true},
-		{"paired before snapshot", []journal.Entry{reading, snapshot("a:account.snapshot", "joint")}, false},
-		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, snapshot("b:account.snapshot", "other")}, true},
+		{"suffix required", []journal.Entry{snapshot("a", "joint"), reading, own}, true},
+		{"paired before snapshot", []journal.Entry{reading, own, snapshot("a:account.snapshot", "joint")}, false},
+		{"later other account", []journal.Entry{snapshot("a:account.snapshot", "joint"), reading, own, snapshot("b:account.snapshot", "other")}, true},
 		{"decision is not a reading", []journal.Entry{snapshot("a:account.snapshot", "joint"), func() journal.Entry { e := reading; e.Kind = journal.KindDecision; return e }()}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -879,17 +948,58 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
 	brokenReading := reading
 	brokenReading.Envelope.Payload = json.RawMessage(`not json`)
+	// With its own result and without: a reconciliation with none refuses
+	// once it is read (ADR 0019, note of 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for name, entries := range map[string][]journal.Entry{
-		"reconciliation": {snapshot, brokenReading},
+		"reconciliation":                 {snapshot, brokenReading},
+		"reconciliation with its result": {snapshot, brokenReading, own},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := restart.ReadEndState(started(entries...), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
 				t.Errorf("ReadEndState = %v, want the undecodable %s refused", err, name)
 			}
+			// The engine's start refuses it too (docs/manual/restart.md).
+			if err := restart.CheckPendingCash(started(entries...), event.OperatorRunApprovedPayload{AccountID: "joint"}, "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
+				t.Errorf("CheckPendingCash = %v, want the undecodable %s refused", err, name)
+			}
 		})
+	}
+}
+
+// TestAPairedInputOfAnotherTypeIsRefused: the latest snapshot's paired
+// reading is found by its ID (docs/manual/reconciliation.md), so an input of
+// another type under that ID is a log whose IDs and types disagree: it is
+// refused as a broken group whatever its version or payload, never taken as
+// cash evidence (ADR 0015; ADR 0019, note of 2026-12-25). The engine's start
+// check (CheckPendingCash) refuses it too, with or without a starting book.
+func TestAPairedInputOfAnotherTypeIsRefused(t *testing.T) {
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	other := func(version uint32, payload any) journal.Entry {
+		return recorded(t, journal.KindInput, "a:account.reconciliation", "synthetic.other", version, payload)
+	}
+	readable := event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}
+	undecodable := other(event.ReconciliationSchemaVersion, readable)
+	undecodable.Envelope.Payload = json.RawMessage(`not json`)
+	want := "a:account.reconciliation: the latest snapshot a:account.snapshot pairs with it, and it is a synthetic.other input, not account.reconciliation"
+	for name, entry := range map[string]journal.Entry{
+		"readable":       other(event.ReconciliationSchemaVersion, readable),
+		"unread version": other(event.ReconciliationFractionalVersion+1, readable),
+		"undecodable":    undecodable,
+	} {
+		if _, err := restart.ReadEndState(started(snapshot, entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, want)
+		}
+		booked := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 0, Currency: "USD"}}
+		for label, approval := range map[string]event.OperatorRunApprovedPayload{"no book": {AccountID: "joint"}, "book stated": booked} {
+			if err := restart.CheckPendingCash(started(snapshot, entry), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+				t.Errorf("%s, %s: CheckPendingCash = %v, want a refusal saying %q", name, label, err, want)
+			}
+		}
 	}
 }
 
@@ -964,7 +1074,11 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 	read := func(version uint32) error {
 		_, err := restart.ReadEndState(started(
 			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
-			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
+			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}),
+			// Its own result: a reconciliation with none refuses (ADR 0019,
+			// note of 2026-12-25).
+			caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained),
+				journal.Entry{Envelope: event.Envelope{ID: "a:account.reconciliation"}}),
 		), "joint", "run-1.log")
 		return err
 	}
@@ -1168,5 +1282,66 @@ func TestAmbiguousListingRetainsEarlierReleases(t *testing.T) {
 	r.Observe(clearListing().Envelope)
 	if !r.Retire("retired:joint-sale-1", retirement("joint-sale-1")) {
 		t.Error("the retirement after a clear listing was not applied")
+	}
+}
+
+// TestObserveNamesPossiblyNamedOrdersInOrder: a listing that could name an
+// order released before it without identifying it, including one that does
+// not decode or is at a snapshot version this build does not read, returns
+// every client order ID released before it, in lexical order, so the advice
+// a caller builds from them reads the same on every run (ADR 0019, amended
+// 2026-10-17, reading 4; docs/manual/restart.md, "A listing that could name
+// the sale"). The IDs are unpadded, so "-10" sorts between "-1" and "-2".
+func TestObserveNamesPossiblyNamedOrdersInOrder(t *testing.T) {
+	listings := map[string]event.Envelope{}
+	for name, raw := range ambiguousListings {
+		listings[name] = listingInput(raw).Envelope
+	}
+	listings["no JSON"] = listingInput(`not json`).Envelope
+	unknown := clearListing().Envelope
+	unknown.SchemaVersion = 999
+	listings["an unknown snapshot version"] = unknown
+	want := []string{"joint-sale-1", "joint-sale-10", "joint-sale-2"}
+	for name, listing := range listings {
+		t.Run(name, func(t *testing.T) {
+			r := restart.NewSaleRetirements("joint")
+			for _, id := range []string{"joint-sale-2", "joint-sale-10", "joint-sale-1"} {
+				if got := r.Observe(saleReleased(t, id).Envelope); got != nil {
+					t.Errorf("the release of %s returns %v, want nil", id, got)
+				}
+			}
+			if got := r.Observe(listing); !slices.Equal(got, want) {
+				t.Errorf("Observe = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestObserveNamesNothingForAClearListing: a listing that identifies every
+// row, a release, a venue's report and execution, and a report that does not
+// decode return nil: none is a listing that could name an order without
+// identifying it (ADR 0019, amended 2026-10-17, reading 4).
+func TestObserveNamesNothingForAClearListing(t *testing.T) {
+	broken := saleReported(t, "joint-sale-1").Envelope
+	broken.Payload = json.RawMessage(`[]`)
+	for _, c := range []struct {
+		name string
+		env  event.Envelope
+	}{
+		{"a clear listing", clearListing().Envelope},
+		{"an exact listing", saleListed(t, "joint-sale-1").Envelope},
+		{"a venue's report", saleReported(t, "joint-sale-1").Envelope},
+		{"an execution", fillOf(t, "joint-sale-1", "joint").Envelope},
+		{"a report that does not decode", broken},
+	} {
+		// A fresh reader per case, each after the sale's release, so every
+		// record is read with an order it could name.
+		r := restart.NewSaleRetirements("joint")
+		if got := r.Observe(saleReleased(t, "joint-sale-1").Envelope); got != nil {
+			t.Errorf("%s: the release returns %v, want nil", c.name, got)
+		}
+		if got := r.Observe(c.env); got != nil {
+			t.Errorf("%s: Observe = %v, want nil", c.name, got)
+		}
 	}
 }

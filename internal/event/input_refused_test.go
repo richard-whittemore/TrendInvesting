@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -186,5 +187,109 @@ func TestRefusalMarkReasonRequiresAnExactMark(t *testing.T) {
 				t.Errorf("got %q, %v, want %q and an error only for an invalid mark", reason, err, test.want)
 			}
 		})
+	}
+}
+
+// A mark whose text Go's decoder would rewrite to U+FFFD (invalid UTF-8, a
+// lone surrogate escape) is refused, as the adapter refuses text that is not
+// valid UTF-8; a paired surrogate escape is valid text (docs/manual/restart.md).
+func TestRefusalMarkReasonRefusesTextTheDecoderWouldRewrite(t *testing.T) {
+	for _, test := range []struct {
+		name, inputID, raw string
+		ok                 bool
+	}{
+		{"lone high surrogate id", "\ufffd", `{"input_id":"\ud800","input_type":"execution.fill","reason":"bad"}`, false},
+		{"lone low surrogate reason", "f", `{"input_id":"f","input_type":"execution.fill","reason":"bad \udc00"}`, false},
+		{"high surrogate then text", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\ud83dx"}`, false},
+		{"two high surrogates", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\ud83d\ud83d"}`, false},
+		{"invalid utf-8 reason", "f", "{\"input_id\":\"f\",\"input_type\":\"execution.fill\",\"reason\":\"bad \xff\"}", false},
+		{"invalid utf-8 id", "\ufffd", "{\"input_id\":\"\xc3\",\"input_type\":\"execution.fill\",\"reason\":\"bad\"}", false},
+		{"paired surrogates", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\ud83d\ude00 bad"}`, true},
+		{"upper-case paired surrogates", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\uD83D\uDE00 bad"}`, true},
+		{"upper-case lone surrogate", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\uDFFF bad"}`, false},
+		{"high surrogate then an escaped backslash", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\ud83d\\udc00"}`, false},
+		{"other escapes", "f", `{"input_id":"f","input_type":"execution.fill","reason":"caf\u00e9\n\"bad\""}`, true},
+		{"escaped backslash before u", "f", `{"input_id":"f","input_type":"execution.fill","reason":"\\ud800"}`, true},
+		{"replacement character written plainly", "\ufffd", `{"input_id":"` + "\ufffd" + `","input_type":"execution.fill","reason":"bad"}`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			in := event.Envelope{ID: test.inputID, Type: event.FillEventType}
+			mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: 1, CausationID: in.ID, Payload: []byte(test.raw)}
+			_, err := event.RefusalMarkReason(in, mark)
+			if (err == nil) != test.ok {
+				t.Errorf("error %v, want an error: %v", err, !test.ok)
+			}
+		})
+	}
+}
+
+// A mark stating more fields than any version has is refused once the
+// fields seen pass that count, before the rest of the payload is read.
+func TestRefusalMarkReasonRefusesTooManyFieldsBeforeReadingThemAll(t *testing.T) {
+	const five = `{"input_id":"f","input_type":"execution.fill","reason":"bad","outcome":"processing_failed","e":1,`
+	var many strings.Builder
+	many.WriteString(`{"input_id":"f","input_type":"execution.fill","reason":"bad"`)
+	for i := range 100000 {
+		many.WriteString(`,"k` + strconv.Itoa(i) + `":1`)
+	}
+	many.WriteString("}")
+	in := event.Envelope{ID: "f", Type: event.FillEventType}
+	for name, raw := range map[string]string{
+		"a fifth field then unreadable bytes": five + `!!!`,
+		"a hundred thousand fields":           many.String(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mark := event.Envelope{Type: event.InputRefusedEventType, SchemaVersion: 2, CausationID: in.ID, Payload: []byte(raw)}
+			_, err := event.RefusalMarkReason(in, mark)
+			if err == nil || !strings.Contains(err.Error(), "states more than 4 fields") {
+				t.Errorf("error %v, want one saying it states more than 4 fields", err)
+			}
+		})
+	}
+}
+
+// A refusal mark's line stating causation_id twice, the second in another
+// letter case, is refused by the durable log's reader before any mark is
+// read (ADR 0027, "How it is read"; docs/manual/restart.md).
+func TestALogRepeatingCausationIDInAnotherCaseIsRefused(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "adapter", "ibkr", "tests", "testdata", "engine_log_refused.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecoverLog(strings.NewReader(string(raw))); err != nil {
+		t.Fatalf("the plain fixture: %v", err)
+	}
+	const once = `"causation_id":"fill:late"`
+	repeated := strings.Replace(string(raw), once, once+`,"Causation_ID":"fill:late"`, 1)
+	if repeated == string(raw) {
+		t.Fatal("the fixture holds no refusal mark caused by fill:late")
+	}
+	_, err = journal.RecoverLog(strings.NewReader(repeated))
+	var key *journal.RepeatedKeyError
+	if !errors.As(err, &key) || key.Line != 5 || key.Path != "record.envelope.<a key>" || key.Quoted {
+		t.Errorf("error %v, want the mark's line 5 refused for a repeated envelope key, not quoted", err)
+	}
+}
+
+// A reason of only characters Python's str.strip removes is blank, so both
+// records refuse it as the adapter does: U+001C to U+001F included, which
+// Go's unicode.IsSpace does not count (docs/manual/restart.md).
+func TestAReasonOfOnlySeparatorsIsBlank(t *testing.T) {
+	for _, reason := range []string{"\x1c", "\x1d\x1e\x1f", " \x1f\t", "\u3000\x1c\u0085"} {
+		refused := validInputRefused()
+		refused.Reason = reason
+		if err := refused.Validate(); err == nil || !strings.Contains(err.Error(), "reason is required") {
+			t.Errorf("refusal %q: error %v, want reason is required", reason, err)
+		}
+		failed := validInputProcessingFailed()
+		failed.Reason = reason
+		if err := failed.Validate(); err == nil || !strings.Contains(err.Error(), "reason is required") {
+			t.Errorf("processing failure %q: error %v, want reason is required", reason, err)
+		}
+	}
+	refused := validInputRefused()
+	refused.Reason = "\x1cbad\x1f"
+	if err := refused.Validate(); err != nil {
+		t.Errorf("a reason with text between separators: %v", err)
 	}
 }

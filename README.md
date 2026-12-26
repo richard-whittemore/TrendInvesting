@@ -12,13 +12,13 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 | Account | Rule | Where it stands |
 | --- | --- | --- |
 | Joint taxable account, on margin | [**Boost**](docs/manual/boost.md) targets 98% in SPY. After a sharp drop in an uptrend, it raises the target to 147% until SPY closes strictly above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
-| Traditional IRA | [**Momentum**](docs/manual/momentum.md) ranks qualifying US stocks each month by their adjusted return from 252 sessions ago to 21 sessions ago. It picks up to 25, highest return first, with at most three per labelled sector. The bond sleeve grows with the owner's age. Buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account. Before it goes live, the owner must still switch it to IRA Margin ([plan decision D5](docs/live-trading/plan.md)) and settle whether its buys may spend unsettled sale proceeds there, which IBKR must confirm for the account type. The Roth IRA is on hold (owner decision of 2026-11-03). Provisioning supplies its dry-run template and enables its data and reporter timers. Its engine and adapter stay stopped |
+| Traditional IRA | [**Momentum**](docs/manual/momentum.md) ranks qualifying US stocks each month by their adjusted return from 252 sessions ago to 21 sessions ago. It picks up to 25, highest return first, with at most three per labelled sector. The bond sleeve grows with the owner's age. Buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account. Before it goes live, the owner must still switch it to IRA Margin ([plan decision D5](docs/live-trading/plan.md)) and settle whether its buys may spend unsettled sale proceeds there, which IBKR must confirm for the account type. A `cash-account` budget source for a Cash-type IRA (no buys in a selling month; recent sale proceeds excluded) is built from Momentum rules 1.52.0 but not switched on, and live with it is refused until its later slices land. The Roth IRA is on hold (owner decision of 2026-11-03). Provisioning supplies its dry-run template and enables its data and reporter timers. Its engine and adapter stay stopped |
 
 The Traditional IRA runs D7-F at a one-share increment. D7-L is retired
 and kept for replay (ADR 0026). Buy scaling with the cash buffer has its
 own tests. Its [backtest comparison](docs/manual/parity.md) is still pending:
 the owner runs it by hand from
-[a runbook](docs/research/parity-892-runbook.md).
+[a runbook](docs/research/parity-892-runbook.md). A PASS from its comparison is provisional: it is cmd/parity's PASS plus format checks, and the checks table is not yet read row by row nor fill quantities reconciled with each order's quantity and final status (the runbook, Step 5).
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
@@ -112,8 +112,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   broker snapshot if an open-order row repeats a field or lists a `tw-`
   ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
   check IBKR and cancel working `tw-` orders or let them finish first.
-  Other nested rows, such as positions, still lack this duplicate-field
-  check (`docs/manual/reconciliation.md`).
+  From Boost rules 1.50.0 and Momentum rules 1.51.0 (built, not yet
+  installed) the engine refuses, before reading it, any broker snapshot,
+  reconciliation, fill, order status, retirement or clearance that repeats
+  a key at any depth, states a key outside ASCII or nests deeper than 9997
+  levels, and stops ([engine](docs/manual/engine.md#an-input-that-repeats-a-key));
+  until that build is installed, nested rows such as positions still lack
+  this check on the server (`docs/manual/reconciliation.md`).
   From rules 1.46.0, a refusal of either input stops the engine. The log
   keeps the input and its refusal mark. Neither the engine nor the adapter
   will start on that log or one with a refusal mark it cannot validate, and
@@ -129,6 +134,17 @@ each piece does, which decision backs it, and what can go wrong. Its table
   ([the one sale back to 98%](docs/manual/states-and-kill-switch.md#the-one-sale-back-to-98)).
   The engine is installed by hand, and installing it follows the
   [rules-change procedure](docs/manual/restart.md).
+- **No Boost start while a log sits in quarantine.** The engine and
+  `operator approve` refuse every Boost start while the state directory's
+  `quarantine/` holds any entry, and a Boost first run's command names
+  `-state-dir` in full with `-out` directly in it (the approval does not
+  record it). Built, not yet installed: before the
+  install, the nine Boost logs set aside on 2026-12-24 move to an evidence
+  folder ([A log set aside in quarantine](docs/manual/restart.md#a-log-set-aside-in-quarantine)).
+  Also built, not yet installed: a `-resume`, Boost or IRA, refuses while
+  `quarantine/` holds a log of the resumed run's start that continued it
+  (or ends in a clean stop or a torn tail), and an IRA `-resume` refuses on
+  any entry not shown to hold nothing beyond the resumed log.
 - **The adapter needs readable cash for both post-close comparisons.**
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null
@@ -149,7 +165,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   batch if any part remains to queue. A zero in a readable margin balance,
   an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
   snapshot's net liquidation, settled cash or total cash included) or a
-  reading it cannot judge stops the adapter with the files intact.
+  reading it cannot judge stops the adapter with the files intact. Every
+  turn while running checks the pending input and the outbox as saved
+  before that turn the same way, except that a zero is not refused, before
+  any cleanup or send; what the turn itself records is checked at the top
+  of the next turn. With a pending input waiting, that stop says to check
+  IBKR for orders it may already have released.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
@@ -273,6 +294,11 @@ it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
 
+**Flex token reminders (built, pending installation).** The reporter uses
+each paper login's [expiry date](docs/manual/reconciliation.md#flex-token-expiry)
+in `reporter.env` to warn weekly from 30 days out and page once in the
+last 7 days under the operational paging policy.
+
 **Maintenance never holds a near-session trading failure (built, not yet
 installed on the server).** A maintenance window holds only operational
 failures. A failed engine, adapter or Gateway service while a session is near
@@ -281,13 +307,26 @@ pages at once and stops the outside heartbeat, even inside a window
 A wider rule, no heartbeat ping while any capital-safety incident is open, is
 not built yet.
 
+**A release closes only a window it can confirm (built, not yet installed on
+the server).** `ti-maintenance end --id` reads the marker only when it is a
+regular file. A symlink, folder or FIFO there, or a lookup that fails for any
+reason but "not found", makes it refuse with "could not look up ... to close
+window" and fail, so `ti-release` says the window could not be closed instead
+of reporting success. No marker, or no marker folder, still means nothing to
+close ([server](docs/manual/server.md), "Installing a release").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under
 its lock (waiting up to 50 seconds for another reporter); otherwise it logs
 one "heartbeat withheld" line and sends no ping
 ([alerts and dashboard](docs/manual/alerts-and-dashboard.md#maintenance-windows),
-"The clock at the ping").
+"The clock at the ping"). Just before the ping it also makes up to 10 tries,
+each without waiting, over at most 4.5 seconds, at the unit-failure record's
+lock, holding nothing between them, and withholds the ping when the lock stays
+busy, the record shows a failure recorded during the firing on a unit it
+sampled healthy, the record went missing during the firing, or a failed unit's
+maintenance hold does not stand at the ping ("The unit record at the ping").
 
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
@@ -310,7 +349,12 @@ when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
 dashboard will warn "Retirements not read". An order retired that day may
 then show as released or be missing. If a mark says the engine failed on an
-input, that update pages instead of sending a summary. When something goes wrong, start with
+input, that update pages instead of sending a summary. Boost's routine
+"order ... retired" message is also built and not yet installed in its new
+wording: it says the order may have reached IBKR and asks you to check IBKR
+open orders and executions by orderRef, instead of saying it was never sent,
+and the phone asks every account for that check first
+([order lifecycle](docs/manual/order-lifecycle.md)). When something goes wrong, start with
 `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (an annotated
@@ -367,6 +411,14 @@ folder with no Go program needs neither file.
 Before using the new services step, reinstall `ti-release` from the same
 checkout with `sudo deploy/release.sh --install`
 ([Installing a build](docs/manual/server.md#installing-a-build)).
+Both installers hold a kernel lock (`flock`) on
+`/opt/trend-investing/releases/.install.flock` for their whole run (a child
+process still running keeps it until it exits), so a second one refuses even
+after a stale-lock takeover. An installer that finds its lock taken over stops
+at once with `lost the install lock before publishing NAME; NAME unchanged`:
+it changes nothing more in `bin` or the release records, puts no build back
+and leaves every marker, so finish by hand with the runbook
+([Installing a build](docs/manual/server.md#installing-a-build)).
 
 ## Quick start
 
@@ -390,7 +442,9 @@ deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two con
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal
-itself. Neither CI nor `make check` runs it.
+itself. Neither CI nor `make check` runs it. If the synthetic IRA month
+stops before connecting, see [Momentum dry-run step 5](docs/manual/momentum.md#starting-the-traditional-iras-engine-in-dry-run)
+for the configuration and log checks.
 
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.

@@ -167,9 +167,11 @@ func testMomentumListingStop(t *testing.T, nextRun bool) {
 
 // Boost and Momentum carry separate rules versions (ADR 0016): Momentum's
 // 1.48.0 boundary is ADR 0026 points 2 and 5; Boost's 1.49.0 is ADR 0019,
-// note of 2026-12-25.
+// note of 2026-12-25; Boost's 1.50.0 and Momentum's 1.51.0 refuse an input
+// that repeats a key at any depth (ADR 0027, "How it is read"); Momentum's
+// 1.52.0 is the cash-account rule (ADR 0026, amendment of 2026-12-25).
 func TestMomentumListingRulesByStrategy(t *testing.T) {
-	for id, want := range map[string]string{"boost": "1.49.0", "momentum": "1.48.0"} {
+	for id, want := range map[string]string{"boost": "1.50.0", "momentum": "1.52.0"} {
 		if got := currentRulesOf(t, id); got != want {
 			t.Errorf("%s rules = %s, want %s", id, got, want)
 		}

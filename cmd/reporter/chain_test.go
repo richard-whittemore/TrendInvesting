@@ -31,6 +31,9 @@ func writeAccountChainedLog(t *testing.T, path, account string, approval event.O
 	}
 	approval.AccountID = account
 	approved := journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approved:"+filepath.Base(path), t0, approval)}
+	// The engine records its own configuration and approval; no adapter
+	// input carries its source (ADR 0025, point 3).
+	entries[0].Envelope.Source, approved.Envelope.Source = "engine", "engine"
 	entries = append(entries[:1], append([]journal.Entry{approved}, entries[1:]...)...)
 	var buf syncBuffer
 	log, err := journal.CreateLog(&buf, journal.NewLogHeader("h", "v"))
@@ -350,6 +353,8 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 		{name: "same account intact", account: "joint"},
 		{name: "same account missing", account: "joint", damage: "missing", historyAlert: true},
 		{name: "same account altered", account: "joint", damage: "altered", historyAlert: true},
+		{name: "same account repeats a key", account: "joint", damage: "repeated", historyAlert: true},
+		{name: "same account key outside ASCII", account: "joint", damage: "non-ascii", historyAlert: true},
 		{name: "other account", account: "earlier-paper", accountChange: true},
 		{name: "other account altered", account: "earlier-paper", damage: "altered", historyAlert: true},
 	}
@@ -369,6 +374,10 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 				changed := approvalNaming("", "")
 				changed.ApprovedBy = "another owner"
 				writeAccountChainedLog(t, previous, tc.account, changed)
+			case "repeated":
+				plantRepeatedKey(t, previous, t0.Add(-time.Hour))
+			case "non-ascii":
+				plantKey(t, previous, `"envelope":{"é":"planted","id":`, t0.Add(-time.Hour))
 			}
 			history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{})
 			if err != nil {
@@ -382,8 +391,17 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			for _, a := range alerts {
 				if strings.Contains(a.Title, "history of earlier runs") {
 					historyCount++
-					if !strings.Contains(a.Body, "Restore the named earlier log from a backup") {
-						t.Errorf("damaged history lost its restore advice: %s", a.Body)
+					// The real chain's break at a log that repeats a key is
+					// told by restart.RepeatsKey, so it carries only the
+					// leave-it advice; any other break keeps the guard
+					// before the restore advice (AGENTS.md rule 6).
+					leaveIt := strings.Contains(a.Body, "The earlier log repeats a key, so leave it exactly as it is and stop for a person")
+					restore := strings.Contains(a.Body, "If the reason says the earlier log repeats a key, leave it exactly as it is") && strings.Contains(a.Body, "; otherwise restore the named earlier log from a backup")
+					if repeated := tc.damage == "repeated" || tc.damage == "non-ascii"; leaveIt != repeated || restore == repeated || (repeated && strings.Contains(a.Body, "rsync")) {
+						t.Errorf("%s: the repeated-key break must carry only the leave-it advice, any other the guard and restore advice: %s", tc.damage, a.Body)
+					}
+					if repeats := strings.Contains(a.Body, "that log repeats a key (line "); repeats != (tc.damage == "repeated" || tc.damage == "non-ascii") {
+						t.Errorf("%s: the reason says the earlier log repeats a key = %v: %s", tc.damage, repeats, a.Body)
 					}
 				}
 				if strings.Contains(a.Body, note) {
@@ -428,7 +446,7 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			}
 			own := strings.Join(r.to("ntfy.private.test"), "\n")
 			if tc.accountChange {
-				if strings.Contains(own, "history unavailable") || strings.Contains(own, "history of earlier runs") || strings.Contains(own, "Restore the named earlier log") {
+				if strings.Contains(own, "history unavailable") || strings.Contains(own, "history of earlier runs") || strings.Contains(own, "restore the named earlier log") {
 					t.Errorf("account change carried broken-history advice: %s", own)
 				}
 				if !strings.Contains(own, "Equity vs SPY: Run run2.log: "+note) || !strings.Contains(own, "engine halted") || !strings.Contains(own, "order refused") {
@@ -442,7 +460,9 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			if tc.accountChange && !strings.Contains(paged, "halted") {
 				t.Errorf("pushover did not take the engine's halt: %s", paged)
 			}
-			if strings.Contains(paged, "changed") {
+			// The title of the note; the history alert's own phone line says
+			// "unchanged", which is not the note.
+			if strings.Contains(paged, "account changed") {
 				t.Error("account change paged")
 			}
 		})

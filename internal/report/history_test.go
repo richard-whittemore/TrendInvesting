@@ -44,7 +44,7 @@ func writeRun(t *testing.T, dir, name string, approval *event.OperatorRunApprove
 		}
 		append1(event.Envelope{ID: "approved:" + name, Type: event.OperatorRunApprovedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion,
 			SchemaVersion: event.OperatorRunApprovedSchemaVersion, EventTime: envelopes[0].EventTime, RecordedAt: envelopes[0].EventTime,
-			Sequence: 2, Source: "test", StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw})
+			Sequence: 2, Source: testSource(event.OperatorRunApprovedEventType), StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw})
 	}
 	for _, e := range envelopes[1:] {
 		append1(e)
@@ -53,8 +53,14 @@ func writeRun(t *testing.T, dir, name string, approval *event.OperatorRunApprove
 }
 
 func approvalOf(previous, hash string) *event.OperatorRunApprovedPayload {
+	return approvalFor("joint", previous, hash)
+}
+
+// approvalFor is approvalOf for the named account: the engine refuses an
+// approval for an account other than its configuration's (ADR 0027).
+func approvalFor(account, previous, hash string) *event.OperatorRunApprovedPayload {
 	latched := false
-	p := &event.OperatorRunApprovedPayload{AccountID: "joint", ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: &latched}}
+	p := &event.OperatorRunApprovedPayload{AccountID: account, ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: &latched}}
 	if previous == "" {
 		p.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 1000, Currency: "USD"}
 		return p
@@ -424,10 +430,10 @@ func TestEarlierRunsOfACurrentLogHoldingOnlyItsConfigurationAreAStart(t *testing
 func TestABrokenChainAcrossAModeChangeStartsAtTheFirstRunItIncludes(t *testing.T) {
 	dir := t.TempDir()
 	const account = "DU1234567" // an IBKR paper account
-	h2 := writeRun(t, dir, "dry2.log", approvalOf("dry1.log", "sha256:"+strings.Repeat("0", 64)), modeRunOf(t, account, event.TradingModeDryRun, 1))
-	h3 := writeRun(t, dir, "paper1.log", approvalOf("dry2.log", h2), modeRunOf(t, account, event.TradingModePaper, 2))
+	h2 := writeRun(t, dir, "dry2.log", approvalFor(account, "dry1.log", "sha256:"+strings.Repeat("0", 64)), modeRunOf(t, account, event.TradingModeDryRun, 1))
+	h3 := writeRun(t, dir, "paper1.log", approvalFor(account, "dry2.log", h2), modeRunOf(t, account, event.TradingModePaper, 2))
 	current := modeRunOf(t, account, event.TradingModePaper, 3)
-	writeRun(t, dir, "paper2.log", approvalOf("paper1.log", h3), current)
+	writeRun(t, dir, "paper2.log", approvalFor(account, "paper1.log", h3), current)
 	h := report.EarlierRuns(filepath.Join(dir, "paper2.log"), os.ReadFile)
 	if h.Broken == nil || h.Since == nil || h.Since.Log != "paper1.log" {
 		t.Fatalf("history = %+v, want a break and a history of paper runs", h)

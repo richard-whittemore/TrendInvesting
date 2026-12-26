@@ -1677,3 +1677,187 @@ func TestAFiringCrossingTheSessionOpenWithholdsTheHeartbeatForAPagedEngineFailur
 		})
 	}
 }
+
+// A failed unit's hold made under one window does not stand at the ping under
+// a window with another end, whether a replacement (`--replace`), a second
+// window opened after the first ended (back-to-back installs), or a held end
+// that does not parse; a window with the same end is not told apart and still
+// pings (alerts-and-dashboard.md, "Maintenance windows").
+func TestHoldMadeUnderAnEarlierWindowDoesNotPing(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	const line = "reporter: heartbeat withheld: a failed trading unit's maintenance hold did not stand at the ping (the next firing tries again)\n"
+	for name, c := range map[string]struct {
+		between func(t *testing.T, dir string, at time.Time)
+		pings   int
+	}{
+		"later-end":   {func(t *testing.T, dir string, at time.Time) { openWindow(t, dir, at, at.Add(20*time.Minute)) }, 0},
+		"earlier-end": {func(t *testing.T, dir string, at time.Time) { openWindow(t, dir, at, at.Add(7*time.Minute)) }, 0},
+		"back-to-back-windows": {func(t *testing.T, dir string, at time.Time) {
+			_ = os.Remove(filepath.Join(dir, markerName))
+			openWindow(t, dir, at.Add(time.Minute), at.Add(25*time.Minute))
+		}, 0},
+		"unparsable-held-end": {func(t *testing.T, dir string, at time.Time) {
+			p := filepath.Join(dir, "unit-failures.json")
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := "held:" + at.Add(5*time.Minute).UTC().Format(time.RFC3339)
+			if !bytes.Contains(raw, []byte(end)) {
+				t.Fatalf("no held record %q in %s", end, raw)
+			}
+			if err := os.WriteFile(p, bytes.ReplaceAll(raw, []byte(end), []byte("held:not-a-time")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		"same-end-new-id": {func(t *testing.T, dir string, at time.Time) {
+			p := filepath.Join(dir, markerName)
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, bytes.Replace(raw, []byte("0123456789abcdef"), []byte("fedcba9876543210"), 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, server := newStandInEndpoint(t)
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			dir := t.TempDir()
+			at := t0.Add(time.Hour)
+			fire := func() string {
+				t.Helper()
+				environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
+				args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+				args = withPassingClock(t, args)
+				var out bytes.Buffer
+				if err := run(args, env(environment), func() time.Time { return at }, &out, server.Client()); err != nil {
+					t.Fatal(err)
+				}
+				return out.String()
+			}
+			openWindow(t, dir, at, at.Add(10*time.Minute))
+			fire()
+			if e.count("ping") != 1 {
+				t.Fatalf("pings = %d under the first window, want 1 (events %v)", e.count("ping"), e.events)
+			}
+			at = at.Add(5 * time.Minute)
+			c.between(t, dir, at)
+			out := fire()
+			if e.count("ping") != 1+c.pings {
+				t.Errorf("pings = %d, want %d (events %v)", e.count("ping"), 1+c.pings, e.events)
+			}
+			if c.pings == 0 && !strings.Contains(out, line) {
+				t.Errorf("output %q lacks the line %q", out, line)
+			}
+		})
+	}
+}
+
+// A window replaced after the firing's start holds nothing at the ping,
+// whatever the new marker says (alerts-and-dashboard.md, "Maintenance
+// windows").
+func TestReplacedWindowDoesNotHoldTheFailureAtThePing(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	const line = "reporter: heartbeat withheld: a failed trading unit's maintenance hold did not stand at the ping (the next firing tries again)\n"
+	for _, name := range []string{"new-id-later-end", "new-id-same-end", "same-id-later-end"} {
+		t.Run(name, func(t *testing.T) {
+			e, server := newStandInEndpoint(t)
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			dir := t.TempDir()
+			at := t0.Add(time.Hour)
+			openWindow(t, dir, at, at.Add(10*time.Minute))
+			marker := filepath.Join(dir, markerName)
+			raw, err := os.ReadFile(marker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w2 := raw
+			later := at.Add(20 * time.Minute).UTC()
+			end := at.Add(10 * time.Minute).UTC()
+			switch name {
+			case "new-id-later-end", "same-id-later-end":
+				w2 = bytes.ReplaceAll(w2, []byte(end.Format("2006-01-02T15:04:05Z")), []byte(later.Format("2006-01-02T15:04:05Z")))
+				w2 = bytes.ReplaceAll(w2, []byte(strconv.FormatInt(end.Unix(), 10)), []byte(strconv.FormatInt(later.Unix(), 10)))
+			}
+			if name != "same-id-later-end" {
+				w2 = bytes.Replace(w2, []byte("0123456789abcdef"), []byte("fedcba9876543210"), 1)
+			}
+			beforePing(t, func() { _ = os.WriteFile(marker, w2, 0o644) })
+			environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
+			args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+			args = withPassingClock(t, args)
+			var out bytes.Buffer
+			if err := run(args, env(environment), func() time.Time { return at }, &out, server.Client()); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(w2, raw) {
+				t.Fatal("the marker was not changed")
+			}
+			if e.count("ping") != 0 {
+				t.Errorf("pings = %d under a replaced window, want 0 (events %v)", e.count("ping"), e.events)
+			}
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("output %q lacks the line %q", out.String(), line)
+			}
+		})
+	}
+}
+
+// The hold of a failed unit is judged again after the record's tries: a
+// window that ends, or a session that comes near, during the pauses holds
+// nothing at the ping; a backward clock step during them revives nothing
+// (alerts-and-dashboard.md, "Maintenance windows").
+func TestHoldRejudgedAfterTheRetry(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	const line = "reporter: heartbeat withheld: a failed trading unit's maintenance hold did not stand at the ping (the next firing tries again)\n"
+	// 2024-01-03 is a trading Wednesday; 10:20Z is 05:20 in New York.
+	early := time.Date(2024, time.January, 3, 10, 20, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		start, until, moved time.Time
+		pings               int
+	}{
+		"window-end":    {t0.Add(time.Hour), t0.Add(time.Hour + 10*time.Minute), t0.Add(time.Hour + 11*time.Minute), 0},
+		"session-near":  {early, early.Add(15 * time.Minute), early.Add(11 * time.Minute), 0},
+		"backward-step": {t0.Add(time.Hour), t0.Add(time.Hour + 10*time.Minute), t0.Add(time.Hour - 30*time.Second), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, server := newStandInEndpoint(t)
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			dir := t.TempDir()
+			at := c.start
+			openWindow(t, dir, at, c.until)
+			release := func() {}
+			recordPingRetry(t, func(i int) {
+				if i == 1 {
+					release = holdUnitLock(t, filepath.Join(dir, "unit-failures.json"))
+				}
+			}, func(n int) {
+				if n == 1 {
+					release()
+					at = c.moved
+				}
+			})
+			environment := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_HEARTBEAT_URL": server.URL + heartbeatPath}
+			args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+			args = withPassingClock(t, args)
+			var out bytes.Buffer
+			if err := run(args, env(environment), func() time.Time { return at }, &out, server.Client()); err != nil {
+				t.Fatal(err)
+			}
+			if at != c.moved {
+				t.Fatal("the retry never paused")
+			}
+			if e.count("ping") != c.pings {
+				t.Errorf("pings = %d, want %d (events %v, output %q)", e.count("ping"), c.pings, e.events, out.String())
+			}
+			if c.pings == 0 && !strings.Contains(out.String(), line) {
+				t.Errorf("output %q lacks the line %q", out.String(), line)
+			}
+		})
+	}
+}

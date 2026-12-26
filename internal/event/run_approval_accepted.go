@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 )
 
 // RunApprovalAcceptedEventType identifies a momentum run's record that it
@@ -57,7 +58,8 @@ func (p RunApprovalAcceptedPayload) Validate() error {
 }
 
 // DecodeRunApprovalAccepted decodes and validates a recorded acceptance at
-// schemaVersion: the rebalance key is required, null when none, an unknown
+// schemaVersion: every key, at every depth, is stated once and spelt as the
+// schema names it, the rebalance key is required, null when none, an unknown
 // key is refused, and any other version is refused (ADR 0015).
 func DecodeRunApprovalAccepted(raw []byte, schemaVersion uint32) (RunApprovalAcceptedPayload, error) {
 	if schemaVersion != RunApprovalAcceptedSchemaVersion {
@@ -65,6 +67,11 @@ func DecodeRunApprovalAccepted(raw []byte, schemaVersion uint32) (RunApprovalAcc
 	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
+		return RunApprovalAcceptedPayload{}, fmt.Errorf("decode the run approval accepted record: %w", err)
+	}
+	// The presence check below reads keys as spelt; checkExactKeys makes the
+	// struct decoder read those same keys.
+	if err := checkExactKeys(raw, reflect.TypeFor[RunApprovalAcceptedPayload](), "the approval acceptance"); err != nil {
 		return RunApprovalAcceptedPayload{}, fmt.Errorf("decode the run approval accepted record: %w", err)
 	}
 	if _, ok := keys[rebalanceKey]; !ok {

@@ -616,9 +616,13 @@ operator_source() {
 }
 operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
 
-# build_stamp FILE prints the one distinct linker identity or fails with
-# a reason (docs/manual/server.md, "Installing a build"). Check the status
-# before using the output. Keep provision.sh and release.sh in step.
+# build_stamp FILE prints the one distinct linker identity and returns 0.
+# On failure it returns 1 and prints the reason (none, malformed, or more
+# than one distinct stamp) only when the file was readable and its stamps
+# were judged; an unreadable file or a failed tr, grep, sed or sort step
+# returns 1 with no output (docs/manual/server.md, "Installing a build").
+# Check the status before using the output. Keep provision.sh and release.sh
+# in step.
 build_stamp() {
   local -x LC_ALL=C
   local stamps malformed values
@@ -1068,7 +1072,7 @@ open_window() {
   fi
   if test "$wait_for" -gt 0; then
     log "waiting $wait_for seconds for a quiet moment after a 5-minute mark, so a reporter firing rarely overlaps the swap"
-    "$sleep_cmd" "$wait_for"
+    "$sleep_cmd" "$wait_for" 8>&-
   fi
 }
 
@@ -1093,7 +1097,7 @@ ensure_window() {
     test "$left" -ge "$need" && return 0
     if test "$left" -gt 0; then
       log "the maintenance window has only $left seconds left; waiting for it to end before opening one for the install"
-      "$sleep_cmd" "$((left + 1))"
+      "$sleep_cmd" "$((left + 1))" 8>&-
     else
       log "the maintenance window ended during the wait; opening a new one before installing"
     fi
@@ -1194,7 +1198,7 @@ except subprocess.TimeoutExpired:
 except (OSError, ValueError) as err:
     sys.exit(f"ti-release: the question could not be asked: {err}")
 sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
-' "$confirm_wait" "$confirm" "$@" || rc=$?
+' "$confirm_wait" "$confirm" "$@" 8>&- || rc=$?
   case $rc in
     0) ;;
     11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
@@ -1229,6 +1233,42 @@ require_install_lock() {
   fi
 }
 
+# take_install_flock: both installers hold an exclusive kernel lock on one
+# file that is never removed, so its inode is stable, for the whole run
+# including the exit trap; the kernel drops it when the installer ends. A
+# second installer refuses at once, even after the pid folder is taken over
+# by hand; without flock(1) nothing is installed (server.md, Installing a
+# build). Keep provision.sh and release.sh in step.
+take_install_flock() {
+  local file=$releases/.install.flock rc=0
+  command -v flock >/dev/null 2>&1 || die "flock (util-linux) is required to take the install lock and is not installed; nothing installed"
+  test ! -L "$file" || die "$file is a symbolic link; leave it for the owner to check; nothing installed"
+  # Opening a FIFO or device could block or act, so refuse one before opening.
+  if test -e "$file" && test ! -f "$file"; then
+    die "$file exists but is not a regular file; leave it for the owner to check; nothing installed"
+  fi
+  (umask 077; : >>"$releases/.install.flock") || die "cannot create the install lock $file; nothing installed"
+  # Descriptor 8 stays open to the end; the rehearsals' bash 3.2 has no {var}.
+  exec 8>>"$releases/.install.flock" || die "cannot open the install lock $file; nothing installed"
+  test -f "$file" && test ! -L "$file" || die "$file is not a regular file; leave it for the owner to check; nothing installed"
+  # flock -n exits 1 only when another holder has the lock.
+  flock -n 8 || rc=$?
+  case $rc in
+    0) ;;
+    1) die "another installer holds the kernel lock on $file (its pid record is $lock/pid); run sudo ti-release --status and wait for it to finish; nothing installed" ;;
+    *) die "cannot take the kernel lock on $file (flock exit $rc); nothing installed" ;;
+  esac
+}
+
+# require_publish NAME: recheck ownership just before NAME is renamed, written
+# or removed in bin or the release state, since a paused run can resume after a
+# takeover. The loss is terminal: nothing more is changed, no build is put
+# back, every marker stays, and the exit trap leaves the lock it no longer
+# owns (server.md, Installing a build).
+require_publish() {
+  require_install_lock || die "lost the install lock before publishing $1; $1 unchanged. The install was taken over, so nothing further was changed; follow docs/runbooks/lightsail-deployment.md, Upgrading"
+}
+
 # The lock comes first, so a second run during another run's legitimate swap
 # (which holds the old build at .replaced for a moment) is told another release
 # is running, not given a false ALERT (server.md, If a release fails part way).
@@ -1237,6 +1277,7 @@ test ! -L "$releases" || die "$releases is a symbolic link, so nothing changed. 
 if test ! -e "$releases"; then install -d -m 0755 "$releases"; fi
 test -d "$releases" || die "$releases is not a directory; nothing changed. Check it before retrying"
 lock=$releases/.lock
+take_install_flock
 mkdir "$lock" 2>/dev/null || die "another ti-release is running or provision.sh holds $lock; run sudo ti-release --status and check both before clearing a stale lock (docs/runbooks/lightsail-deployment.md, Upgrading)"
 trap cleanup_release EXIT
 printf '%s\n' "$$" >"$lock/pid" || die "cannot record the holder of $lock; nothing installed"
@@ -1253,6 +1294,7 @@ trap 'close_window; cleanup_release full' EXIT
 # before the next state change (docs/manual/server.md, "Release state").
 write_state() {
   local tmp=$releases/$1.new
+  require_publish "releases/$1"
   if ! rm -f "$tmp" || ! (set -C; printf '%s\n' "$2" >"$tmp") || ! flush "$tmp" \
     || ! mv -f "$tmp" "$releases/$1" || ! flush "$releases"; then
     log "could not record $2 in $releases/$1. Check the disk and release state before retrying"
@@ -1324,6 +1366,9 @@ with os.fdopen(fd, "wb") as f:
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
+  # The first guarded release record after the waits for a window and an answer.
+  # The earlier rename of moved.next onto moved, after the answer, is not checked.
+  require_publish releases/installing
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
     || ! mv -f "$releases/moved.next.new" "$releases/moved.next" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
@@ -1336,6 +1381,7 @@ begin_moves() {
 # end_moves: the run is finished and on disk. moved is in place before the mark
 # goes, so a run cut short between them still knows what a rollback undoes.
 end_moves() {
+  require_publish releases/moved
   mv -f "$releases/moved.next" "$releases/moved"
   rm -f "$releases/installing"
 }
@@ -1351,6 +1397,7 @@ is_untouched() { case " $untouched " in *" $1 "*) return 0 ;; esac; return 1; }
 # alone keeps the tag it is shown to be on.
 write_tags() {
   local p now t
+  require_publish "$1/.tags"
   : >"$1/.tags.new" || return 1
   for p in $programs; do
     now=none t=unknown
@@ -1419,11 +1466,27 @@ require_native_programs() {
 # 1 KiB/s for a minute is a stall and ends then; no retry starts once
 # MAX_SECONDS have passed, so every attempt together ends within twice
 # MAX_SECONDS (curl lets a retry begun inside the limit run its own).
+# Success is curl's zero exit and a regular file at OUT: some curl builds
+# exit 0 after a failed read (a missing file:// source) and write nothing, so
+# the exit status alone would fail open. Any file already at OUT is removed
+# first, so one left by an earlier fetch cannot pass for this one; a symlink
+# or anything else that is not a regular file at OUT is refused, not removed,
+# so nothing outside OUT is deleted or written through.
+# The rules are in docs/manual/server.md, "What is pinned".
 # deploy/provision.sh carries the same function, word for word (ti-release is
 # installed as one file and cannot source anything beside it);
 # deploy/rehearsal/test-fetch-bounds.sh keeps the two identical.
 bounded_fetch() {
-  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+  if test -L "$2" || { test -e "$2" && ! test -f "$2"; }; then
+    echo "bounded_fetch: $2 is not a regular file; refusing to download over it" >&2
+    return 1
+  fi
+  rm -f -- "$2" || return 1
+  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1" || return
+  if test -L "$2" || ! test -f "$2"; then
+    echo "bounded_fetch: curl left no regular file at $2 for $1" >&2
+    return 1
+  fi
 }
 
 # fetch URL OUT: a download of five minutes per attempt, ten minutes in all
@@ -1500,7 +1563,7 @@ verify_attested() {
   local err=$releases/.staging/gh.err
   "$gh" attestation verify "$1/$2" --repo "$repo_slug" --bundle "$1/attestation.sigstore.json" \
     --signer-workflow "$repo_slug/.github/workflows/release.yml" --source-ref "refs/tags/$3" \
-    --source-digest "$4" --deny-self-hosted-runners >/dev/null 2>"$err" && return 0
+    --source-digest "$4" --deny-self-hosted-runners >/dev/null 2>"$err" 8>&- && return 0
   head -c 2000 "$err" | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/\1***/g; s/^/gh: /' >&2
   return 1
 }
@@ -1512,13 +1575,17 @@ verify_attested() {
 # process keeps the file it started from and no half-written program is ever
 # executed; a program the build lacks is left as it is. Every step is checked
 # (this runs where set -e is off) and the installed files are compared with
-# the checksums, so a failed copy or rename returns non-zero.
+# the checksums, so a failed copy or rename returns non-zero. Each rename
+# first checks again that the pid record still names this run, so a run
+# that lost the lock while paused publishes nothing (server.md, Installing
+# a build).
 install_from() {
   local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine}
   if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
   # Keep the installed identity with the engine for the services backup
   # label (docs/manual/server.md, "Installing a build").
   if test "$include_engine" = 1; then
+    require_publish BUILD
     install -m 0644 /dev/null "$bin/.BUILD.new" || return 1
     printf '%s\n' "$identity" >"$bin/.BUILD.new" || return 1
   fi
@@ -1528,10 +1595,15 @@ install_from() {
       auto | weekend) ! is_untouched "$p" || continue ;;
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
+    require_publish "$p"
     install -m 0755 "$dir/$p" "$bin/.$p.new" || return 1
+    require_publish "$p"
     mv -f "$bin/.$p.new" "$bin/$p" || { rm -f "$bin/.$p.new"; return 1; }
   done
-  if test "$include_engine" = 1; then mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1; fi
+  if test "$include_engine" = 1; then
+    require_publish BUILD
+    mv -f "$bin/.BUILD.new" "$bin/BUILD" || return 1
+  fi
   install -d -m 0755 "$link_dir" || return 1
   for p in operator journal-query; do
     if test -x "$bin/$p"; then ln -sfn "$bin/$p" "$link_dir/$p" || return 1; fi
@@ -1557,7 +1629,9 @@ match_operator() {
       log "operator now needs replacing but was not in the confirmation request"
       return 1
     fi
+    require_publish operator
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
+    require_publish operator
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
     cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
   fi
@@ -1604,6 +1678,7 @@ flush() {
 # "Installing by class").
 flush_finished() {
   local f
+  require_publish "releases/installing"
   local -a paths=("$bin" "$releases/$1" "$releases")
   for f in $programs BUILD; do
     if test -f "$bin/$f"; then paths+=("$bin/$f"); fi
@@ -1669,12 +1744,21 @@ keep_uncarried() {
 }
 
 # kept_ok NAME PROGRAM: the copy of PROGRAM kept with NAME matches the sha256
-# recorded when it was kept; says which copy failed and why. A copy with no
+# recorded when it was kept; says which copy failed and why. A missing copy
+# fails, and a copy with no
 # recorded checksum cannot be told from a damaged one and fails too (fail
 # closed, docs/manual/server.md, "Upgrading from the six-program ti-release").
+# A run cut short between keep_uncarried's two renames, or between drop_kept's
+# two removals, leaves a checksum with no copy though no copy was lost; that is
+# refused too, and the refusal says how a person tells the two apart and what
+# to remove by hand (docs/manual/server.md, "If a release fails part way").
 kept_ok() {
   local k want
   k=$releases/$1/$(kept_name "$2")
+  if test ! -f "$k"; then
+    echo "the kept copy $k is missing, though its checksum $k.sha256 was recorded when it was kept. If the installed $bin/$2 has the sha256 in $k.sha256, no copy was lost (a run was cut short as it kept or removed that copy): remove $k.sha256, and $k.tmp if it is there, by hand, then run again. If it does not, the copy is lost: stop and ask the owner which $2 should be installed" >&2
+    return 1
+  fi
   if test ! -f "$k.sha256"; then
     echo "the kept copy $k has no recorded checksum, so it cannot be checked" >&2
     return 1
@@ -1703,12 +1787,26 @@ drop_legacy_starter() {
   fi
 }
 
+# has_kept NAME PROGRAM: NAME's folder holds a copy of PROGRAM, or the
+# checksum recorded for one, and NAME does not carry PROGRAM. keep_uncarried
+# records a copy's checksum before the copy and the swap, so a checksum whose
+# copy is gone may stand for a copy recovery needs and cannot have; it may
+# also be left by a run cut short as it kept or removed that copy, which only
+# a person can tell apart, so kept_ok fails it either way (fail closed,
+# docs/manual/server.md, "Upgrading from the six-program ti-release").
+has_kept() {
+  local k
+  k=$releases/$1/$(kept_name "$2")
+  { test -f "$k" || test -e "$k.sha256" || test -L "$k.sha256"; } && ! lists "$releases/$1" "$2"
+}
+
 # check_kept NAME: every copy kept with NAME that restore_kept would install
-# matches its recorded checksum.
+# matches its recorded checksum, so a missing or damaged one refuses the run
+# before anything is installed.
 check_kept() {
   local p
   for p in $programs; do
-    if test -f "$releases/$1/$(kept_name "$p")" && ! lists "$releases/$1" "$p"; then
+    if has_kept "$1" "$p"; then
       kept_ok "$1" "$p" || return 1
     fi
   done
@@ -1716,23 +1814,35 @@ check_kept() {
 
 # restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
 # for the programs NAME does not carry, each only once it matches its recorded
-# checksum (kept_ok); says which one failed. An engine-class copy, which an
+# checksum (kept_ok). Every copy is checked before any is installed, so a
+# missing or damaged one leaves all of them uninstalled rather than half the
+# kept set put back; each that failed is named, and put_back keeps the mark
+# and the checksums (fail closed, docs/manual/server.md, "Upgrading from the
+# six-program ti-release"). An engine-class copy, which an
 # older ti-release could keep, is never installed this way.
 restore_kept() {
-  local p k
+  local p k failed=0 todo=''
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     ! is_untouched "$p" || continue
-    k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
-      if ! kept_ok "$1" "$p"; then
+    if has_kept "$1" "$p"; then
+      if kept_ok "$1" "$p"; then
+        todo+=" $p"
+      else
         log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
-        return 1
+        failed=1
       fi
-      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
-        log "ALERT: the previous $p could not be put back"
-        return 1
-      fi
+    fi
+  done
+  if test "$failed" = 1; then
+    log "ALERT: no copy kept with $1 was put back, because one failed its check"
+    return 1
+  fi
+  for p in $todo; do
+    k=$releases/$1/$(kept_name "$p")
+    if ! require_publish "$p" || ! install -m 0755 "$k" "$bin/.$p.new" || ! require_publish "$p" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+      log "ALERT: the previous $p could not be put back"
+      return 1
     fi
   done
 }
@@ -1746,27 +1856,36 @@ restore_kept() {
 # put-back installs it, and check_kept refuses the next install until it is
 # removed by hand. The one exception is the starter's copy: drop_legacy_starter
 # removes one with no checksum that is byte-identical to the installed starter,
-# since it stands for nothing the installed one does not. A copy or checksum
-# that is left with its pair, or a checksum left alone, is refused by
-# left_kept at the next install (fail closed, docs/manual/server.md, "If a
-# release fails part way"). The call fails once every copy has been tried if
-# any copy or checksum was left.
+# since it stands for nothing the installed one does not. A copy left with its
+# checksum is refused by left_kept at the next install, but only when that
+# install finds no unfinished-run mark; a checksum left alone is refused by
+# check_kept at the next install or rollback in every case, mark or no mark
+# (fail closed, docs/manual/server.md, "If a release fails part way"). Only
+# put_back raises an ALERT naming each copy left with its checksum while the
+# mark stays too; the settle step keeps the mark and tries
+# drop_kept again at the next run, and --rollback says only that a copy was
+# left, as do the WARNING and ALERT here.
+# Engine-class copies, which an older ti-release could keep, are never put
+# back or looked for by left_kept, so are not removed here either. The call
+# fails once every copy has been tried if any copy or checksum was left.
 drop_kept() {
   local p k left=0
+  require_publish "the copies kept with $1"
   for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! rm -f "$k"; then
       left=1
       if rm -f "$k.sha256"; then
         log "WARNING: could not remove the kept copy $k; its checksum was removed, so it will not be put back and the next install is refused until it is removed by hand"
       else
-        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; the next install is refused until both are removed by hand"
+        log "ALERT: could not remove the kept copy $k or its checksum $k.sha256, so a later failed install could put this old copy back; remove both by hand before the next install, which is refused while they are there only if the unfinished-run mark is gone"
       fi
       continue
     fi
     if test -e "$k.sha256" && ! rm -f "$k.sha256"; then
       left=1
-      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; the next install is refused until it is removed by hand"
+      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; remove it by hand before the next install, which is refused while it is there, with or without the unfinished-run mark"
     fi
   done
   test "$left" = 0
@@ -1794,21 +1913,50 @@ left_kept() {
   return 1
 }
 
+# paired_kept NAME: prints every copy kept with NAME that is there with its
+# checksum, comma-separated on one line, and fails if there is none. Only such
+# a copy can pass check_kept (a copy or a checksum left alone fails it), so
+# only these could be put back while the unfinished-run mark skips left_kept,
+# and each must be removed by hand.
+paired_kept() {
+  local p k found=''
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$1/$(kept_name "$p")
+    if test -f "$k" && test -f "$k.sha256"; then
+      found+="${found:+, }$k"
+    fi
+  done
+  test -n "$found" || return 1
+  printf '%s\n' "$found"
+}
+
 # restored_kept NAME: every program the unfinished run's mark names that NAME
-# does not carry and that has a copy kept with NAME (one restore_kept installs)
-# is installed with the bytes that copy was recorded with. Prints the first
-# program that is not, then why (its copy has no recorded checksum, it is not
-# installed, or its bytes differ), and fails. Engine-class copies are never
-# installed that way, so are not checked.
+# does not carry and that has a copy, or a recorded checksum, kept with NAME
+# (has_kept, as restore_kept) is installed with the bytes that copy was
+# recorded with. Prints the first program that is not, then "recorded" when
+# its copy is gone but it has the bytes the checksum left records, else
+# "lost", then why (its copy is missing, its copy has no recorded checksum, it
+# is not installed, or its bytes differ), and fails: a checksum whose copy is
+# gone is not passed over, or drop_kept would delete it, even when the
+# installed program matches it (fail closed, docs/manual/server.md, "After an
+# install or rollback that died"). Engine-class copies are never installed that
+# way, so are not checked.
 restored_kept() {
-  local p k had why
+  local p k had why kind
   had=$(moved_list "$releases/installing") || had=$programs
   for p in $had; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
-      why=
-      if test ! -f "$k.sha256"; then
+    if has_kept "$1" "$p"; then
+      why='' kind=lost
+      if test ! -f "$k"; then
+        why="its copy is missing, though its checksum was recorded"
+        if test -f "$k.sha256" && test ! -L "$k.sha256" && test -f "$bin/$p" && test ! -L "$bin/$p" \
+          && test "$(sha "$bin/$p")" = "$(head -n 1 "$k.sha256")"; then
+          kind=recorded
+        fi
+      elif test ! -f "$k.sha256"; then
         why="no checksum was recorded for that copy"
       elif test ! -f "$bin/$p"; then
         why="it is not in $bin"
@@ -1816,7 +1964,7 @@ restored_kept() {
         why="its bytes differ from that copy"
       fi
       if test -n "$why"; then
-        printf '%s %s\n' "$p" "$why"
+        printf '%s %s %s\n' "$p" "$kind" "$why"
         return 1
       fi
     fi
@@ -1830,15 +1978,42 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 keep_pending=0 remedy=$2 d=$releases/.engine-before/initial
+  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line
   if test "$engine" = 1; then
-    if test ! -f "$d/ti-engine"; then
-      log "there was no engine before this install"
-      install_from "$d" initial 1 || engine_restored=0
-    elif ! check_dir "$d" || ! install_from "$d" initial 1; then
+    # keep_engine lists ti-engine in checksums.txt exactly when it copied one,
+    # and keeps and lists an operator only beside it, so only a readable, empty
+    # list with no engine and no operator records that there was no engine
+    # (BUILD is kept either way); a listed engine that is gone, a list that
+    # cannot be read, an engine the list does not name, or a list or operator
+    # with no engine, is a damaged snapshot:
+    # recovery fails with pending kept and touches nothing it holds, BUILD
+    # included (docs/manual/server.md, "Release state").
+    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
+      log "ALERT: the engine snapshot $d has no readable checksums.txt, so it cannot say which engine was there before this install"
       engine_restored=0
+    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine" \
+      && { test -s "$d/checksums.txt" || test -e "$d/operator" || test -L "$d/operator"; }; then
+      log "ALERT: the engine snapshot $d has no ti-engine but its checksums.txt is not empty or it holds an operator (each is kept only beside an engine), so it is damaged and cannot be trusted"
+      engine_restored=0
+    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
+      log "there was no engine before this install"
+      trusted=1
+      install_from "$d" initial 1 || engine_restored=0
+    elif test -z "$engine_line"; then
+      log "ALERT: the engine snapshot $d holds a ti-engine its checksums.txt does not list, so it cannot be checked"
+      engine_restored=0
+    elif test -L "$d/ti-engine" || test -L "$d/operator"; then
+      # keep_engine copies only regular files, so a link is damage, not a copy.
+      if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
+      log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
+      engine_restored=0
+    elif ! check_dir "$d"; then
+      engine_restored=0
+    else
+      trusted=1
+      install_from "$d" initial 1 || engine_restored=0
     fi
-    if test ! -f "$d/BUILD"; then rm -f "$bin/BUILD" || engine_restored=0; fi
+    if test "$trusted" = 1 && test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
     # No operator was installed, or an older ti-release made the copy.
     if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
       if operator_source >/dev/null; then
@@ -1892,15 +2067,27 @@ put_back() {
     put_back_unfinished+="${put_back_unfinished:+, }the programs could not be forced to disk"
     log "WARNING: the programs put back could not be forced to disk, so the copies kept with $1 were left and $releases/installing is kept, and the next --rollback will be refused; check the disk, then run $remedy"
   else
-    drop_kept "$1" || put_back_unfinished+="${put_back_unfinished:+, }a copy kept with $1 could not be removed"
+    local dropped=1 marked=0
+    drop_kept "$1" || { dropped=0; put_back_unfinished+="${put_back_unfinished:+, }a copy kept with $1 could not be removed"; }
     if flush "$releases/$1"; then
       if ! rm -f "$releases/installing"; then
+        marked=1
         put_back_unfinished+="${put_back_unfinished:+, }$releases/installing could not be removed"
         log "WARNING: could not remove $releases/installing, so the next --rollback will be refused; run $remedy"
       fi
     else
+      marked=1
       put_back_unfinished+="${put_back_unfinished:+, }the build folder could not be forced to disk"
       log "WARNING: the folder $releases/$1 could not be forced to disk after its kept copies were removed, so $releases/installing is kept and the next --rollback will be refused; check the disk, then run $remedy"
+    fi
+    # The next install skips left_kept while the mark is there, so no copy
+    # left with its checksum is refused then, and the ALERT names every one.
+    # A copy left without one, or a checksum left without its copy, is still
+    # refused by check_kept (docs/manual/server.md, "If a release fails part
+    # way").
+    local paired
+    if test "$dropped" = 0 && test "$marked" = 1 && paired=$(paired_kept "$1"); then
+      log "ALERT: these copies kept with $1 could not be removed, nor their checksums: $paired; $releases/installing is kept, so the next install is NOT refused for them and a later failed install could put them back: once the programs installed now are known good, remove each of these copies and its .sha256 by hand before running $remedy"
     fi
   fi
   if ! restart_dashboard_verified; then
@@ -1947,6 +2134,7 @@ snapshot_installed() {
 
 prune() { # keep the two named builds, remove the rest
   local d name
+  require_publish "the builds pruned"
   for d in "$releases"/*/; do
     name=$(basename "$d")
     if test "$name" != "$1" && test "$name" != "$2"; then rm -rf "$d"; fi
@@ -1978,6 +2166,8 @@ report() { # FROM TO BEFORE_HASHES
 # or engine recovery completes (server manual, "If a release fails part way").
 keep_engine() {
   test "$engine" = 1 || return 0
+  # It follows the wait for a window (server.md, Installing a build).
+  require_publish releases/.engine-before
   local d=$releases/.engine-before/initial
   if test -f "$releases/.engine-before/pending"; then
     log "keeping the pending engine snapshot from the unfinished install"
@@ -2036,7 +2226,13 @@ before=$(hashes)
 settled=$(current_build)
 if test "$settled" != "$state_current"; then
   if ! lost=$(restored_kept "$settled"); then
-    die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
+    lost_program=${lost%% *} lost=${lost#* }
+    lost_kind=${lost%% *} lost_why=${lost#* }
+    lost_copy=$releases/$settled/$(kept_name "$lost_program")
+    if test "$lost_kind" = recorded; then
+      die "ALERT: the last run died as it recorded $settled, and for $lost_program $lost_why, but the installed $lost_program has the bytes recorded for the copy kept with $settled ($lost_copy), so it is the recorded copy. The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Once the installed $lost_program is known good, remove $lost_copy.sha256, and $lost_copy.tmp if it is there, by hand, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
+    fi
+    die "ALERT: the last run died as it recorded $settled, and the installed $lost_program is not the copy kept with $settled ($lost_copy): $lost_why (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which $lost_program should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
   # A copy or checksum left is not recorded over: the run after this one
@@ -2252,20 +2448,22 @@ if test "$mode" = release; then
     # A signal can run the exit trap as soon as mv returns. Protect the
     # original weekend copies through the final flush (docs/manual/server.md, "Release state").
     keep_replaced=1
+    require_publish "releases/$tag"
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
       kept=0
     fi
   fi
-  if test "$kept" = 1 && ! mv "$stage" "$releases/$tag"; then
+  if test "$kept" = 1 && ! { require_publish "releases/$tag" && mv "$stage" "$releases/$tag"; }; then
     kept=0
-    if test -d "$releases/.replaced" && ! mv "$releases/.replaced" "$releases/$tag"; then
+    if test -d "$releases/.replaced" && ! { require_publish "releases/$tag" && mv "$releases/.replaced" "$releases/$tag"; }; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
       kept_at=$releases/.replaced
       rescue=$releases/.rescue-$tag
       n=0
       while test -e "$rescue"; do n=$((n + 1)); rescue=$releases/.rescue-$tag.$n; done
+      require_publish "$rescue"
       if mv "$releases/.replaced" "$rescue"; then kept_at=$rescue; fi
       log "ALERT: the kept build $tag could not be moved back; its only copy is $kept_at (state still names it as previous); move it to $releases/$tag by hand"
     else
@@ -2293,7 +2491,7 @@ if test "$mode" = release; then
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
   prune "$tag" "$state_previous"
-  if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
+  if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
   report "$cur" "$tag" "$before"
   exit 0
 fi
@@ -2405,7 +2603,7 @@ finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi
 flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish"
 end_moves
-if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
+if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
 if test "$prev_left" = 1; then
   die "the rollback to $prev is installed and recorded, but a copy kept with $prev could not be removed; see the WARNING or ALERT above, and remove it by hand before the next install"

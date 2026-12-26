@@ -2,7 +2,7 @@
 
 Each name in adapter/marketdata/kinds.py, and each other wire constant this
 module lists, is compared with the Go constant that defines it, read from
-the Go source. The versions account.py, cli.py and loop.py hold themselves,
+the Go source. The versions loop.py holds itself,
 and event types written in place, are not compared. A Go <Type>SchemaVersion is the version of an ordinary
 whole-share payload, not the newest one, so every pair names the exact Go
 constant it means.
@@ -15,6 +15,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "adapter" / "ibkr"))
 
+import account  # noqa: E402
+import book_basis  # noqa: E402
+import cli  # noqa: E402
 import config  # noqa: E402
 import engine_client  # noqa: E402
 import engine_config  # noqa: E402
@@ -38,6 +41,7 @@ PAIRS = {
     "HISTORY": ("CloseHistoryEventType", "CloseHistorySchemaVersion"),
     "RETRACTED": ("SessionRetractedEventType", "SessionRetractedSchemaVersion"),
     "ACCOUNT_SNAPSHOT": ("AccountSnapshotEventType", "AccountSnapshotPositionsVersion"),
+    "ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS": ("AccountSnapshotEventType", "AccountSnapshotFractionalPositionsVersion"),
     "ACCOUNT_SNAPSHOT_CASH": ("AccountSnapshotEventType", "AccountSnapshotCashVersion"),
     "ACCOUNT_SNAPSHOT_FRACTIONAL_CASH": ("AccountSnapshotEventType", "AccountSnapshotFractionalCashVersion"),
     "ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH": (
@@ -91,6 +95,16 @@ class WireVersionsTest(unittest.TestCase):
         self.assertEqual(pairs, {name: (self.event[kind], self.event[version])
                                  for name, (kind, version) in PAIRS.items()})
 
+    def test_account_snapshot_versions_are_named_once(self):
+        self.assertEqual(book_basis.CASHLESS_SNAPSHOTS,
+                         (kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS[1]))
+        self.assertEqual(account.CASH_SNAPSHOT_VERSIONS,
+                         (kinds.ACCOUNT_SNAPSHOT_CASH[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]))
+        probe = next(a for a in cli._parser()._subparsers._group_actions[0].choices["probe"]._actions
+                     if "--snapshot-version" in a.option_strings)
+        self.assertEqual(tuple(probe.choices), config.CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS)
+        self.assertEqual(probe.default, kinds.ACCOUNT_SNAPSHOT_CASH[1])
+
     def test_socket_sources_match_the_outbox_writers(self):
         """Each socket type belongs to the sender that stamps it (ADR 0025, point 3)."""
         self.assertEqual(loop.SOURCE, self.event["AdapterIBKR"])
@@ -124,6 +138,16 @@ class WireVersionsTest(unittest.TestCase):
         self.assertEqual(engine_client.ACCEPTED_SCHEMA_VERSIONS,
                          (go_constants("cmd/engine")["decisionsSchemaVersion"],))
         self.assertEqual(relay.LOG_VERSION, go_constants("internal/journal")["LogFormatVersion"])
+
+    def test_the_release_versions_the_relay_reads_are_the_engines(self):
+        # internal/event OrderReleasedVersions, the whole-share ones first,
+        # then OrderReleasedFractionalVersion (ADR 0015; ADR 0026, D7-F).
+        self.assertEqual(relay.RELEASED, self.event["OrderReleasedEventType"])
+        source = (REPO / "internal/event/target_weight_decisions.go").read_text()
+        listed = re.search(r"func OrderReleasedVersions\(\) \[\]uint32 \{\s*return \[\]uint32\{([^}]*)\}", source)
+        self.assertEqual(tuple(self.event[name.strip()] for name in listed.group(1).split(",")),
+                         relay.RELEASED_WHOLE_VERSIONS + (relay.RELEASED_FRACTIONAL_VERSION,))
+        self.assertEqual(relay.RELEASED_FRACTIONAL_VERSION, self.event["OrderReleasedFractionalVersion"])
 
     def test_the_configuration_versions_and_the_quantity_scale_are_the_engines(self):
         self.assertEqual(engine_config.SCHEMA_VERSION, self.event["TargetWeightConfigurationSchemaVersion"])

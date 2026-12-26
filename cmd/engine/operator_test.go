@@ -445,9 +445,10 @@ func TestTheOperatorInboxBelongsToAUserTheEngineDoesNotRunAs(t *testing.T) {
 
 // TestTheOperatorInboxIsRefusedWhenItsRecordsCannotBeRead: the start-up check
 // reads a record, not only the listing, because the operator tool writes each
-// record 0640 in the inbox's group; an inbox the engine lists but whose
+// record 0440 in the inbox's group; an inbox the engine lists but whose
 // records it cannot open would leave a kill switch unread while it decides
-// (fail closed, ADR 0019).
+// (fail closed, ADR 0019). A record an earlier tool wrote 0640 is still read
+// through the group.
 func TestTheOperatorInboxIsRefusedWhenItsRecordsCannotBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
@@ -955,28 +956,6 @@ func TestARefusedRecordIsSettledUnderItsFileName(t *testing.T) {
 	}
 }
 
-// TestADeliveredRecordIsNotReadAgain: the inbox reads a record once; one
-// already delivered is not read again before each later input.
-func TestADeliveredRecordIsNotReadAgain(t *testing.T) {
-	dir := t.TempDir()
-	opts := inboxOptions(t, dir)
-	stop := startEngine(t, opts)
-	engaged := writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-2*time.Hour), true)
-	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
-	feed.sessions(0, 1)
-	if err := os.WriteFile(filepath.Join(opts.operatorDir, engaged.FileName()), []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	feed.sessions(1, 2)
-	_ = feed.client.Close()
-	if err := stop(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(noteFor(opts.operatorDir, engaged.FileName(), refusedSuffix)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a delivered record was read again: %v", err)
-	}
-}
-
 // TestARefusedInputAfterOperatorInputsStatesItsSequence: when operator
 // inputs were recorded before the adapter's input and that input is
 // refused, the refusal states, in its Sequence, where the input was
@@ -1138,7 +1117,7 @@ func TestAFailedDeliveryStatesTheLastSequenceRecorded(t *testing.T) {
 		}
 	}
 	inbox := &operatorInbox{
-		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, hashes: map[string]settledBytes{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 	adapter := record(at.Add(3*time.Hour)).Envelope(2, "test", hash)
@@ -1194,14 +1173,14 @@ func TestAnInputMovedByAnOperatorInputIsAnsweredAgain(t *testing.T) {
 func directInbox(t *testing.T, recorder *journal.Recorder, hash string) *operatorInbox {
 	t.Helper()
 	return &operatorInbox{
-		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, hashes: map[string]settledBytes{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 }
 
 // adapterInput is an adapter's input under id at sequence, for tests that
 // drive the decider directly.
-func adapterInput(t *testing.T, id string, sequence uint64, hash string) event.Envelope {
+func adapterInput(t testing.TB, id string, sequence uint64, hash string) event.Envelope {
 	t.Helper()
 	r, err := operator.KillSwitch(event.KillSwitchPayload{AccountID: "joint", AsOf: time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC), Engaged: true, Operator: "owner", Detail: id})
 	if err != nil {
@@ -1682,7 +1661,7 @@ func TestAnInputSentAgainIsCheckedAgainstTheSequenceItWasSentWith(t *testing.T) 
 
 // durableWiring is an engine over a durable recorder logging to a new file
 // at path, resumed from recovered when it is not nil.
-func durableWiring(t *testing.T, path, hash string, handler replay.Handler, recovered *journal.Recovery) (*replay.Engine, *journal.Recorder, error) {
+func durableWiring(t testing.TB, path, hash string, handler replay.Handler, recovered *journal.Recovery) (*replay.Engine, *journal.Recorder, error) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

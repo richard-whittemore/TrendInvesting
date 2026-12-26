@@ -194,8 +194,8 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
-                      nyse_calendar, run_name)
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, check_saved_keys,
+                      market_open, nyse_calendar, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -204,11 +204,11 @@ from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, Incomplete
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
-from outbox_guard import check_at_start
+from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   released_orders, released_quantity, run_logs)
+                   _same_json, _shown_name, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
 import report_versions
@@ -565,8 +565,7 @@ class _AskedOnItsOwnThread:
             # section 4; docs/manual/redelivery.md). No new broker work is
             # done at shutdown, nor is an unanswered input discarded.
             worker.join(ENGINE_WAIT_POLL)
-            if (worker.is_alive() or "reply" not in outcome
-                    or any(released_orders(outcome["reply"]))):
+            if worker.is_alive() or "reply" not in outcome or _keeps_pending(outcome["reply"]):
                 raise
         except CallbacksUnsettled:
             # The worker's own error is never masked: the engine's refusals
@@ -581,6 +580,16 @@ class _AskedOnItsOwnThread:
         if "error" in outcome:
             raise outcome["error"]
         return outcome["reply"]
+
+
+def _keeps_pending(reply):
+    """Whether a reply that came in at a stop keeps its input pending: it releases an order to send, or a release
+    in it cannot be read (relay.released_orders), which the next start refuses instead of settling (fail closed,
+    AGENTS.md)."""
+    try:
+        return bool(released_orders(reply))
+    except EngineUnavailable:
+        return True
 
 
 # Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
@@ -808,6 +817,10 @@ class AdapterLoop:
         # entry, cleanup can drop it or the relay can retry it (ADR 0019,
         # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
         check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
+        # A saved data-job input is held to its stream line's field-name rule
+        # before anything is resumed or sent (docs/manual/market-data.md,
+        # "What happens to the file"; ADR 0015, fail closed).
+        check_saved_keys(self.pending, self.outbox, self.delivery)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
         # required log, mark, cash or fill that fails stops for a person,
@@ -1041,14 +1054,27 @@ class AdapterLoop:
         known to have ended (_sent_unaccounted). Anything that cannot be read counts
         as an order due. Positions or cash missing do not by themselves make
         an order due.
+
+        Invariant: the running check's refusal (WhileRunningRefused) raised
+        inside any of these reads is never counted as an order due or as
+        none. It propagates out of _order_due, and its callers add no
+        handler, so it stops the adapter for a person with no try counted
+        and every file kept as it was, except that run() ends the open
+        incomplete-read episode record, as at every stop for a person. A
+        loader's own error, relay.OutboxInvalid included, still counts as
+        due (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
             if self.pending.load() is not None:
                 return "an input awaits the engine's reply, which may release an order"
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the input awaiting its reply could not be read ({})".format(type(err).__name__)
         try:
             marks = self.pending.handovers()
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the hand-over record could not be read ({})".format(type(err).__name__)
         for cid, mark in sorted(marks.items()):
@@ -1066,6 +1092,8 @@ class AdapterLoop:
             return "IBKR's last open-order list shows {} working or pending order(s)".format(len(broker.open_orders))
         try:
             unaccounted = self._sent_unaccounted(marks, broker)
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the adapter's sent orders and their reports could not be read ({})".format(type(err).__name__)
         if unaccounted:
@@ -1147,6 +1175,10 @@ class AdapterLoop:
         adapter input in the outbox is named by its ID only while it is held:
         with the link ready (a reconciliation owed), it is sent at once.
         Anything unreadable is named as waiting (fail toward a page).
+
+        Its broad excepts name the running check's refusal
+        (outbox_guard.WhileRunningRefused) as a delivery waiting; the rule
+        that a refusal propagates is _order_due's.
         """
         names = []
         if self.delivery is not None:
@@ -1515,6 +1547,14 @@ class AdapterLoop:
 
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
+        # Before any cleanup: judge the pending input and every outbox entry
+        # saved before this turn by the start scan's rules, except the zero
+        # rule, and stop for a person on a refusal with the pending input,
+        # outbox and the other saved evidence untouched; run() then ends an
+        # open incomplete-read episode, as at every stop for a person
+        # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
+        # records later is judged at the top of the next turn.
+        check_while_running(self.pending, self.outbox, self.delivery)
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
@@ -2193,20 +2233,30 @@ class AdapterLoop:
     def _broker_lists(self, confirm, strays):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went, the open-order list contradicted itself or
-        its working orders are not confirm's (the account read the snapshot
-        is built from: side, instrument and quantity included), an open-order
-        row or end came with no list outstanding since the attempt's first
-        account read (Connection.open_order_strays changed from strays, or a
-        resync is due): an end not a list's own may have ended each list of
-        the attempt before its rows, so the lists agree on the same omission
-        (ADR 0019: a list not read in full is unread), or it never
-        ended (no request ID, so drop the link first, during an upstream
-        outage too: Connection.drop waits for the restoration). Rule: ADR
-        0019 (one cutoff). _retry_same_link is true only for the
-        contradiction, the disagreement or a stray on a link still up: a
-        read a few seconds later may agree. "unread" when only the executions were
-        incomplete and the list agreed.
+        None, to wait, in each of these cases:
+
+        - the link went before or during the read, or while it was pumped
+          quiet after the final list (Connection.resync_open_orders raised
+          NotConnected; a link never quiet within VOLUNTEER_MAX is dropped
+          there, ADR 0019: a list not read in full is unread);
+        - the open-order list never ended (no request ID, so the link is
+          dropped first, during an upstream outage too: Connection.drop
+          waits for the restoration);
+        - the open-order list contradicted itself;
+        - an open-order row or end came with no list outstanding since the
+          attempt's first account read, the quiet pump after the final list
+          included (Connection.open_order_strays changed from strays, or a
+          resync is due): an end not a list's own may have ended each list
+          of the attempt before its rows, so the lists agree on the same
+          omission (ADR 0019: a list not read in full is unread);
+        - the final list's working orders are not confirm's (the account
+          read the snapshot is built from: side, instrument and quantity
+          included).
+
+        Rule: ADR 0019 (one cutoff). _retry_same_link is true only for the
+        contradiction, the stray or the disagreement on a link still up: a
+        read a few seconds later may agree. "unread" when only the
+        executions were incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
         self._retry_same_link = False
@@ -2226,6 +2276,15 @@ class AdapterLoop:
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
             broker, listed = "unread", err.open_orders
+        # An early end may shift every list of the attempt by one end, its
+        # evidence (the rows and the last list's own end) arriving only after
+        # the last list: the link is pumped quiet before the lists are judged,
+        # as reconciliation does (Connection.resync_open_orders, bounded by
+        # VOLUNTEER_MAX; a link never quiet is dropped, ADR 0019).
+        try:
+            self.conn.resync_open_orders()
+        except NotConnected:
+            return None
         if self.conn.open_order_strays != strays or self.conn._resync_due:
             return self._withheld("an open-order list end or row came with no list outstanding during the read, so "
                                   "an open-order list may have ended before its rows")
@@ -2567,7 +2626,10 @@ class AdapterLoop:
         commission posting is matched against every journalled fill (ADR
         0019, amendment of 2026-12-04, "Commissions"), and a fill counts
         towards this account's book only when it names this account
-        (docs/manual/ibkr-adapter.md, "The book basis").
+        (docs/manual/ibkr-adapter.md, "The book basis"). A committed or queued
+        fill naming the execution of another committed or queued fill under a
+        different input ID stops them too (ResolveRefused): it would be
+        counted twice.
         """
         if inputs is None:
             inputs = read_engine_log(self._engine_log_path).inputs
@@ -2594,7 +2656,7 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares, cash and commission are never counted towards this account's book; check it against "
                     "IBKR before starting (docs/manual/redelivery.md)".format(item.id, self._engine_log_path))
-        committed = {i.id for i in inputs}
+        committed = {i.id: i for i in inputs}
         fills = [e for e in self.outbox.load() if e["event_type"] == FILL_TYPE]
         # Every queued fill is checked before the committed IDs are set
         # aside: a copy under a committed ID is never left unchecked
@@ -2618,7 +2680,43 @@ class AdapterLoop:
                     "the fill {} in {} names another account than the one this adapter is configured for, so its "
                     "shares and cash are never counted towards this account's book; check it against IBKR before "
                     "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
+            # A queued copy is set aside below only as the very input the
+            # engine committed under its ID, as the drain strikes one off
+            # (AGENTS.md: fail closed).
+            held = committed.get(entry["id"])
+            if held is not None and (held.event_type, held.schema_version, held.payload) != (
+                    entry["event_type"], entry["schema_version"], entry["payload"]):
+                raise ResolveRefused(
+                    "the fill {} in {} carries other content than the input {} commits under that ID, so which "
+                    "of them counts towards this account's book is unknown; check it against IBKR before starting "
+                    "(docs/manual/paper-trading.md)".format(
+                        _shown_name(entry["id"]), self.outbox.path, self._engine_log_path))
         pending = [e["payload"] for e in fills if e["id"] not in committed]
+        # A queued copy under a committed input ID is set aside above; one
+        # execution (its fill_id, IBKR's execution ID) under two different
+        # input IDs, both committed in this run's log, one committed and one
+        # queued, or both queued, would have its shares, cash and commission
+        # counted twice, and so would a correction of it, which keeps its
+        # base (reports._exec_base) and is never another fill, so the
+        # reading and the start stop for a person
+        # rather than guess which copy is the engine's
+        # (docs/manual/ibkr-adapter.md, "The book basis"; AGENTS.md: fail
+        # closed). IDs are shown by relay's display form, masked and bounded:
+        # the message reaches logs and pages.
+        copies = [(i.id, i.payload["fill_id"], self._engine_log_path) for i in inputs if i.event_type == FILL_TYPE]
+        copies += [(e["id"], e["payload"]["fill_id"], self.outbox.path) for e in fills if e["id"] not in committed]
+        holders = {}
+        for ident, execution, where in copies:
+            # An execution with no base, which the reporter never records
+            # (reports._exec_base), is compared whole.
+            base = execution.rpartition(".")[0] or execution
+            held = holders.setdefault(base, (ident, where, execution))
+            if held[0] != ident:
+                raise ResolveRefused(
+                    "the fill {} in {} and the fill {} in {} name the same execution {}, so its shares, cash and "
+                    "commission would be counted twice towards this account's book; check it against IBKR before "
+                    "starting (docs/manual/ibkr-adapter.md, \"The book basis\")".format(
+                        _shown_name(held[0]), held[1], _shown_name(ident), where, _shown_name(held[2])))
         # The kept file is only refreshed, never evidence: every required log
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
@@ -2655,9 +2753,9 @@ class AdapterLoop:
         and so does a basis that cannot be compared with (Basis.refused).
         A fill committed in this run's log or queued in the outbox at a
         version this build does not read, not a fill as the adapter records
-        one, or one of another account than the one configured, stops the
-        reading as it stops the start (_book_bases: ReportRecordInvalid,
-        ResolveRefused).
+        one, or one of another account than the one configured, or a fill
+        naming another input's execution, stops the reading as it stops
+        the start (_book_bases: ReportRecordInvalid, ResolveRefused).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor
@@ -2920,8 +3018,10 @@ class AdapterLoop:
                         # sent on either; it is read again.
                         continue
                 if committed is not None:
-                    if (committed.event_type, committed.schema_version, committed.payload) != (
-                            entry["event_type"], entry["schema_version"], entry["payload"]):
+                    # Type for type, as JSON: a false the engine committed
+                    # as 0 is other content (docs/manual/paper-trading.md).
+                    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
+                                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
                         raise OutboxInvalid(
                             "the outbox entry {} carries other content than the input the engine committed under "
                             "that ID; it is neither sent nor struck off: a person decides which is right "

@@ -98,6 +98,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -178,6 +179,12 @@ func (g *wireGuard) serverConfig(timeout time.Duration) transport.ServerConfig {
 		MaxConnections: 1,
 		BeforeRefusal:  g.beforeRefusal,
 		AfterReply:     g.afterReply,
+		// A stopped run reads no further request on the connection that
+		// carried the reply stating its stop, however late the server's
+		// shutdown follows; a reconnect before the close is still read but
+		// refused with the stop cause (docs/manual/engine.md, "An input that
+		// repeats a key": it applies no later input).
+		Stopped: g.isStopped,
 	}
 }
 
@@ -219,6 +226,28 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if opts.resumePath != "" && opts.logPath == "" {
 		missing = append(missing, errors.New("-resume requires -log: a resumed run streams its own durable log, which begins with the records it resumes (ADR 0027)"))
 	}
+	// A later start finds the latest run only among the files restart.ListLogs
+	// lists in the folder of -log, those whose name ends in durableLogSuffix,
+	// case-sensitively; a log under any other name would hold evidence no
+	// restart check reads, so it is refused by the same rule before anything
+	// is created (ADR 0027; docs/manual/restart.md; fail closed, AGENTS.md).
+	for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-resume", opts.resumePath}} {
+		if named.path != "" && !strings.HasSuffix(filepath.Base(named.path), durableLogSuffix) {
+			remedy := "name the log <run>" + durableLogSuffix
+			if named.flag == "-resume" {
+				remedy = "pass the latest crashed run's log under the name the folder lists it by, never renaming a recorded log (ADR 0018)"
+			}
+			missing = append(missing, fmt.Errorf("%s %s does not end in %s: a later start finds the latest run only among the files ending in %s in the folder of -log, so a log under another name would hold evidence no restart check reads (ADR 0027; docs/manual/restart.md); %s", named.flag, named.path, durableLogSuffix, durableLogSuffix, remedy))
+		}
+	}
+	// The converse: the journal is never named with the durable log's
+	// suffix, in any case, so it can never sit where a later start lists
+	// durable logs and be read as one, and it can never share a name with
+	// -log on a file system that folds case (ADR 0027; fail closed,
+	// AGENTS.md).
+	if opts.outPath != "" && strings.HasSuffix(strings.ToLower(filepath.Base(opts.outPath)), durableLogSuffix) {
+		missing = append(missing, fmt.Errorf("-out %s ends in %s, the durable log's suffix: a later start reads every file ending in %s in the folder of -log as a durable log, so the journal is named otherwise (ADR 0027; docs/manual/restart.md); name it <run>.journal", opts.outPath, durableLogSuffix, durableLogSuffix))
+	}
 	if opts.resumePath != "" && strings.HasSuffix(opts.build, "-dirty") {
 		missing = append(missing, fmt.Errorf("-resume refuses build %q: a dirty build that does not identify its tree names every uncommitted change at its commit alike, and a run never resumes across builds (ADR 0027, owner decision 2026-10-16); `make engine` stamps a dirty tree with its own tree hash", opts.build))
 	}
@@ -250,13 +279,20 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	}
 	// A log created at the journal's own path would hold that path for the
 	// whole run, and the journal could then not be installed at shutdown.
+	// Defence in depth: a -log must end in .log and a -out must not, in any
+	// case, so the suffix rule above refuses such a pair first, and a pair
+	// spelled with a trailing separator, which passes the suffix rule, can
+	// only share a path that is a folder, which checkJournalPathFree refuses
+	// first (ADR 0027); this guard holds if either rule is ever changed.
 	if samePath(opts.logPath, opts.outPath) {
 		return fmt.Errorf("engine: -log and -out both name %s: the durable log is streamed during the run and the journal is installed when it stops, so they must be two files", opts.outPath)
 	}
 	// The instance lock is a fixed name in the folder of -log, held for the
 	// whole run: neither the log nor the journal may be that file, or the
 	// run would start only to fail to install its journal when it stops
-	// (ADR 0018; ADR 0019, amended 2026-10-22).
+	// (ADR 0018; ADR 0019, amended 2026-10-22). The check guards -out; its
+	// -log half is defence in depth, since the lock's name does not end in
+	// .log and the suffix rule above refuses such a -log first (ADR 0027).
 	lock := instanceLockPath(opts.logPath)
 	for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-out", opts.outPath}} {
 		if samePath(named.path, lock) {
@@ -339,6 +375,20 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	var ledger *flexLedger
 	if opts.cashLedger != "" {
 		if ledger, err = openFlexLedger(opts, comp, &recovery, out); err != nil {
+			return err
+		}
+	}
+	// A resume refuses while quarantine/ holds a log a later run recorded,
+	// before Boost's presence check, so the person learns the resumed log is
+	// never resumed before the procedure moves the evidence out (ADR 0027,
+	// "An unrecoverable log is set aside", note of 2026-12-26).
+	if opts.resumePath != "" {
+		if err := refuseSetAsideContinuation(opts.logPath, opts.resumePath, recovery, comp.strategyID == event.TargetWeightStrategyMomentum); err != nil {
+			return err
+		}
+	}
+	if comp.strategyID != event.TargetWeightStrategyMomentum {
+		if err := admitBoostStart(opts.logPath); err != nil {
 			return err
 		}
 	}
@@ -537,7 +587,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// it. A decision that had not reached the guard by then is refused, so
 	// what is journalled and marked below is everything the run records.
 	guard.close()
-	if failure := guard.failure(); failure != nil {
+	if failure := guard.runFailure(); failure != nil {
 		serveErr = errors.Join(serveErr, failure)
 	}
 
@@ -614,7 +664,8 @@ func checkJournalPathFree(path string) error {
 // to one file; on a case-sensitive one this refuses a pair that would have
 // worked, the cautious side. Neither file need exist yet. A directory that
 // cannot be examined cannot hold the file either path names, so the paths
-// are then treated as distinct and creating the file reports the error.
+// are then treated as distinct and creating the file reports the error. A
+// check whose match accepts uses sameExactPath.
 func samePath(a, b string) bool {
 	dirA, nameA := journal.SplitAsSpelled(a)
 	dirB, nameB := journal.SplitAsSpelled(b)
@@ -624,6 +675,19 @@ func samePath(a, b string) bool {
 	infoA, errA := os.Stat(dirA)
 	infoB, errB := os.Stat(dirB)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// sameExactPath reports whether a and b name one file with names spelled
+// exactly alike, letter case included, in directories that are one on disk
+// (samePath). It is for a check whose match accepts: the latest run is the
+// name the case-sensitive listing of logs gives, so a spelling that matches
+// only with case folded names another log on a case-sensitive file system
+// (ADR 0027, the restart model). samePath, which folds case, stays for the
+// checks whose match refuses, the cautious side on either kind of disk.
+func sameExactPath(a, b string) bool {
+	_, nameA := journal.SplitAsSpelled(a)
+	_, nameB := journal.SplitAsSpelled(b)
+	return nameA == nameB && samePath(a, b)
 }
 
 func journalExistsError(path string) error {

@@ -224,6 +224,7 @@ from datetime import datetime, time as clock, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from json_names import stated_once
 from masking import mask_account_numbers
 from relay import LOG_INPUT, RUN_APPROVED, ResolveRefused, run_chain
 from wire import kinds, marketdata_module
@@ -330,6 +331,7 @@ TOKEN_COOLDOWN = 61
 # rejected. Every other code is the service's own (busy, not ready, a
 # statement that could not be generated): set aside as unavailable.
 REJECTED_CODES = frozenset(("1010", "1011", "1012", "1013", "1014", "1015", "1016", "1020"))
+TOKEN_EXPIRED = "token expired: generate a new one with that account's paper login"
 
 # A posting is dated by its dateTime alone, the only date field read (a
 # report date or settle date is not when the cash moved). IBKR's
@@ -426,6 +428,10 @@ class FlexRejected(Exception):
     """IBKR rejected the token, its account or the query: code and IBKR's message, never the token."""
 
     def __init__(self, code, message):
+        # docs/manual/reconciliation.md, "What you set up once", steps 2–3,
+        # and docs/runbooks/lightsail-deployment.md, "The Flex reader".
+        if code == "1012":
+            message = TOKEN_EXPIRED + ". " + message
         super().__init__("IBKR's Flex Web Service rejected the token or the query (error {}: {})".format(
             code, message))
         self.code = code
@@ -1045,23 +1051,13 @@ def _payload_as_written(payload):
             and payload.get("equity_before_basis", BASES[0]) in BASES)
 
 
-def _stated_once(pairs):
-    """The object of pairs, its (name, value) fields; ValueError when one name is stated twice. json.loads alone
-    keeps the last of two, and the engine's decoders of the three ledgers refuse the line (internal/event
-    decodeFlexObject). A name in another case is another name here, refused by the caller's check of the fields."""
-    stated = dict(pairs)
-    if len(stated) != len(pairs):
-        raise ValueError("a field is stated twice")
-    return stated
-
-
 def _ledger_record(line):
     """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
-    object in it states a field twice (_stated_once), or a string in it holds half a surrogate pair alone: none is a
+    object in it states a field twice (stated_once), or a string in it holds half a surrogate pair alone: none is a
     record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
     ID there (internal/event flexTextAsWritten)."""
     try:
-        record = json.loads(line, object_pairs_hook=_stated_once)
+        record = json.loads(line, object_pairs_hook=stated_once)
         # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
         json.dumps(record, ensure_ascii=False).encode("utf-8")
         return record
@@ -1547,6 +1543,12 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
         if err is not None:
             print(mask(text, token, account_id), file=err)
 
+    def say_expiry(*results):
+        # The failed-unit hook reads only the last line. Either query can report expiry
+        # (docs/manual/reconciliation.md, "Flex token expiry"). Keep IBKR's text out of it.
+        if any(result.get("code") == "1012" for result in results):
+            say("flex: error 1012: " + TOKEN_EXPIRED)
+
     checked_at = _stamp(now())
     status_path = ledger_path + STATUS_SUFFIX
     costs_file = costs_path(ledger_path)
@@ -1648,7 +1650,12 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                     say("flex: the dividends status cannot be written: " + str(unwritten))
                     ok = False
                 ok = ok and dividends_status["state"] == "read"
-            _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
+            try:
+                _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
+            except OSError as unwritten:
+                say("flex: the cash status cannot be written: " + str(unwritten))
+                say_expiry(status)
+                return False
             if held:
                 proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now, say, pacer,
                                               credentials)
@@ -1659,7 +1666,8 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
         finally:
             token_lock.release()
         if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", say) or proof_unwritten:
-            return False
+            ok = False
+        say_expiry(status, proof)
     return ok and costs_status["state"] == "read" and proof["state"] != PROOF_SET_ASIDE
 
 

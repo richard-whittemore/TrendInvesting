@@ -70,7 +70,8 @@ history too short, or an earlier stream that no longer re-encodes is refused
 with exit status 1 and a message before installing a new stream. Recordings
 already made are kept and the next run reuses them. After a hard link
 installs a recording or stream, a directory sync failure also exits 1
-but leaves the complete file in place (NotDurable, ADR 0018).
+but leaves the complete file in place (NotDurable, ADR 0018), and so does a
+failure to remove its temporary file once the sync succeeds (NotCleanedUp).
 The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
@@ -272,7 +273,12 @@ class Momentum(namedtuple("Momentum", "required trend_closes settings")):
 
 
 class Refused(Exception):
-    """The job refused to run; nothing was written for this session."""
+    """The job refused to run; nothing was written for this session. ``owner_stop`` is true when the message
+    already ends with the owner-stop remedy (_owner_stop), so a caller adding context does not repeat it."""
+
+    def __init__(self, message, owner_stop=False):
+        super().__init__(message)
+        self.owner_stop = owner_stop
 
 
 class NotAvailableYet(Exception):
@@ -361,9 +367,10 @@ def _require_intact_chain(path, log):
     (docs/manual/market-data.md, "A crash resume")."""
     if log.chain_break is not None:
         raise Refused("the engine's durable log {} does not follow its record hash chain at record {}. The stored "
-                      "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Nothing is "
-                      "written. Restore the log from the backup as the engine wrote it. Never edit it "
-                      "(docs/manual/market-data.md, \"A crash resume\")".format(path, log.chain_break))
+                      "hash differs from the hash computed over the records (LOG_CHAIN_ALGORITHM). Never edit "
+                      "the log: {}".format(path, log.chain_break,
+                                           _owner_stop("keep the log as the engine wrote it", section=CRASH)),
+                      owner_stop=True)
 
 
 def read_engine_log(path, engine=ENGINE):
@@ -503,12 +510,14 @@ class _Holdings:
             log = engine_log.read(previous, keep=before.keep)
         except engine_log.LogUnreadable as err:
             raise Refused("cannot read holdings: the run of {} takes the book of the previous run, whose log cannot "
-                          "be read: {}".format(self.path, err)) from None
+                          "be read: {}; {}".format(self.path, err, _owner_stop("keep the logs as the engine wrote them")),
+                          owner_stop=True) from None
         if log.chain_break is not None or log.final_hash != final_hash:
             raise Refused("cannot read holdings: the previous log {} is not the one the Run approval in {} names "
-                          "(its final record hash {}, the approval's {}{}); restore it from the backup as the engine "
-                          "wrote it".format(previous, self.path, log.final_hash, final_hash,
-                                            "; its record hash chain breaks" if log.chain_break is not None else ""))
+                          "(its final record hash {}, the approval's {}{}): {}".format(
+                              previous, self.path, log.final_hash, final_hash,
+                              "; its record hash chain breaks" if log.chain_break is not None else "",
+                              _owner_stop("keep the log as the engine wrote it")), owner_stop=True)
         return tuple(sorted(set(before.held()) | self.current))
 
 
@@ -596,18 +605,19 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         except Refused as e:
             skipped.append(name)
             warn("stream folder {} skipped: its log's first records cannot be read, so it cannot be matched to any "
-                 "run ({}). Once its run has ended, {}".format(os.path.join(engine_streams, name), e,
-                                                              _move_aside(engine_streams, logs)))
+                 "run ({}): {}".format(os.path.join(engine_streams, name), e,
+                                       _unmatched_remedy(engine_streams, logs)))
             continue
         if head != log.identity:
             continue
         try:
             chains[name] = read_engine_log(path, engine)
         except Refused as e:
+            why = e if e.owner_stop else "{}. Never edit it: {}".format(
+                e, _owner_stop("keep that log as the engine wrote it", section=CRASH))
             raise Refused("the log {} of the stream folder {} names this run in its first records but cannot be "
-                          "read: {}. Nothing is written: restore that log as the engine wrote it "
-                          "(docs/manual/market-data.md, \"A crash resume\")".format(
-                              path, os.path.join(engine_streams, name), e)) from None
+                          "read: {}".format(path, os.path.join(engine_streams, name), why),
+                          owner_stop=True) from None
         if chains[name].identity == log.identity:
             found.append(name)
     if len(found) > 1:
@@ -618,10 +628,9 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         raise Refused(
             "nothing is written for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, restore its first "
-            "run's log from the backup as the engine wrote it; if a log is an old run's, once its run has ended, {}".format(
+            "and no warm-up is to be run for this run's name; {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
-                _move_aside(engine_streams, logs)))
+                _unmatched_remedy(engine_streams, logs)))
     if found == [log.run_id]:
         return log.run_id
     if not found:
@@ -667,15 +676,28 @@ def _own_or_resume(engine_streams, logs, engine_log, log):
             ", ".join(os.path.join(engine_streams, n) for n in unmatched))
     raise Refused(
         "the log {} already holds {} committed delivered inputs beyond its configuration; if it is a crash resume of an "
-        "earlier run, restore that run's log beside it and start again; do not run a warm-up under this name (a "
-        "second stream folder splits one run's stream).{} (docs/manual/market-data.md, \"A crash "
-        "resume\")".format(engine_log, history, hint))
+        "earlier run, do not run a warm-up under this name (a second stream folder splits one run's stream): "
+        "{}.{}".format(
+            engine_log, history,
+            _owner_stop("keep this log as it is", ", who puts that run's own log back beside it as the engine "
+                                                  "wrote it", section=CRASH), hint))
+
+
+def _unmatched_remedy(engine_streams, logs):
+    """The remedy for a stream folder whose log cannot be matched to any run, in the warning that names it and in the
+    refusal that follows: the job stops for the owner, who alone moves an old run's folder aside."""
+    return _owner_stop("keep the logs and folders as they are",
+                       ", who decides what is done with them: if this run is a crash resume, the owner finds its "
+                       "first run's log as the engine wrote it; only if a log is an old run's and its run has "
+                       "ended does the owner {}".format(_move_aside(engine_streams, logs)),
+                       section=CRASH)
 
 
 def _move_aside(engine_streams, logs):
-    """The remedy for a log that cannot be matched to any run, as the adapter's (delivery.move_aside)."""
+    """The last step of the owner's remedy for a log that cannot be matched to any run (_unmatched_remedy); the
+    adapter words it the same way (delivery.move_aside)."""
     return ("move the folder out of {} and its log out of the engine's log folder {}, keeping both as evidence in "
-            "a folder outside both (docs/manual/market-data.md, \"A crash resume\")".format(engine_streams, logs))
+            "a folder outside both".format(engine_streams, logs))
 
 
 def _logged_configuration(path, header, n, envelope, engine=ENGINE):
@@ -781,8 +803,11 @@ def _verify(existing, data, cfg, identity, engine_log):
     file alone: the adjustment is forward from the warm-up start, so a
     session's envelopes depend only on the sessions and actions up to it
     (adjust.forward_factors), and a file's sequence is its own ordinal (the
-    file contract above). One encoding a run keeps the work linear in the
-    sessions, not files times sessions."""
+    file contract above). The encoding is in session order and the files
+    follow one another, so one pass with a cursor slices it: each envelope's
+    session is read once, plus one look past each file's last session. One
+    encoding and one pass keep a run's work linear in the sessions, not files
+    times sessions."""
     if not existing:
         return
     try:
@@ -790,10 +815,12 @@ def _verify(existing, data, cfg, identity, engine_log):
     except Exception as e:   # a recording missing, a gap or a conflict: the files cannot be re-derived
         raise Refused("the run's files through {} cannot be encoded again from their recordings ({}: {}); this "
                       "stops the job for a person".format(existing[-1][1], type(e).__name__, e)) from None
-    previous = None
+    cursor = 0
     for last, path in existing:
-        first = cfg.warm_up_start if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
-        part = [e for e in whole if first <= _session_of(e) <= last]
+        start = cursor
+        while cursor < len(whole) and _session_of(whole[cursor]) <= last:
+            cursor += 1
+        part = whole[start:cursor]
         again = _bytes(dict(e, sequence=n) for n, e in enumerate(part, 1))
         with open(path, "rb") as f:
             if f.read() != again:
@@ -801,7 +828,6 @@ def _verify(existing, data, cfg, identity, engine_log):
                               "engine has already read it, so it is not rewritten and nothing more is written "
                               "for the run: this stops the job for a person (docs/manual/market-data.md, "
                               "\"A file already written differs\")".format(path, engine_log))
-        previous = last
 
 
 def _actions_reach(data, start):
@@ -911,6 +937,7 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
             _verify(existing, data, cfg, identity, engine_log)
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
+            encode.sync_stream(path, streams=streams)
             return path
     if previous is None and backfill_from is None:
         raise Refused("run {} has no stream yet: run the warm-up once first, ti-data --backfill-from {}".format(
@@ -938,8 +965,10 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     # already delivered stops the job here.
     _verify(existing, data, cfg, identity, engine_log)
     envelopes = _encode(data, first, session, cfg, identity)
+    _require_streams_parent(streams)
     os.makedirs(directory, exist_ok=True)
-    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes)
+    return encode.write_stream(os.path.join(directory, "boost-{}.jsonl".format(session)), envelopes,
+                               streams=streams)
 
 
 def _stream_base(path):
@@ -1072,8 +1101,8 @@ def _check_chain(spans, retracted):
         if begins != expected:
             raise Refused("the run's files are not one unbroken chain: {} begins at {}, but the sessions from {} "
                           "are in no file, so a file written for the run is missing; nothing more is written for "
-                          "the run: this stops the job for a person (restore the file from the backup, unchanged: "
-                          "docs/manual/market-data.md, \"A job for the IRAs\")".format(path, begins, expected))
+                          "the run: this stops the job for a person ({})".format(
+                              path, begins, expected, _owner_stop("keep the run's files as they are")))
 
 
 def _session_before(day):
@@ -1111,7 +1140,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             return
         except record.AlreadyRecorded:
             continue
-        except record.NotDurable:
+        except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
@@ -1190,6 +1219,18 @@ class Busy(Exception):
     """Another run of the instance's job holds its lock; this one writes nothing."""
 
 
+def _require_streams_parent(streams):
+    """Refuses a streams folder whose parent does not exist. The job creates
+    at most the streams folder itself above the instance folder, so the
+    parent of STREAMS, the last folder encode.sync_stream syncs, already
+    holds every name the job creates (ADR 0018: an installed file's name
+    survives a power cut). Fails closed before any folder is made."""
+    parent = os.path.dirname(os.path.abspath(streams))
+    if not os.path.isdir(parent):
+        raise Refused("{} does not exist: the job creates at most the streams folder {} inside it, so that every "
+                      "folder it creates is synced (ADR 0018); create it first".format(parent, streams))
+
+
 @contextlib.contextmanager
 def _instance_lock(streams, instance):
     """The instance's lock (STREAMS/<instance>/.ti-data.lock), held from the reading of the run's folder to the
@@ -1198,6 +1239,7 @@ def _instance_lock(streams, instance):
     it held writes nothing, quietly before the session's wait ends (quiet_until) and as a failure from then on
     (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
+    _require_streams_parent(streams)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, LOCK), "a") as f:
         try:
@@ -1235,9 +1277,23 @@ def _manifest_entry(path, first, last, without):
             "without_universe": [d.isoformat() for d in without]}
 
 
-MANIFEST_REMEDY = ("restore manifest.json from the backup, unchanged, or, without one, rebuild it by hand with "
-                   "--rebuild-manifest, which takes in every file only if it encodes again byte for byte "
-                   "(docs/manual/market-data.md, \"A job for the IRAs\")")
+CRASH = "A crash resume"
+
+
+def _owner_stop(keep, then="", section="A job for the IRAs"):
+    """The remedy for a published file, manifest or engine log the job cannot trust: the job stops for the owner. The
+    only backup is a whole-server snapshot, which rolls back both accounts (docs/manual/server.md, "Backups"), so it
+    is never the remedy; ``keep`` says what is kept as it is, ``then`` what the owner does next, ``section`` the
+    chapter section that describes the case (docs/manual/market-data.md)."""
+    return ("write nothing, stop every data timer, {} and bring it to the owner{}; never restore a server snapshot "
+            "for it (docs/manual/market-data.md, \"{}\")".format(keep, then, section))
+
+
+MANIFEST_REMEDY = _owner_stop("keep manifest.json, if there is one, and the run's files as they are",
+                              ", who rebuilds it by hand with --rebuild-manifest (it takes in every file only if it "
+                              "encodes again byte for byte, and refuses unless the newest stream file ends at or "
+                              "after the last session the engine's log has read and every input it has read is in "
+                              "a file left)")
 # A readable manifest is the record of what the job published (ADR 0027), and --rebuild-manifest refuses one, so a
 # manifest that contradicts itself or its files is kept as it is and stops for a person.
 MANIFEST_READABLE_REMEDY = ("leave manifest.json and the run's files unchanged and bring it to the owner (never a "
@@ -1407,9 +1463,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         manifest = None   # unreadable: what --rebuild-manifest is for
     if rebuild and manifest is not None:
         raise Refused("--rebuild-manifest refused: the run's manifest {} can be read, so it is kept as the record of "
-                      "what the job published (a file it lists that is gone is restored from the backup, never "
-                      "forgotten); the rebuild is only for a lost or unreadable manifest".format(
-                          os.path.join(directory, MANIFEST)))
+                      "what the job published (a file it lists that is gone is never forgotten); the rebuild is "
+                      "only for a lost or unreadable manifest; if a file it lists is gone or changed, {}".format(
+                          os.path.join(directory, MANIFEST),
+                          _owner_stop("keep the manifest and the run's files as they are")))
     # The split and dividend recordings the rebuild checks the files against, read before it encodes any.
     checked_actions = _action_set(data) if rebuild else None
     if manifest is None:
@@ -1428,12 +1485,12 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         first, last = _manifest_span(directory, instance, e, MANIFEST_READABLE_REMEDY)
         if not os.path.exists(path):
             raise Refused("{} is missing: the job published it for the run (its manifest lists it), so nothing more "
-                          "is written for the run: this stops the job for a person (restore it from the backup, "
-                          "unchanged; docs/manual/market-data.md, \"A job for the IRAs\")".format(path))
+                          "is written for the run: this stops the job for a person ({})".format(
+                              path, _owner_stop("keep the run's other files as they are")))
         if os.path.getsize(path) != e["bytes"] or _file_digest(path) != e["sha256"]:
             raise Refused("{} changed since it was published (its manifest gives {} bytes, sha256 {}); nothing more is "
-                          "written for the run: this stops the job for a person (restore it from the backup, "
-                          "unchanged)".format(path, e["bytes"], e["sha256"]))
+                          "written for the run: this stops the job for a person ({})".format(
+                              path, e["bytes"], e["sha256"], _owner_stop("keep the file as it is")))
         if _last_session_of(path) != last:
             raise Refused("{} ends at {}, not at the {} its manifest lists; this stops the job for a person: {}".format(
                 path, _last_session_of(path), last, MANIFEST_READABLE_REMEDY))
@@ -1472,8 +1529,93 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "the files were not all checked against them; nothing is written: run --rebuild-manifest "
                           "again")
         manifest["actions"] = checked_actions
+        _require_read_through(engine_log, spans)
         _write_manifest(directory, manifest)
     return manifest, spans
+
+
+# The input IDs the data job writes (encode.py) that end in the session they belong to; a calendar's ends in the
+# day its rules run through and a retraction's in the day it retracts, neither a session the engine has read.
+_SESSION_DATED = ("bar", "universe", "history", "session-closed")
+_NOT_SESSION_DATED = ("calendar", "retracted")
+
+
+def _logged_marketdata(engine_log):
+    """The IDs of the market-data inputs the engine's durable log has committed ("marketdata:...", encode.py), read
+    strictly again (read_engine_log), so a log that cannot be read is Refused."""
+    return [ident for ident in read_engine_log(engine_log, MOMENTUM).inputs
+            if isinstance(ident, str) and ident.startswith("marketdata:")]
+
+
+def _last_read_session(engine_log, logged):
+    """The last session the engine's durable log (``logged`` its market-data input IDs) has read: the newest
+    session of its committed session-dated inputs, each under the ID the data job gives it
+    ("marketdata:<kind>:...:<session>", encode.py), so a session whose bars are committed but whose close is not
+    still counts; None when it has read none. A marketdata ID whose session cannot be read or whose kind is not
+    one the data job writes is Refused (fail closed)."""
+    days = []
+    for ident in logged:
+        kind = ident.split(":", 2)[1]
+        if kind in _NOT_SESSION_DATED:
+            continue
+        if kind not in _SESSION_DATED:
+            raise Refused("the engine's durable log {} holds the input {}, of a kind this job does not write, so "
+                          "the session it belongs to is not known".format(engine_log, ident))
+        try:
+            days.append(dt.date.fromisoformat(ident.rsplit(":", 1)[1]))
+        except ValueError:
+            raise Refused("the engine's durable log {} holds the input {}, whose session cannot be read".format(
+                engine_log, ident)) from None
+    return max(days, default=None)
+
+
+def _held_by_none(logged, spans):
+    """The logged market-data input IDs that no file of ``spans`` holds, each file read a line at a time keeping
+    only IDs the log names (docs/live-trading/lessons-2026-10.md L1)."""
+    missing = set(logged)
+    for _, _, path in spans:
+        with open(path, "rb") as f:
+            for line in f:
+                quick = _LINE_ID.match(line)
+                missing.discard(quick.group(1).decode("utf-8") if quick else json.loads(line).get("id"))
+    return sorted(missing)
+
+
+def _require_read_through(engine_log, spans, refused="--rebuild-manifest refused"):
+    """Refuses unless the run's files still hold everything the engine's log has read: a rebuilt manifest
+    (``spans`` its files), and a run with no stream file at all (``spans`` empty, ``refused`` naming what is
+    refused). Without a readable manifest only the log shows what was published: a newest file lost with the
+    manifest leaves an unbroken chain one file short, and a manifest rebuilt from it would let the next firing
+    write again inputs the engine has already read; with every file lost, a warm-up would write again the whole
+    history the engine has read (ADR 0027: an input the engine may have read is never rewritten). So the newest
+    file must end at or after the last session the log has read, and every market-data input the log has
+    committed must be in a file left, a calendar or retraction the engine read first from a lost file included.
+    The adapter may not have delivered the newest files yet, so a file the log has not read is taken in. A
+    refusal that already names its owner-stop remedy keeps it, given once."""
+    remedy = _owner_stop("keep the run's files as they are")
+    try:
+        logged = _logged_marketdata(engine_log)
+        read = _last_read_session(engine_log, logged)
+    except Refused as e:
+        raise Refused("{}: the engine's log cannot be read to check the run's files against it: {}".format(
+            refused, e if e.owner_stop else "{}; {}".format(e, remedy)), owner_stop=True) from None
+    if not logged:
+        return
+    if not spans:
+        what = "sessions through {}".format(read) if read is not None else "the input {}".format(min(logged))
+        raise Refused("{}: the run has no stream file, but the engine's log {} has read {}, so the files the job "
+                      "published are gone and no warm-up is to be run for the run; {}".format(
+                          refused, engine_log, what,
+                          _owner_stop("keep the run's folder and the engine's log as they are")), owner_stop=True)
+    if read is not None and spans[-1][1] < read:
+        raise Refused("{}: the run's newest stream file {} ends at {}, before {}, the last session the engine's log "
+                      "{} has read, so a file the job published is gone; {}".format(
+                          refused, spans[-1][2], spans[-1][1], read, engine_log, remedy), owner_stop=True)
+    missing = _held_by_none(logged, spans)
+    if missing:
+        raise Refused("{}: the engine's log {} has read the input {}, which no stream file of the run holds, so a "
+                      "file the job published is gone; {}".format(refused, engine_log, missing[0], remedy),
+                      owner_stop=True)
 
 
 # The start of a line as encode.write_stream writes it, whose ID needs no escape.
@@ -1504,7 +1646,7 @@ def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
                 named[envelope["id"]] = {"id": envelope["id"], "type": kind[0], "schema_version": kind[1],
                                          "payload": envelope["payload"] if kind == kinds.RETRACTED else None}
         read = engine_log.read_stream(file, os.path.basename(path), identity.run_id, identity.configuration_hash,
-                                      identity.strategy_version, kinds, nyse_calendar.NEW_YORK, keep)
+                                      identity.strategy_version, kinds, nyse_calendar, keep)
         closes.closes()
         engine_log.check_follows(read.first, spans[-1][1] if spans else None)
         for _, _, earlier in spans:
@@ -1593,6 +1735,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
     existing = _streams(directory, instance)
+    # ADR 0027: with no file left, only the engine's log shows whether the run's files were published.
+    if not existing:
+        _require_read_through(engine_log, [], "--rebuild-manifest refused" if rebuild_manifest
+                              else "nothing is written for the run {}".format(run_id))
     base = _stream_base(existing[0][1]) if existing else backfill_from
     if existing and backfill_from is not None and backfill_from != base:
         raise Refused("--backfill-from {} is not the run's base {}, where its first file starts: the base is fixed "
@@ -1639,6 +1785,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                                     reencode_all, now_set=snapshot)
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
+            encode.sync_stream(path, streams=streams)
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
             recent = [d for d in entry["without_universe"] if dt.date.fromisoformat(d) >= latest - dt.timedelta(days=7)]
@@ -1703,7 +1850,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
-    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans))
+    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans),
+                        streams=streams)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)
@@ -2040,7 +2188,7 @@ def main(argv, now=steps._now, client_factory=massive.Client, ranker=None, secto
     except (NotAvailableYet, Busy) as e:
         _diagnostic("ti-data: " + str(e), key)
         return 0
-    except Exception as e:   # every refusal, including MissingData, Gap, NotSettled and NotDurable
+    except Exception as e:   # every refusal, including MissingData, Gap, NotSettled, NotDurable and NotCleanedUp
         _diagnostic("ti-data refused: {}: {}".format(type(e).__name__, e), key)
         return 1
     print(path)

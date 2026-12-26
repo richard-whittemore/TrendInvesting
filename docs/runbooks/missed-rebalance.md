@@ -99,7 +99,8 @@ mid-rebalance", below.
    - **An order from step 1 is still open in the log:** go on only if each open
      order is one the adapter manual's rule lets you clear: never sent, or
      shown by IBKR as cancelled or expired with nothing filled, or with no
-     trace there after you settled it with `relay.py resolve`
+     trace there after you settled it with
+     `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve ...`
      ([IBKR adapter](../manual/ibkr-adapter.md), "The rule: a clearance may
      name only"). If any open order is not, or you cannot tell, do not clear:
      ask the developer.
@@ -156,6 +157,20 @@ retired sell the rebalance's buys never start and the cash waits for the next
 month-end; and once `operator rebalance-cleared` has ended the rebalance's
 remaining sells, its buys are never planned and the cash waits for the next
 month-end.
+
+If the title instead ends `<n> shares unsold at its end; a later decision's
+session cannot be told`, a later decided rebalance of the account is in the
+log whose decision session the reporter cannot compare with this sell's, so it
+may already have sold the shares and the count is as of the sell's end: check
+the actual position in IBKR before any step below. Leave any shares that
+remain to a later rebalance, or sell only shares you do not want: the page
+states no hand-sale size, since that later rebalance may have decided to keep
+or re-buy them. When the sell's own decision session cannot be told, no later
+decision ends that card and it goes when the account runs from a fresh run's
+log; when only the later decision's session cannot be told, a following
+decided rebalance of a later session ends it, and the card is then history
+([alerts](../manual/alerts-and-dashboard.md), the
+sell-ended row).
 
 If the page's title ends `shares unsold at its end; a later rebalance has
 since been decided`, it reached you only after the account's next month-end

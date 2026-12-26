@@ -10,9 +10,13 @@ gets one for each of its classes, and a --split class one for each of its tests
 (its setUpClass then runs in each); an --alone module runs with no other beside
 it. It exits 0 only when every process exited 0 with a report of its tests and
 the tests run are exactly the ones one discovery of the whole suite finds, each
-the same number of times. It signals only the processes it started, through
-their Popen handles, and only when it is itself interrupted
-(docs/development.md, "Ending processes").
+the same number of times. It signals only the processes it started and still
+holds, and only when it is itself interrupted: its signal handler sends TERM to
+each by its exact pid and arms a one-shot timer whose handler sends KILL, by
+exact pid, to any still held GRACE seconds after the first signal, even while
+the run is blocked writing; its ending sends TERM, then KILL at that same
+deadline, through their Popen handles (docs/development.md, "Ending
+processes").
 """
 import argparse
 from collections import Counter
@@ -29,6 +33,13 @@ import unittest
 
 PATTERN = "test_*.py"
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+# The one name through which this script sends a signal by pid, called only from send() below.
+kill = os.kill
+# Seconds from the first interrupting signal to the KILL of any child still held; one deadline for all of them.
+GRACE = 10.0
+# The interval timer and the clock, module names so tests replace them (docs/development.md, "Ending processes").
+arm = signal.setitimer
+clock = time.monotonic
 
 
 def flatten(suite):
@@ -82,6 +93,10 @@ class Unit:
         self.name, self.pattern, self.only, self.listing = name, pattern, only, listing
         self.ids, self.skipped, self.problem, self.seconds, self.output = [], 0, None, 0.0, ""
         self.tmp = self.process = None
+        # True from just before any Popen call that can reap the child (poll, wait, terminate, kill) until a poll
+        # returns None; once a call has read a status, or the ending has begun, it stays True. The handler never
+        # signals a unit with it set, since the child's pid may then be free for another process.
+        self.reaped = False
 
     def start(self, args, work):
         self.folder = Path(tempfile.mkdtemp(dir=work))
@@ -97,6 +112,9 @@ class Unit:
             command += ["--list"]
         self.began = time.monotonic()
         with open(self.folder / "output", "wb") as output:
+            # A signal recorded since the start loop's check (during the start line, the folders or this file)
+            # launches no child; the unit is already in the running list, so its temporary folder is still removed.
+            check_interrupted()
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
                                             stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=self.tmp))
 
@@ -116,25 +134,41 @@ class Unit:
                 self.problem = "no tests"
         self.remove_tmp()
 
-    def terminate(self):
-        """Ask the child, if it is still running, to end."""
-        if self.process is not None and self.process.poll() is None:
-            self.process.terminate()
+    def ended(self):
+        """Whether the child has ended, by a poll made with the reaped flag set (and cleared only if it runs on)."""
+        self.reaped = True
+        if self.process.poll() is None:
+            self.reaped = False
+            return False
+        return True
 
-    def stop(self):
-        """Wait for a child told to terminate, kill it if it does not end, and print what it had printed."""
+    def terminate(self):
+        """Ask the child, if it is still running, to end. From here on the unit is never the handler's."""
         if self.process is not None:
+            self.reaped = True
+            if self.process.poll() is None:
+                self.process.terminate()
+
+    def stop(self, until):
+        """Wait, until the clock reads until, for a child told to terminate, kill it if it does not end, and remove
+        its temporary folder. A deadline already past still polls once."""
+        if self.process is not None:
+            self.reaped = True
             try:
-                self.process.wait(10)
+                self.process.wait(max(0, until - clock()))
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        self.remove_tmp()
+
+    def show(self):
+        """Print what an ended child had printed."""
+        if self.process is not None:
             try:
                 print("parallel-tests: interrupted: ending {}".format(self.name), flush=True)
                 print((self.folder / "output").read_text(errors="replace"), flush=True)
             except OSError:
-                pass  # its output cannot be read or shown; the other children must still be ended
-        self.remove_tmp()
+                pass  # its output cannot be read or shown; the other children's must still be tried
 
     def remove_tmp(self):
         if self.tmp is not None:
@@ -143,18 +177,26 @@ class Unit:
 
 def run_units(units, workers, args, work):
     """Run the units, at most workers at once, printing each one's name as it starts and its result as it ends."""
+    global RUNNING
     waiting, running = list(units), []
+    # The handler's view of the running units: this same list, bound before any unit joins it.
+    RUNNING = running
     try:
         while waiting or running:
+            check_interrupted()
             while waiting and len(running) < workers:
+                check_interrupted()  # between one start and the next: a signal recorded before this check starts no further child
                 unit = waiting.pop(0)
                 running.append(unit)  # before it starts, so an interruption in between still ends it
                 print("start {:21}{}".format("", unit.name), flush=True)
                 unit.start(args, work)
-            ended = [unit for unit in running if unit.process.poll() is not None]
+            ended = [unit for unit in running if unit.ended()]
+            # The handler skips a unit being polled; this check stops the run before any write after such a skip.
+            check_interrupted()
             for unit in ended:
-                running.remove(unit)
                 unit.finish()
+                check_interrupted()  # after the read, before any print: a signal recorded meanwhile prints no result
+                running.remove(unit)
                 if unit.listing and not unit.problem:
                     continue
                 skipped = " ({} skipped)".format(unit.skipped) if unit.skipped else ""
@@ -167,12 +209,23 @@ def run_units(units, workers, args, work):
                 time.sleep(.02)
     finally:
         if running:  # interrupted: end every child, whatever else arrives meanwhile
+            # Ignored before the first terminate, and never handled again in this run.
             for number in SIGNALS:
                 signal.signal(number, signal.SIG_IGN)
+            # One deadline for every child, fixed before the first terminate, so k children ignoring TERM wait
+            # one grace in all, not k.
+            until = deadline()
             for unit in running:
                 unit.terminate()
+            # Every child is ended before any output is printed, so no KILL waits behind a write that blocks.
             for unit in running:
-                unit.stop()
+                unit.stop(until)
+            for unit in running:
+                unit.show()
+        cancel()  # whether or not anything ran, no timer outlives the run's ending
+        # Not reached if stop() raised; the reference then keeps its units, which is safe because terminate()
+        # already set reaped on every such unit, so send() skips them.
+        RUNNING = []
 
 
 def split(module, ids, split_classes):
@@ -231,14 +284,95 @@ def parent(args, work):
         print("failed: " + ", ".join(failed))
     ok = not failed and ran == found
     skipped = sum(unit.skipped for unit in together + alone)
+    check_interrupted()  # a signal recorded as the last child was read prints no success summary
     print("parallel-tests: {}: {} tests run, {} discovered{}".format(
         "ok" if ok else "FAILED", sum(ran.values()), sum(found.values()),
         ", {} skipped".format(skipped) if skipped else ""))
     return 0 if ok else 1
 
 
+# The first signal that asked this run to end: a list, empty until one arrives. The handler raises nothing: an
+# exception raised from inside the handler could surface in the middle of a Popen call (just after poll took the
+# handle's waitpid lock, say), leaving the handle unusable and the later wait on that child unable to return.
+# The run ends at its own check instead, between one Popen call and the next (docs/development.md, "Ending
+# processes").
+INTERRUPTED = []
+# The clock's reading when that first signal arrived, or None: the anchor of the one shared deadline.
+FIRST_AT = None
+# The running units, the same list object run_units appends to and removes from. Handlers run between bytecodes
+# or inside C calls that check for signals; list append, remove and copy do not, so the handler's copy is whole.
+# Unit must not define __eq__, so remove compares by identity.
+RUNNING = []
+
+
+def send(signum):
+    """Send TERM or KILL, by its exact pid, to each running child that cannot have been reaped: the one place this
+    script calls kill. It never calls into Popen (its poll can reap a pid before setting returncode), never waits,
+    prints or takes a lock, and lets no exception out."""
+    if signum not in (signal.SIGTERM, signal.SIGKILL):
+        return
+    for unit in list(RUNNING):
+        process = unit.process
+        if process is None or unit.reaped:
+            continue
+        pid = process.pid
+        if type(pid) is not int or not 1 < pid <= 2 ** 31 - 1:
+            continue  # never -1 (every process), 0 (this group), 1, or a pid kill(2) would narrow to one
+        try:
+            kill(pid, signum)
+        except Exception:
+            pass  # gone already, or refused: the run's own ending still waits for it
+
+
 def interrupted(signum, frame):
-    raise SystemExit(128 + signum)
+    """Record the first signal and when it came, send TERM to each running child, then, on the first signal only,
+    arm the one-shot timer whose handler, on_alarm, sends KILL GRACE seconds later. The handler also runs inside a
+    write blocked on a full pipe, where the run's checks do not, so the children must end from here. Later
+    signals send TERM again but neither re-arm the timer nor move the deadline. A clock or timer failure stops no
+    TERM, and no exception gets out."""
+    global FIRST_AT
+    first = not INTERRUPTED
+    if first:
+        INTERRUPTED.append(signum)
+        try:
+            FIRST_AT = clock()
+        except Exception:
+            pass  # left None: the ending's deadline then counts from its own start
+    send(signal.SIGTERM)
+    if first:
+        try:
+            arm(signal.ITIMER_REAL, GRACE)
+        except Exception:
+            pass  # no timer: the ending's own deadline still bounds a run whose output drains
+
+
+def on_alarm(signum, frame):
+    """SIGALRM: KILL each child still held once the grace has run out, but only if the run was interrupted, so a
+    stray SIGALRM ends nothing. It leaves the run's recorded signal, and so its exit status, unchanged."""
+    if INTERRUPTED:
+        send(signal.SIGKILL)
+
+
+def deadline():
+    """When the ending sends KILL: GRACE after the first signal, or after now if no signal was recorded (a closed
+    reader) or its time could not be read."""
+    if INTERRUPTED and FIRST_AT is not None:
+        return FIRST_AT + GRACE
+    return clock() + GRACE
+
+
+def cancel():
+    """Clear the timer, if one is pending; a failure is swallowed, since on_alarm sends nothing to a reaped unit."""
+    try:
+        arm(signal.ITIMER_REAL, 0)
+    except Exception:
+        pass
+
+
+def check_interrupted():
+    """End the run, as a signal would, once one has asked it to."""
+    if INTERRUPTED:
+        raise SystemExit(128 + INTERRUPTED[0])
 
 
 def main():
@@ -256,10 +390,31 @@ def main():
         return child(args)
     if args.jobs < 1:
         parser.error("-j must be at least 1")
+    # A child stays a zombie, its pid not reusable, until its poll reaps it, only while SIGCHLD has its default
+    # action: an ignored one (inherited across exec on Linux) would free its pid and lose its status.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    # Installed before the handler that arms the timer, so no timer can fire while SIGALRM has its default action
+    # (which would end the run as SIGALRM). It is never ignored, which later children would inherit across exec.
+    signal.signal(signal.SIGALRM, on_alarm)
     for number in SIGNALS:
         signal.signal(number, interrupted)
-    with tempfile.TemporaryDirectory(prefix="p") as work:
-        return parent(args, work)
+    try:
+        with tempfile.TemporaryDirectory(prefix="p") as work:
+            status = parent(args, work)
+    finally:
+        # A first signal outside a run of children (in parent's own prints) arms a timer with nothing to kill;
+        # cleared before anything else, however parent ended.
+        cancel()
+    # Nothing reads a record after the check below, so each signal's default action comes back first: a signal
+    # from here on ends the run as that signal, and one recorded before is failed by the check. Output is
+    # flushed first, because a default-action ending discards buffered output and its summary.
+    sys.stdout.flush()
+    for number in SIGNALS:
+        signal.signal(number, signal.SIG_DFL)
+    # A first signal during the flush or that loop still armed a timer; after the loop none can.
+    cancel()
+    check_interrupted()  # a signal after the last child ended still fails the run
+    return status
 
 
 if __name__ == "__main__":

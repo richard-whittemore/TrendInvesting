@@ -53,7 +53,7 @@ in place of recorded values.
 
 | Report | Answers |
 | --- | --- |
-| `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
+| `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and retired orders (for Boost, not proof the order stayed off IBKR) |
 | `fills` | fill reports with quantity (negative for a sell), price, commission, client order ID, execution ID and engine response |
 | `refusals` | refused orders, withheld sales back to 98%, engine-state changes (degraded, halted), and each fill, order status, retirement, clearance, broker snapshot or reconciliation the engine marked refused (`report-refused`) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
@@ -292,12 +292,15 @@ boost.log 47   2026-03-02  joint    SPY         lifecycle-canceled        sell  
 
 Why does a released order have nothing from IBKR after it?
 
-It may have been retired: the adapter never sent it, because its day ended
-first (`session over`), or you retired it because IBKR could never accept it
+It may have been retired: the adapter recorded that its day ended first
+(`session over`), or you retired it because IBKR could never accept it
 (`owner retired`). `orders` then lists it as `retired`, after its release,
 with the order's side, quantity and limit price. The note gives its client
 order ID, the recorded reason, who retired it, when (UTC), and the detail
-recorded with it. Nothing was sent, so nothing was filled. If a `lifecycle-`
+recorded with it; that detail is the adapter's own account, and for Boost a
+broker listing the log does not name may still show the order reached IBKR,
+so check IBKR open orders and executions by orderRef before acting
+([order lifecycle](order-lifecycle.md)). If a `lifecycle-`
 row or a fill also names that order, IBKR did receive it and the retirement
 was wrong: the program refuses the contradiction and stops
 ([order lifecycle](order-lifecycle.md)). A released order that was to be sent

@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -222,16 +223,42 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	for _, unit := range tradingUnits {
 		failedNow[unit] = unitSamples[unit].failed
 	}
-	seen, sent, repeats, baselines, err := loadState(*statePath)
+	st, err := loadFiringState(*statePath)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
+	seen, sent, repeats, baselines, refusedCounts := st.seen, st.sent, st.repeats, st.baselines, st.refused
+	// A refused count fails the firing but holds back no page: it is kept in
+	// every save and never used (ADR 0019, "Alerting": a page is never
+	// withheld; alerts-and-dashboard.md, "The delivery rules").
+	if len(refusedCounts) > 0 {
+		failures = append(failures, fmt.Errorf("reporter: %d repeat counts in the state file are refused, kept and not used (%s): %w", len(refusedCounts), *statePath, errCountOutOfRange))
+	}
+	// The issue tracker's records (a repeat's comment, a close retry, an
+	// abandoned issue) cannot be read as absent: a repeat counted as the first
+	// is taken as already posted, a close retry would close or retry without
+	// bound, and an unclosed record's absence lets the abandoned issue absorb
+	// the next incident. So a refused count under the tracker sets it aside
+	// for the firing, and the other channels page that it is (ADR 0019,
+	// "Alerting": fail closed).
+	trackerRefused := slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel })
+	recordsErr := fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are corrected", errCountOutOfRange)
+	if trackerRefused && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
+		fault := channelFault{channel: issuesChannel, records: true, err: recordsErr}
+		faults = append(faults, fault)
+		setAside = append(setAside, fault)
+		// The run's error names the channel set aside, as every other
+		// set-aside does: with no channel left, no page can say it.
+		failures = append(failures, fmt.Errorf("reporter: the %s channel is set aside: %w", issuesChannel, fault.err))
+	}
+	record := func() error { return saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines) }
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
 	// holds (windowNow, asked at that moment with the clock at that moment):
 	// one that ends mid-firing holds nothing from then on.
 	windowFile := maintenancePath(*maintenanceFile)
-	windowUntil, windowProblem, windowPrint := windowRead(windowFile, sampledAt)
+	windowUntil, windowProblem, windowPrint, windowMarker := windowRead(windowFile, sampledAt)
 	windowOpen := !windowUntil.IsZero()
 	windowNow := func() time.Time {
 		if !windowOpen {
@@ -277,7 +304,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	pruned := pruneReceipts(seen, sent, repeats, start)
 	if pruned && !corrected {
-		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+		if err := record(); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -291,7 +318,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the whole log (ADR 0019, "Alerting").
 	added := baseline(baselines, seen, senders, setAside, channelBaseline(start))
 	if corrected || len(added) > 0 {
-		if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+		if err := record(); err != nil {
 			failures = append(failures, err)
 			if corrected {
 				return errors.Join(failures...)
@@ -331,13 +358,44 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
+	// Every records set-aside key in seen or sent, under every label: a
+	// firing with no refused tracker count ends them, and each one's
+	// requested Pushover cancel is retried after this firing's pages
+	// (cancelAsideReceipts).
+	asideKeys := recordsAsideKeys(seen, sent, recordsErr)
+	if !trackerRefused && len(asideKeys) > 0 {
+		// A firing that loads no refused tracker count ends the records
+		// set-aside incident, so the next refused count pages again (ADR 0019,
+		// "Alerting": once per incident, a page is never withheld). The page
+		// went out under whichever label its firing had (the journal's
+		// account, the -account instance, or the journal file's name), so it
+		// ends under every label. Every paging channel's delivery record is
+		// dropped here, before any page of the firing, whether or not its
+		// channel works; only the Pushover receipt and its cancel request
+		// are kept (forgetAlert), so the emergency is cancelled after the
+		// pages. The end is saved at once. If that save fails, the state file
+		// still holds the delivery records and the next firing ends the
+		// incident again from them; if the firing stops after the save, the
+		// next firing finds the kept receipt and its cancel request.
+		for _, key := range asideKeys {
+			queueReceiptCancellations(seen, key, "", false)
+			forgetAlert(key, map[string]bool{issuesChannel: true}, seen, sent, repeats)
+		}
+		if err := record(); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	examined := false
 	var forgotten []string
 	withIssueEvidence(senders, *journalPath)
 	withIssueRecords(senders, repeats)
 	if !waiting && refused == nil {
 		var restored, current string
-		restored, current, examined = restoredLogNewer(*journalPath)
+		var repeated string
+		restored, current, examined, repeated = restoredLogNewer(*journalPath)
+		if repeated != "" {
+			alerts = append(alerts, logRepeatsKeyAlert(account, repeated, now()))
+		}
 		if restored != "" {
 			alerts = append(alerts, report.RestoredLogNewerAlert(account, restored, current, now()))
 		}
@@ -417,7 +475,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// (ADR 0019, "Alerting"). The state is saved once more at the end, so the
 	// file exists after a run that delivered nothing.
 	at := now()
-	record := func() error { return saveState(*statePath, seen, sent, repeats, baselines) }
 	unitStatePath := *unitState
 	if unitStatePath == "" {
 		unitStatePath = filepath.Join(filepath.Dir(*statePath), "unit-failures.json")
@@ -474,6 +531,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
+	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record)...)
 	// A repeating alert the owner has acknowledged closes its issue, as an
 	// alert for information that cleared does.
 	if err := closeAcknowledged(senders, alerts, seen); err != nil {
@@ -483,7 +541,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err := closeForgotten(senders, forgotten, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}
-	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
 	// A failed trading unit is paged by the OnFailure hook at the moment it
@@ -495,11 +553,22 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// and no resolve-only unit is asked again under the record's lock, which
 	// the hook also waits on; unitsErr has already failed the firing, so the
 	// heartbeat is withheld (ADR 0019, "Alerting": fail closed).
+	// Whether the unit-failure record was there at the unit step, by a look
+	// just before it and one just after; any fault but not-exist counts as
+	// there. A record there and missing at the ping withholds the ping
+	// (alerts-and-dashboard.md, "The unit record at the ping").
+	recordAtUnitStep := false
+	recordThere := func() bool {
+		_, err := os.Lstat(unitStatePath)
+		return !errors.Is(err, fs.ErrNotExist)
+	}
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
+		recordAtUnitStep = recordThere()
 		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), now, near, *repeat, windowNow, func(unit string) (unitSample, error) {
 			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
+		recordAtUnitStep = recordAtUnitStep || recordThere()
 		if soft != nil {
 			_, _ = fmt.Fprintln(out, "reporter: the data job's page or resolve could not be completed and is retried at the next firing: "+soft.Error())
 		}
@@ -562,7 +631,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	if err := saveState(*statePath, seen, sent, repeats, baselines); err != nil {
+	failures = append(failures, cancelAsideReceipts(senders, asideKeys, seen, now())...)
+	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
 	// A firing that finished without a fault resolves this reporter's own
@@ -595,6 +665,37 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	pingNear := near || sessionNear(now())
 	for unit, failed := range failedNow {
 		if failed && holdFor(unitFailure(unit), pingNear, windowNow).IsZero() {
+			return nil
+		}
+	}
+	// Last, one look at the unit-failure record under its lock: an incident
+	// the hook recorded during the firing on a unit sampled healthy withholds
+	// the ping (alerts-and-dashboard.md, "The unit record at the ping").
+	if len(tradingUnits) > 0 {
+		if reason := unitsAtPing(unitStatePath, tradingUnits, failedNow, recordAtUnitStep, windowUntil); reason != "" {
+			_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", reason)
+			return nil
+		}
+	}
+	// The hold of a failed unit is judged once more after the record's
+	// tries: it stands only under the very marker read at the firing's start,
+	// still open now, and with the session not near now
+	// (alerts-and-dashboard.md, "Maintenance windows"). The marker is read
+	// without any lock.
+	pingWindow := func() time.Time {
+		if !windowOpen {
+			return time.Time{}
+		}
+		until, _, _, marker := windowRead(windowFile, now())
+		if until.IsZero() || !bytes.Equal(marker, windowMarker) {
+			return time.Time{}
+		}
+		return until
+	}
+	pingNearAfter := near || sessionNear(now())
+	for unit, failed := range failedNow {
+		if failed && holdFor(unitFailure(unit), pingNearAfter, pingWindow).IsZero() {
+			_, _ = fmt.Fprintf(out, "reporter: heartbeat withheld: %s (the next firing tries again)\n", heldDidNotStand)
 			return nil
 		}
 	}
@@ -816,7 +917,7 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	for i, e := range entries {
 		envelopes[i] = e.Envelope
 	}
-	account, _, err = report.AccountOf(envelopes)
+	account, strategy, err := report.AccountOf(envelopes)
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
@@ -825,8 +926,10 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 		return report.History{}, nil, account, nil, err
 	}
 	// The orders' notices need this firing's clock, -ack-within and what was
-	// delivered, so they are the reporter's to add (report.JournalAlerts).
-	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
+	// delivered, so they are the reporter's to add (report.JournalAlerts);
+	// the run's strategy picks the retirement notice's wording
+	// (docs/manual/order-lifecycle.md).
+	alerts = append(alerts, report.UnacknowledgedAlertsFor(strategy, orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
 	var notice *report.Alert
 	history, notice = reporterHistory(path, recovery, account, now)
 	if notice != nil {
@@ -844,15 +947,22 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 // first records are read. A directory that cannot be listed or read here
 // warns of nothing and is not examined: the journal itself was read, and its
 // alerts stand. examined is true only when every log's start was read, so
-// that no restored log was found is known and not merely unseen.
-func restoredLogNewer(path string) (restored, current string, examined bool) {
+// that no restored log was found is known and not merely unseen. A log of
+// the folder that repeats a key in the part read here is the exception: its
+// refusal's text is returned as repeated, since it stops the engine's next
+// start for a person (docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Only that part is covered: each log's first two groups, and the
+// whole of a log read to break a tie of starts. A repeat further into a log
+// is not seen here; the engine's next start, which reads every log whole,
+// refuses it (docs/manual/alerts-and-dashboard.md, the row for this alert).
+func restoredLogNewer(path string) (restored, current string, examined bool, repeated string) {
 	if filepath.Ext(path) != ".log" {
-		return "", "", false
+		return "", "", false, ""
 	}
 	dir := filepath.Dir(path)
 	files, err := restart.ListLogs(dir, ".log")
 	if err != nil {
-		return "", "", false
+		return "", "", false, ""
 	}
 	open := func(name string, groups int) (journal.Recovery, error) {
 		f, err := os.Open(filepath.Join(dir, name))
@@ -868,10 +978,73 @@ func restoredLogNewer(path string) (restored, current string, examined bool) {
 	head, newer, err := restart.ChainHead(files,
 		func(name string) (journal.Recovery, error) { return open(name, 2) },
 		func(name string) (journal.Recovery, error) { return open(name, -1) })
-	if err != nil {
-		return "", "", false
+	if refusal := (*journal.RepeatedKeyError)(nil); errors.As(err, &refusal) {
+		return "", "", false, err.Error()
 	}
-	return newer, head, true
+	if err != nil {
+		return "", "", false, ""
+	}
+	return newer, head, true, ""
+}
+
+// kindLogRepeatsKey is a log of the engine's folder that repeats a key.
+// Unknown to report.Alert.Class, it keeps the capital-safety route
+// (docs/manual/alerts-and-dashboard.md, "Paging invariant").
+const kindLogRepeatsKey report.Kind = "log-repeats-key"
+
+// logRepeatsKeyAlert reports refusal, a log of the engine's folder refused for
+// repeating a key while the folder was searched for the current run. The
+// journal itself was read and its alerts stand, but the engine's next start
+// reads every log of the folder and stops on this one for a person: the log
+// is kept unchanged, never quarantined, resumed or restored over (ADR 0027,
+// "How it is read"; docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Its key is the account and the refusal, so one log is one incident.
+func logRepeatsKeyAlert(account, refusal string, at time.Time) report.Alert {
+	return report.Alert{
+		Key: "log-repeats-key:" + account + ":" + refusal, Kind: kindLogRepeatsKey, Severity: report.Urgent, AccountID: account, At: at,
+		Title: account + ": a log in the engine's folder repeats a key",
+		Body:  "The reporter read the journal, but another log in its folder is refused: " + refusal + ". The engine's next start reads every log in the folder and will refuse to start on it. Stops and orders at the broker are unaffected.",
+	}
+}
+
+// recordsAsideKeys are the keys, in order, of the records set-aside pages
+// for err recorded in seen or sent under any label: the key differs from
+// one label to another only in the label (report.ChannelRecordsRefusedAlert).
+func recordsAsideKeys(seen map[string]bool, sent map[string]time.Time, err error) []string {
+	const mark = "\x00"
+	head, tail, _ := strings.Cut(report.ChannelRecordsRefusedAlert(mark, issuesChannel, err, time.Time{}).Key, mark)
+	keys := map[string]bool{}
+	for k := range maps.Keys(seen) {
+		keys[k] = true
+	}
+	for k := range maps.Keys(sent) {
+		keys[k] = true
+	}
+	found := map[string]bool{}
+	for k := range keys {
+		if _, key, ok := strings.Cut(k, "|"); ok && len(key) >= len(head)+len(tail) && strings.HasPrefix(key, head) && strings.HasSuffix(key, tail) {
+			found[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+// cancelAsideReceipts cancels the Pushover emergencies of the ended records
+// set-aside pages keyed keys, after every page of the firing so no cancel
+// delays one (ADR 0019, "Alerting": a page is never withheld;
+// alerts-and-dashboard.md, "repeat counts in the state file are refused").
+// Only receipts whose cancel was requested at the end of their incident are
+// tried, so a later incident's emergency under the same key is never
+// cancelled. A cancel that fails, or a channel set aside, keeps its receipt
+// and request for the next firing; each failure is returned to fail the run.
+func cancelAsideReceipts(senders []sender, keys []string, seen map[string]bool, now time.Time) []error {
+	var failures []error
+	for _, key := range keys {
+		if _, err := retryReceiptCancellations(senders, key, seen, now, true); err != nil {
+			failures = append(failures, fmt.Errorf("reporter: the records set-aside page's emergency was not cancelled, kept to retry: %w", err))
+		}
+	}
+	return failures
 }
 
 // forget removes from the delivery state every channel's record of the
@@ -1047,7 +1220,8 @@ func deliveryChannel(key string) string {
 // an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
 // the index on error. Every writer includes
 // keys, even when empty. Optional fields may be absent, but a JSON null
-// anywhere would silently decode as a zero value.
+// anywhere would silently decode as a zero value. A repeat count's value is
+// judged after, by splitState (refusedCount).
 func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
 		if dec.PeekKind() == jsontext.KindNull {
@@ -1098,7 +1272,7 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 			return delivered{}, errors.New("send time without a matching delivery key")
 		}
 	}
-	for key, count := range d.Repeats {
+	for key := range d.Repeats {
 		channel := deliveryChannel(key)
 		if channel == "" {
 			return delivered{}, errors.New("invalid repeat count key")
@@ -1109,11 +1283,32 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 		if keysOnlyChannel(channel) {
 			return delivered{}, errors.New("repeat count for a receipt or cancellation")
 		}
-		if count < 0 || count == math.MaxInt {
-			return delivered{}, errors.New("repeat count out of range")
-		}
 	}
 	return d, nil
+}
+
+// errCountOutOfRange is a repeat count refusedCount refuses. It names no key:
+// a damaged state can fill a key with an account number or a receipt
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+var errCountOutOfRange = errors.New("repeat count out of range")
+
+// refusedCount reports a repeat count the next repeat cannot take: a negative
+// one would turn a due repeat into a first delivery, and the maximum int
+// would overflow on it (alerts-and-dashboard.md, "The delivery rules").
+func refusedCount(n int) bool { return n < 0 || n == math.MaxInt }
+
+// keepRefused is repeats with the refused counts put back as they were read,
+// the form a firing saves: a refused record is kept, so the next firing
+// refuses it again, and is never used (alerts-and-dashboard.md, "The delivery
+// rules"). A refused count stands over any count the firing wrote under its
+// key.
+func keepRefused(repeats, refused map[string]int) map[string]int {
+	if len(refused) == 0 {
+		return repeats
+	}
+	out := maps.Clone(repeats)
+	maps.Copy(out, refused)
+	return out
 }
 
 // keysOnlyChannel reports a Pushover emergency receipt or its pending
@@ -1132,28 +1327,84 @@ func unreadableState(path string, cause error) error {
 // written before repeats) is due for its repeat at once, if it repeats; a key
 // with no count has taken no repeat.
 func loadState(path string) (seen map[string]bool, sent map[string]time.Time, repeats map[string]int, baselines map[string]time.Time, err error) {
-	seen, sent, repeats, baselines = map[string]bool{}, map[string]time.Time{}, map[string]int{}, map[string]time.Time{}
+	raw, err := readState(path)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return stateFromRaw(path, raw)
+}
+
+// loadFiringState reads the delivery state as loadState does, except that a
+// repeat count refusedCount refuses is not an unreadable state: it is
+// returned apart, in refused, and is absent from repeats, so the firing still
+// delivers every page and never uses it (ADR 0019, "Alerting": a page is
+// never withheld). The caller saves through keepRefused and reports the
+// refusal after delivery.
+func loadFiringState(path string) (firingState, error) {
+	raw, err := readState(path)
+	if err != nil {
+		return firingState{}, err
+	}
+	return splitState(path, raw)
+}
+
+// firingState is a decoded delivery state with its refused repeat counts
+// apart (splitState).
+type firingState struct {
+	seen      map[string]bool
+	sent      map[string]time.Time
+	repeats   map[string]int
+	baselines map[string]time.Time
+	refused   map[string]int
+}
+
+// readState is the state file's bytes, or nil when there is no file.
+func readState(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return seen, sent, repeats, baselines, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
+		return nil, fmt.Errorf("reporter: read state: %w", err)
 	}
-	d, err := decodeDeliveryState(raw, seen)
+	return raw, nil
+}
+
+// stateFromRaw decodes a state file's bytes as loadState does. A nil raw (no
+// file) is an empty state; an empty file's bytes are not nil, and are refused
+// as unreadable. The unit record's check at the ping shares it.
+func stateFromRaw(path string, raw []byte) (seen map[string]bool, sent map[string]time.Time, repeats map[string]int, baselines map[string]time.Time, err error) {
+	st, err := splitState(path, raw)
 	if err != nil {
-		return nil, nil, nil, nil, unreadableState(path, err)
+		return nil, nil, nil, nil, err
 	}
-	for k, at := range d.Sent {
-		sent[k] = at
+	if len(st.refused) > 0 {
+		return nil, nil, nil, nil, unreadableState(path, errCountOutOfRange)
 	}
+	return st.seen, st.sent, st.repeats, st.baselines, nil
+}
+
+// splitState decodes a state file's bytes as stateFromRaw does, but returns
+// each repeat count refusedCount refuses in refused instead of in repeats.
+func splitState(path string, raw []byte) (firingState, error) {
+	st := firingState{seen: map[string]bool{}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}, refused: map[string]int{}}
+	if raw == nil {
+		return st, nil
+	}
+	d, err := decodeDeliveryState(raw, st.seen)
+	if err != nil {
+		return firingState{}, unreadableState(path, err)
+	}
+	maps.Copy(st.sent, d.Sent)
 	for k, n := range d.Repeats {
-		repeats[k] = n
+		if refusedCount(n) {
+			st.refused[k] = n
+			continue
+		}
+		st.repeats[k] = n
 	}
-	for k, at := range d.Baselines {
-		baselines[k] = at
-	}
-	return seen, sent, repeats, baselines, nil
+	maps.Copy(st.baselines, d.Baselines)
+	return st, nil
 }
 
 // syncFile flushes a file to disk; a test replaces it to see a failure.
