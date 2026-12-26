@@ -289,3 +289,88 @@ func TestAnUnreadableSnapshotPageIsNamedNeverHeld(t *testing.T) {
 		t.Errorf("%s is not in NeverHeld", kindSnapshotUnreadable)
 	}
 }
+
+// snapshotMarks are the engine's marks a broker snapshot can carry from
+// target-weight rules 1.46.0 (event.RecordsRefusal): a refusal, a processing
+// failure, and one at a version this build does not read (damaged).
+var snapshotMarks = []string{"input-refused", "processing-failed", "damaged"}
+
+// markSnapshot journals the engine's mark how beside the latest record, a
+// broker snapshot (journal.Refusals).
+func (s *stream) markSnapshot(how string) {
+	s.t.Helper()
+	in := s.out[len(s.out)-1]
+	var payload any = event.InputRefusedPayload{InputID: in.ID, InputType: event.BrokerSnapshotEventType, Reason: "synthetic refusal"}
+	version := event.InputRefusedSchemaVersion
+	switch how {
+	case "processing-failed":
+		version = event.InputProcessingFailedVersion
+		payload = event.InputProcessingFailedPayload{InputID: in.ID, InputType: event.BrokerSnapshotEventType, Outcome: event.OutcomeProcessingFailed, Reason: "failed after"}
+	case "damaged":
+		version = event.InputRefusedSchemaVersion + 7
+	}
+	s.add(event.InputRefusedEventType, version, "input-refused:"+in.ID, in.EventTime, payload)
+}
+
+// pagesOnEveryPath are the stream's alerts of kind from the envelope-only
+// reader, the reporter and the dashboard, by path. The reporter may refuse a
+// journal with a damaged mark, which withdraws no page (fail closed).
+func pagesOnEveryPath(t *testing.T, s *stream, kind report.Kind) map[string][]report.Alert {
+	t.Helper()
+	instance := "boost"
+	if _, strategy, err := report.AccountOf(s.out); err != nil {
+		t.Fatal(err)
+	} else if strategy == event.TargetWeightStrategyMomentum {
+		instance = iraInstance
+	}
+	out := map[string][]report.Alert{}
+	envelopes, err := report.Alerts(s.out, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out["envelopes"] = ofKind(envelopes, kind)
+	if reporter, _, err := report.JournalAlerts(s.out, entriesOf(s), instance); err == nil {
+		out["reporter"] = ofKind(reporter, kind)
+	}
+	dashboard, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out["dashboard"] = ofKind(dashboard, kind)
+	return out
+}
+
+// TestARefusedLaterSnapshotEndsNoSnapshotPage: a later broker snapshot that
+// reads everything but carries the engine's mark (refused, failed in
+// processing, or damaged) ends neither the unread-record page nor a
+// component page: the engine has stopped on it (ADR 0027;
+// docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestARefusedLaterSnapshotEndsNoSnapshotPage(t *testing.T) {
+	whole := event.BrokerSnapshotPayload{AccountID: "joint", AsOf: day(1), NetLiquidation: 10000, ExcessLiquidity: 6000,
+		Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+	for _, page := range []struct {
+		name string
+		kind report.Kind
+		open func(*stream)
+	}{
+		{"unread record", kindSnapshotRecordUnread, func(s *stream) {
+			s.add(event.BrokerSnapshotEventType, 99, "broker:synthetic", day(1), whole)
+		}},
+		{"component page", kindSnapshotUnreadable, func(s *stream) { s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders) }},
+	} {
+		for _, how := range snapshotMarks {
+			t.Run(page.name+"/"+how, func(t *testing.T) {
+				s := newStream(t)
+				s.fullSnapshot("joint", 0)
+				page.open(s)
+				s.fullSnapshot("joint", 2)
+				s.markSnapshot(how)
+				for path, got := range pagesOnEveryPath(t, s, page.kind) {
+					if len(got) != 1 || got[0].History || !got[0].Standing || strings.Contains(got[0].Body, "This has ended") {
+						t.Errorf("%s: pages = %+v, want one still standing", path, got)
+					}
+				}
+			})
+		}
+	}
+}

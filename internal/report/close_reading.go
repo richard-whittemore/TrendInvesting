@@ -30,9 +30,15 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 // if the next reading fails too, naming the first failure; if the next
 // stands for the close, the run opens and ends at once and is no page.
 //
-// A reading no later than the last can page but never end a run: the engine
-// refuses such a snapshot (risklimit.Gate.ObserveBroker), though the log
-// keeps it, and decides nothing from it. The adapter writes none: after a
+// A reading no later than the last, or one the log marks (refused, failed in
+// processing or damaged, event.RecordsRefusal), can page but never end a run:
+// the engine refuses or stops on such a snapshot (risklimit.Gate.ObserveBroker),
+// though the log keeps it, and decides nothing from it. A log written before
+// target-weight rules 1.46.0 marks none, so there a refused, later reading
+// that stands for the close ends a run early
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+//
+// The adapter writes no reading that is no later than the last: after a
 // failed reading stamped later than the next session's close, that close's
 // reading fails too, since the engine already holds a later snapshot
 // (adapter/ibkr/loop.py, _not_as_of_close). A fresh run's log starts afresh:
@@ -76,12 +82,14 @@ func (c *closeReadings) raise(out []Alert) []Alert {
 }
 
 // observe applies broker snapshot p, recorded as e: it begins a failure,
-// ends the run, or is no reading after the close.
-func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
+// ends the run, or is no reading after the close. One the log marks
+// (refused) ends no run: the engine stopped on it.
+func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	if !c.momentum || p.AccountID != c.account {
 		return out
 	}
 	reading, follows := c.brokerSnapshot(p)
+	follows = follows && !refused
 	if !reading {
 		return out
 	}

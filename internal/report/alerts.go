@@ -427,8 +427,18 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if (e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion) && !p.AsOfClose {
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
-			out = unread.observe(out, e, p)
-			out = readings.observe(out, e, p)
+			// A snapshot the log marks (refused, failed in processing or
+			// damaged) is one the engine stopped on, so it ends no page
+			// (ADR 0027; docs/manual/alerts-and-dashboard.md, "What triggers an
+			// alert"). The marks are read as for a retirement below; a log
+			// written before target-weight rules 1.46.0 marks none.
+			refused := marks.names(e.ID)
+			if reports.accepted != nil {
+				_, refused = reports.refusals[i]
+				refused = refused || reports.misplaced[e.ID] != nil || reports.unreadableID != nil
+			}
+			out = unread.observe(out, e, p, refused)
+			out = readings.observe(out, e, p, refused)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {

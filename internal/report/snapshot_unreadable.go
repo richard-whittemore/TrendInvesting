@@ -37,11 +37,14 @@ var brokerComponentNames = map[string]string{
 // account, the time order, the run's approval, the quantity scale, a shared
 // venue order ID, a sale whose incident is not stated) are not all checked
 // here. So this fails toward paging: a snapshot for the account no later than
-// the last can page but never end a page. One that misses a value whose page
-// has ended is a new page with its own key, since a channel that took the
-// first is not sent that key again; one failure can then page twice. One
-// limit remains: a refused, later snapshot that read everything ends a page
-// early.
+// the last, or one the log marks (refused, failed in processing or damaged,
+// event.RecordsRefusal), can page but never end a page. One that misses a
+// value whose page has ended is a new page with its own key, since a channel
+// that took the first is not sent that key again; one failure can then page
+// twice. One limit remains, in a log written before target-weight rules
+// 1.46.0 alone, which marks no refused snapshot: there a refused, later
+// snapshot that read everything ends a page early
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 //
 // A record that does not read pages too, once for each run of them (unread):
 // what it says is unknown, so it ends no page.
@@ -61,10 +64,11 @@ type unreadableSnapshots struct {
 
 // unread applies a broker snapshot record e that does not read, for reason
 // err, to the alerts so far: the first of a run is one page, and the rest of
-// the run adds nothing. The engine's log marks no refusal of a broker snapshot
-// (event.RecordsRefusal), so the record itself is the only evidence. The
-// account it names, if any, is not trusted: it pages whichever that is (ADR
-// 0019, "Alerting": fail toward telling a person).
+// the run adds nothing. The engine cannot read such a record either, and
+// whether it marked its refusal is not read here: the record itself is the
+// evidence, and it pages whatever the log says of it. The account it names,
+// if any, is not trusted: it pages whichever that is (ADR 0019, "Alerting":
+// fail toward telling a person).
 func (u *unreadableSnapshots) unread(out []Alert, e event.Envelope, err error) []Alert {
 	if u.inUnread {
 		return out
@@ -98,8 +102,9 @@ func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error) Alert {
 // the components p is the first to miss. A page that has ended is History
 // and never stands again. Any snapshot that reads ends a run of records that
 // do not, so the next of those is a new page; the run's own page ends only
-// with one for the account later than the last.
-func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
+// with one for the account later than the last. A snapshot the log marks
+// (refused) ends no page: the engine stopped on it.
+func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	u.inUnread = false
 	if p.AccountID != u.account {
 		return out
@@ -107,6 +112,9 @@ func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.Bro
 	follows := p.AsOf.After(u.last)
 	if follows {
 		u.last = p.AsOf
+	}
+	follows = follows && !refused
+	if follows {
 		for _, page := range u.unreadPages {
 			ended := fmt.Sprintf(" This has ended: broker snapshot %s was read.", e.ID)
 			out[page].History, out[page].Standing = true, false
