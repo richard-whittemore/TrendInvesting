@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +467,194 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 				t.Error("account change paged")
 			}
 		})
+	}
+}
+
+// historyIssues is the history-unavailable issues the fake holds, open and
+// closed.
+func historyIssues(gh *fakeGitHub) (open, closed []fakeIssue) {
+	for _, i := range gh.snapshot() {
+		if !strings.Contains(i.title, "the history of earlier runs is unavailable") {
+			continue
+		}
+		if i.open {
+			open = append(open, i)
+		} else {
+			closed = append(closed, i)
+		}
+	}
+	return open, closed
+}
+
+// TestANewKindOfBreakAtALinkClosesTheEarlierKindsIssue: a break at one link
+// that changes kind (unreadable, then the wrong backup restored, then
+// unreadable again) is told at each change, and only the current kind's
+// issue stays open; each one closed says that a newer alert carries the
+// current advice (alerts-and-dashboard.md, "The history across restarts").
+func TestANewKindOfBreakAtALinkClosesTheEarlierKindsIssue(t *testing.T) {
+	gh := &fakeGitHub{}
+	url := fakeGitHubServer(t, gh)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "github-issues"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	// fire runs a firing and gives the history issues made so far.
+	fire := func() int {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(args, env(issuesEnv(url)), now, &out, http.DefaultClient); err != nil {
+			t.Fatalf("run: %v\n%s", err, out.String())
+		}
+		open, closed := historyIssues(gh)
+		return len(open) + len(closed)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if n := fire(); n != 1 {
+		t.Fatalf("the unreadable break made %d history issues, want 1", n)
+	}
+	writeWrongBackup(t, first, current)
+	if n := fire(); n != 2 {
+		t.Fatalf("the wrong backup made %d history issues in all, want 2", n)
+	}
+	// The same kind again tells nothing and closes nothing.
+	if n := fire(); n != 2 {
+		t.Fatalf("the same kind again made %d history issues in all, want 2", n)
+	}
+	if open, _ := historyIssues(gh); len(open) != 1 {
+		t.Fatalf("after the change of kind %d history issues are open, want 1", len(open))
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if n := fire(); n != 3 {
+		t.Fatalf("the flap back to unreadable made %d history issues in all, want 3", n)
+	}
+	open, closed := historyIssues(gh)
+	if len(open) != 1 || len(closed) != 2 || open[0].number < closed[0].number || open[0].number < closed[1].number {
+		t.Fatalf("got %d open (%v) and %d closed history issues, want only the last open and two closed", len(open), open, len(closed))
+	}
+	for _, i := range closed {
+		if !slices.ContainsFunc(i.comments, func(c string) bool { return strings.Contains(c, supersededLine) }) {
+			t.Fatalf("issue %d closed without saying it was superseded: %q", i.number, i.comments)
+		}
+	}
+	// A whole chain closes the last one as cleared.
+	writeChainedLog(t, first, approvalNaming("", ""))
+	backdate(t, first, current)
+	fire()
+	open, closed = historyIssues(gh)
+	if len(open) != 0 || len(closed) != 3 || !slices.ContainsFunc(closed[2].comments, func(c string) bool { return strings.Contains(c, clearedLine) }) {
+		t.Fatalf("a whole chain left %d history issues open, or the last did not say cleared: %v", len(open), closed)
+	}
+}
+
+// backdate makes restored older than current by modification time, as a
+// backup restored with its time kept is.
+func backdate(t *testing.T, restored, current string) {
+	t.Helper()
+	info, err := os.Stat(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := info.ModTime().Add(-time.Hour)
+	if err := os.Chtimes(restored, older, older); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeWrongBackup restores at path a log that is not the one approved,
+// older than current, so the break at the link is a hash mismatch.
+func writeWrongBackup(t *testing.T, path, current string) {
+	t.Helper()
+	wrong := approvalNaming("", "")
+	wrong.ApprovedBy = "someone else"
+	writeChainedLog(t, path, wrong)
+	backdate(t, path, current)
+}
+
+// TestASupersededCloseRefusedIsRetried: GitHub refusing the close of the
+// earlier kind's issue never holds back the new kind's page; the firing
+// fails, the refusal is counted, and the next firing closes it.
+func TestASupersededCloseRefusedIsRetried(t *testing.T) {
+	gh := &fakeGitHub{}
+	url := fakeGitHubServer(t, gh)
+	ntfyEnv, client := acceptingNtfy(t)
+	environment := issuesEnv(url)
+	environment["TI_NTFY_TOPIC"], environment["TI_NTFY_SERVER"] = ntfyEnv("TI_NTFY_TOPIC"), ntfyEnv("TI_NTFY_SERVER")
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	state := filepath.Join(dir, "s.json")
+	args := []string{"-journal", current, "-state", state, "-channel", "stdout,ntfy,github-issues"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, env(environment), now, &bytes.Buffer{}, client); err != nil {
+		t.Fatal(err)
+	}
+	writeWrongBackup(t, first, current)
+	gh.mu.Lock()
+	gh.patchFailures = 1
+	gh.mu.Unlock()
+	var out bytes.Buffer
+	if err := run(args, env(environment), now, &out, client); err == nil {
+		t.Fatal("a refused close did not fail the firing")
+	}
+	if !strings.Contains(out.String(), "final record hash") {
+		t.Fatalf("the new kind was not told when the close was refused:\n%s", out.String())
+	}
+	if open, _ := historyIssues(gh); len(open) != 2 {
+		t.Fatalf("%d history issues open after the refused close, want 2", len(open))
+	}
+	if err := run(args, env(environment), now, &bytes.Buffer{}, client); err != nil {
+		t.Fatal(err)
+	}
+	open, closed := historyIssues(gh)
+	if len(open) != 1 || len(closed) != 1 || !slices.ContainsFunc(closed[0].comments, func(c string) bool { return strings.Contains(c, supersededLine) }) {
+		t.Fatalf("the retry left %d open and %d closed history issues, want 1 and 1 closed as superseded: %v", len(open), len(closed), closed)
+	}
+}
+
+// TestASupersededForgetThatCannotBeSavedStillPages: the new kind is told on
+// every channel when the forget of the earlier kind cannot be saved, it says
+// so, and the firing fails.
+func TestASupersededForgetThatCannotBeSavedStillPages(t *testing.T) {
+	fakeEnv, fakeClient := acceptingNtfy(t)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	stateDir := filepath.Join(dir, "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-journal", current, "-state", filepath.Join(stateDir, "s.json"), "-channel", "stdout,ntfy"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args, fakeEnv, now, &bytes.Buffer{}, fakeClient); err != nil {
+		t.Fatal(err)
+	}
+	writeWrongBackup(t, first, current)
+	if err := os.Chmod(stateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+	var out bytes.Buffer
+	if err := run(args, fakeEnv, now, &out, fakeClient); err == nil {
+		t.Fatal("a forget that could not be saved did not fail the firing")
+	}
+	if !strings.Contains(out.String(), "final record hash") || !strings.Contains(out.String(), historyStateNotSaved) {
+		t.Fatalf("the new kind was not told, or did not say the state was not saved:\n%s", out.String())
 	}
 }
