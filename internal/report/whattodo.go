@@ -61,9 +61,10 @@ const handSaleStop = "stop the adapter, then the engine (\"Selling by hand safel
 // safely", step 5; fail closed, AGENTS.md).
 const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only the part over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
 
-// recheckListed follows the settling of the sells listed beside a withheld
-// sale (unknown-working-sell): a listed sell, perhaps the program's own, may
-// have filled, and the withhold is decided before the holding is looked at,
+// recheckListed follows the cancel of every sell listed beside a withheld
+// sale (unknown-working-sell), never left to fill, since its fill on a flat
+// or short holding, or past the excess, oversells ("Selling by hand safely",
+// step 3): a listed sell, perhaps the program's own, may have filled first, and the withhold is decided before the holding is looked at,
 // so the account may be flat or short; the owner checks IBKR's fills and
 // holding and recalculates before any hand sale, and sells nothing at or
 // under 98%, which a flat or short holding is too (ADR 0019, note of
@@ -199,7 +200,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
 			"broker-values-unreadable":   "broker-values-unreadable: no retry; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel or let fill each until none is open, " + recheckListed + "; " + noResumeTail + ".",
+			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}, &byHand{}},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",

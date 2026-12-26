@@ -849,7 +849,7 @@ func TestBlockedRefusedSaleLeadsWithTheOrderRefCheck(t *testing.T) {
 // TestBlockedWithheldSaleLeadsWithTheOrderRefCheck: a sale withheld for a
 // reason that counts as the attempt leads with the orderRef check. For an
 // unknown working sell it keeps CONTAINMENT REQUIRED but drops the advice to
-// cancel or let fill the listed sells: that sell may be the earlier sale
+// cancel the listed sells: that sell may be the earlier sale
 // itself, so it is checked first. A history with no such listing keeps the
 // imperative: sell nothing by hand yet, stop first.
 func TestBlockedWithheldSaleLeadsWithTheOrderRefCheck(t *testing.T) {
@@ -1203,7 +1203,7 @@ var mainBodies = map[string]string{
 	"urgent alarm":                   "83d9c620124aafe94c44059832ddb5480d1ac8be186b4b7fb27d8c3e30f2c212",
 	"urgent alarm, waiting":          "8d882b37462529f9f04e2f382f59c80f436bef6b907306feb8c1a5c86813fab2",
 	"withheld, not positive":         "8ab8ab7fca63797190d24e82134558f87cca850c55a066e58cb5f49dbbbcae14",
-	"withheld, unknown working sell": "40e42cf8bbee0b813216b0270aa416443068fd971c742bde850f6b8dd18a5308",
+	"withheld, unknown working sell": "3f6e83a1ff6c51920757087992f5c4a2f1b0b9ff49c28a8b4dbdd4c104324c27",
 	"withheld, values unreadable":    "8b1469634bd4cfd82709d088997371bcd5a254383fc16dd711ce26c0863fc33b",
 }
 

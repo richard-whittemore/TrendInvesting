@@ -79,11 +79,18 @@ func TestAListedSellPageNeverSaysWhoReleasedItAndRecalculatesBeforeAHandSale(t *
 					t.Errorf("the page lacks %q:\n%s", want, body)
 				}
 			}
+			// A listed sell left to fill on a flat or short holding, or one
+			// larger than the excess, oversells: each is cancelled before the
+			// holding is checked ("Selling by hand safely", step 3).
+			if strings.Contains(body, "let fill") || strings.Contains(body, "let it fill") {
+				t.Errorf("the page lets a listed sell fill:\n%s", body)
+			}
 			if strings.Contains(body, "did not release") {
 				t.Errorf("the page says who released the listed sell:\n%s", body)
 			}
 			inOrder(t, body,
 				"stop the adapter, then the engine",
+				"cancel every listed sell and confirm none is open",
 				"check IBKR's open orders, executions (fills) and the current holding",
 				"recalculate",
 				"at or below 98% of net liquidation",
@@ -96,7 +103,7 @@ func TestAListedSellPageNeverSaysWhoReleasedItAndRecalculatesBeforeAHandSale(t *
 // TestTheListedSellPhoneLineRecalculatesBeforeAHandSale: the phone line of
 // the same page (Pushover's what to do) keeps CONTAINMENT REQUIRED, says
 // the listed sell may be the program's own, and after the stops has every
-// listed sell cancelled or filled, checks the fills and holding and
+// listed sell cancelled, checks the fills and holding and
 // recalculates before any hand sale, selling nothing at or under 98%, which
 // a flat or short holding is too (ADR 0019, note of 2026-12-25, rules 1 and
 // 2; docs/manual/states-and-kill-switch.md, "Selling by hand safely", step
@@ -108,9 +115,12 @@ func TestTheListedSellPhoneLineRecalculatesBeforeAHandSale(t *testing.T) {
 			t.Errorf("the phone line lacks %q: %q", want, got)
 		}
 	}
+	if strings.Contains(got, "let fill") || strings.Contains(got, "let it fill") {
+		t.Errorf("the phone line lets a listed sell fill: %q", got)
+	}
 	inOrder(t, got,
 		"stop the adapter, then the engine",
-		"cancel or let fill each until none is open",
+		"cancel each until none is open",
 		"check fills and holding",
 		"recalculate",
 		"at or under 98%, sell nothing",

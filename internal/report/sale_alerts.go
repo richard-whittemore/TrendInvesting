@@ -516,12 +516,14 @@ var (
 // released sale included, and before any sizing check, so with the account
 // flat or short too (ADR 0019, note of 2026-12-25, rule 1). The listed sell
 // may fill, so the page never says who released it and never sizes a sale:
-// after the stops the owner settles the listed sells, checks IBKR's open
+// after the stops the owner cancels every listed sell, never leaving one to
+// fill, since on a flat or short holding, or past the excess, its fill
+// oversells ("Selling by hand safely", step 3), then checks IBKR's open
 // orders, executions and current holding, recalculates, and sells by hand
 // only what is still over 98% (rule 2, "check IBKR and decide by hand";
 // docs/manual/states-and-kill-switch.md, "Selling by hand safely", steps 1
 // and 5).
-const listedSellHand = "sell nothing by hand yet: first stop the adapter, then the engine (steps below), cancel or let fill every listed sell and confirm none is open; then check IBKR's open orders, executions (fills) and the current holding, since a listed sell may have filled, and recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5); if the holding is at or below 98% of net liquidation, flat or short included, sell nothing; only if a sale is still needed, sell back to 98% by hand the part over 98% (docs/runbooks/margin-warning.md)"
+const listedSellHand = "sell nothing by hand yet: first stop the adapter, then the engine (steps below), cancel every listed sell and confirm none is open, cancel-pending included; then check IBKR's open orders, executions (fills) and the current holding, since a listed sell may have filled before its cancel, and recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5); if the holding is at or below 98% of net liquidation, flat or short included, sell nothing; only if a sale is still needed, sell back to 98% by hand the part over 98% (docs/runbooks/margin-warning.md)"
 
 // blockedLeadIn opens the advice of a page on a blocked history where the
 // program will not make the sale: an earlier sale of the incident may have
