@@ -481,8 +481,9 @@ refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. On `main` and non-draft pull requests,
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
-the Go and adapter suites on arm64. A draft runs `make check-main` on amd64,
-workflow and shell lint and the rule-surface check. Marking it ready for
+the Go suite (with `cmd/engine`'s tests in four shards) and the adapter
+suite on arm64. A draft runs `make check-main` on amd64, workflow and shell
+lint and the rule-surface check. Marking it ready for
 review runs the rest (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 

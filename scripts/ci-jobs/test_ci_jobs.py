@@ -468,6 +468,20 @@ class CIJobsTest(unittest.TestCase):
         for step in found["go-amd64"]["steps"]:
             self.assertEqual(step.prefix, "      - ")
 
+    def test_go_arm64_runs_the_engine_tests_in_shards(self):
+        # One unsplit run of cmd/engine under one 20-minute timeout is the risk the shard runner removes
+        # (docs/development.md, "Sharded Go tests").
+        commands = [step.get("run", "") for step in jobs(self.workflow)["go-arm64"]["steps"]]
+        sharded = [c for c in commands if "scripts/go-test-shards/run.py" in c]
+        self.assertEqual(len(sharded), 1, commands)
+        self.assertIn("--shard-package ./cmd/engine", sharded[0])
+        self.assertIn("-race", sharded[0])
+        self.assertIn("-timeout 20m", sharded[0])
+        makefile_shards = re.search(r"^ENGINE_TEST_SHARDS \?= (\d+)$", self.makefile, re.M)
+        self.assertIsNotNone(makefile_shards)
+        self.assertIn(f"--shards {makefile_shards.group(1)} ", sharded[0])
+        self.assertFalse([c for c in commands if re.search(r"go test\b.*\./\.\.\.", c)], commands)
+
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
 

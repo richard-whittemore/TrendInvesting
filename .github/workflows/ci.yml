@@ -217,7 +217,10 @@ jobs:
           cache: true
 
       - name: Run Go tests
-        run: go test -race -timeout 20m ./...
+        # cmd/engine runs in shards, as `make test` runs it, each under the
+        # 20-minute timeout (docs/development.md, "Sharded Go tests"). The
+        # runner requires a coverage profile path; this job discards it.
+        run: python3 scripts/go-test-shards/run.py --shards 4 --shard-package ./cmd/engine --profile /dev/null -- -race -timeout 20m
 
       - name: Run the adapter suites
         run: make adapter-test
