@@ -2331,7 +2331,10 @@ Choose between them only with help.
   adapter](ibkr-adapter.md), "The margin ratio"). It checks the
   pending input, every outbox entry and every line of the staged file this
   run could resume. Each saved session close in them is also held to the
-  close rule a stream line is held to (above, "What happens to the file"):
+  close rule a stream line is held to (above, "What happens to the file";
+  a pending input is judged on its own type and payload, whatever else it
+  carries, and an outbox or staged entry on its envelope, or on its own
+  fields when it has none):
   schema version exactly 1, an event time that is a time with its zone, a
   payload of exactly `period_end` and `instrument_ids`, its `period_end`
   its session's NYSE close (early closes included) with its event time the
@@ -2340,7 +2343,8 @@ Choose between them only with help.
   line of the stop gives the rule it breaks. The data job never writes such
   an input, so a refusal means an earlier build or a hand edit saved it. The
   stop names each location, the input and the field or the close's fault,
-  each name shown as the margin stops
+  each name (an instrument ID a close's fault quotes included) shown as
+  the margin stops
   show an ID (quoted, account numbers masked, control characters escaped,
   cut to 64 characters), and nothing is resumed, rewritten or sent. With a
   pending file there, its last line, the one a failed-unit page shows, says

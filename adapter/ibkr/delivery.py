@@ -556,14 +556,17 @@ def _saved_key_fault(item):
     return None
 
 
-def _saved_close_fault(item):
+def _saved_close_fault(item, pending):
     """Why a saved input that is a session close breaks the close rule read_stream holds its lines to, else None.
 
-    item is a pending envelope or an outbox or staged entry, decoded, with no
-    field-name fault (_saved_key_fault), so each field the engine matches
-    case-insensitively is stated once. An entry is judged on its envelope
-    when it has one; without one, on its own fields, its kind named by
-    event_type, as the loop sends it. It is a close when its type, read as
+    item is a pending envelope (pending true) or an outbox or staged entry,
+    decoded, with no field-name fault (_saved_key_fault), so each field the
+    engine matches case-insensitively is stated once. Each is judged by where
+    it was saved, as outbox_guard._classified judges it: a pending input on
+    its own type and payload, whatever else it carries, since PendingInput
+    checks no field set; an entry on its envelope when it has one, without
+    one on its own fields, its kind named by event_type, as the loop sends
+    it (ADR 0015, fail closed). It is a close when its type, read as
     the engine reads it, is market.session.closed, whatever its version, so a
     version other than the integer 1 is refused too (engine_log.close_fault;
     ADR 0021; docs/manual/market-data.md, "What happens to the file").
@@ -574,12 +577,12 @@ def _saved_close_fault(item):
     item = folded(item)
     if item is None:
         return None
-    head = folded(item.get("envelope"))
+    head = item if pending else folded(item.get("envelope"))
     if head is None:
         head = item if "type" in item else dict(item, type=item.get("event_type"))
     if head.get("type") != kinds.SESSION_CLOSED[0]:
         return None
-    return engine_log.close_fault(head, kinds, nyse_calendar)
+    return engine_log.close_fault(head, kinds, nyse_calendar, _shown_name)
 
 
 def _pending_text(pending):
@@ -624,7 +627,7 @@ def check_saved_keys(pending, outbox, delivery):
                 refusals.append("{}: {} {}, so the engine could read a field other than the adapter marks".format(
                     where, _shown_id(dict(item).get("id")), fault))
                 return
-            fault = _saved_close_fault(json.loads(text))
+            fault = _saved_close_fault(json.loads(text), where.startswith("pending "))
             if fault is not None:
                 refusals.append("{}: {} {}".format(where, _shown_id(dict(item).get("id")), fault))
 

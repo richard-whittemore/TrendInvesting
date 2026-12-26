@@ -2102,6 +2102,20 @@ class DeliveryTests(unittest.TestCase):
                       'session\'s NYSE close 2027-01-14T21:00:00Z'.format(self.pending, self.CLOSE_ID), message)
         self.assertIn("a pending input was waiting and may already have released orders", message.split("\n")[-1])
 
+    def test_a_pending_close_with_a_nested_envelope_field_is_judged_on_its_own_type_and_payload(self):
+        # A pending input is the envelope itself (PendingInput.load checks no
+        # field set), so a nested envelope field, in any spelling, cannot hide
+        # its own close from the rule (ADR 0015, fail closed).
+        for nested in ({"envelope": {}}, {"Envelope": {"type": "x"}}):
+            with self.subTest(nested=nested):
+                self.setUp()
+                item = json.loads(self.saved_close("pending", end="2027-01-14T20:00:00Z"))
+                item.update(nested)
+                message = self.saved_keys_refusal(pending=json.dumps(item, separators=(",", ":")))
+                self.assertIn('\npending {}: "{}" closes session 2027-01-14 at 2027-01-14T20:00:00Z, which is not '
+                              'that session\'s NYSE close 2027-01-14T21:00:00Z'.format(self.pending, self.CLOSE_ID),
+                              message)
+
     EVENT_TIME = ("closes session 2027-01-14 with event time 2027-01-14T13:30:00Z, which is not its period_end "
                   "2027-01-14T21:00:00Z (ADR 0021)")
 
@@ -2171,7 +2185,7 @@ class DeliveryTests(unittest.TestCase):
                  ("ids empty", {"payload": {"period_end": end, "instrument_ids": []}},
                   "closes a session whose instrument_ids is not a non-empty list"),
                  ("ids unsorted", {"payload": {"period_end": end, "instrument_ids": ["SPY", "QQQ"]}},
-                  "closes a session whose instrument ids are not strictly ascending: 'QQQ' follows 'SPY'"),
+                  'closes a session whose instrument ids are not strictly ascending: "QQQ" follows "SPY"'),
                  ("ids not UTF-8", {"payload": {"period_end": end, "instrument_ids": ["\ud800"]}},
                   "closes a session whose instrument id 1 is not valid UTF-8 text"))
         for where in ("pending", "outbox"):
@@ -2246,6 +2260,37 @@ class DeliveryTests(unittest.TestCase):
                         self.assertIsNone(self.saved_keys_refusal(pending=text, refused=False))
                     else:
                         self.assertIsNone(self.saved_keys_refusal(outbox=(text,), refused=False))
+        with self.subTest(where="staged"):
+            # An early close spelled with its New York offset, left staged,
+            # is read through the start scan and the restart goes on.
+            self.setUp()
+            self.folded_bar_left_at("staged", self.staged_close(end="2027-11-26T13:00:00-05:00"), CLOSED)
+            self.assert_restart_passes_the_saved_input_check()
+
+    def assert_restart_passes_the_saved_input_check(self):
+        """A restart gets past check_saved_keys: the next start step, the book basis check, is reached."""
+        import delivery
+
+        class Reached(Exception):
+            pass
+
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4), \
+                mock.patch.object(AdapterLoop, "_check_book_basis", side_effect=Reached):
+            restarted = self.loop()
+            with self.assertRaises(Reached):
+                restarted.start()
+            restarted.close()
+
+    def test_an_earlier_runs_staged_close_is_not_held_to_the_close_rule_at_start(self):
+        # Only a batch of the run now running can be resumed; an earlier
+        # run's batch is dropped, never sent (Deliverer.scan_staged_at_start;
+        # ADR 0027), so its bad close does not stop the start.
+        self.folded_bar_left_at("staged", self.staged_close(end="2027-01-12T20:00:00Z"), CLOSED)
+        record_path = Path(self.pending + DELIVERED_SUFFIX)
+        record = json.loads(record_path.read_text())
+        record["batches"][-1]["run"] = "run-earlier"
+        record_path.write_text(json.dumps(record, separators=(",", ":")))
+        self.assert_restart_passes_the_saved_input_check()
 
     def test_saved_inputs_that_are_not_closes_are_not_held_to_the_close_rule(self):
         # Only an input typed market.session.closed is a close; a bar, a
@@ -2279,6 +2324,23 @@ class DeliveryTests(unittest.TestCase):
                 self.assertRegex(lines[1], r'^pending [^ ]+: "bar-1" states "[^"]*(\u2026)?"? more than once')
                 shown = lines[1].split(" states ", 1)[1].rsplit(" more than once", 1)[0]
                 self.assertLessEqual(len(shown), 64)
+
+    def test_a_saved_close_refusal_shows_its_instrument_ids_masked_and_cut(self):
+        # The out-of-order instrument IDs a close refusal quotes are shown as
+        # the margin stops show an ID (relay's _shown_name; ADR 0028).
+        for first, second in (("zDU1234567", "aDU7654321"), ("z" * 200, "y" + "x" * 200)):
+            with self.subTest(first=first[:12]):
+                self.setUp()
+                message = self.saved_close_refusal("pending", payload={"period_end": "2027-01-14T21:00:00Z",
+                                                                       "instrument_ids": [first, second]})
+                self.assertNotIn("1234567", message)
+                self.assertNotIn("7654321", message)
+                line = next(x for x in message.split("\n") if "strictly ascending" in x)
+                shown = line.split("strictly ascending: ", 1)[1]
+                later, earlier = shown.split(" follows ")
+                for name in (later, earlier):
+                    self.assertTrue(name.startswith('"'), name)
+                    self.assertLessEqual(len(name), 64, name)
 
     def test_a_saved_input_refusal_is_headed_for_saved_inputs_not_only_market_data(self):
         # The own and envelope field names of any saved input are held to the

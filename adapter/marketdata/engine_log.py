@@ -713,7 +713,7 @@ def _exact(text):
     return _instant(text), int((fraction[1:] + "0" * 9)[:9]) if fraction else 0
 
 
-def close_fault(envelope, kinds, calendar):
+def close_fault(envelope, kinds, calendar, shown=repr):
     """Why envelope, a session close saved outside a stream file, is not one read_stream accepts, else None.
 
     envelope is any decoded JSON value; the close is judged on its type,
@@ -724,7 +724,9 @@ def close_fault(envelope, kinds, calendar):
     reasons are read_stream's, without its line number; the order across
     closes and the file name's session stay read_stream's own checks
     (docs/manual/market-data.md, "What happens to the file"). calendar is
-    the nyse_calendar module.
+    the nyse_calendar module. shown(name) quotes each instrument ID a reason
+    names; a caller whose reason can reach a stop the owner reads passes one
+    that masks and bounds it (ADR 0028).
     """
     if not isinstance(envelope, dict):
         return "is not a JSON object"
@@ -737,7 +739,7 @@ def close_fault(envelope, kinds, calendar):
         return "has an event time that is not an RFC 3339 time with its zone"
     if not isinstance(envelope.get("payload"), dict):
         return "has a payload that is not a JSON object"
-    return _close_fields_fault(envelope["payload"]) or _close_instant_fault(envelope, calendar)
+    return _close_fields_fault(envelope["payload"]) or _close_instant_fault(envelope, calendar, shown)
 
 
 def _close_fields_fault(payload):
@@ -748,11 +750,11 @@ def _close_fields_fault(payload):
     return None
 
 
-def _close_instant_fault(envelope, calendar):
+def _close_instant_fault(envelope, calendar, shown=repr):
     """Why a session close is not at its New York session's NYSE close with that instant as its event_time, or does
     not name its instruments as the engine requires, else None (read_stream states the rule). envelope's event_time
     is an RFC 3339 time with its zone and its payload carries exactly CLOSE_FIELDS."""
-    fault = _close_instruments_fault(envelope["payload"]["instrument_ids"])
+    fault = _close_instruments_fault(envelope["payload"]["instrument_ids"], shown)
     if fault is not None:
         return fault
     session = closed_session(envelope["payload"], calendar.NEW_YORK)
@@ -777,12 +779,12 @@ def _close_instant_fault(envelope, calendar):
     return None
 
 
-def _close_instruments_fault(ids):
+def _close_instruments_fault(ids, shown=repr):
     """Why a close does not name a non-empty list of non-empty instrument IDs in strictly ascending order, the
     engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate; ADR 0015, fail
     closed), else None. Each ID must be valid UTF-8 text: Go's decoder reads a lone surrogate escape as U+FFFD, so
     two IDs distinct here could be one ID, or out of order, to the engine. Python orders valid text by code point,
-    as Go orders its UTF-8 bytes."""
+    as Go orders its UTF-8 bytes. shown(name) quotes the IDs out of order (close_fault)."""
     if not isinstance(ids, list) or not ids:
         return "closes a session whose instrument_ids is not a non-empty list"
     for k, instrument in enumerate(ids):
@@ -793,8 +795,8 @@ def _close_instruments_fault(ids):
         except UnicodeEncodeError:
             return "closes a session whose instrument id {} is not valid UTF-8 text".format(k + 1)
         if k and instrument <= ids[k - 1]:
-            return "closes a session whose instrument ids are not strictly ascending: {!r} follows {!r}".format(
-                instrument, ids[k - 1])
+            return "closes a session whose instrument ids are not strictly ascending: {} follows {}".format(
+                shown(instrument), shown(ids[k - 1]))
     return None
 
 
