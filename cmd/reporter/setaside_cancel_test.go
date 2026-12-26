@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,9 +35,20 @@ type cancelDesk struct {
 	log        []string
 	refuse     bool
 	unanswered bool
+	// onPage, when set, runs as each page on ntfy or Pushover passes the
+	// desk, before it is sent on.
+	onPage func()
 }
 
 func (c *cancelDesk) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == "ntfy.private.test" || req.URL.Host == "api.pushover.net" && !strings.HasSuffix(req.URL.Path, "/cancel.json") {
+		c.mu.Lock()
+		onPage := c.onPage
+		c.mu.Unlock()
+		if onPage != nil {
+			onPage()
+		}
+	}
 	if req.URL.Host != "api.pushover.net" {
 		return c.next.RoundTrip(req)
 	}
@@ -287,9 +297,24 @@ func TestTheSetAsideEmergencyIsCancelledAfterTheFiringsPages(t *testing.T) {
 	}
 }
 
+// pushoverPagesIn counts the pages among the desk events.
+func pushoverPagesIn(events []string) int {
+	n := 0
+	for _, e := range events {
+		if strings.HasPrefix(e, "page ") {
+			n++
+		}
+	}
+	return n
+}
+
 func TestAFailedSaveOfTheSetAsideEndStillPagesAndTheNextFiringEndsIt(t *testing.T) {
-	lb, _ := newCancelBench(t)
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only state folder does not stop root, so the save cannot be made to fail this way")
+	}
+	lb, desk := newCancelBench(t)
 	posted := refuseOnce(t, lb)
+	first := lb.asideReceiptIDs()
 	lb.setCount(posted)
 	ntfy := len(lb.b.relay.to("ntfy.private.test"))
 	dir := filepath.Dir(lb.path)
@@ -297,18 +322,32 @@ func TestAFailedSaveOfTheSetAsideEndStillPagesAndTheNextFiringEndsIt(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	from := len(desk.events())
 	err := lb.fire(4)
 	if err == nil || !strings.Contains(err.Error(), "write state") {
 		t.Fatalf("a failed save of the end must fail the firing and name it, got %v", err)
 	}
 	if len(lb.b.relay.to("ntfy.private.test")) == ntfy {
-		t.Fatal("a failed save of the end withheld the firing's due page")
+		t.Fatal("a failed save of the end withheld the firing's due ntfy page")
+	}
+	if pushoverPagesIn(desk.events()[from:]) == 0 {
+		t.Fatalf("a failed save of the end withheld the firing's due Pushover page (desk %v)", desk.events()[from:])
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The state file still holds the delivery records and the receipt as the
+	// refused count left them; the next firing ends the incident from them
+	// and cancels the old emergency.
+	from = len(desk.events())
 	if err := lb.fireAt(withinTheReceiptsLife(1)); err != nil {
 		t.Fatalf("the firing after the failed save: %v", err)
+	}
+	if !slices.Contains(desk.events()[from:], "cancel "+first[0]) {
+		t.Fatalf("the firing after the failed save did not cancel the ended incident's emergency %s (desk %v)", first[0], desk.events()[from:])
+	}
+	if got := lb.asideReceipts(); got != 0 {
+		t.Fatalf("after the firing that followed the failed save: %d set-aside receipts kept, want 0", got)
 	}
 	lb.setCount(-1)
 	if err := lb.fireAt(withinTheReceiptsLife(2)); err == nil {
@@ -319,45 +358,78 @@ func TestAFailedSaveOfTheSetAsideEndStillPagesAndTheNextFiringEndsIt(t *testing.
 	}
 }
 
-func TestAFiringStoppedBeforeTheSetAsideCancelLeavesTheNextFiringToCancel(t *testing.T) {
+func TestAFiringStoppedAfterTheSavedSetAsideEndLeavesTheNextFiringToCancel(t *testing.T) {
 	lb, desk := newCancelBench(t)
 	posted := refuseOnce(t, lb)
 	first := lb.asideReceiptIDs()
 	lb.setCount(posted)
-	// The state as the end's save leaves it: every paging channel's delivery
-	// record of the set-aside page dropped, its receipt and cancel request
-	// kept.
+	// The state file as the corrected count's firing leaves it when its first
+	// page on any paging channel goes out: a firing stopped there leaves this
+	// copy behind.
+	var stopped []byte
+	desk.onPage = func() {
+		if stopped != nil {
+			return
+		}
+		raw, err := os.ReadFile(lb.path)
+		if err != nil {
+			t.Errorf("copy the state at the first page: %v", err)
+			return
+		}
+		stopped = raw
+	}
+	desk.set(false, true)
+	_ = lb.fire(4)
+	desk.onPage = nil
+	if stopped == nil {
+		t.Fatal("the corrected count's firing sent no page")
+	}
+	if err := os.WriteFile(lb.path, stopped, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	d := lb.state()
-	var aside string
+	var receipt, aside string
 	for _, k := range d.Keys {
-		if ch, key, _ := strings.Cut(k, "|"); strings.HasPrefix(ch, "receipt:pushover:") && strings.Contains(key, issuesChannel) {
-			aside = key
-			d.Keys = append(d.Keys, "cancel:"+k)
+		if ch, key, _ := strings.Cut(k, "|"); strings.HasPrefix(ch, "receipt:pushover:"+first[0]) && strings.Contains(key, issuesChannel) {
+			receipt, aside = k, key
 		}
 	}
-	d.Keys = slices.DeleteFunc(d.Keys, func(k string) bool {
-		ch, key, _ := strings.Cut(k, "|")
-		drop := key == aside && ch != issuesChannel && !strings.HasPrefix(ch, "receipt:") && !strings.HasPrefix(ch, "cancel:")
-		if drop {
-			delete(d.Sent, k)
-			delete(d.Repeats, k)
+	if receipt == "" {
+		t.Fatalf("the state saved before the first page lost the ended incident's receipt %s (keys %v)", first[0], d.Keys)
+	}
+	if !slices.Contains(d.Keys, "cancel:"+receipt) {
+		t.Fatalf("the state saved before the first page holds no cancel request of %s (keys %v)", receipt, d.Keys)
+	}
+	for _, k := range d.Keys {
+		if ch, key, _ := strings.Cut(k, "|"); key == aside && ch != issuesChannel && !strings.HasPrefix(ch, "receipt:") && !strings.HasPrefix(ch, "cancel:") {
+			t.Fatalf("the end was not saved before the first page: the delivery record %q is still on disk", k)
 		}
-		return drop
-	})
-	raw, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
 	}
-	if err := os.WriteFile(lb.path, raw, 0o600); err != nil {
-		t.Fatal(err)
+	// The next firing finds the count refused again: it pages on ntfy and
+	// Pushover, and the kept cancel request stops only the ended incident's
+	// emergency.
+	desk.set(false, false)
+	lb.setCount(-1)
+	from := len(desk.events())
+	if err := lb.fireAt(withinTheReceiptsLife(1)); err == nil {
+		t.Fatal("want the firing under the second refused count to fail")
 	}
-	if err := lb.fire(4); err != nil {
-		t.Fatalf("the firing after the stopped one: %v", err)
+	if got, gotPushover := lb.pages(), lb.pushoverPages(); got != 2 || gotPushover != 2 {
+		t.Fatalf("second refused count after a stopped firing: %d set-aside pages on ntfy and %d on Pushover, want 2 each: the ended incident withheld a page", got, gotPushover)
 	}
-	if !slices.Contains(desk.events(), "cancel "+first[0]) {
-		t.Fatalf("the next firing did not cancel the ended incident's emergency %s (desk %v)", first[0], desk.events())
+	both := lb.asideReceiptIDs()
+	second := slices.DeleteFunc(slices.Clone(both), func(id string) bool { return slices.Contains(first, id) })
+	if len(second) != 1 {
+		t.Fatalf("after the second refused count: receipts %v kept, want the new page's beside the ended %v", both, first)
 	}
-	if got := lb.asideReceipts(); got != 0 {
-		t.Fatalf("after the cancel: %d set-aside receipts kept, want 0", got)
+	got := desk.events()[from:]
+	if !slices.Contains(got, "cancel "+first[0]) {
+		t.Fatalf("the next firing did not cancel the ended incident's emergency %s (desk %v)", first[0], got)
+	}
+	if slices.Contains(got, "cancel "+second[0]) {
+		t.Fatalf("the next firing cancelled the new incident's emergency %s (desk %v)", second[0], got)
+	}
+	if got := lb.asideReceiptIDs(); !slices.Equal(got, second) {
+		t.Fatalf("after the cancel: receipts %v kept, want only the new incident's %v", got, second)
 	}
 }
