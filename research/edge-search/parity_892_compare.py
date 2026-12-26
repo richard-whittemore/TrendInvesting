@@ -591,7 +591,8 @@ _GO_INPUTS = re.compile(r"(^|/)(go\.mod|go\.sum|go\.work(\.sum)?|[^/]*\.go)$")
 _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
 #: Settings that change the compiled code however they are set (the shell,
 #: go env -w); refused when go reports any other than its default.
-_GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64")
+_GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64",
+                "GOARCH", "GOOS")
 
 
 def source_check(out, git=_git, environ=None, go=None, version=None):
@@ -689,13 +690,13 @@ def _go_settings(clean, environ=None):
 
 
 def _go_version(environ=None):
-    """The Go version and GOROOT go env -json reports in environ, as one
+    """The Go version, target and GOROOT go env -json reports in environ, as one
     line for the report; an InputError when go cannot say."""
-    found = _go_env(("GOVERSION", "GOROOT"), environ, False)
-    version, root = found.get("GOVERSION"), found.get("GOROOT")
-    if not isinstance(version, str) or not version or not isinstance(root, str) or not root:
-        raise InputError("go env -json named no GOVERSION and GOROOT: {!a}".format(found))
-    return "{} (GOROOT {})".format(version, root)
+    found = _go_env(("GOVERSION", "GOROOT", "GOOS", "GOARCH"), environ, False)
+    names = [found.get(n) for n in ("GOVERSION", "GOROOT", "GOOS", "GOARCH")]
+    if not all(isinstance(v, str) and v for v in names):
+        raise InputError("go env -json named no GOVERSION, GOROOT, GOOS and GOARCH: {!a}".format(found))
+    return "{} {}/{} (GOROOT {})".format(names[0], names[2], names[3], names[1])
 
 
 def source_unchanged(sha, toolchain, git=_git, environ=None, go=None, version=None):

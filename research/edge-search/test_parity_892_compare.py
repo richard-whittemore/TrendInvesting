@@ -481,9 +481,11 @@ class CompareTest(unittest.TestCase):
         # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64 or GOARM64
         # change the compiled code without GOFLAGS or GOEXPERIMENT in the
         # caller's environment.
-        defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1"}
+        defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1",
+                    "GOARCH": "arm64", "GOOS": "darwin"}
         for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
-                            ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0")):
+                            ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0"),
+                            ("GOARCH", "amd64"), ("GOOS", "linux")):
             with self.subTest(name=name):
                 go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
                 with self.assertRaisesRegex(c.InputError, name):
@@ -513,7 +515,7 @@ class CompareTest(unittest.TestCase):
 
         def run(args, **kw):
             calls.append(dict(kw.get("env") or {}))
-            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
         with mock.patch.object(c.subprocess, "run", run):
             _REAL_GO_SETTINGS(False, {"GOWORK": "/elsewhere/go.work"})
             _REAL_GO_SETTINGS(True, {"GOWORK": "/elsewhere/go.work"})
@@ -529,7 +531,7 @@ class CompareTest(unittest.TestCase):
         shell = {name: "x" for name in c._GO_SETTINGS}
         with mock.patch.object(c.subprocess, "run", run):
             _REAL_GO_SETTINGS(True, shell)
-        self.assertEqual(len(c._GO_SETTINGS), 6)
+        self.assertEqual(len(c._GO_SETTINGS), 8)
         for name in c._GO_SETTINGS:
             self.assertNotIn(name, calls[0])
 
@@ -538,7 +540,7 @@ class CompareTest(unittest.TestCase):
 
         def run(args, **kw):
             calls.append(dict(kw.get("env") or {}))
-            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
         with mock.patch.object(c.subprocess, "run", run), mock.patch.dict(os.environ, {"GOTOOLCHAIN": "from-os"}):
             _REAL_GO_SETTINGS(False, {"GOTOOLCHAIN": "from-caller"})
             _REAL_GO_VERSION({"GOTOOLCHAIN": "from-caller"})
@@ -559,7 +561,7 @@ class CompareTest(unittest.TestCase):
 
         def run(args, **kw):
             seen.append(kw.get("timeout"))
-            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")
         with mock.patch.object(c.subprocess, "run", run):
             _REAL_GO_SETTINGS(False)
             _REAL_GO_VERSION()
@@ -570,6 +572,16 @@ class CompareTest(unittest.TestCase):
         c.source_check(out, git=_clean_git("a" * 40), environ={}, version=lambda: "go1.99 (GOROOT /synthetic/go)")
         self.assertIn("go1.99 (GOROOT /synthetic/go)", out.getvalue())
 
+    def test_the_toolchain_line_names_the_target_architecture(self):
+        # GOARCH changes the compiled floating-point code (FMA fusion), so the
+        # recorded line must show it.
+        def run(args, **kw):
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(
+                {"GOVERSION": "go1.99", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}), stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            line = _REAL_GO_VERSION()
+        self.assertIn("darwin/arm64", line)
+
     def test_a_go_version_that_cannot_be_read_is_an_input_error(self):
         def unreadable():
             raise c.InputError("go env -json could not be read")
@@ -577,7 +589,7 @@ class CompareTest(unittest.TestCase):
             c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, version=unreadable)
         for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
                      subprocess.CompletedProcess([], 0, stdout="{}", stderr=""),
-                     subprocess.CompletedProcess([], 0, stdout='{"GOVERSION": "", "GOROOT": "/g"}', stderr="")):
+                     subprocess.CompletedProcess([], 0, stdout='{"GOVERSION": "", "GOROOT": "/g", "GOOS": "darwin", "GOARCH": "arm64"}', stderr="")):
             with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
                 with self.assertRaises(c.InputError):
                     _REAL_GO_VERSION()
