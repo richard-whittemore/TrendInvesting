@@ -246,10 +246,12 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis").
 
     The malformed and currency checks come first, so cash that was not
-    stated is approvable only in a reading that is otherwise well formed.
+    stated is approvable only in a reading that is otherwise well formed:
+    cash listed unreadable only with no value and, but in a starting book,
+    an empty currency. A reading that is not an object, JSON null included,
+    is malformed; the caller refuses a snapshot with no reconciliation as
+    unpaired.
     """
-    if reading is None:
-        _refuse(slot, name, ident, "unpaired")
     if not isinstance(reading, dict):
         _refuse(slot, name, ident, "not an object")
     # Go matches keys without regard to case. Only a starting book may omit
@@ -262,10 +264,17 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
             or unreadable not in ([], [POSITIONS], [CASH], [POSITIONS, CASH])):
         reason = "invalid unreadable list"
     elif CASH in unreadable:
-        # The adapter journals cash listed unreadable with no currency
-        # (snapshot.reconciliation_record); any other but USD is refused.
-        reason = (_currency_fault(reading, starting_book)
-                  if reading.get("currency") != "" else "") or "listed unreadable"
+        # The adapter journals cash listed unreadable with no value and no
+        # currency (snapshot.reconciliation_record), as the engine requires
+        # (internal/event ReconciliationPayload: "an unreadable total cash
+        # carries no value"); another currency is refused as such.
+        stated = reading.get("currency") != ""
+        value = reading.get("total_cash")
+        reason = _currency_fault(reading, starting_book or not stated)
+        if not reason and ((stated and not starting_book)
+                           or not (value is None or type(value) in (int, float) and value == 0)):
+            reason = "listed unreadable with a value"
+        reason = reason or "listed unreadable"
     elif "total_cash" not in reading:
         reason = _currency_fault(reading, starting_book) or "missing"
     elif reading["total_cash"] is None:
@@ -410,8 +419,9 @@ def _walk(stream, account_id, daily=None, unexplained=None):
                 # Evidence the adapter never writes: it derives a snapshot's
                 # ID from its reconciliation's, of that type.
                 _refuse("daily", name, envelope["id"], "malformed pairing")
-            reading = mate["payload"] if mate else None
-            cash = _cash(reading, "daily", name, paired if reading is not None else envelope["id"])
+            if mate is None:
+                _refuse("daily", name, envelope["id"], "unpaired")
+            cash = _cash(mate["payload"], "daily", name, paired)
             as_of = _time(payload["as_of"])
             daily = Basis({p["instrument_id"]: shares(p["quantity"], payload.get("quantity_scale", 0))
                            for p in payload["positions"]}, cash,

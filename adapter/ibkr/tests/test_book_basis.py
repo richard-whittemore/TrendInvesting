@@ -6,6 +6,7 @@ with every fill since; and, for the unexplained cash, the latest
 reconciliation whose cash the engine explained or the starting book.
 Synthetic figures only.
 """
+import hashlib
 import json
 import sys
 import tempfile
@@ -27,6 +28,15 @@ from test_delivery import commit
 
 FILL = {"account_id": ACCOUNT, "client_order_id": "tw-1", "fill_id": "f1", "instrument_id": "SPY", "side": "buy",
         "quantity": 9, "price": 401.25, "commission": 1.0, "filled_at": "2027-01-14T15:00:00Z"}
+
+
+def commit_null(engine, ident, kind):
+    """An input whose payload is JSON null, which commit replaces with its default."""
+    engine.decide({"id": ident, "type": kind, "envelope_version": 1, "schema_version": 1,
+                   "event_time": "2027-01-14T22:05:00Z", "recorded_at": "2027-01-14T22:05:00Z",
+                   "sequence": engine.next_sequence, "source": "engine",
+                   "configuration_hash": engine.configuration_hash, "strategy_version": engine.strategy_version,
+                   "payload": None, "payload_hash": hashlib.sha256(b"null").hexdigest()})
 
 
 def snapshot(engine, ident, positions, cash, version=3):
@@ -506,7 +516,7 @@ class BookCashTests(unittest.TestCase):
                 self.assertNotIn("approve nothing", message)
         for reason in ("not an object", "invalid unreadable list", "ambiguous total_cash", "not a number",
                        "missing currency", "empty currency", "currency not text", "currency 'CAD'",
-                       "ambiguous currency", "malformed pairing"):
+                       "ambiguous currency", "malformed pairing", "listed unreadable with a value"):
             with self.subTest(reason=reason):
                 self.assertNotIn(reason, book_basis.APPROVABLE)
                 message = refusal("daily", "a.log", "X", reason)
@@ -523,7 +533,19 @@ class BookCashTests(unittest.TestCase):
                  ({"total_cash": None, "currency": "CAD", "unreadable": "total-cash"}, "invalid unreadable list"),
                  ({"total_cash": None, "currency": "CAD", "unreadable": []}, "currency 'CAD'"),
                  ({"currency": "CAD", "unreadable": []}, "currency 'CAD'"),
-                 ({"total_cash": 90, "currency": "CAD", "unreadable": ["total-cash"]}, "currency 'CAD'"))
+                 ({"total_cash": 90, "currency": "CAD", "unreadable": ["total-cash"]}, "currency 'CAD'"),
+                 # Cash listed unreadable carries no value and no currency
+                 # (internal/event ReconciliationPayload).
+                 ({"total_cash": 90, "currency": "", "unreadable": ["total-cash"]}, "listed unreadable with a value"),
+                 ({"total_cash": "abc", "currency": "", "unreadable": ["total-cash"]},
+                  "listed unreadable with a value"),
+                 ({"total_cash": False, "currency": "", "unreadable": ["total-cash"]},
+                  "listed unreadable with a value"),
+                 ({"total_cash": 0, "currency": "USD", "unreadable": ["total-cash"]},
+                  "listed unreadable with a value"),
+                 ({"total_cash": 0, "unreadable": ["total-cash"]}, "missing currency"),
+                 ({"total_cash": 0, "currency": "", "Currency": "CAD", "unreadable": ["total-cash"]},
+                  "ambiguous currency"))
         ident = "b1:account.reconciliation"
         for n, (fields, reason) in enumerate(cases):
             with self.subTest(fields=fields):
@@ -1213,13 +1235,30 @@ class StartupWalkTests(unittest.TestCase):
             self.assertEqual(cache.read_bytes(), before)
 
     def test_a_reconciliation_that_is_not_an_object_is_refused_by_name(self):
+        # A null payload is a mate that is there, never an unpaired snapshot.
+        for n, payload in enumerate((7, None)):
+            with self.subTest(payload=payload):
+                name = f"a{n}.log"
+                engine = LoggedEngine(str(self.root / name), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+                if payload is None:
+                    commit_null(engine, "b1:account.reconciliation", "account.reconciliation")
+                else:
+                    commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=payload)
+                commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
+                    "as_of": "2027-01-13T21:00:00Z", "positions": []})
+                with self.assertRaises(ResolveRefused) as caught:
+                    previous_close(str(self.root / name), fresh=True, account_id=ACCOUNT)
+                self.assertEqual(str(caught.exception),
+                                 refusal("daily", name, "b1:account.reconciliation", "not an object"))
+
+    def test_an_explained_reconciliation_that_is_null_is_refused_by_name(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
-        commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=7)
-        commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
-            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+        engine.decisions["R"] = [{"type": "risk.reconciliation.result", "payload": {
+            "input_id": "R", "classification": "explained", "cash_compared": True}}]
+        commit_null(engine, "R", "account.reconciliation")
         with self.assertRaises(ResolveRefused) as caught:
             previous_close(str(self.root / "a.log"), fresh=True, account_id=ACCOUNT)
-        self.assertEqual(str(caught.exception), refusal("daily", "a.log", "b1:account.reconciliation", "not an object"))
+        self.assertEqual(str(caught.exception), refusal("cumulative", "a.log", "R", "not an object"))
 
     def test_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
         LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))

@@ -535,8 +535,10 @@ class PostCloseTests(unittest.TestCase):
 
     def paired_close(self, ident, version, cash, unreadable):
         at = "2027-01-13T21:00:00Z"
+        # Cash listed unreadable carries no currency, as the adapter journals it.
+        currency = "" if "total-cash" in unreadable else "USD"
         commit(self.engine, ident + ":" + RECONCILIATION, kind=RECONCILIATION,
-               payload={"as_of": at, "total_cash": cash, "currency": "USD", "unreadable": unreadable})
+               payload={"as_of": at, "total_cash": cash, "currency": currency, "unreadable": unreadable})
         scale = 10000 if version == 5 else 0
         commit(self.engine, ident + ":" + ACCOUNT_SNAPSHOT, kind=ACCOUNT_SNAPSHOT, version=version,
                payload={"as_of": at, "quantity_scale": scale, "positions": [
@@ -552,7 +554,7 @@ class PostCloseTests(unittest.TestCase):
     def test_inherited_unreadable(self):
         with self.assertRaisesRegex(ResolveRefused, "daily book in engine[.]log, input bad:account[.]reconciliation "
                                                     "has no readable total_cash [(]listed unreadable[)]"):
-            self.fresh_run(lambda: self.paired_close("bad", 3, 90, ["total-cash"]))
+            self.fresh_run(lambda: self.paired_close("bad", 3, 0, ["total-cash"]))
         self.assertEqual(self.engine.inputs(), [])
 
     def comparison(self, loop, shares, cash):
