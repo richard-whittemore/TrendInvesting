@@ -612,7 +612,9 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 // not counted. After maxCloseTries the record is dropped all the same and
 // the issue's number is recorded as unclosed (unclosedKey), so the next
 // incident opens a fresh issue that names the one left open, and an
-// unfinished close never suppresses it.
+// unfinished close never suppresses it. A close-retry record of another
+// family, or with a count no firing writes, is refused, kept and closes
+// nothing.
 func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
 	var failures []error
 	for _, s := range senders {
@@ -620,7 +622,7 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 		if !ok {
 			continue
 		}
-		due := map[string]bool{}
+		due, refused := map[string]bool{}, map[string]bool{}
 		for k := range seen {
 			ch, key, _ := strings.Cut(k, "|")
 			if ch == s.name() && slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
@@ -647,7 +649,19 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a family whose close is retried, so it closes nothing", s.name(), refusedCloseRetry(key)))
 				continue
 			}
+			// A firing drops the record at maxCloseTries and never writes a
+			// negative count, so a count out of that range is damage: the
+			// key is taken off the work list, even when this firing forgot
+			// it, and its records are kept and close nothing.
+			if n := repeats[k]; n < 0 || n >= maxCloseTries {
+				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: its count %d is out of range, so it closes nothing", s.name(), refusedCloseRetry(key), n))
+				refused[key] = true
+				continue
+			}
 			due[key] = true
+		}
+		for key := range refused {
+			delete(due, key)
 		}
 		for _, key := range slices.Sorted(maps.Keys(due)) {
 			drop := func() {

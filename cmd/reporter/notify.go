@@ -105,13 +105,16 @@ func withSecretsFile(getenv func(string) string, path string) (func(string) stri
 	return lookup, errors.Join(faults...)
 }
 
-// channelFault is a fault in a channel's configuration: the channel's name
-// and why, never a secret's value. The channel is set aside, unless repeated
-// marks a name given again in -channel, whose first entry stands.
+// channelFault is a fault that sets a channel aside: the channel's name and
+// why, never a secret's value. It is in the channel's configuration, unless
+// records marks the channel's records in the state file refused, which the
+// secrets cannot cause. The channel is set aside, unless repeated marks a
+// name given again in -channel, whose first entry stands.
 type channelFault struct {
 	channel  string
 	err      error
 	repeated bool
+	records  bool
 }
 
 // alert is the fault as the owner is told of it (alerts and dashboard,
@@ -119,6 +122,9 @@ type channelFault struct {
 func (f channelFault) alert(account string, at time.Time) report.Alert {
 	if f.repeated {
 		return report.ChannelRepeatedAlert(account, f.channel, f.err, at)
+	}
+	if f.records {
+		return report.ChannelRecordsRefusedAlert(account, f.channel, f.err, at)
 	}
 	return report.ChannelRefusedAlert(account, f.channel, f.err, at)
 }
