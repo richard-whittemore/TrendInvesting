@@ -743,8 +743,8 @@ func TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding(t *testing.T) {
 // TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged: a
 // channel that begins after the owner acknowledged the page a blocking
 // listing raised is still told that approval from this history is blocked,
-// in the title the phone shows and with the latest such page's title and
-// key, and the state is in force though nothing else is (ADR 0019,
+// in the title the phone shows and with the latest such page's title, key
+// and every sale it names as an orderRef to check, and the state is in force though nothing else is (ADR 0019,
 // "Alerting" and amended 2026-10-17, reading 4;
 // docs/manual/alerts-and-dashboard.md, the state at reporter start row).
 func TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged(t *testing.T) {
@@ -785,7 +785,7 @@ func TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged(t *test
 	if want := "joint: state at reporter start (approval from this history is blocked): Normal"; a.Title != want {
 		t.Errorf("title %q, want %q", a.Title, want)
 	}
-	for _, part := range []string{"check IBKR by orderRef first", latest.Key, latest.Title} {
+	for _, part := range []string{"check IBKR by orderRef first", latest.Key, latest.Title, "by orderRef for sale-1, sale-2"} {
 		if !strings.Contains(a.Body, part) {
 			t.Errorf("body lacks %q:\n%s", part, a.Body)
 		}
@@ -793,7 +793,7 @@ func TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged(t *test
 	if strings.Contains(a.Body, blocked[0].Key) {
 		t.Errorf("body names the earlier page's key, want the latest only:\n%s", a.Body)
 	}
-	if strings.Contains(a.PublicBody, latest.Key) || !strings.Contains(a.PublicBody, "check IBKR by orderRef first") {
+	if strings.Contains(a.PublicBody, latest.Key) || !strings.Contains(a.PublicBody, "by orderRef for sale-1, sale-2") {
 		t.Errorf("public body:\n%s", a.PublicBody)
 	}
 	if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Approval from this history is blocked: place no order and cancel nothing") {

@@ -148,6 +148,12 @@ type Alert struct {
 	// it lasted, or none could (docs/manual/market-data.md, "When a failed
 	// reading pages you"). It is never set while the condition may still hold.
 	Ended bool
+	// blockedRefs are, on a history-blocked page only, the sales it names as
+	// orderRefs to check, joined as its body names them, as its builder
+	// took them from the log, so the state
+	// at reporter start can repeat them (KindHistoryBlocked). It is never
+	// stored: every firing rebuilds the alerts from the log.
+	blockedRefs string
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to

@@ -626,7 +626,7 @@ func (i *incidentSale) blockedAlert(e event.Envelope, account string) Alert {
 	return Alert{
 		Key: key, Kind: KindHistoryBlocked, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: approval from this history is blocked, check IBKR by orderRef first", account),
-		Body:  body + acknowledgeLine(key),
+		Body:  body + acknowledgeLine(key), blockedRefs: refs,
 	}
 }
 

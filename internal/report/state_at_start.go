@@ -199,15 +199,17 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		}
 	}
 	// The latest page a blocking listing raised names every sale the history
-	// holds blocked; it is named whether or not acknowledged, so a channel
-	// that begins after the acknowledgement still has the cue (ADR 0019,
-	// amended 2026-10-17, reading 4). Its key is left out of the public text,
-	// as an acknowledgement line is.
+	// holds blocked; it is named, with those sales as orderRefs to check,
+	// whether or not acknowledged, so a channel that begins after the
+	// acknowledgement still has the cue and the orders (ADR 0019, amended
+	// 2026-10-17, reading 4). The public text names it by title only: the
+	// key can hold an account number.
 	var blocked []string
 	for _, a := range alerts {
 		if a.Kind == KindHistoryBlocked {
-			const line = "Approval from this history is blocked: %s (%s); its full text names the sale(s) to check by orderRef; check IBKR by orderRef first."
-			blocked = []string{fmt.Sprintf(line, a.Title, a.Key), fmt.Sprintf(line, a.Title, Redacted)}
+			const line = "Approval from this history is blocked: %s%s. Check IBKR by orderRef first: check IBKR open orders and executions by orderRef for %s, and raise it (docs/manual/restart.md, \"A listing that could name the sale\")."
+			refs := a.blockedRefs
+			blocked = []string{fmt.Sprintf(line, a.Title, " ("+a.Key+")", refs), fmt.Sprintf(line, a.Title, "", refs)}
 		}
 	}
 	var body, public []string
