@@ -383,8 +383,8 @@ What the committed logs cover, by log:
 | A buy refused because the account is Degraded (`engine-degraded`) | `momentum-1.52.0-refused.log` (CCC) |
 | No re-plan of a buy refused while the account is not Normal | `boost-1.50.0-refused.log` (sessions 2 and 3) |
 | A sale from a held book | `boost-1.50.0-held.log`, `momentum-1.52.0-held.log` |
-| A fill, partial and full, counted once (`execution.fill`) and compared with the broker by a reconciliation (`explained`) | `boost-1.50.0-filled.log` |
-| A partial fill recorded before a crash, redelivered after the resume and counted once | `boost-1.50.0-filled.log` |
+| A fill, partial and full, counted once (`execution.fill`) and its position compared with the broker's by a reconciliation (`explained`; no cash compared) | `boost-1.50.0-filled.log` |
+| A fill delivered twice under one fill ID, counted once (recorded across a crash and resume; the replay itself never resumes) | `boost-1.50.0-filled.log` |
 | A safety-state change: Normal to Halted (`strategy.engine.state`, `reconciliation-unverifiable`, no scope) | `boost-1.50.0-halted.log` |
 | A buy refused because the account is Halted (`engine-halted`) | `boost-1.50.0-halted.log` (SPY) |
 
@@ -394,7 +394,9 @@ run, and a paper run must name a paper account (its ID begins `DU`): the
 filled log names the invented `DU0000000`, which the replay masks as
 `<account …00>` like any account ID. The logs hold no re-plan after an
 unfilled remainder, no sale proceeds, no refusal other than `price-band`,
-`engine-degraded` and `engine-halted`, and no Halted state from a risk-limit breach, and
+`engine-degraded` and `engine-halted`, no Halted state from a risk-limit breach, no
+comparison of cash (the filled log's snapshots state no cash) and no
+commission (every fill's is 0), and
 Boost's sale is only to the 98% weight, not its exit from a held 147%. A
 change to those decides no committed log differently; the engine's own
 tests are what cover them. A build that drops a fill, counts a

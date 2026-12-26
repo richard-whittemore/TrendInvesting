@@ -139,9 +139,12 @@ func boostHaltedDryRunLog(t *testing.T) string {
 // fills, each counted once, with the action continue; it records no refusal
 // and no state change. So a build that drops a fill, counts a redelivered
 // one again, or loses the partial fill books a holding other than the
-// broker's and decides the committed log differently (ADR 0019, amended
-// 2026-10-21; ADR 0027 §6; docs/manual/restart.md, "Resuming after a
-// crash").
+// broker's and decides the committed log differently. The reconciliation
+// compares the position alone: the book's snapshots state no cash, so cash
+// is not compared, and every fill's commission is 0, so a build that books
+// a fill's price, cash or commission wrongly replays this log identically
+// (ADR 0019, amended 2026-10-21; ADR 0027 §6; docs/manual/restart.md,
+// "Resuming after a crash").
 func TestTheCommittedLogsReachFillsAcrossARestart(t *testing.T) {
 	id := event.TargetWeightStrategyBoost
 	path := filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+filledShadowLogSuffix)
@@ -181,10 +184,11 @@ func TestTheCommittedLogsReachFillsAcrossARestart(t *testing.T) {
 		}
 	}
 	if len(results) != 1 || results[0].Classification != event.ReconciliationExplained || results[0].Action != event.ReconciliationActionContinue ||
-		len(results[0].Components) != 1 || results[0].Components[0].InstrumentID != order.InstrumentID ||
+		results[0].CashCompared || len(results[0].Components) != 1 || results[0].Components[0].Component != event.ReconciliationComponentPosition ||
+		results[0].Components[0].InstrumentID != order.InstrumentID ||
 		results[0].Components[0].Observed != order.Quantity || results[0].Components[0].Residual != 0 ||
 		strings.Join(results[0].Components[0].Explanations, ",") != fills[0].FillID+","+fills[2].FillID {
-		t.Errorf("reconciliation results %+v, want one, explained by the two fills each counted once, holding the whole order", results)
+		t.Errorf("reconciliation results %+v, want one, comparing the position alone (no cash), explained by the two fills each counted once, holding the whole order", results)
 	}
 }
 
@@ -221,12 +225,12 @@ func TestTheCommittedLogsReachAHaltedState(t *testing.T) {
 	if len(released) != 0 {
 		t.Errorf("released %+v, want none: a Halted account releases no order", released)
 	}
-	if len(planned) != len(refused) {
-		t.Errorf("planned %+v and refused %+v, want every planned order refused while Halted", planned, refused)
+	if len(planned) == 0 || len(planned) != len(refused) {
+		t.Fatalf("planned %+v and refused %+v, want at least one planned order, each refused while Halted", planned, refused)
 	}
-	for _, r := range refused {
-		if r.Reason != event.RefusedEngineHalted {
-			t.Errorf("refused %+v, want %s", r, event.RefusedEngineHalted)
+	for i, r := range refused {
+		if r.ClientOrderID != planned[i].ClientOrderID || r.Reason != event.RefusedEngineHalted {
+			t.Errorf("refused %+v for planned order %s, want that order refused for %s", r, planned[i].ClientOrderID, event.RefusedEngineHalted)
 		}
 	}
 }
