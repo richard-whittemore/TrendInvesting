@@ -719,10 +719,10 @@ func TestABlockedWithheldTitlesUnknownReasonKeepsTheFallback(t *testing.T) {
 
 // phoneActWords finds the words of an act a blocked history forbids, or of a
 // place that leads to one: a fresh run or approval, a cancel, an engine or
-// adapter start, a resume, a runbook, a clearance, a restart, a settle, an
-// order placed, and a deferral to a manual row, chapter or table, whose
+// adapter start (by name or by command), a resume, a runbook, a clearance, a
+// restart, a settle, an order placed or named, a buy, and a deferral to a manual row, chapter or table, whose
 // steps the phone cannot show (alerts-and-dashboard.md, "Pushover details").
-var phoneActWords = regexp.MustCompile(`(?i)\bfresh run\b|\bapprov|\bcancel|\bstart(?:ing)? (?:the|its) (?:engine|adapter)|\bresum|runbook|\bclearance\b|\brestart|\bsettle\b|\bplac(?:e|ing)\b|\brow\b|\bchapter\b|\btable\b`)
+var phoneActWords = regexp.MustCompile(`(?i)\bfresh run\b|\bapprov|\bcancel|\bstart(?:ing)? (?:the|its) (?:engine|adapter)|\bstart(?:s|ed|ing)?\b|\bbuy(?:s|ing)?\b|\bbought\b|\border(?:s|ed)?\b|\bresum|runbook|\bclearance\b|\brestart|\bsettle\b|\bplac(?:e|ing)\b|\brow\b|\bchapter\b|\btable\b`)
 
 // phoneLineWords is the sorted set of distinct act and sale words in a
 // phone line, lowercased, with only the fallback and the cited hand-sale
@@ -833,17 +833,17 @@ var fallbackLines = []string{"%s: margin cushion %s|synthetic"}
 type namedActLine struct{ words, reason string }
 
 var namedActLines = map[string]namedActLine{
-	"%s: order %s retired (%s)": {"approv,fresh run",
+	"%s: order %s retired (%s)": {"approv,fresh run,order,orders",
 		"it opens with the IBKR check by orderRef and names the fresh run only to forbid it"},
-	"%s: order %s not acknowledged": {"by hand,placing",
+	"%s: order %s not acknowledged": {"by hand,order,placing",
 		"it opens with the look in IBKR by orderRef before anything is placed by hand"},
 	"%s: the server's clock failed its check": {"by hand",
 		"a clock check run by hand, not an order"},
-	"%s: operator clearance %s refused": {"clearance",
+	"%s: operator clearance %s refused": {"clearance,order",
 		"it opens with reading the order IDs the clearance names and checking at IBKR which were never received, before any corrected clearance"},
-	"%s: operator clearance %s not read": {"clearance",
+	"%s: operator clearance %s not read": {"clearance,order",
 		"it opens with reading the order IDs the clearance names and checking at IBKR which were never received, before any corrected clearance"},
-	"%s: sale back to 98%% complete after IBKR reported %s (%s)": {"place",
+	"%s: sale back to 98%% complete after IBKR reported %s (%s)": {"order,place",
 		"it forbids another order"},
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable": {"restart,row,start the adapter",
 		"it forbids the restart and the adapter start, and the row is the healer's, given to the developer"},
@@ -853,6 +853,10 @@ var namedActLines = map[string]namedActLine{
 		"it forbids a resume and stops for a person; its runbook section keeps the log and stops"},
 	"%s: margin cushion %s|clear": {"runbook",
 		"the cushion is back, so there is nothing to do; the runbook is cited for the level"},
+	"%s: sale back to 98%% filled %s of %s (%s)": {"order",
+		"it names the order only to check it and its executions at IBKR"},
+	"%s: sale back to 98%% released for sending (%s)": {"order",
+		"it names the order only to find its ID and check IBKR for it"},
 	"%s: the history of earlier runs is unavailable": {"approv,restart,resum,row,runbook",
 		"too long to carry the opener within Pushover's limit; its cases stop for a person, name a resume only to forbid it, or restore the earlier log before a restart, and the manual's Pushover details tells the owner to read every alert first all the same"},
 }
@@ -878,12 +882,27 @@ var noActLines = map[string]string{
 	"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)":         "a stop only, on a momentum page, where a stop strands no protective sale",
 	"%s: sell of %s released for sending, state unverified (latest session read ending %s)": "a stop only, on a momentum page, where a stop strands no protective sale",
 	"%s: broker snapshot could not read %s":                                                 "IBKR and journal checks only",
-	"%s: sale back to 98%% released for sending (%s)":                                       "IBKR and journal checks only",
-	"%s: sale back to 98%% filled %s of %s (%s)":                                            "IBKR checks only",
 	"%s: margin cushion %s|warning":                                                         "a look at the account the same day",
 	"%s: state at reporter start: %s":                                                       "it defers to each listed alert's own line, which this test holds, and each re-sent alert keeps its own line, opener included, so it is not a deferral to a row the phone cannot see",
 	"WhatToDoAbout: reconciliation for information":                                         "nothing now, or a look at IBKR's activity",
 	"WhatToDoAbout: Flex token expired":                                                     "a new Flex token, never an order",
+}
+
+// TestPhoneActWordsFindAStartABuyAndAnOrder: a line reworded to start a
+// unit by command, to buy, or to name an order yields act words, so it cannot
+// pass as naming no act (alerts-and-dashboard.md, "Pushover details"; fail
+// closed, AGENTS.md).
+func TestPhoneActWordsFindAStartABuyAndAnOrder(t *testing.T) {
+	for _, line := range []string{
+		"Check the journal, then run sudo systemctl start ti-engine@boost.",
+		"Check the journal, then sudo systemctl start ti-adapter-boost.",
+		"Buy the shares back at IBKR.",
+		"The order is acknowledged; confirm it at IBKR.",
+	} {
+		if got := phoneLineWords(line); got == "" {
+			t.Errorf("phoneLineWords(%q) found no act word", line)
+		}
+	}
 }
 
 // TestEveryPhoneLineNamingAnActOpensWithAnOpenerOrIsClassified: every phone

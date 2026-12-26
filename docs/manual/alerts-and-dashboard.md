@@ -1398,8 +1398,8 @@ page has four parts, each separated by a blank line:
    from this history is blocked" instead, with the stop only where the
    program will not make the sale. A page whose full alert cannot say
    approval from this history is blocked, but whose line names an order, a
-   cancel, a fresh run, an engine or adapter start, a hand sale, or a runbook
-   or manual row that leads to one, opens "Read this alert and every other
+   cancel, a fresh run, a resume, an engine or adapter start, a hand sale, or
+   a runbook or manual row that leads to one, opens "Read this alert and every other
    alert first" instead, and gives its own steps only after "otherwise".
    Read every alert on the dashboard: its list for each account is rebuilt
    from that account's log by the reporter's rules, acknowledged alerts
