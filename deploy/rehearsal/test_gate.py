@@ -15,9 +15,11 @@ DATA = ROOT / 'cmd/engine/testdata'
 MONTH = max((p for p in (DATA / 'shadow-replay').glob('momentum-*.log')
              if re.fullmatch(r'momentum-\d+\.\d+\.\d+', p.stem)),
             key=lambda p: tuple(map(int, p.stem.removeprefix('momentum-').split('.'))))
-# The configuration the latest committed log was recorded with: D7-F, since a
-# D7-L configuration is refused at start (ADR 0026, point 2 "D7-L").
-CONFIG = DATA / 'momentum-d7f-dry-run.json'
+# A log is paired with the committed configuration its own header names, never
+# with a fixed one (ADR 0016, ADR 0026 point 2 "D7-L").
+CONFIGS = sorted(DATA.glob('momentum*dry-run.json'))
+# What the checker says about a configuration the log was not recorded with.
+OTHER_CONFIG = ('installed configuration or hash differs', 'expected a valid Momentum dry-run configuration')
 CLOSE = '2025-01-31T21:00:00Z'
 SPEC = importlib.util.spec_from_file_location('engine_log', ROOT / 'adapter/marketdata/engine_log.py')
 log = importlib.util.module_from_spec(SPEC)
@@ -46,6 +48,29 @@ def synthetic_log(path, header, groups):
     return commit['record_hash']
 
 
+def config_for(checker, month, configs=None):
+    """The one committed configuration the log's own header names; fail loudly otherwise.
+
+    The checker holds the hash derivation (ADR 0016), so each fixture is tried
+    against a private copy of the log and kept when the checker does not reject
+    it as another configuration.
+    """
+    matches = []
+    for config in CONFIGS if configs is None else configs:
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / 'trad-ira.config').write_bytes(config.read_bytes())
+            (folder / 'month.log').write_bytes(month.read_bytes())
+            result = subprocess.run([checker, folder / 'trad-ira.config', 'test-build', folder / 'month.log', CLOSE],
+                                    text=True, capture_output=True, timeout=15)
+        if not any(reason in result.stderr for reason in OTHER_CONFIG):
+            matches.append(config)
+    if len(matches) != 1:
+        raise AssertionError(f'{month.name} header names {len(matches)} committed configurations '
+                             f'({[c.name for c in matches]}), want exactly one of {[c.name for c in CONFIGS]}')
+    return matches[0]
+
+
 class MonthGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,13 +78,14 @@ class MonthGate(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.checker = Path(temp.name) / 'check'
         subprocess.run(['go', 'build', '-o', cls.checker, './scripts/ira-month-check'], cwd=ROOT, check=True)
+        cls.config_file = config_for(cls.checker, MONTH)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         self.config = self.folder / 'trad-ira.config'
-        self.config.write_bytes(CONFIG.read_bytes())
+        self.config.write_bytes(self.config_file.read_bytes())
         self.path = self.folder / 'month.log'
         self.path.write_bytes(MONTH.read_bytes())
 
@@ -74,6 +100,31 @@ class MonthGate(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(CLOSE, result.stdout)
+
+    def test_log_is_paired_with_the_configuration_its_header_names(self):
+        # A log recorded under D7-L pairs with the D7-L fixture and a D7-F one
+        # with the D7-F fixture, whichever the latest committed log is.
+        l_name, f_name = 'momentum-dry-run.json', 'momentum-d7f-dry-run.json'
+        self.assertEqual(config_for(self.checker, MONTH).name, f_name)
+        older = DATA / 'shadow-replay/momentum-1.41.0.log'  # recorded under D7-L
+        under_l = log.read(older).header['configuration_hash']
+        month = log.read(MONTH)
+        first = month.groups[0][0][2]
+        first['payload'] = log.read(older).groups[0][0][2]['payload']
+        first['id'] = 'configuration:' + under_l
+        for _, _, env in (r for g in month.groups for r in g):
+            env['configuration_hash'] = under_l
+        synthetic_log(self.path, dict(month.header, configuration_hash=under_l), month.groups)
+        chosen = config_for(self.checker, self.path)
+        self.assertEqual(chosen.name, l_name)
+        self.config.write_bytes(chosen.read_bytes())
+        self.check()
+
+    def test_header_naming_no_committed_configuration_fails_loudly(self):
+        month = log.read(MONTH)
+        synthetic_log(self.path, dict(month.header, configuration_hash='sha256:' + '0' * 64), month.groups)
+        with self.assertRaisesRegex(AssertionError, r'header names 0 committed configurations'):
+            config_for(self.checker, self.path)
 
     def test_installed_identity_and_month_end(self):
         self.check()
