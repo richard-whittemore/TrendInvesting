@@ -353,6 +353,8 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 		{name: "same account intact", account: "joint"},
 		{name: "same account missing", account: "joint", damage: "missing", historyAlert: true},
 		{name: "same account altered", account: "joint", damage: "altered", historyAlert: true},
+		{name: "same account repeats a key", account: "joint", damage: "repeated", historyAlert: true},
+		{name: "same account key outside ASCII", account: "joint", damage: "non-ascii", historyAlert: true},
 		{name: "other account", account: "earlier-paper", accountChange: true},
 		{name: "other account altered", account: "earlier-paper", damage: "altered", historyAlert: true},
 	}
@@ -372,6 +374,10 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 				changed := approvalNaming("", "")
 				changed.ApprovedBy = "another owner"
 				writeAccountChainedLog(t, previous, tc.account, changed)
+			case "repeated":
+				plantRepeatedKey(t, previous, t0.Add(-time.Hour))
+			case "non-ascii":
+				plantKey(t, previous, `"envelope":{"é":"planted","id":`, t0.Add(-time.Hour))
 			}
 			history, _, _, alerts, err := readJournal(current, "boost", t0, time.Minute, map[string]bool{})
 			if err != nil {
@@ -387,6 +393,11 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 					historyCount++
 					if !strings.Contains(a.Body, "If the reason says the earlier log repeats a key, leave it exactly as it is") || !strings.Contains(a.Body, "; otherwise restore the named earlier log from a backup") {
 						t.Errorf("damaged history lost its repeated-key guard or its restore advice: %s", a.Body)
+					}
+					// The guard is read from the reason: the real chain's
+					// reason for that log must say what the guard names.
+					if repeats := strings.Contains(a.Body, "that log repeats a key (line "); repeats != (tc.damage == "repeated" || tc.damage == "non-ascii") {
+						t.Errorf("%s: the reason says the earlier log repeats a key = %v: %s", tc.damage, repeats, a.Body)
 					}
 				}
 				if strings.Contains(a.Body, note) {

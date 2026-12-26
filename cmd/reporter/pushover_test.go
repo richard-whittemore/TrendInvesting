@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // pushover is a fake Pushover messages API: it records the form each message
@@ -771,5 +772,19 @@ func TestTheRehearsalReinstallsTheForwarderAfterEveryCreateAndChecksItAfterEvery
 	after := regexp.MustCompile(`(?s)\n {2}after-restart\)\n.*?\n {4};;\n`).FindString(string(checks))
 	if !strings.Contains(after, "ti-sink-forward.service") || !strings.Contains(after, `"$forward/posts"`) {
 		t.Errorf("after-restart does not check that the forwarder runs and relays")
+	}
+}
+
+// The history-unavailable page between two long-named logs of a long-named
+// account keeps its whole alert key: what to do and the full-text line are
+// never cut, so that title's instruction must leave the key room within
+// Pushover's 1024 characters (alerts and dashboard, "Pushover details").
+func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {
+	const account = "momentum-ira-paper-2"
+	broken := &restart.ChainError{Run: "run-momentum-ira-2026-12-26T14-30-00b.log", Previous: "run-momentum-ira-2026-12-19T14-30-00b.log", Cause: restart.CauseHashMismatch, Reason: "it is not the log the owner approved"}
+	a := report.HistoryUnavailableAlert(account, report.History{Broken: broken}, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC))
+	msg := pushoverMessage(a)
+	if n := utf8.RuneCountInString(msg); n > pushoverMessageLimit || !strings.HasPrefix(msg, a.Title+"\n\n") || !strings.HasSuffix(msg, "\n\nAlert: "+a.Key+" ("+account+")") {
+		t.Errorf("the page (%d characters) cut the title or the key %q: %q", n, a.Key, msg)
 	}
 }

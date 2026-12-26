@@ -1876,19 +1876,21 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // alerts again. It is routine: no figure the engine trades by depends on
 // the history.
 //
-// The remedy never tells the owner to bring back a log over evidence
-// (AGENTS.md rule 6): an earlier log that repeats a key is left exactly as
-// it is, a stop for a person (docs/runbooks/durable-log.md, "A log that
-// repeats a key"), and that case comes before the restore advice, which is
-// only for any other earlier log; a break at a log itself (Previous empty)
-// names no earlier log, so it gets no restore advice at all, only keep that
-// log unchanged and stop for a person (docs/manual/restart.md;
-// alerts-and-dashboard.md, "The history across restarts").
+// The remedy's wording is fixed per kind of break; which case applies is
+// read from the reason. An earlier log that repeats a key comes first and is
+// left exactly as it is, a stop for a person (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key"); the restore
+// advice that follows is for any other earlier log. A break at a log itself
+// (Previous empty) names no earlier log, so it gets no restore advice: keep
+// that log unchanged and stop for a person (docs/manual/restart.md), except
+// an IRA log whose run refused its approval and accepted none, which takes
+// restart.md's row for that refusal (alerts-and-dashboard.md, "The history
+// across restarts").
 func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	broken := h.Broken
-	remedy := fmt.Sprintf("The break is at %s itself, so no earlier log is named: keep %s unchanged and stop for a person (docs/manual/restart.md); no backup mends a break at a log itself, and a log is never edited, deleted or put back from quarantine.", broken.Run, broken.Run)
+	remedy := fmt.Sprintf("The break is at %s itself, so no earlier log is named: keep %s unchanged and stop for a person (docs/manual/restart.md), unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal; no backup mends a break at a log itself, and a log is never edited, deleted or put back from quarantine.", broken.Run, broken.Run)
 	if broken.Previous != "" {
-		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never copy a backup over it, edit, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
+		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
 	}
 	return Alert{
 		Key: HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
