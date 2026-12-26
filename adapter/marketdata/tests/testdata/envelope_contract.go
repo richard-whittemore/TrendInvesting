@@ -8,14 +8,22 @@
 // payload with no unknown field (a misspelt key would otherwise decode as a
 // zero value) and pass that payload's Validate. Sequences are contiguous
 // and IDs unique, as a replay requires.
+//
+// By default any nonempty stream of those kinds passes, since the full,
+// compact and daily streams each carry only some. With -require-all-kinds
+// the stream must also carry every one of the six: the data job's designated
+// contract test streams through it so that a stream which silently drops a
+// kind fails.
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -40,10 +48,23 @@ func payloadFor(e event.Envelope) (validated, error) {
 	return nil, fmt.Errorf("unexpected type/schema %s/%d", e.Type, e.SchemaVersion)
 }
 
+// allKinds lists the six event types payloadFor accepts.
+var allKinds = []string{
+	event.SessionCalendarEventType,
+	event.UniverseSnapshotEventType,
+	event.CompletedBarEventType,
+	event.SessionClosedEventType,
+	event.CloseHistoryEventType,
+	event.SessionRetractedEventType,
+}
+
 func main() {
+	requireAll := flag.Bool("require-all-kinds", false, "fail unless the stream carries all six kinds")
+	flag.Parse()
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1<<20), 1<<30)
 	seen := map[string]bool{}
+	kinds := map[string]bool{}
 	var last uint64
 	n := 0
 	for scanner.Scan() {
@@ -61,6 +82,7 @@ func main() {
 		last = e.Sequence
 		p, err := payloadFor(e)
 		must(n, err)
+		kinds[e.Type] = true
 		dec := json.NewDecoder(bytes.NewReader(e.Payload))
 		dec.DisallowUnknownFields()
 		must(n, dec.Decode(p))
@@ -69,6 +91,18 @@ func main() {
 	must(n, scanner.Err())
 	if n == 0 {
 		must(n, fmt.Errorf("empty stream"))
+	}
+	if *requireAll {
+		var missing []string
+		for _, k := range allKinds {
+			if !kinds[k] {
+				missing = append(missing, k)
+			}
+		}
+		sort.Strings(missing)
+		if len(missing) > 0 {
+			must(n, fmt.Errorf("stream lacks kinds %v", missing))
+		}
 	}
 	fmt.Printf("envelope_contract: %d envelopes valid\n", n)
 }

@@ -768,9 +768,40 @@ class RetractionTest(unittest.TestCase):
         path = os.path.join(self.tmp.name, "retracted.jsonl")
         encode.write_stream(path, compact(self.tmp.name, ranker=go_ranker))
         with open(path) as f:
-            result = subprocess.run(["go", "run", "./adapter/marketdata/tests/testdata/envelope_contract.go"],
+            result = subprocess.run(["go", "run", "./adapter/marketdata/tests/testdata/envelope_contract.go",
+                                     "-require-all-kinds"],
                                     cwd=REPO, stdin=f, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    ALL_KINDS = ["market.session.calendar", "market.universe.snapshot", "market.bar.completed",
+                 "market.session.closed", "market.close.history", "market.session.retracted"]
+
+    def contract(self, records, *flags):
+        path = os.path.join(self.tmp.name, "contract.jsonl")
+        with open(path, "w") as f:
+            for n, r in enumerate(records, 1):
+                f.write(json.dumps(dict(r, sequence=n), separators=(",", ":")) + "\n")
+        with open(path) as f:
+            return subprocess.run(["go", "run", "./adapter/marketdata/tests/testdata/envelope_contract.go", *flags],
+                                  cwd=REPO, stdin=f, text=True, capture_output=True)
+
+    def test_the_retracted_stream_carries_all_six_kinds_the_data_job_sends(self):
+        stream = compact(self.tmp.name, ranker=go_ranker)
+        self.assertEqual(sorted({e["type"] for e in stream}), sorted(self.ALL_KINDS))
+        result = self.contract(stream, "-require-all-kinds")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_dropping_any_one_kind_fails_the_all_kinds_contract(self):
+        stream = compact(self.tmp.name, ranker=go_ranker)
+        for kind in self.ALL_KINDS:
+            with self.subTest(dropped=kind):
+                rest = [e for e in stream if e["type"] != kind]
+                self.assertLess(len(rest), len(stream))
+                result = self.contract(rest, "-require-all-kinds")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(kind, result.stderr)
+                # Without the flag a subset stream is still valid.
+                self.assertEqual(self.contract(rest).returncode, 0)
 
 
 # The Go ranker over a synthetic momentum configuration: lookbacks of 3 and

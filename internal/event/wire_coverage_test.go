@@ -118,9 +118,11 @@ var wireCoverage = map[string]wireEntry{
 	"account.flex-status": {fixture: adapterFixtures + "flex/status.json", test: "cmd/engine/flex_test.go:TestTheEngineReadsTheStatusFileTheFlexReaderWrites", payload: func() any { return new(flexStatusFile) }, version: event.FlexStatusSchemaVersion},
 	// The engine to the IBKR adapter, which sends the order it releases.
 	"risk.order.released": {fixture: adapterFixtures + "paper_released.json", test: adapterReportsTest, payload: func() any { return new(event.OrderReleasedPayload) }, version: event.OrderReleasedSchemaVersion},
-	// The data job to the engine, through the IBKR adapter: the
-	// contract program its test streams through decodes all six kinds. Neither
-	// that test nor this one fails if the stream drops a kind.
+	// The data job to the engine, through the IBKR adapter: the contract
+	// program its test streams through decodes all six kinds, and the test
+	// passes the program -require-all-kinds, so the stream it writes must
+	// carry each of the six and fails when it drops one. This test does not
+	// run that program; other callers stream subsets without the flag.
 	"market.session.calendar":  {fixture: dataJobContract, test: dataJobTest},
 	"market.universe.snapshot": {fixture: dataJobContract, test: dataJobTest},
 	"market.bar.completed":     {fixture: dataJobContract, test: dataJobTest},
@@ -142,8 +144,14 @@ var wireCoverage = map[string]wireEntry{
 	"operator.run.approved":       {fixture: "cmd/operator/testdata/run-approved.json", test: "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsRunApprovalFixture", payload: func() any { return new(event.OperatorRunApprovedPayload) }, version: event.OperatorRunApprovedSchemaVersion},
 	// The engine to the reporter, which reads its log: the engine's tests
 	// write exactly these files (internal/targetweight/wire_fixtures_test.go).
-	// Not yet held to them: the restart check and journal-query's decoders
-	// (risk.sale.withheld, risk.reconciliation.result). The IBKR adapter's
+	// The restart check reads the withheld-sale fixtures
+	// (sale-withheld.json, sale-withheld-incident.json) and the
+	// reconciliation-result fixtures (reconciliation-result.json,
+	// reconciliation-result-pending.json, reconciliation-result-matched.json)
+	// in internal/restart/wire_fixtures_test.go, and journal-query reads the
+	// same two withheld-sale fixtures in
+	// internal/journalquery/wire_fixtures_test.go. Not yet held to them:
+	// journal-query's reconciliation-result decoder. The IBKR adapter's
 	// book basis is held to the result's fixtures and a matched one beside
 	// it (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
@@ -155,8 +163,12 @@ var wireCoverage = map[string]wireEntry{
 	// (internal/restart/latch_test.go). An entry names one fixture and one
 	// test, so nothing here checks that Boost fixture,
 	// targets-decided-latched.json, or that its reader's test exists; the
-	// engine's tests hold its bytes. Not yet held to them: the restart
-	// check's rebalance in progress and journal-query.
+	// engine's tests hold its bytes. The restart check reads
+	// targets-decided.json with order-released.json for its rebalance in
+	// progress (internal/restart/wire_fixtures_test.go), and journal-query
+	// reads order-skipped.json and order-refused.json
+	// (internal/journalquery/wire_fixtures_test.go). Not yet held to them:
+	// journal-query's reading of targets-decided.json.
 	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
 	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
 	"risk.order.refused":       {fixture: engineWire + "order-refused.json", test: engineDecisionTest, payload: func() any { return new(event.OrderRefusedPayload) }},
