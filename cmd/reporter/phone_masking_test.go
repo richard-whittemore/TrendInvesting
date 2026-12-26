@@ -248,7 +248,7 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 		{"lowercase", "hostdu12345east", "hostdu12345east"},
 		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
 		// The documented boundaries: DU and four or more digits, DU or DF and
-		// five or more capitals and digits, a live U and seven or eight digits.
+		// five or more capitals and digits, a live U and seven or more digits.
 		{"DU_six_digits", "xDU123456y", "x[redacted]y"},
 		{"DF_six_digits", "xDF123456y", "x[redacted]y"},
 		{"DU_four_digits", "xDU1234y", "x[redacted]y"},
@@ -767,6 +767,30 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 	}
 }
 
+// A live U inside a word is masked with the whole digit run after it, however
+// long, so no digit of a longer run reaches the phone (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksWholeDigitRunAfterInWordLiveU(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"xU123456789", "x[redacted]"},
+		{"see xU1234567890 now", "see x[redacted] now"},
+	} {
+		if got := phoneCopy(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
+		}
+	}
+	const digits = "123456789012"
+	for n := 7; n <= len(digits); n++ {
+		for _, lead := range []string{"", "x"} {
+			for _, body := range []string{lead + "U" + digits[:n], "see " + lead + "U" + digits[:n] + " now"} {
+				if got := phoneCopy(report.Alert{Key: "status:boost", Body: body}).Body; strings.ContainsAny(got, "0123456789") {
+					t.Errorf("%q: a digit reached the phone: %q", body, got)
+				}
+			}
+		}
+	}
+}
+
 // No digit reaches the phone when an account is split across two redacted key
 // occurrences at any offset: starting inside one and running into the gap, or
 // starting in the gap and ending inside the next, after any Go escape
@@ -775,7 +799,7 @@ func TestRedactedKeySplitAccountsLeakNoDigit(t *testing.T) {
 	keys := []string{"order:AB12345", "order:DU0000001", "AB12345", "DU12345", "U1234567", "x:U12345", "xU1234567", "U1234567:xAB12345"}
 	accounts := []string{
 		"AB123456789", "AB12345678", "AB123456", "DU0000003", "DUX12345", "DF1234567",
-		"U1234567", "U12345678", "DU12345", "DU1AB12345", "ZU12345", "U1234567U12345",
+		"U1234567", "U12345678", "U123456789", "DU12345", "DU1AB12345", "ZU12345", "U1234567U12345",
 		"AB12345678", "AB123456789",
 	}
 	escapes := []string{"", "see ", `\x1D`, `\x1`, `\u001D`, `\101`, `\n`, `\q`, "x"}
