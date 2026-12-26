@@ -1244,10 +1244,11 @@ class ProbeEvidenceTests(ProbeTests):
 
 
 def _read_groups(path):
-    """The engine log's groups as engine_log reads them, without its record hash chain (for tampered payloads)."""
+    """The engine log's header and groups as engine_log reads them, without its record hash chain (for tampered
+    payloads)."""
     groups, current = [], []
     with open(path, encoding="utf-8") as f:
-        f.readline()
+        header = json.loads(f.readline())
         for n, line in enumerate(f, 2):
             row = json.loads(line)
             if "record" in row:
@@ -1255,7 +1256,7 @@ def _read_groups(path):
             elif "commit" in row and current:
                 groups.append(current)
                 current = []
-    return None, groups
+    return header, groups
 
 
 

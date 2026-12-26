@@ -89,6 +89,16 @@ REFUSED = re.compile(r"^refused: (.*)$")
 SNAPSHOT, MARK, CLOSED = kinds.ACCOUNT_SNAPSHOT[0], kinds.MARK[0], kinds.SESSION_CLOSED[0]
 RECONCILIATION, DECIDED = kinds.RECONCILIATION[0], "strategy.targets.decided"
 ORDER_REFUSED = "risk.order.refused"
+# When the next decision is due, by the strategy the engine's log header
+# stamps ("<strategy>/<rules>+<build>", ADR 0016): Momentum decides at the
+# close of each month's last trading session (docs/manual/momentum.md, "1.
+# When"), Boost every session after the close (docs/manual/boost.md, "The rule
+# in plain words"), each from the morning delivery after it ("One IRA month,
+# end to end"; "One Boost day, from the data to IBKR and back"). A header
+# naming neither is given neither rule.
+NOT_YET = {"momentum": "the first is made at the close of a month's last session, from the morning delivery after it",
+           "boost": "Boost decides every session, after the close, from the morning delivery after it"}
+NOT_YET_UNKNOWN = "this start recorded no target decision"
 # The account snapshot versions: whole-share cash, fractional, and fractional
 # without settled cash (ADR 0015; ADR 0026, D7-F).
 CASH_VERSION = kinds.ACCOUNT_SNAPSHOT_CASH[1]
@@ -361,10 +371,11 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
     """Checks 5 to 7 over the engine's durable log at path: the latest batch's records among the inputs it delivered
     (latest), and the decisions in reply to every input this start delivered (answered)."""
     try:
-        groups = _committed_groups(path)[1]
+        found = _committed_groups(path)
     except ResolveRefused as err:
         report.fail(str(err))
         return
+    header, groups = found[0], found[1]
     mine = set(answered)
     own = [g for g in groups if g[0][1] == LOG_INPUT and g[0][2]["id"] in mine]
     decisions = [e for g in own for _, kind, e in g if kind == LOG_DECISION]
@@ -392,8 +403,8 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
         report.ok("no order released to be sent and none refused for a missing mark")
     decided = [e for e in decisions if e["type"] == DECIDED]
     if not decided:
-        report.note("no decision yet: the first is made at the close of a month's last session, from the "
-                    "morning delivery after it")
+        report.note("no decision yet: " + NOT_YET.get(header["strategy_version"].partition("/")[0],
+                                                      NOT_YET_UNKNOWN))
     else:
         p = decided[-1]["payload"]
         report.note("latest decision: session {} {}{}".format(

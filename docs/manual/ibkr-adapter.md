@@ -994,7 +994,13 @@ dry-run an order released marked to be sent is a `FAIL`; in paper the
 probe only counts them (whether IBKR acknowledged each is in the order
 reports). After a month-end the second-to-last line names the latest decision instead
 (`latest decision: session <close> decided with <n> target(s)`, or
-`withheld (<reason>: <detail>)`). For Boost's paper start, use
+`withheld (<reason>: <detail>)`). With no decision among the start's, the
+note says when one is due by the strategy the engine's log header names:
+the month-end wording above for Momentum ([momentum](momentum.md), "1. When"),
+`no decision yet: Boost decides every session, after the close, from the morning delivery after it`
+for Boost ([Boost](boost.md), "The rule in plain words"), and
+`no decision yet: this start recorded no target decision` for a log of any
+other strategy. For Boost's paper start, use
 `--mode paper --client-id 11 --snapshot-version 3` against
 `ti-adapter-boost`'s journal and Boost's log (marks at version 2).
 
@@ -1192,7 +1198,10 @@ decide the sale during the session. The engine still makes the decision.
   does not hold it: the snapshot lists it, and the engine takes it into account.
 - **Only during the alarm's own session.** A snapshot stamped at or after 4
   p.m. (1 p.m. on a half day) would be later than that close's own snapshot and
-  spoil it, so it is thrown away. The delivery after the close still compares
+  spoil it, so it is thrown away. So is one IBKR stamps on a later New York
+  date than the alarm's reading, even with the market open then (`IBKR dated
+  it on a later New York date than the alarm's reading`): IBKR's stamp is
+  taken after the read, so it is checked again then. The delivery after the close still compares
   its holdings and `cash_drift` with the same previous close. `unexplained_cash`
   counts from the last reconciliation whose cash the engine explained, and that
   can now be this one, as it can be a reconnect's. Where the book states no
