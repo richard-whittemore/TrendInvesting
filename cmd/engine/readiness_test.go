@@ -15,8 +15,8 @@ import (
 // errReadinessWrite is what failingReadiness returns for the readiness line.
 var errReadinessWrite = errors.New("the readiness line could not be written")
 
-// failingReadiness accepts every write except the readiness line ADR 0014
-// names ("listening on <path>"), which it refuses.
+// failingReadiness accepts every write except the engine's readiness line
+// ("listening on <path>", docs/manual/engine.md), which it refuses.
 type failingReadiness struct{ written bytes.Buffer }
 
 func (w *failingReadiness) Write(p []byte) (int, error) {
