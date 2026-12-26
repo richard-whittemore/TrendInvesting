@@ -244,9 +244,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel }) &&
 		slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
 		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
-		fault := channelFault{channel: issuesChannel, err: fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are removed", errCountOutOfRange)}
+		fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are corrected", errCountOutOfRange)}
 		faults = append(faults, fault)
 		setAside = append(setAside, fault)
+		// The run's error names the channel set aside, as every other
+		// set-aside does: with no channel left, no page can say it.
+		failures = append(failures, fmt.Errorf("reporter: the %s channel is set aside: %w", issuesChannel, fault.err))
 	}
 	record := func() error { return saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines) }
 	// A maintenance window is open for this firing only if it was open when

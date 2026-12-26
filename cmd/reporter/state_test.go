@@ -123,9 +123,10 @@ func TestLoadStateStillRefusesAnOutOfRangeCount(t *testing.T) {
 // without bound, and an unclosed record would let the abandoned issue absorb
 // the next incident. So the tracker is set aside for the firing: nothing is
 // written to it or recorded as delivered on it, the other channels page that
-// it cannot be delivered to (once, as one incident), and the refusal is
-// returned at every firing
-// while the count stays (ADR 0019, "Alerting": fail closed, a page is never
+// it cannot be delivered to (once, as one incident, with the records'
+// advice, not the secrets'), and the refusal and the channel set aside are
+// both named in the run's error at every firing while the count stays, also
+// when the tracker is the only channel (ADR 0019, "Alerting": fail closed, a page is never
 // withheld; alerts-and-dashboard.md, "The delivery rules").
 func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 	haltRepeat := func(seen map[string]bool) string {
@@ -148,11 +149,15 @@ func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 			return unclosedKey(alert, 1)
 		},
 	} {
-		for _, count := range []int{-1, math.MaxInt} {
-			t.Run(fmt.Sprintf("%s/%d", name, count), func(t *testing.T) {
+		for _, tc := range []struct {
+			count    int
+			channels string
+		}{{-1, "ntfy," + issuesChannel}, {math.MaxInt, "ntfy," + issuesChannel}, {-1, issuesChannel}} {
+			count := tc.count
+			t.Run(fmt.Sprintf("%s/%d/%s", name, count, tc.channels), func(t *testing.T) {
 				b, dir := newAsideBench(t), t.TempDir()
 				path := filepath.Join(dir, "boost.reporter.json")
-				args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", "ntfy," + issuesChannel}
+				args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", tc.channels}
 				fire := func(at time.Time) error {
 					return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
 				}
@@ -175,12 +180,33 @@ func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 					if err == nil || !strings.Contains(err.Error(), "repeat count out of range") || strings.Contains(err.Error(), "joint") {
 						t.Fatalf("firing %d: want the refused count reported without its key, got %v", n, err)
 					}
+					// The run's error names the channel set aside, even
+					// when no channel is left to page it.
+					if !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside") {
+						t.Fatalf("firing %d: the run's error does not name the tracker set aside: %v", n, err)
+					}
 					if got := b.gh.snapshot(); !reflect.DeepEqual(got, before) {
 						t.Fatalf("firing %d: the tracker was written to under a refused count", n)
 					}
-					// The set-aside page is one incident, told once.
-					if n == 1 && !slices.ContainsFunc(b.relay.to("ntfy.private.test")[pages:], func(m string) bool { return strings.Contains(m, "cannot deliver to "+issuesChannel) }) {
-						t.Fatalf("firing %d: ntfy was not told the tracker is set aside", n)
+					// The set-aside page is one incident, told once, and
+					// its advice is this cause's, not the secrets'.
+					var asidePages []string
+					for _, m := range b.relay.to("ntfy.private.test")[pages:] {
+						if strings.Contains(m, "cannot deliver to "+issuesChannel) {
+							asidePages = append(asidePages, m)
+						}
+					}
+					want := 0
+					if n == 1 && strings.HasPrefix(tc.channels, "ntfy") {
+						want = 1
+					}
+					if len(asidePages) != want {
+						t.Fatalf("firing %d: %d set-aside pages on ntfy, want %d", n, len(asidePages), want)
+					}
+					for _, m := range asidePages {
+						if strings.Contains(m, "secrets file") || !strings.Contains(m, "The secrets are not at fault") {
+							t.Fatalf("firing %d: the set-aside page gives the secrets' advice: %s", n, m)
+						}
 					}
 					raw, err := os.ReadFile(path)
 					if err != nil {
@@ -204,6 +230,72 @@ func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The manual's remedy for a refused repeat count under the tracker is to set
+// it to the number of repeat comments already on the alert's issue, never to
+// remove it: a removed count is read as none, and the tracker's next repeats
+// are then taken as already posted. With the count corrected, the next repeat
+// posts a new comment (ADR 0019, "Alerting": an unacknowledged alert
+// repeats; alerts-and-dashboard.md, "What can go wrong").
+func TestACorrectedTrackerCountPostsTheNextRepeat(t *testing.T) {
+	b, dir := newAsideBench(t), t.TempDir()
+	path := filepath.Join(dir, "boost.reporter.json")
+	args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", "ntfy," + issuesChannel}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * defaultRepeatInterval)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	for n := 0; n <= 3; n++ {
+		if err := fire(n); err != nil {
+			t.Fatalf("firing %d: %v", n, err)
+		}
+	}
+	comments := func() int {
+		issues := b.issues("engine halted")
+		if len(issues) != 1 {
+			t.Fatalf("want the Halted alert's one issue, got %d", len(issues))
+		}
+		return len(issues[0].comments)
+	}
+	posted := comments()
+	if posted == 0 {
+		t.Fatal("the Halted alert's repeats posted no comment")
+	}
+	// setCount edits the file as a checked copy would: only the one count
+	// changes, every other record is kept.
+	setCount := func(count int) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d delivered
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(d.Keys, func(k string) bool { return strings.HasPrefix(k, channelKey(issuesChannel, "engine-state:")) })
+		if i < 0 {
+			t.Fatal("the Halted alert's tracker record is missing")
+		}
+		d.Repeats[d.Keys[i]] = count
+		if raw, err = json.Marshal(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setCount(-1)
+	if err := fire(4); err == nil || !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside") {
+		t.Fatalf("want the tracker set aside under the refused count, got %v", err)
+	}
+	setCount(posted)
+	if err := fire(5); err != nil {
+		t.Fatalf("firing after the count was corrected: %v", err)
+	}
+	if got := comments(); got != posted+1 {
+		t.Fatalf("after the count was corrected the issue has %d comments, want %d: the next repeat was not posted", got, posted+1)
 	}
 }
 

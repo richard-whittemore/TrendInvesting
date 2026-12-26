@@ -1666,7 +1666,8 @@ func HeartbeatUncheckedAlert(account string, err error, at time.Time) Alert {
 }
 
 // ChannelRefusedAlert reports that the reporter set a delivery channel aside,
-// for an empty or malformed secret or setting, and sends this run's alerts on
+// for an empty or malformed secret or setting (refused records in the state
+// file are ChannelRecordsRefusedAlert's), and sends this run's alerts on
 // the other channels: one channel's configuration must never silence the
 // rest (ADR 0019, "Alerting": an alert is a safety requirement). err never
 // carries a secret's value. The key is the account, the channel and the
@@ -1677,6 +1678,18 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 		Title: fmt.Sprintf("%s: the reporter cannot deliver to %s", account, channel),
 		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (`sudo ti-secrets edit secrets.env`; on disk it is encrypted, /etc/trend-investing/secrets.env.gpg) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
 	}
+}
+
+// ChannelRecordsRefusedAlert reports that the reporter set a delivery channel
+// aside because its records in the state file are refused. Its title is the
+// set-aside alert's, so the same manual row is found, but the secrets are not
+// at fault: the owner keeps the state file and has the record corrected
+// (ADR 0019, "Alerting": fail closed, a page is never withheld; alerts and
+// dashboard, "What can go wrong"). The key is the set-aside alert's.
+func ChannelRecordsRefusedAlert(account, channel string, err error, at time.Time) Alert {
+	a := ChannelRefusedAlert(account, channel, err, at)
+	a.Body = fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels. The secrets are not at fault: keep the state file as it is (do not move or edit it yourself) and see the manual's alerts and dashboard chapter, \"What can go wrong\", for the refused repeat counts, and journalctl -u ti-reporter@<instance>.", channel, err)
+	return a
 }
 
 // ChannelRepeatedAlert reports that -channel names a channel again. Only the
