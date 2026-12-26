@@ -241,10 +241,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the next incident. So a refused count under the tracker sets it aside
 	// for the firing, and the other channels page that it is (ADR 0019,
 	// "Alerting": fail closed).
-	if slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel }) &&
-		slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+	trackerRefused := slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel })
+	recordsErr := fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are corrected", errCountOutOfRange)
+	if trackerRefused && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
 		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
-		fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are corrected", errCountOutOfRange)}
+		fault := channelFault{channel: issuesChannel, records: true, err: recordsErr}
 		faults = append(faults, fault)
 		setAside = append(setAside, fault)
 		// The run's error names the channel set aside, as every other
@@ -356,6 +357,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				failures = append(failures, err)
 			}
 		}
+	}
+	if !trackerRefused {
+		// A firing that loads no refused tracker count ends the records
+		// set-aside incident, so the next refused count pages again (ADR 0019,
+		// "Alerting": once per incident, a page is never withheld).
+		forget(report.ChannelRecordsRefusedAlert(label, issuesChannel, recordsErr, time.Time{}).Key, seen, sent, repeats)
 	}
 	examined := false
 	var forgotten []string

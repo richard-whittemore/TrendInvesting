@@ -299,6 +299,74 @@ func TestACorrectedTrackerCountPostsTheNextRepeat(t *testing.T) {
 	}
 }
 
+// A refused tracker count that is corrected ends the set-aside incident, so
+// a later refused count is a new one and pages again: a page is never
+// withheld because of a saved record (ADR 0019, "Alerting": once per
+// incident; alerts-and-dashboard.md, "What can go wrong").
+func TestASecondRefusedTrackerCountPagesAgain(t *testing.T) {
+	b, dir := newAsideBench(t), t.TempDir()
+	path := filepath.Join(dir, "boost.reporter.json")
+	args := []string{"-journal", writeJournal(t, dir), "-state", path, "-channel", "ntfy," + issuesChannel}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * defaultRepeatInterval)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	for n := 0; n <= 2; n++ {
+		if err := fire(n); err != nil {
+			t.Fatalf("firing %d: %v", n, err)
+		}
+	}
+	posted := len(b.issues("engine halted")[0].comments)
+	setCount := func(count int) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d delivered
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(d.Keys, func(k string) bool { return strings.HasPrefix(k, channelKey(issuesChannel, "engine-state:")) })
+		if i < 0 {
+			t.Fatal("the Halted alert's tracker record is missing")
+		}
+		d.Repeats[d.Keys[i]] = count
+		if raw, err = json.Marshal(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages := func() int {
+		n := 0
+		for _, m := range b.relay.to("ntfy.private.test") {
+			if strings.Contains(m, "the reporter cannot deliver to "+issuesChannel) {
+				n++
+			}
+		}
+		return n
+	}
+	setCount(-1)
+	if err := fire(3); err == nil {
+		t.Fatal("want the firing under the refused count to fail")
+	}
+	if got := pages(); got != 1 {
+		t.Fatalf("first refused count: %d set-aside pages, want 1", got)
+	}
+	setCount(posted)
+	if err := fire(4); err != nil {
+		t.Fatalf("firing after the count was corrected: %v", err)
+	}
+	setCount(-1)
+	if err := fire(5); err == nil {
+		t.Fatal("want the firing under the second refused count to fail")
+	}
+	if got := pages(); got != 2 {
+		t.Fatalf("second refused count: %d set-aside pages, want 2: the corrected first incident withheld the page", got)
+	}
+}
+
 // A repeat count out of range (negative, or one that would overflow on the
 // next repeat) is refused, but never withholds a page (ADR 0019,
 // "Alerting"): the Halted page is still delivered, the refused record is
