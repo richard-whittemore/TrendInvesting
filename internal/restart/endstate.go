@@ -1447,9 +1447,10 @@ func inputAsOf(in event.Envelope, logName string) (time.Time, error) {
 const pendingCashSettlementMark = ":pending-cash:"
 
 // brokenGroup refuses a fresh run's approval past a reconciliation group in
-// logName that does not validate whole, naming the result id and the check
-// it failed. A book stated beside it does not make it safe (ADR 0019, note
-// of 2026-12-25).
+// logName that does not validate whole, or past an input of another type
+// under the latest snapshot's paired ID, naming id (the result's or the
+// input's) and the check it failed. A book stated beside it does not make it
+// safe (ADR 0019, note of 2026-12-25).
 func brokenGroup(logName, id, failed string) error {
 	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
 }
@@ -1482,16 +1483,27 @@ func pendingRefusal(logName string, pending []PendingCashRead) error {
 // Before any cash reading, and whether or not a starting book is stated,
 // the log's own approval must be identifiable and readable at its recorded
 // schema (ADR 0027, ADR 0015). A starting book supersedes a pending
-// difference except that a broken reconciliation group refuses whether or
-// not a book is stated (ADR 0019, note of 2026-12-25).
+// difference except that a broken reconciliation group, or an input of
+// another type under the latest snapshot's paired ID, refuses whether or
+// not a book is stated (ADR 0019, note of 2026-12-25): the engine's start
+// refuses what the operator tool's reading (ReadEndState) refuses there.
 // logName names the approved log in a refusal.
 func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	if _, _, err := approvalIndex(entries, logName); err != nil {
 		return err
 	}
 	pending, err := pendingCashAtEnd(entries, approval.AccountID, logName)
-	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
+	if err != nil {
 		return err
+	}
+	// Only the refusal is taken here: whether the latest snapshot's cash
+	// reading is missing is the operator tool's question before approving
+	// (docs/manual/restart.md).
+	if _, err := latestSnapshotMissingCash(entries, logName); err != nil {
+		return err
+	}
+	if len(pending) == 0 || approval.StartingBook != nil {
+		return nil
 	}
 	return pendingRefusal(logName, pending)
 }

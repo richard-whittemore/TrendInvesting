@@ -1901,8 +1901,12 @@ after it, in the same group as its pending, not later in time than the
 original pending reading (for a repeat too, the family's original), not
 `explained` or `unexplained`, or naming no open
 earlier pending in this log; a repeat that names no open original, or a
-family not settled as one in the same group; or an input that must be
-read and cannot be read at its recorded version (ADR 0015). Point 6's
+family not settled as one in the same group; an input of another type
+under the latest snapshot's paired ID (the snapshot ID with its final
+`:account.snapshot` replaced by `:account.reconciliation`), which is no
+group but a log whose IDs and types disagree, so it is never read as cash
+evidence; or an input that must be read and cannot be read at its
+recorded version (ADR 0015). Point 6's
 rule that a stated book supersedes a pending difference still holds when
 every group is whole: a broken group means the log's record cannot be
 trusted for the latch, the incident or the scope either, so a book stated

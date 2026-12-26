@@ -962,6 +962,10 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 			if _, err := restart.ReadEndState(started(entries...), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
 				t.Errorf("ReadEndState = %v, want the undecodable %s refused", err, name)
 			}
+			// The engine's start refuses it too (docs/manual/restart.md).
+			if err := restart.CheckPendingCash(started(entries...), event.OperatorRunApprovedPayload{AccountID: "joint"}, "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
+				t.Errorf("CheckPendingCash = %v, want the undecodable %s refused", err, name)
+			}
 		})
 	}
 }
@@ -970,7 +974,8 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 // reading is found by its ID (docs/manual/reconciliation.md), so an input of
 // another type under that ID is a log whose IDs and types disagree: it is
 // refused as a broken group whatever its version or payload, never taken as
-// cash evidence (ADR 0015; ADR 0019, note of 2026-12-25).
+// cash evidence (ADR 0015; ADR 0019, note of 2026-12-25). The engine's start
+// check (CheckPendingCash) refuses it too, with or without a starting book.
 func TestAPairedInputOfAnotherTypeIsRefused(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
@@ -988,6 +993,12 @@ func TestAPairedInputOfAnotherTypeIsRefused(t *testing.T) {
 	} {
 		if _, err := restart.ReadEndState(started(snapshot, entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
 			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, want)
+		}
+		booked := event.OperatorRunApprovedPayload{AccountID: "joint", StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 0, Currency: "USD"}}
+		for label, approval := range map[string]event.OperatorRunApprovedPayload{"no book": {AccountID: "joint"}, "book stated": booked} {
+			if err := restart.CheckPendingCash(started(snapshot, entry), approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+				t.Errorf("%s, %s: CheckPendingCash = %v, want a refusal saying %q", name, label, err, want)
+			}
 		}
 	}
 }
