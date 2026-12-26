@@ -235,9 +235,10 @@ stopping refusal are stated only in the code (`event.RecordsRefusal` and
 `internal/targetweight/input_refused.go`) and in
 [the restart manual](../manual/restart.md), "When the engine refuses a
 broker snapshot or reconciliation". ADR 0026's two notes of 2026-12-24
-record the stop only for the two Momentum listing refusals. No ADR records
-the general rule, that every refused broker snapshot or reconciliation
-stops the run (rules 1.46.0), so this ADR records it (§8).
+record the stop only for the two Momentum listing refusals. ADR 0027's
+note of 2026-12-26 records the general rule, that every refused broker
+snapshot or reconciliation stops the run (rules 1.46.0), and that such a
+refusal writes no state record.
 
 - **Refused, the run goes on.** A refused fill, lifecycle report,
   retirement or clearance keeps its version 1 mark and reason. Record the
@@ -866,10 +867,9 @@ Each needs the owner's yes or no. Each has a recommendation.
 
 ## 8. Ratified by the supervisor
 
-Everything else in this ADR is new mechanism, to be ratified by the
-supervisor before implementation: the record and its version 1 payload,
-the three outcomes of §3, the readers of §5 and the slices of §6.
-Questions for the supervisor:
+The supervisor ratified everything outside §7 on 2026-12-26: the record
+and its version 1 payload, the three outcomes of §3, the readers of §5 and
+the slices of §6. Questions for the supervisor, with the answers:
 
 1. Is the cost of a record on every input after configuration
    acceptable? Confirm the size measurements, how Python will read the
@@ -884,7 +884,12 @@ Questions for the supervisor:
 4. The stopping refusal of a broker snapshot or reconciliation (§3) is in
    the code and the restart manual but in no ADR. Ratifying this ADR
    records it here. Should it also get its own dated note in ADR 0027?
+   Answer (supervisor 2026-12-26): yes; ADR 0027's note of 2026-12-26
+   records it.
 5. A repeated execution inside an earlier run's log is not refused by the
    book basis walk today (§5, reader 10); `_book_bases` checks this run's
    log and the outbox only. This ADR leaves that as it is. Confirm, or
    open a separate issue to refuse it.
+   Answer (supervisor 2026-12-26): confirmed as a limit of this ADR. A
+   repeated execution in an earlier run's log is refused by the book-basis
+   duplicate check across the restart chain (#2045), not by this ADR.

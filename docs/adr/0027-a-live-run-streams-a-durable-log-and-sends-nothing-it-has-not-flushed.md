@@ -789,3 +789,27 @@ This also corrects the note above. It says the log's silence about a refusal
 "holds for a refused approval only". In fact only the four report types named
 there are marked: any other input the engine refuses, an approval among them, is
 in the log with no mark.
+
+## Note (2026-12-26, stricter, fail closed; ratified by the supervisor): a refused broker snapshot or reconciliation stops the run
+
+This only makes things stricter. No trading rule, size or setting changes.
+
+- **Two more marked inputs.** From target-weight rules 1.46.0 a broker snapshot
+  or reconciliation the engine refuses is followed by a `strategy.input.refused`
+  version 1 record, as a refused fill is (`event.RecordsRefusal`).
+- **Every such refusal stops the run.** The engine returns a
+  `ProcessingFailedError` with `Refused` true (`event.RefusalStopsRun`). It
+  applies no later input and exits with an error for a person to investigate
+  (see the restart manual, "When the engine refuses a broker snapshot or
+  reconciliation").
+- **An ambiguous payload stops the run too.** So does any of the six input types
+  with a payload that repeats a key, or states a key outside ASCII, at any depth
+  (`event.RefuseAmbiguousPayload`). A fill or lifecycle report so refused still
+  names the orders it may be about.
+- **What it corrects.** The two notes of 2026-12-17 name only four report types
+  (a fill, an order status, a retirement and a clearance). Six input types are
+  marked, and a refusal of the two added here stops the run. So does an
+  ambiguous payload of any of the six.
+- **No state record.** Once ADR 0030's state record exists, a refusal that stops
+  the run writes none. Every state reader then stops as on a processing failure
+  (ADR 0030, section 3).
