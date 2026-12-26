@@ -361,8 +361,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if !trackerRefused {
 		// A firing that loads no refused tracker count ends the records
 		// set-aside incident, so the next refused count pages again (ADR 0019,
-		// "Alerting": once per incident, a page is never withheld).
-		forget(report.ChannelRecordsRefusedAlert(label, issuesChannel, recordsErr, time.Time{}).Key, seen, sent, repeats)
+		// "Alerting": once per incident, a page is never withheld). The page
+		// went out under whichever label its firing had (the journal's
+		// account, the -account instance, or the journal file's name), so it
+		// ends under every label.
+		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
+			forget(key, seen, sent, repeats)
+		}
 	}
 	examined := false
 	var forgotten []string
@@ -983,6 +988,28 @@ func logRepeatsKeyAlert(account, refusal string, at time.Time) report.Alert {
 		Title: account + ": a log in the engine's folder repeats a key",
 		Body:  "The reporter read the journal, but another log in its folder is refused: " + refusal + ". The engine's next start reads every log in the folder and will refuse to start on it. Stops and orders at the broker are unaffected.",
 	}
+}
+
+// recordsAsideKeys are the keys, in order, of the records set-aside pages
+// for err recorded in seen or sent under any label: the key differs from
+// one label to another only in the label (report.ChannelRecordsRefusedAlert).
+func recordsAsideKeys(seen map[string]bool, sent map[string]time.Time, err error) []string {
+	const mark = "\x00"
+	head, tail, _ := strings.Cut(report.ChannelRecordsRefusedAlert(mark, issuesChannel, err, time.Time{}).Key, mark)
+	keys := map[string]bool{}
+	for k := range maps.Keys(seen) {
+		keys[k] = true
+	}
+	for k := range maps.Keys(sent) {
+		keys[k] = true
+	}
+	found := map[string]bool{}
+	for k := range keys {
+		if _, key, ok := strings.Cut(k, "|"); ok && len(key) >= len(head)+len(tail) && strings.HasPrefix(key, head) && strings.HasSuffix(key, tail) {
+			found[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(found))
 }
 
 // forget removes from the delivery state every channel's record of the

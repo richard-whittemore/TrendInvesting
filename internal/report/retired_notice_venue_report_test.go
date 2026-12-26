@@ -156,28 +156,32 @@ func TestTheCorrectedRetiredNoticeIsToldAfterThePlainOneWasDelivered(t *testing.
 // TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance: a venue
 // report whose payload does not read, names no readable client order ID, or
 // states that key twice or in another case (which encoding/json would match
-// without regard to case, keeping the last; ADR 0015), may be about any order, so no retired order in that log can be said to
-// have reached no venue (fail closed, AGENTS.md;
-// docs/manual/order-lifecycle.md). Well-formed reports naming other orders
-// leave the plain notice as it is: Momentum's says no venue received the
-// order, Boost's asks for the IBKR check.
+// without regard to case, keeping the last; ADR 0015), or names an ID blank
+// after trimming or matching no order released before it (the ID may be
+// damaged; ADR 0026, point 2, "Boost", clarified 2026-12-16;
+// event.VenueReportNames), may be about any order released before it, so the
+// retired order cannot be said to have reached no venue (fail closed,
+// AGENTS.md; docs/manual/order-lifecycle.md).
 func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.T) {
 	for name, c := range map[string]struct {
 		typ      string
 		payload  string
 		cautious bool
 	}{
-		"lifecycle not JSON":           {event.OrderLifecycleEventType, `{"client_order_id": "tw-1"`, true},
-		"value not JSON":               {event.FillEventType, `{"client_order_id": "tw-9", "fill": }`, true},
-		"fill not JSON":                {event.FillEventType, `not json`, true},
-		"client order ID a number":     {event.OrderLifecycleEventType, `{"client_order_id": 5}`, true},
-		"client order ID empty":        {event.FillEventType, `{"client_order_id": ""}`, true},
-		"client order ID missing":      {event.OrderLifecycleEventType, `{"account_id": "joint"}`, true},
-		"client order ID stated twice": {event.OrderLifecycleEventType, `{"client_order_id": "tw-1", "client_order_id": "tw-9"}`, true},
-		"client order ID mis-cased":    {event.FillEventType, `{"Client_Order_ID": "tw-9"}`, true},
-		"both casings stated":          {event.OrderLifecycleEventType, `{"Client_Order_ID": "tw-1", "client_order_id": "tw-9"}`, true},
-		"escaped spelling stated too":  {event.FillEventType, `{"client\u005forder_id": "tw-1", "client_order_id": "tw-9"}`, true},
-		"another order, well-formed":   {event.OrderLifecycleEventType, `{"client_order_id": "tw-9", "fill": {"client_order_id": "x"}}`, false},
+		"lifecycle not JSON":             {event.OrderLifecycleEventType, `{"client_order_id": "tw-1"`, true},
+		"value not JSON":                 {event.FillEventType, `{"client_order_id": "tw-9", "fill": }`, true},
+		"fill not JSON":                  {event.FillEventType, `not json`, true},
+		"client order ID a number":       {event.OrderLifecycleEventType, `{"client_order_id": 5}`, true},
+		"client order ID empty":          {event.FillEventType, `{"client_order_id": ""}`, true},
+		"client order ID missing":        {event.OrderLifecycleEventType, `{"account_id": "joint"}`, true},
+		"client order ID stated twice":   {event.OrderLifecycleEventType, `{"client_order_id": "tw-1", "client_order_id": "tw-9"}`, true},
+		"client order ID mis-cased":      {event.FillEventType, `{"Client_Order_ID": "tw-9"}`, true},
+		"both casings stated":            {event.OrderLifecycleEventType, `{"Client_Order_ID": "tw-1", "client_order_id": "tw-9"}`, true},
+		"escaped spelling stated too":    {event.FillEventType, `{"client\u005forder_id": "tw-1", "client_order_id": "tw-9"}`, true},
+		"an order never released":        {event.OrderLifecycleEventType, `{"client_order_id": "tw-9", "fill": {"client_order_id": "x"}}`, true},
+		"ID with a trailing space":       {event.FillEventType, `{"client_order_id": "tw-1 "}`, true},
+		"ID blank after trimming":        {event.OrderLifecycleEventType, `{"client_order_id": "  "}`, true},
+		"the retired order, well-formed": {event.OrderLifecycleEventType, `{"client_order_id": "tw-1"}`, true},
 	} {
 		for _, strategy := range []string{event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum} {
 			t.Run(strategy+"/"+name, func(t *testing.T) {
@@ -204,8 +208,11 @@ func TestAnUnreadableVenueReportCostsEveryRetiredOrderItsReassurance(t *testing.
 					checkQualifiedRetirement(t, body, "tw-1", event.OrderRetiredSessionOver)
 					return
 				}
-				if c.cautious && (strings.Contains(body, "No venue received it") || !strings.Contains(body, "check IBKR")) {
+				if c.cautious && (strings.Contains(body, "No venue received it") || !strings.Contains(body, "IBKR reported on it")) {
 					t.Errorf("body %q, want the cautious wording: an unreadable report may name this order", body)
+				}
+				if c.cautious && got[0].Key != "order-retired-reported:tw-1@joint" {
+					t.Errorf("key %q, want the corrected notice's own key", got[0].Key)
 				}
 				if !c.cautious && (!strings.Contains(body, "No venue received it") || strings.Contains(body, "check IBKR")) {
 					t.Errorf("body %q, want the plain wording: every report names another order", body)
