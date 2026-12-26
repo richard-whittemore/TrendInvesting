@@ -1293,6 +1293,49 @@ grep -Fq "cannot take the kernel lock on $releases/.install.flock (flock exit 71
 if grep -Fq 'another installer holds' "$work/out"; then fail "a flock error was reported as another installer: $(cat "$work/out")"; fi
 rm -rf "$lock"
 
+# A staged program that is missing leaves any installed copy as it is, and the
+# log says so: "not installed" only when none is (docs/manual/server.md,
+# Installing a build). A data-only install stages no Go program and no ti-data.
+mkdir "$work/dist-none"
+rm -rf "$bin" "$releases/current"
+mkdir "$bin"
+TI_DIST=$work/dist-none
+for b in $(<"$work/programs") ti-data; do
+  printf 'installed %s\n' "$b" >"$bin/$b"
+  chmod 0755 "$bin/$b"
+done
+printf 'ti-cpu-steal|ti-network-watchdog' >>"$bin/ti-reporter"
+cp -R "$bin" "$work/kept-bin"
+run_services
+for b in $(<"$work/programs"); do
+  grep -Fq "no $work/dist-none/$b: the installed $b is kept unchanged (deploy/build-engine.sh builds a new one)" "$work/out" || fail "a missing staged $b with one installed does not say the installed copy is kept: $(cat "$work/out")"
+done
+grep -Fq "no $work/dist-none/ti-data: the installed ti-data is kept unchanged (deploy/build-data.sh builds a new one)" "$work/out" || fail "a missing staged ti-data with one installed does not say the installed copy is kept: $(cat "$work/out")"
+if grep -Fq 'is not installed' "$work/out"; then fail "a missing staged program with every one installed says one is not installed: $(grep -F 'is not installed' "$work/out")"; fi
+diff -qr "$work/kept-bin" "$bin" || fail 'a missing staged program changed an installed one'
+# Only ti-data and the reporter installed: those are kept, the rest are not installed.
+rm -rf "$bin"
+mkdir "$bin"
+for b in ti-data ti-reporter; do
+  printf 'installed %s\n' "$b" >"$bin/$b"
+  chmod 0755 "$bin/$b"
+done
+printf 'ti-cpu-steal|ti-network-watchdog' >>"$bin/ti-reporter"
+run_services
+grep -Fq "no $work/dist-none/ti-data: the installed ti-data is kept unchanged" "$work/out" || fail "mixed: ti-data kept is not said: $(cat "$work/out")"
+grep -Fq "no $work/dist-none/ti-reporter: the installed ti-reporter is kept unchanged" "$work/out" || fail "mixed: ti-reporter kept is not said: $(cat "$work/out")"
+grep -Fq "no $work/dist-none/operator: operator is not installed (deploy/build-engine.sh builds it)" "$work/out" || fail "mixed: a missing operator with none installed does not say not installed: $(cat "$work/out")"
+grep -Fq "no $work/dist-none/ti-engine: ti-engine is not installed (deploy/build-engine.sh builds it)" "$work/out" || fail "mixed: a missing ti-engine with none installed does not say not installed: $(cat "$work/out")"
+if grep -Fq "the installed operator is kept" "$work/out"; then fail 'mixed: operator said kept with none installed'; fi
+# None installed.
+rm -rf "$bin"
+mkdir "$bin"
+run_services
+grep -Fq "no $work/dist-none/ti-data: the data step is not installed (deploy/build-data.sh builds it)" "$work/out" || fail "none installed: ti-data is not reported as not installed: $(cat "$work/out")"
+if grep -Fq 'is kept unchanged' "$work/out"; then fail "none installed: a program is reported kept: $(grep -F 'is kept unchanged' "$work/out")"; fi
+TI_DIST=$work/dist
+rm -rf "$work/kept-bin" "$work/dist-none"
+
 # Both installers take the same kernel lock, word for word (server.md,
 # Installing a build).
 lock_fn() { sed -n '/^take_install_flock() {/,/^}/p' "$1"; }

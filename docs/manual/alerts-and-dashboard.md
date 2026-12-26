@@ -3127,6 +3127,48 @@ and fills. These are the recorded account figures, not a book reconstructed
 from marks or targets. A newer snapshot that fails validation, names another
 account or does not follow the last accepted snapshot replaces none of them.
 
+### The data job's line
+
+Each account's summary has one line for that account's daily data job
+(Boost's `ti-data.service`, an IRA's `ti-data@<instance>.service`; [market
+data](market-data.md), "The daily data job"), placed after the clock check.
+The reporter asks systemd about the job's last run when it builds the
+summary, and reads that run's own journal lines for the stream file it
+printed. The line says one of:
+
+- `Data job (<unit>): last run ended <time>, succeeded; its stream file holds
+  sessions through <date>`: the run ended well, and the newest session in the
+  file it wrote (or found already written) is that date. A catch-up file
+  holds every session it missed up to that date.
+- `... succeeded; it wrote or found no stream file ...`: the run ended well
+  and its journal lines name no stream file, which is what a quiet wait for a
+  session not yet served, or for the account's first run, looks like.
+- `... succeeded; the sessions it recorded are unknown ...`: systemd says the
+  run ended well, but its journal lines could not be read, held no line from
+  that run, or named a stream file whose date is not a real date.
+- `Data job (<unit>): last run ended <time>, FAILED (systemd: result <result>,
+  exit status <n>); journalctl -u <unit> gives the reason`: the run failed.
+  Its page was sent when it failed; this line only reminds you of it.
+- `Data job (<unit>): no run recorded since the server last started`: systemd
+  keeps no runs from before a restart, so this appears after a reboot until
+  the job's next firing.
+- `Data job (<unit>): a run is in progress, started <time>`.
+- `Data job (<unit>): the unit is not loaded (systemd LoadState "<state>");
+  not shown as success`: systemd does not have the unit loaded, for example
+  it is not installed (`not-found`) or is masked. Install or unmask it
+  ([server](server.md)).
+- `Data job (<unit>): last run unknown (<why>); not shown as success`:
+  systemctl could not be run, or answered something that is not evidence (an
+  undefined state, no load state, a missing result or exit status, a time it
+  could not read). The run is never shown as a success then.
+
+The line is for information only. Reading it never fails the firing, sends
+no page and never holds back the heartbeat; the data job's failure pages
+exactly as before ("The reporter itself", the row `<host>: <unit> failed`).
+A reporter shows the line only for its own account's data job, and only when
+that job is among its `-resolve-units` (on the server it always is). The
+dashboard has no data job line yet.
+
 ### Reading the figures
 
 - Holdings come from the broker's account snapshot.

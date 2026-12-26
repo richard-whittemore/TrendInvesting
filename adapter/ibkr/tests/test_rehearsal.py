@@ -158,6 +158,19 @@ class ResumedHandOverChecks(unittest.TestCase):
         self.assertNotIn("DU0000001", why)
         self.assertNotIn("6", why)
 
+    def test_an_unknown_field_is_counted_never_named(self):
+        # An account-shaped key the committed release does not have is not printed (docs/manual/paper-trading.md).
+        one = rehearse_paper.resumed_release_problem(
+            self.committed, [self.reply(dict(self.committed, DU1234567=1))])
+        self.assertIn("an extra field", one)
+        self.assertNotIn("DU1234567", one)
+        two = rehearse_paper.resumed_release_problem(
+            self.committed, [self.reply(dict(self.committed, U1234567=1, DF7654321=2, quantity=6))])
+        self.assertIn("quantity", two)
+        self.assertIn("2 extra fields", two)
+        self.assertNotIn("U1234567", two)
+        self.assertNotIn("DF7654321", two)
+
     def test_a_release_changed_only_in_type_fails(self):
         for field, value in (("quantity", 5.0), ("send", 1)):
             with self.subTest(field=field):

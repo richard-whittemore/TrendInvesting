@@ -423,11 +423,13 @@ test ! -e "$(cat "$work/failed")/left" || fail "a failed run's TMPDIR was not em
 # go test reuses its cached result on a second unchanged run in the same
 # worktree, for a test that uses t.TempDir (docs/development.md, "Local
 # checks"). A tiny module of this script's own, with its own build cache so
-# no other run's cache answers for it, tested with the flags of the
-# Makefile's own go test line (the profile written under this script's
-# folder), so a flag there that defeats the cache fails this; GOFLAGS is
-# cleared so a -count from outside cannot defeat the cache.
-gotest_flags=$(sed -n 's/^	go test \(.*\) \.\/\.\.\.$/\1/p' "$here/../../Makefile")
+# no other run's cache answers for it, tested with the go test flags of the
+# Makefile's test recipe: the ones it passes after "--" to the sharded
+# runner, which adds a -coverprofile to every go test it starts
+# (docs/development.md, "Sharded Go tests"; the profile is written under
+# this script's folder), so a flag there that defeats the cache fails this;
+# GOFLAGS is cleared so a -count from outside cannot defeat the cache.
+gotest_flags=$(sed -n 's/^	.*--profile \$(COVERAGE_PROFILE) -- \(.*\)$/\1 -coverprofile=$(COVERAGE_PROFILE)/p' "$here/../../Makefile")
 test -n "$gotest_flags" || fail "found no go test line in the Makefile"
 gotest_flags=${gotest_flags//'$(COVERAGE_PROFILE)'/$work/coverage.out}
 case "$gotest_flags" in *'$('*) fail "the Makefile's go test flags hold a make variable: $gotest_flags" ;; esac

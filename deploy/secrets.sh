@@ -742,6 +742,13 @@ journal_add() {
   sync -- "$journal"
 }
 
+# refuse_same_passphrase OLD NEW: a new passphrase the same as the old one
+# changes nothing, so the old one would still unlock; refused before any file
+# or the journal is written (docs/manual/server.md, "Changing the passphrase").
+refuse_same_passphrase() {
+  test "$1" != "$2" || die "the new passphrase is the same as the old one; nothing changed"
+}
+
 # cmd_passphrase RESUME: every file encrypted again with a new passphrase.
 # All the new copies are written first, each checked by decrypting it with
 # the new passphrase; then all are renamed over their files. The journal
@@ -767,6 +774,7 @@ cmd_passphrase() {
   if test "$resume" = 1; then
     read_secret old "The old passphrase (before the change that was cut short): "
     read_new_passphrase new
+    refuse_same_passphrase "$old" "$new"
     for n in "${names[@]}"; do
       install -d -m 0700 "$stage/$(dirname "$n")"
       if decrypt_to "$old" "$etc/$n.gpg" "$stage/$n"; then
@@ -790,6 +798,7 @@ cmd_passphrase() {
     read_secret old "Current passphrase: "
     decrypt_all "$old" "$stage" "${names[@]}"
     read_new_passphrase new
+    refuse_same_passphrase "$old" "$new"
     todo=("${names[@]}")
   fi
   if test "$resume" = 0; then drop_journal=1; fi

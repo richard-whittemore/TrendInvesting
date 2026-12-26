@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Run the Go tests with one slow package split into shards run at once
+(docs/development.md, "Sharded Go tests").
+
+Every other package runs in one `go test` invocation; the sharded package's
+top-level tests, as `go test -list` reports them, are split into N groups,
+each run by its own `go test -run '^(...)$'` in its own process, so no test
+shares a process (or a package-level variable) with a test of another shard.
+Every listed test falls in exactly one shard, or the run fails before any
+test starts. The coverage profiles of all invocations are merged into one,
+the counters of a block summed, so the profile reads as one run's.
+
+Interrupted by a TERM, HUP or INT, it ends only the go test processes it
+started and still holds, through their own Popen handles (TERM, then KILL
+after GRACE seconds), prints what each had written, and exits non-zero
+(docs/development.md, "Ending processes").
+
+Usage: run.py --shards N --shard-package ./cmd/engine --profile coverage.out -- <go test flags>
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+NAME = re.compile(r"^(Test|Example|Fuzz)\w*$")
+# The other lines `go test -list .` prints: benchmark names, and the package's
+# summary line ("ok  <package> <time>", or "?  <package> [no test files]").
+OTHER = re.compile(r"^(Benchmark\w*|ok\s+\S+(\s.*)?|\?\s+\S+\s+\[no test files\])$")
+SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+# Seconds from the ending's TERM to the KILL of any go test still running.
+GRACE = 10.0
+# The first interrupting signal, recorded by the handler and acted on by the run's own checks.
+INTERRUPTED = []
+
+
+class ShardError(Exception):
+    pass
+
+
+def parse_list(output):
+    """The test, example and fuzz names `go test -list .` printed, sorted. Any
+    other line but a benchmark name or the package's summary fails the run, so
+    a name run into other output is never silently left out of every shard."""
+    names, unknown = set(), []
+    for line in (raw.strip() for raw in output.splitlines()):
+        if NAME.match(line):
+            names.add(line)
+        elif line and not OTHER.match(line):
+            unknown.append(line)
+    if unknown:
+        raise ShardError("go test -list printed lines that are not test names: " + "; ".join(map(repr, unknown)))
+    names = sorted(names)
+    if not names:
+        raise ShardError("go test -list reported no tests for the sharded package")
+    return names
+
+
+def partition(names, shards):
+    """names split round-robin, in sorted order, into at most shards groups."""
+    groups = [[] for _ in range(min(shards, len(names)))]
+    for i, name in enumerate(sorted(names)):
+        groups[i % len(groups)].append(name)
+    return groups
+
+
+def check_partition(names, shards):
+    """Fail unless every name is in exactly one shard and no shard is empty
+    or names a test the listing does not hold."""
+    seen = {}
+    for i, shard in enumerate(shards):
+        if not shard:
+            raise ShardError(f"shard {i} holds no test")
+        for name in shard:
+            seen.setdefault(name, []).append(i)
+    listed = set(names)
+    problems = [f"{n} is in no shard" for n in names if n not in seen]
+    problems += [f"{n} is in shards {s}" for n, s in seen.items() if len(s) > 1]
+    problems += [f"{n} is in a shard but not in the listing" for n in seen if n not in listed]
+    if problems:
+        raise ShardError("the shards do not run every test exactly once: " + "; ".join(sorted(problems)))
+
+
+def run_pattern(shard):
+    return "^(" + "|".join(shard) + ")$"
+
+
+def merge_profiles(paths, out):
+    """Merge coverage profiles of one mode, summing each block's counter."""
+    mode, blocks = None, {}
+    for path in paths:
+        lines = Path(path).read_text().splitlines() if Path(path).exists() else []
+        if not lines or not lines[0].startswith("mode: "):
+            raise ShardError(f"coverage profile {path} is missing, empty or has no mode line")
+        if mode is not None and lines[0] != mode:
+            raise ShardError(f"coverage profile {path} is {lines[0]!r}, not {mode!r}")
+        mode = lines[0]
+        for line in lines[1:]:
+            if not line.strip():
+                continue
+            block, count = line.rsplit(" ", 1)
+            blocks[block] = blocks.get(block, 0) + int(count)
+    Path(out).write_text(mode + "\n" + "".join(f"{b} {c}\n" for b, c in blocks.items()))
+
+
+def rest_parallelism(cpus, shards):
+    """The other-packages run's -p, which bounds its build actions and its
+    test binaries alike: the processors the shards leave, so the race-built
+    test binaries running at once stay near one per processor, but at least
+    two, so its packages never compile and test one at a time."""
+    return max(2, (cpus or 1) - shards)
+
+
+class Job:
+    """One go test process: its command, its output file, and its result. A
+    listing keeps its stderr apart, so output holds only the names go printed,
+    and is printed only if it fails."""
+
+    def __init__(self, label, profile, command, listing=False):
+        self.label, self.profile, self.command, self.listing = label, profile, command, listing
+        self.process, self.problem, self.output, self.errors, self.path = None, None, "", "", None
+
+    def start(self, folder, index):
+        self.path = Path(folder) / f"job{index}.log"
+        try:
+            with open(self.path, "wb") as out, open(self.path.with_suffix(".err"), "wb") as err:
+                self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=out,
+                                                stderr=err if self.listing else subprocess.STDOUT)
+        except Exception as e:  # recorded as this job's failure; the other jobs still run
+            self.problem = f"could not start: {e}"
+
+    def read(self):
+        try:
+            self.output = self.path.read_text(errors="replace")
+            self.errors = self.path.with_suffix(".err").read_text(errors="replace")
+        except Exception as e:
+            self.problem = self.problem or f"its output could not be read: {e}"
+
+    def finish(self):
+        self.read()
+        status = self.process.returncode
+        if status != 0 and self.problem is None:
+            self.problem = f"exit status {status}"
+
+    def show(self, heading):
+        if self.listing and not self.problem and not heading:
+            return
+        sys.stdout.write(f"=== {heading}{self.label}\n{self.output}{self.errors}")
+        if self.problem:
+            sys.stdout.write(f"--- {self.label}: {self.problem}\n")
+        sys.stdout.flush()
+
+
+def check_interrupted():
+    if INTERRUPTED:
+        raise SystemExit(128 + INTERRUPTED[0])
+
+
+def interrupted(signum, frame):
+    """Record the first signal only: the run ends its processes at its next check."""
+    if not INTERRUPTED:
+        INTERRUPTED.append(signum)
+
+
+def run_jobs(jobs, folder):
+    """Start every job at once, print each one's output, labelled, as it ends,
+    and on an interrupt end the ones still running before exiting non-zero."""
+    running = []
+    try:
+        for i, job in enumerate(jobs):
+            check_interrupted()
+            job.start(folder, i)
+            if job.process is None:
+                job.show("")
+            else:
+                running.append(job)
+        while running:
+            check_interrupted()
+            ended = [job for job in running if job.process.poll() is not None]
+            for job in ended:
+                running.remove(job)
+                job.finish()
+                job.show("")
+            if not ended:
+                time.sleep(0.05)
+        check_interrupted()  # a signal recorded after the last sweep's check
+    finally:
+        if running:  # interrupted: end each go test still held, by its own handle only
+            for number in SIGNALS:
+                signal.signal(number, signal.SIG_IGN)
+            for job in running:
+                job.process.terminate()
+            until = time.monotonic() + GRACE
+            for job in running:
+                try:
+                    job.process.wait(max(0, until - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    job.process.kill()
+                    job.process.wait()
+            for job in running:
+                job.read()
+                job.show("interrupted: ending ")
+
+
+def go(args):
+    """go's stdout from a short go command; a failure shows go's own output."""
+    try:
+        return subprocess.run(["go", *args], text=True, capture_output=True, check=True).stdout
+    except subprocess.CalledProcessError as e:
+        sys.stdout.write(e.stdout or "")
+        sys.stdout.flush()
+        sys.stderr.write(e.stderr or "")
+        raise ShardError(f"go {' '.join(args)} failed (exit status {e.returncode})")
+
+
+def main(argv):
+    p = argparse.ArgumentParser()
+    p.add_argument("--shards", type=int, required=True)
+    p.add_argument("--shard-package", required=True)
+    p.add_argument("--profile", required=True)
+    p.add_argument("flags", nargs=argparse.REMAINDER)
+    a = p.parse_args(argv)
+    flags = [f for f in a.flags if f != "--"]
+    if a.shards < 1:
+        raise ShardError("--shards must be at least 1")
+    # An ended go test stays a zombie, its pid not reusable, until its Popen
+    # handle reaps it, only while SIGCHLD has its default action
+    # (docs/development.md, "Ending processes").
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    for number in SIGNALS:
+        signal.signal(number, interrupted)
+
+    listing = go(["list", "./..."]).split()
+    sharded = go(["list", a.shard_package]).strip()
+    if sharded not in listing:
+        raise ShardError(f"{sharded} is not among ./...")
+    rest = [pkg for pkg in listing if pkg != sharded]
+    check_interrupted()
+
+    with tempfile.TemporaryDirectory(prefix="go-test-shards.") as tmp:
+        # -list builds the test binary with the same flags, so the shards
+        # reuse its compiled packages.
+        # -json and -v would wrap or bury the listed names.
+        list_flags = [f for f in flags if f not in ("-json", "-v")]
+        lister = Job(f"go test -list {a.shard_package}", None,
+                     ["go", "test", *list_flags, "-coverprofile=" + os.path.join(tmp, "list.out"), "-list", ".",
+                      a.shard_package], listing=True)
+        run_jobs([lister], tmp)
+        if lister.problem:
+            raise ShardError(f"go test -list {a.shard_package} failed")
+        names = parse_list(lister.output)
+        shards = partition(names, a.shards)
+        check_partition(names, shards)
+
+        # The other packages share the processors with the shards (docs/development.md, "Sharded Go tests").
+        jobs = [Job("the other packages", os.path.join(tmp, "rest.out"),
+                    ["go", "test", *flags, "-coverprofile=" + os.path.join(tmp, "rest.out"),
+                     "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest])]
+        for i, shard in enumerate(shards):
+            profile = os.path.join(tmp, f"shard{i}.out")
+            jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
+                            ["go", "test", *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
+                             a.shard_package]))
+        run_jobs(jobs, tmp)
+        failed = [job.label for job in jobs if job.problem]
+        if failed:
+            print("FAIL: " + "; ".join(failed), file=sys.stderr)
+            return 1
+        merge_profiles([job.profile for job in jobs], a.profile)
+    print(f"{a.shard_package}: {len(names)} tests in {len(shards)} shards, each run once", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ShardError as e:
+        print(f"go-test-shards: {e}", file=sys.stderr)
+        sys.exit(1)
