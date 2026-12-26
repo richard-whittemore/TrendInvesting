@@ -928,6 +928,83 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 	}
 }
 
+// TestAnUntoldOrHistoryPageSaysTheEngineStopped: an untold or history page
+// still tells the owner, at step (4), to start a fresh run, so when the
+// engine counted a report and then failed, or a report carries more than one
+// mark, it says the engine has stopped and that no run starts from the log
+// until the cause is found, as the current page does (docs/manual/engine.md,
+// "A report counted before the engine failed" and "A report marked more than
+// once"; ADR 0027, note of 2026-12-17). It still states no buy phase of the
+// sell's own rebalance as current (ADR 0026, point 5, amended 2026-10-22).
+func TestAnUntoldOrHistoryPageSaysTheEngineStopped(t *testing.T) {
+	// The report counted is the cancellation of the rebalance's other sell,
+	// recorded after the later decision, so that sell's page is current.
+	countedCancel := func(r *logRun, o event.OrderReleasedPayload) {
+		at := monthEnd(3).Add(time.Hour)
+		r.failedOn("end:"+o.ClientOrderID, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, at, event.LimitOrderLifecyclePayload{AccountID: o.AccountID,
+			ClientOrderID: o.ClientOrderID, OrderID: "8", InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+	}
+	stops := map[string]struct {
+		stop func(r *logRun, o event.OrderReleasedPayload)
+		says string
+	}{
+		"counted then failed": {countedCancel, "then failed and stopped"},
+		"marked twice": {func(r *logRun, o event.OrderReleasedPayload) {
+			countedCancel(r, o)
+			r.markRefused("end:"+o.ClientOrderID, event.OrderLifecycleEventType, monthEnd(3).Add(time.Hour))
+		}, "more than one mark"},
+	}
+	pages := map[string]struct {
+		own, later func(r *logRun, tag string)
+		history    bool
+	}{
+		"untold": {func(*logRun, string) {}, func(r *logRun, _ string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, false},
+		"history": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, _ string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, true},
+	}
+	for stopName, s := range stops {
+		for pageName, p := range pages {
+			t.Run(stopName+", "+pageName, func(t *testing.T) {
+				run := &logRun{t: t}
+				sell, other := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+				other.InstrumentID = "BBB"
+				p.own(run, sell.Tag)
+				run.session(0)
+				run.release(0, sell)
+				run.release(0, other)
+				run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+				p.later(run, sell.Tag)
+				s.stop(run, other)
+				got := sellEnded(t, run)
+				if len(got) != 2 || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID || got[0].History != p.history || got[1].History {
+					t.Fatalf("pages = %+v, want tw-sell-a's with history %v, then tw-sell-b's current", got, p.history)
+				}
+				a := got[0]
+				if p.history != strings.HasSuffix(a.Title, "a later rebalance has since been decided") ||
+					!p.history != strings.HasSuffix(a.Title, "a later decision's session cannot be told") {
+					t.Fatalf("title = %q, want the %s title", a.Title, pageName)
+				}
+				for _, want := range []string{s.says, "Start no run from this log, step (4) below included, until the cause is found", "start a fresh run"} {
+					if !strings.Contains(a.Body, want) {
+						t.Errorf("body = %q, want it to contain %q", a.Body, want)
+					}
+				}
+				for _, banned := range []string{"Sell by hand only what the rebalance still needs", "buy phase", "The buys wait", "next month-end decides afresh", "still held"} {
+					if strings.Contains(a.Body, banned) {
+						t.Errorf("body = %q, must not contain %q", a.Body, banned)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestARetirementAfterAReportTheEngineRefusedEndsNoOrder: a venue's report the
 // momentum run refuses still names its order, so the run refuses the order's
 // retirement as never sent (event.OrderReports' Refused; ADR 0026, point 2,
