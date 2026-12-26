@@ -479,14 +479,15 @@ class CompareTest(unittest.TestCase):
                 c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
 
     def test_a_go_setting_other_than_the_default_is_an_input_error(self):
-        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64 or GOARM64
+        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64, GOARM64 or GOFIPS140
         # change the compiled code without GOFLAGS or GOEXPERIMENT in the
         # caller's environment.
         defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1",
-                    "GOARCH": "arm64", "GOOS": "darwin", "GOROOT": "/synthetic/go"}
+                    "GOARCH": "arm64", "GOOS": "darwin", "GOROOT": "/synthetic/go", "GOFIPS140": "off"}
         for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
                             ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0"),
-                            ("GOARCH", "amd64"), ("GOOS", "linux"), ("GOROOT", "/synthetic/other-go")):
+                            ("GOARCH", "amd64"), ("GOOS", "linux"), ("GOROOT", "/synthetic/other-go"),
+                            ("GOFIPS140", "v1.0.0")):
             with self.subTest(name=name):
                 go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
                 with self.assertRaisesRegex(c.InputError, name):
@@ -534,7 +535,7 @@ class CompareTest(unittest.TestCase):
         shell = {name: "x" for name in c._GO_SETTINGS}
         with mock.patch.object(c.subprocess, "run", run):
             _REAL_GO_SETTINGS(True, shell)
-        self.assertEqual(len(c._GO_SETTINGS), 9)
+        self.assertEqual(len(c._GO_SETTINGS), 10)
         for name in c._GO_SETTINGS:
             self.assertNotIn(name, calls[0])
 

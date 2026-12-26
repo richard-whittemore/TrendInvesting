@@ -42,8 +42,8 @@ writes, a NaN or Infinity constant), the checkout has any local change
 entries included) before or after the build, or HEAD moves during it (the
 report records the commit compared), the caller sets GOFLAGS or
 GOEXPERIMENT or go env -json reports GOFLAGS, GOEXPERIMENT, GOTOOLCHAIN,
-CGO_ENABLED, GOAMD64, GOARM64, GOARCH, GOOS or GOROOT other than its
-default (GOROOT: other than the go binary's own root), or the Go toolchain
+CGO_ENABLED, GOAMD64, GOARM64, GOARCH, GOOS, GOROOT or GOFIPS140 other
+than its default (GOROOT: other than the go binary's own root), or the Go toolchain
 line (version, GOROOT, GOOS, GOARCH) differs after the build from before
 it, or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
@@ -596,8 +596,10 @@ _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
 #: go env -w); refused when go reports any other than its default. GOROOT
 #: is one: it selects the compiler and standard library, and its default is
 #: the root of the go binary run, which go reports when GOROOT is not set.
+#: GOFIPS140 is another: it selects a frozen copy of Go's crypto module, and
+#: go reports its default ("off") when it is not set.
 _GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64",
-                "GOARCH", "GOOS", "GOROOT")
+                "GOARCH", "GOOS", "GOROOT", "GOFIPS140")
 
 
 def source_check(out, git=_git, environ=None, go=None, version=None):
