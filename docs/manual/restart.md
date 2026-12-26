@@ -965,8 +965,15 @@ for both strategies, and a later `-resume F` of that run after a crash goes on.
 An IRA fresh start is not checked against the folder, so F also starts with
 an entry left in `quarantine/`, but `-resume F` is then refused while it sits
 there: an entry of X's start is another start than F's, never shown to hold
-nothing beyond F. It is X's history, not F's, so move it out by the procedure
-below, then resume F. Dry-run and paper runs apply the same rule; a live
+nothing beyond F. The refusal's way on holds here too: stop for a person and
+keep every log unchanged. A set-aside run that continued or followed F (a
+fresh run approved from F, or a resume of it) gets the same refusal, so never
+move an entry out on the message alone. Only once a person has established,
+from its records, that no run after F released an order or recorded a
+decision (for example, that every entry is of X's start, X's history and not
+F's), move every entry out by the procedure below and resume F. If an entry
+may be such a run, or you cannot tell, never resume F: start a fresh run from
+a reconciled baseline. Dry-run and paper runs apply the same rule; a live
 `-resume` is refused by the sending gate before the folder is read.
 
 **The procedure**, done by the owner with the engine and adapter stopped and
