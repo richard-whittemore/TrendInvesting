@@ -1415,7 +1415,8 @@ page has four parts, each separated by a blank line:
    sale"), which carries nothing over. No line can warn of a blocked history
    that no alert has announced yet. The lines that name such an act only to
    forbid it, or that open with their own IBKR check (an order retired or not
-   acknowledged, a clearance refused or not read), keep their wording. The
+   acknowledged, a clearance refused or not read, a sale back to 98% released
+   for sending or partly filled), keep their wording. The
    page "the history of earlier runs is unavailable" is too long to carry this
    opening within Pushover's limit, so before its restore and any restart,
    read every alert the same way. An alert title the manual does not know gets: find its row in "Which

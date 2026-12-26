@@ -898,6 +898,14 @@ func TestPhoneActWordsFindAStartABuyAndAnOrder(t *testing.T) {
 		"Check the journal, then sudo systemctl start ti-adapter-boost.",
 		"Buy the shares back at IBKR.",
 		"The order is acknowledged; confirm it at IBKR.",
+		"Once it starts, check the journal.",
+		"After the engine started, check the journal.",
+		"Before starting anything, check the journal.",
+		"Stop buying at IBKR.",
+		"If it buys again, check the journal.",
+		"The shares were bought at IBKR.",
+		"Check what was ordered at IBKR.",
+		"Check the orders at IBKR.",
 	} {
 		if got := phoneLineWords(line); got == "" {
 			t.Errorf("phoneLineWords(%q) found no act word", line)
