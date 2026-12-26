@@ -185,8 +185,8 @@ class AccountType(unittest.TestCase):
                     load_limits(self.write(cfg), configuration_hash(cfg))
 
     def test_cash_account_with_minimum_lot_refused(self):
-        # ADR 0026, amendment of 2026-12-25 and note of 2026-12-23: a
-        # cash-account configuration is D7-F only, as the engine refuses it.
+        # ADR 0026, note of 2026-12-26, "cash-account is D7-F only": the
+        # adapter refuses cash-account with minimum-lot, as the engine does.
         cfg = cash_account()
         cfg["execution"]["share_quantity"] = "minimum-lot"
         cfg["execution"].pop("fractional_increment", None)

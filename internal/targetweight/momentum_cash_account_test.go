@@ -33,7 +33,7 @@ func cashAccount(c *event.TargetWeightConfigurationPayload) {
 
 // cashAccountRules lists the share rules a cash-account test runs under:
 // D7-F only, since validation refuses cash-account with D7-L (ADR 0026,
-// amendment of 2026-12-25; note of 2026-12-23, D7-L is retired).
+// note of 2026-12-26, "cash-account is D7-F only").
 var cashAccountRules = []struct {
 	name   string
 	mutate func(*event.TargetWeightConfigurationPayload)
