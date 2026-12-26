@@ -200,7 +200,7 @@ this run's log, the stop stands for as long as this run's log is the one
 the adapter reads.
 
 The book basis checks the same thing over every fill it counts, after
-this check: the same input ID committed twice in one log, a pair in an
+this check, a correction of an execution included: the same input ID committed twice in one log, a pair in an
 earlier run's log the walk reaches, and a copy kept from the runs before
 this one. That stop reads `IBKR execution "EXECUTION_ID" is in the fills
 counted since the previous close more than once: ...` and names every

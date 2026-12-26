@@ -216,7 +216,7 @@ from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
 from limits import LimitCheck
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
-from book_basis import cash_change, fills_since, holdings_after, previous_close
+from book_basis import cash_change, execution_base, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
 import flex
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS,
@@ -2709,7 +2709,7 @@ class AdapterLoop:
         for ident, execution, where in copies:
             # An execution with no base, which the reporter never records
             # (reports._exec_base), is compared whole.
-            base = execution.rpartition(".")[0] or execution
+            base = execution_base(execution)
             held = holders.setdefault(base, (ident, where, execution))
             if held[0] != ident:
                 raise ResolveRefused(
@@ -2722,7 +2722,13 @@ class AdapterLoop:
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
                                            {fill["client_order_id"] for fill in pending}, fresh=True,
                                            account_id=self.config.account_id,
-                                           pending=[(e["id"], e["payload"]) for e in fills if e["id"] not in committed])
+                                           pending=[e for e in fills if e["id"] not in committed])
+        # A queued fill whose execution the booked list holds passed the
+        # book basis's check only as the very input a log commits, so it is
+        # counted once, as that logged copy (book_basis._refuse_duplicates).
+        booked = {execution_base(fill["fill_id"]) for basis in (daily, cumulative) if basis is not None
+                  for fill in basis.booked}
+        pending = [fill for fill in pending if execution_base(fill["fill_id"]) not in booked]
         return daily, cumulative, pending
 
     def _check_book_basis(self):

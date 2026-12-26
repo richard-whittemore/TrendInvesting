@@ -1290,20 +1290,26 @@ class DuplicateExecutionTests(unittest.TestCase):
                                                   previous_log_final_hash=final_hash(first)))
         return fresh, str(self.root / (name + ".basis"))
 
+    @staticmethod
+    def queued(*copies):
+        """Outbox entries, as the loop passes them, of copies ((entry ID, payload) or with a version third)."""
+        return [{"id": copy[0], "event_type": "execution.fill", "schema_version": copy[2] if len(copy) > 2 else 5,
+                 "payload": copy[1]} for copy in copies]
+
     def refusal(self, *args, **kwargs):
         with self.assertRaises(ResolveRefused) as caught:
             previous_close(*args, account_id=ACCOUNT, **kwargs)
         message = str(caught.exception)
         self.assertIn("IBKR execution {} is in the fills counted since the previous close more than once"
                       .format(_shown_name(FILL["fill_id"])), message)
-        self.assertIn("neither is counted", message)
+        self.assertIn("none is counted", message)
         self.assertIn("docs/manual/reconciliation.md", message)
         self.assertNotIn(ACCOUNT, message)
         self.assertNotIn(OTHER_ACCOUNT, message)
         return message
 
     def test_booked_and_window_overlap_books_each_fill_once(self):
-        # Row 1: booked holds the window by construction; each list is
+        # Booked holds the window by construction; each list is
         # checked on its own, so the overlap is not a duplicate.
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
@@ -1316,7 +1322,7 @@ class DuplicateExecutionTests(unittest.TestCase):
         self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
 
     def test_one_execution_twice_in_a_log_stops(self):
-        # Row 4: two inputs, one fill_id, equal content.
+        # Two inputs, one fill_id, equal content.
         with self.subTest("this run's log"):
             engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
             commit(engine, "fill-a", kind="execution.fill", version=5, payload=FILL)
@@ -1337,7 +1343,7 @@ class DuplicateExecutionTests(unittest.TestCase):
             self.assertTrue(Path(cache).exists())
 
     def test_one_input_committed_twice_in_a_log_stops(self):
-        # Row 4a: the same input ID twice in one log, each a record of its
+        # The same input ID twice in one log, each a record of its
         # own that the hash chain verifies.
         fresh, cache = self.earlier("same-id", ("fill", FILL, 5), ("fill", FILL, 5))
         message = self.refusal(fresh, cache)
@@ -1345,7 +1351,7 @@ class DuplicateExecutionTests(unittest.TestCase):
         self.assertFalse(Path(cache).exists())
 
     def test_one_execution_with_differing_content_stops(self):
-        # Row 5: any field differing, filled_at compared as instants.
+        # Any field differing, filled_at compared as instants.
         cases = (("price", dict(FILL, price=402.5), 5, "differing in price"),
                  ("commission", dict(FILL, commission=2.0), 5, "differing in commission"),
                  ("quantity", dict(FILL, quantity=8), 5, "differing in quantity"),
@@ -1367,21 +1373,21 @@ class DuplicateExecutionTests(unittest.TestCase):
                                   approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
             commit(engine, "fill-a", kind="execution.fill", version=5, payload=FILL)
             message = self.refusal(str(self.root / "acct.log"),
-                                   pending=[("fill-q", dict(FILL, account_id=OTHER_ACCOUNT, price=1.0))])
+                                   pending=self.queued(("fill-q", dict(FILL, account_id=OTHER_ACCOUNT, price=1.0))))
             self.assertIn("differing in account, price", message)
 
     def test_a_committed_fill_and_a_queued_copy_stop(self):
-        # Row 6: a log copy and an outbox copy under different IDs.
+        # A log copy and an outbox copy under different IDs.
         fresh, cache = self.earlier("queued", ("fill-a", FILL, 5))
-        message = self.refusal(fresh, cache, pending=[("fill-q", dict(FILL))])
+        message = self.refusal(fresh, cache, pending=self.queued(("fill-q", dict(FILL))))
         self.assertIn("input {} at line".format(_shown_name("fill-a")), message)
         self.assertIn("in queued-a.log", message)
         self.assertIn("outbox entry {}".format(_shown_name("fill-q")), message)
 
     def test_two_queued_copies_stop(self):
-        # Row 7: two outbox entries under different IDs.
+        # Two outbox entries under different IDs.
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
-        message = self.refusal(str(self.root / "a.log"), pending=[("fill-1", dict(FILL)), ("fill-2", dict(FILL))])
+        message = self.refusal(str(self.root / "a.log"), pending=self.queued(("fill-1", dict(FILL)), ("fill-2", dict(FILL))))
         for ident in ("fill-1", "fill-2"):
             self.assertIn("outbox entry {}".format(_shown_name(ident)), message)
         del engine
@@ -1392,17 +1398,64 @@ class DuplicateExecutionTests(unittest.TestCase):
         # this run's log commits under its ID, the invariant's own exception.
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
-        daily, _ = previous_close(str(self.root / "a.log"), pending=[("fill", dict(FILL))], account_id=ACCOUNT)
+        daily, _ = previous_close(str(self.root / "a.log"), pending=self.queued(("fill", dict(FILL))), account_id=ACCOUNT)
         self.assertEqual(daily.fills, [FILL])
         with self.subTest("other content under that ID is no such copy"):
             self.assertIn("differing in price", self.refusal(str(self.root / "a.log"),
-                                                              pending=[("fill", dict(FILL, price=1.0))]))
+                                                              pending=self.queued(("fill", dict(FILL, price=1.0)))))
         with self.subTest("an earlier run's input left queued is its own stop's (relay.EarlierRunInput)"):
             fresh, cache = self.earlier("earlier-left", ("fill", FILL, 5))
-            previous_close(fresh, cache, pending=[("fill", dict(FILL))], account_id=ACCOUNT)
-        with self.subTest("nor beside a second logged copy"):
-            fresh, cache = self.earlier("second-copy", ("fill", FILL, 5), ("fill-b", FILL, 5))
-            self.refusal(fresh, cache, pending=[("fill", dict(FILL))])
+            previous_close(fresh, cache, pending=self.queued(("fill", dict(FILL))), account_id=ACCOUNT)
+        with self.subTest("other version under that ID is no such copy"):
+            fresh, cache = self.earlier("earlier-version", ("fill", FILL, 5))
+            self.refusal(fresh, cache, pending=self.queued(("fill", dict(FILL), 6)))
+        with self.subTest("other event type under that ID is no such copy"):
+            fresh, cache = self.earlier("earlier-type", ("fill", FILL, 5))
+            entry = self.queued(("fill", dict(FILL)))
+            entry[0]["event_type"] = "execution.fill.other"
+            self.refusal(fresh, cache, pending=entry)
+        with self.subTest("other number type under that ID is no such copy"):
+            fresh, cache = self.earlier("earlier-float", ("fill", FILL, 5))
+            self.refusal(fresh, cache, pending=self.queued(("fill", dict(FILL, quantity=float(FILL["quantity"])))))
+        # A second logged copy of the execution refuses the queued entry
+        # whatever the logs' order, even when the walk reads that copy only
+        # to complete an order and so counts one logged copy
+        # (docs/manual/reconciliation.md, "What can go wrong").
+        for name, order in (("second-copy-older", (("fill-b", FILL, 5), ("fill", FILL, 5))),
+                            ("second-copy-newer", (("fill", FILL, 5), ("fill-b", FILL, 5)))):
+            with self.subTest("nor beside a second logged copy", order=name):
+                engine = LoggedEngine(str(self.root / (name + "-a.log")))
+                for ident, payload, version in order:
+                    commit(engine, ident, kind="execution.fill", version=version, payload=payload)
+                first = str(self.root / (name + "-a.log"))
+                fresh = str(self.root / (name + "-b.log"))
+                LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
+                                                          previous_log_final_hash=final_hash(first),
+                                                          starting_book=({}, 100.0)))
+                message = self.refusal(fresh, pending=self.queued(("fill", dict(FILL))),
+                                       orders={FILL["client_order_id"]})
+                self.assertIn("outbox entry {}".format(_shown_name("fill")), message)
+
+    def test_a_correction_is_the_same_execution(self):
+        # A correction keeps its execution's base (reports._exec_base), the
+        # identity the loop's own check keys on, so it is never another fill
+        # (docs/manual/ibkr-adapter.md, "The book basis").
+        original = dict(FILL, fill_id="0001f4e8.t.01.01")
+        correction = dict(FILL, fill_id="0001f4e8.t.01.02")
+        for name, copies, pending, said in (
+                ("both in an earlier run's log", (("fill-a", original, 5), ("fill-b", correction, 5)), (),
+                 "input {} at line".format(_shown_name("fill-b"))),
+                ("the original logged, its correction queued under another ID", (("fill-a", original, 5),),
+                 (("fill-q", correction),), "outbox entry {}".format(_shown_name("fill-q")))):
+            with self.subTest(name):
+                fresh, cache = self.earlier("corrected-{}".format(len(pending)), *copies)
+                with self.assertRaises(ResolveRefused) as caught:
+                    previous_close(fresh, cache, pending=self.queued(*pending), account_id=ACCOUNT)
+                message = str(caught.exception)
+                self.assertIn("more than once", message)
+                self.assertIn(said, message)
+                self.assertIn("differing in fill_id", message)
+                self.assertFalse(Path(cache).exists(), "a refusal keeps nothing")
 
     def test_a_chain_with_neither_basis_still_refuses_a_duplicate(self):
         engine = LoggedEngine(str(self.root / "a.log"))

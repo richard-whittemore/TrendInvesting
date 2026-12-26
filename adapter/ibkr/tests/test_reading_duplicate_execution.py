@@ -19,6 +19,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
 import test_post_close as post_close
@@ -168,6 +169,41 @@ class DuplicateExecutionTests(unittest.TestCase):
             with self.assertRaises(ResolveRefused):
                 again._check_book_basis()
             again.close()
+    def fresh_run(self, *copies):
+        """Move this test's run to a fresh one stating no book, chained to an earlier run that states the
+        starting book and commits copies ((input ID, payload)) after it."""
+        earlier = str(Path(self.engine_log).with_name("earlier.log"))
+        Path(self.engine_log).rename(earlier)
+        engine = LoggedEngine(earlier)
+        for ident, payload in copies:
+            engine.committed.pop(ident, None)
+            commit(engine, ident, kind=FILL_TYPE, version=FILL_VERSION, payload=payload)
+        self.engine = LoggedEngine(self.engine_log, approval=run_approval(
+            ACCOUNT, previous_log="earlier.log", previous_log_final_hash=final_hash(earlier)))
+
+    def test_an_earlier_runs_fill_queued_again_under_another_id_stops_both(self):
+        # Only the book basis sees the earlier run's log: the loop's own
+        # check reads this run's (docs/manual/ibkr-adapter.md, "The book basis").
+        self.fresh_run(("fill-a", FILL))
+        loop = self.loop()
+        loop.submit(FILL_TYPE, FILL_VERSION, dict(FILL), AT, input_id="fill-q")
+        self.assert_stops_both_once_counted(loop, 149, "99997", "outbox entry {}".format(_shown_name("fill-q")),
+                                            "input {} at line".format(_shown_name("fill-a")))
+        loop.close()
+
+    def test_one_execution_twice_in_an_earlier_runs_log_stops_both(self):
+        self.fresh_run(("fill-a", FILL), ("fill-b", FILL))
+        loop = self.loop()
+        self.assert_stops_both_once_counted(loop, 149, "99997", "with the same content", "in earlier.log")
+        loop.close()
+
+    def test_control_an_earlier_runs_fill_is_counted_once(self):
+        self.fresh_run(("fill-a", FILL))
+        loop = self.loop()
+        self.assertEqual(self.comparison(loop, 148, "99998"), (0, 0, False, []))
+        loop._check_book_basis()
+        loop.close()
+
 
 if __name__ == "__main__":
     unittest.main()

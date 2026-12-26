@@ -348,7 +348,8 @@ def _groups(runs, own, origins):
         for group in reversed(groups):
             at, kind, envelope = group[0]
             if kind == LOG_INPUT and envelope["type"] == FILL_TYPE:
-                origins[id(envelope["payload"])] = Origin(envelope["payload"], envelope["id"], name, at)
+                origins[id(envelope["payload"])] = Origin(envelope["payload"], envelope["id"], name, at,
+                                                          envelope["type"], envelope.get("schema_version"))
             yield name, own and n == 0, group, by_id, explained
 
 
@@ -617,8 +618,21 @@ def _after(basis, later):
 
 # Where a fill counted since the previous close came from: its payload (held
 # so its id is not reused), its input ID, its log's name and its line there
-# (_groups).
-Origin = namedtuple("Origin", "payload input_id log line")
+# (_groups), and its event type and schema version.
+Origin = namedtuple("Origin", "payload input_id log line event_type schema_version")
+
+
+def execution_base(execution):
+    """One IBKR execution's identity: its base, every segment but the last, which a correction keeps and is never
+    another fill (reports._exec_base); an ID with no base, which the reporter never records, is compared whole."""
+    return execution.rpartition(".")[0] or execution
+
+
+def _very_input(origin, entry):
+    """Whether the outbox entry is the very input origin commits: its ID, event type, schema version and content."""
+    return (entry["id"], entry["event_type"], entry["schema_version"]) == (
+        origin.input_id, origin.event_type, origin.schema_version) and entry["payload"] == origin.payload and not (
+        _differing([origin.payload, entry["payload"]]))
 
 
 def _instant(text):
@@ -646,38 +660,47 @@ def _differing(payloads):
 
 
 def _refuse_duplicates(lists, pending, origins, cache_path):
-    """Raise ResolveRefused when one IBKR execution (fill_id) is in any of lists, each with pending, more than once.
+    """Raise ResolveRefused when one IBKR execution (execution_base) is in any of lists, each with pending, more
+    than once.
 
     lists are the fills counted since the previous close: the daily window,
     the cumulative window and the booked list, each checked on its own, as
     booked holds the windows by construction. pending is the outbox's queued
-    fills, (entry ID, payload) pairs. A copy is never picked, nor are both
-    counted: the adapter stops for a person (docs/manual/reconciliation.md,
-    "What can go wrong"; AGENTS.md: fail closed). The one overlap that is
-    not a duplicate is a queued entry that is the very input a log of the
-    chain commits under its ID with that content, its only logged copy: in
-    this run's log, the engine committed it after the loop read the log, so
-    the loop could not set it aside; in an earlier run's, it is the input
-    that run left, which stops the start with its own recovery
-    (relay.EarlierRunInput; docs/manual/ibkr-adapter.md, "The book basis").
+    fills, its entries. A copy is never picked, nor is any counted: the
+    adapter stops for a person (docs/manual/reconciliation.md, "What can go
+    wrong"; AGENTS.md: fail closed). The one overlap that is not a duplicate
+    is a queued entry that is the very input (_very_input) a log of the
+    chain commits, its only logged copy among every fill input the walk
+    read, those it read only to complete an order included: in this run's
+    log, the engine committed it after the loop read the log, so the loop
+    could not set it aside; in an earlier run's, it is the input that run
+    left (relay.EarlierRunInput; docs/manual/ibkr-adapter.md, "The book
+    basis"). Such an entry is counted once, as its logged copy: the caller
+    leaves out of its queued fills any whose execution the booked list
+    holds.
     """
+    read = {}
+    for origin in origins.values():
+        fill_id = origin.payload.get("fill_id") if isinstance(origin.payload, dict) else None
+        if isinstance(fill_id, str):
+            read.setdefault(execution_base(fill_id), []).append(origin)
     for fills in lists:
         copies = {}
         for payload in fills:
-            copies.setdefault(payload["fill_id"], []).append((origins.get(id(payload)), None, payload))
-        for entry_id, payload in pending:
-            copies.setdefault(payload["fill_id"], []).append((None, entry_id, payload))
+            copies.setdefault(execution_base(payload["fill_id"]), []).append((origins.get(id(payload)), None,
+                                                                               payload))
+        for entry in pending:
+            copies.setdefault(execution_base(entry["payload"]["fill_id"]), []).append((None, entry, entry["payload"]))
         for execution, held in copies.items():
-            logged = [origin for origin, entry_id, _ in held if entry_id is None]
-            if len(logged) == 1 and logged[0] is not None:
-                held = [copy for copy in held if copy[1] is None or copy[1] != logged[0].input_id
-                        or _differing([logged[0].payload, copy[2]])]
+            logged = read.get(execution, [])
+            if len(logged) == 1 and all(origin is logged[0] for origin, entry, _ in held if entry is None):
+                held = [copy for copy in held if copy[1] is None or not _very_input(logged[0], copy[1])]
             if len(held) < 2:
                 continue
             named = []
-            for origin, entry_id, _ in held:
-                if entry_id is not None:
-                    named.append("outbox entry {}".format(_shown_name(entry_id)))
+            for origin, entry, _ in held:
+                if entry is not None:
+                    named.append("outbox entry {}".format(_shown_name(entry["id"])))
                 elif origin is not None:
                     named.append("input {} at line {} in {}".format(_shown_name(origin.input_id), origin.line,
                                                                      origin.log))
@@ -685,10 +708,10 @@ def _refuse_duplicates(lists, pending, origins, cache_path):
                     named.append("a copy kept from the runs before this one in {}".format(cache_path))
             fields = _differing([payload for _, _, payload in held])
             raise ResolveRefused(
-                "IBKR execution {} is in the fills counted since the previous close more than once: {}, {}; neither "
+                "IBKR execution {} is in the fills counted since the previous close more than once: {}, {}; none "
                 "is counted. Check the execution in IBKR's trades and tell the developer; do not edit the log or the "
                 "outbox (docs/manual/reconciliation.md)".format(
-                    _shown_name(execution), ", ".join(named),
+                    _shown_name(held[0][2]["fill_id"]), ", ".join(named),
                     "differing in " + ", ".join(fields) if fields else "with the same content"))
 
 
@@ -709,8 +732,8 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, 
     refuses one only on a log it walks; ADR 0027, amended 2026-10-17); a
     caller that must find one passes fresh.
 
-    pending is the outbox's queued fills, (entry ID, payload) pairs in
-    outbox order. One IBKR execution twice in the fills counted since the
+    pending is the outbox's queued fills, its entries (ID, event type,
+    schema version and payload) in outbox order. One IBKR execution twice in the fills counted since the
     previous close, pending included, raises ResolveRefused before any
     basis is returned or kept (_refuse_duplicates).
     """
