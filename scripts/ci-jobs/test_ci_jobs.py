@@ -476,6 +476,10 @@ class CIJobsTest(unittest.TestCase):
         self.assertEqual(len(sharded), 1, commands)
         self.assertIn("--shard-package ./cmd/engine", sharded[0])
         self.assertIn("-race", sharded[0])
+        self.assertIn("-timeout 20m", sharded[0])
+        makefile_shards = re.search(r"^ENGINE_TEST_SHARDS \?= (\d+)$", self.makefile, re.M)
+        self.assertIsNotNone(makefile_shards)
+        self.assertIn(f"--shards {makefile_shards.group(1)} ", sharded[0])
         self.assertFalse([c for c in commands if re.search(r"go test\b.*\./\.\.\.", c)], commands)
 
     def test_make_check_runs_every_expected_check(self):
