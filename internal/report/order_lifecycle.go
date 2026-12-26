@@ -273,13 +273,18 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				continue
 			}
 			if e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType {
-				if id := reportNames(e); id != "" {
+				id := reportNames(e)
+				if _, released := byID[id]; released {
 					reported[id] = true
 				} else {
-					// It may be about any order released before it, so none
-					// of those retired can be said to have reached no venue
-					// (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
-					// An order released after it cannot be its subject.
+					// Naming no order, or one not released before it (the ID
+					// may be damaged: cut short, a trailing space), it may be
+					// about any order released before it, so none of those
+					// retired can be said to have reached no venue (ADR 0026,
+					// point 2, "Boost", clarified 2026-12-16;
+					// event.VenueReportNames; fail closed, AGENTS.md;
+					// docs/manual/order-lifecycle.md). An order released
+					// after it cannot be its subject.
 					for _, o := range orders {
 						o.venueReported = true
 					}
@@ -778,8 +783,10 @@ func (o Order) handAdvice() string {
 // (UnacknowledgedAlertsFor). When a venue's report in the log names the
 // retired order, the notice does not say no venue received it: it says IBKR reported on it and
 // to check IBKR, under a key of its own so it is told even after the plain
-// notice was delivered; a venue's report that names no order readably counts
-// for every retired order in the log. The report pages in its own right (UnreadReportAlerts;
+// notice was delivered; a venue's report that names no order readably, or
+// names one not released before it (its ID may be damaged), counts for every
+// retired order released before it (ADR 0026, point 2, "Boost", clarified
+// 2026-12-16; event.VenueReportNames), never for one released after it. The report pages in its own right (UnreadReportAlerts;
 // fail closed, AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
 // retired with shares unsold is paged separately by SellEndedAlerts (ADR
 // 0026, amendment of 2026-12-05). A
