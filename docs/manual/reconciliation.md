@@ -829,8 +829,10 @@ queued copy of an input a log already holds: an earlier run's log, or this
 run's when the fill was logged after the check read it. An earlier run's is
 matched as the logged fill is, so not when it is stamped before both books;
 ADR 0019, note of 2026-12-26, "A fill before both bases". This run's is
-matched again at the next reading, which reads it from this run's log;
-until then its commission shows as a difference, which fails closed), and any fill an earlier run of the
+matched in the same reading when it is stamped at or after either book, as
+one of the fills counted since that book; one stamped before both books is
+matched at the next reading, which reads it from this run's log, and until
+then its commission shows as a difference, which fails closed), and any fill an earlier run of the
 chain logged that is stamped at or after either book the check starts from (the previous close,
 and the book the cash was last explained at) and was logged after that book. It is one list for both
 comparisons, so a fill stamped between those two books, whose commission is

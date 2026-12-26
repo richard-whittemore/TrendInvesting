@@ -2793,8 +2793,8 @@ class AdapterLoop:
         # both bases, names none here: its commission is counted as a cost, a
         # false difference in the drift and the unexplained cash, as for a
         # fill that was never queued. So does one this run's log committed
-        # after its inputs were read, until the next reading reads it from
-        # that log (ADR 0019, amendment of 2026-12-04,
+        # after its inputs were read and stamped before both bases, until the
+        # next reading reads it from that log (ADR 0019, amendment of 2026-12-04,
         # "Commissions"; AGENTS.md: fail closed).
         executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
         if daily is None:
