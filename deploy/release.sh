@@ -163,17 +163,7 @@ lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
 lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
-# A closed stdout is refused when the run starts, before the lock (see the
-# check after the arguments). Before the swap has begun (begin_moves), a log
-# that cannot be written still fails and stops the run. From begin_moves on, SIGPIPE is
-# ignored and a log that cannot be written (stdout closed, or a pipe with no
-# reader) returns 0, so it neither stops the swap, the put-back or the cleanup
-# nor turns a step's result into a failure (docs/manual/server.md, "If a
-# release fails part way"). Stdout then goes to /dev/null, and the next write
-# drains what bash 3.2 keeps buffered after a failed write, which every later
-# subshell would otherwise flush into its own output.
-swapping=0
-log() { printf 'ti-release: %s\n' "$*" || { test "$swapping" = 1 || return 1; exec >/dev/null; printf '\n' || true; }; }
+log() { printf 'ti-release: %s\n' "$*"; }
 usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs [DIR] | --install" >&2; exit 1; }
 
 sha() {
@@ -387,14 +377,6 @@ case ${1:-} in
       die "'$tag' is not a release tag (a version such as v1.2.3)"
     fi
     ;;
-esac
-
-# An install or rollback whose stdout is closed is refused here, before the
-# release lock, the engine's mark or a maintenance window, so nothing is
-# replaced; only the put-back path tolerates a stdout lost later
-# (docs/manual/server.md, "If a release fails part way").
-case $mode in
-  release | rollback) { : 3>&1; } 2>/dev/null || die "could not write to stdout; nothing replaced" ;;
 esac
 
 
@@ -1409,14 +1391,9 @@ with os.fdopen(fd, "wb") as f:
 # and releases/moved.next for UNDO (PROGRAMS when not given). It comes before the
 # copies keep_uncarried makes, so a run that died leaves no copy without it, and
 # it is on disk before anything is replaced, so a power cut leaves no replaced
-# program without it. A refusal leaves only a mark that was there before. From
-# here to the exit SIGPIPE is ignored and a log that cannot be written is
-# tolerated (see log), so a reader that goes away cannot end the run between
-# programs replaced and the put-back or the records.
+# program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
-  trap '' PIPE
-  swapping=1
   # The first guarded release record after the waits for a window and an answer,
   # bar the removal of a moved that cannot be trusted. The earlier rename of
   # moved.next onto moved, after the answer, is not checked.
@@ -2164,11 +2141,11 @@ die_after_put_back() {
   # names what failed. After the two traps, every command up to die is an
   # assignment or the left side of ||, so a log that fails to write on a
   # closed or readerless stdout or stderr cannot stop the cleanup. SIGPIPE is
-  # ignored from begin_moves to the exit, in what it runs too. HUP, INT and
-  # TERM are ignored here for the close (bounded by close_wait; timeout gives
-  # the close it runs them back) and the cleanup, so a signal cannot leave the
-  # lock behind or lose the final line.
-  trap '' HUP INT TERM
+  # ignored from here to the exit, in what it runs too. HUP, INT and TERM are
+  # ignored here for the close (bounded by close_wait; timeout gives the close
+  # it runs them back) and the cleanup, so a signal cannot leave the lock
+  # behind or lose the final line.
+  trap '' PIPE HUP INT TERM
   trap - EXIT
   close_window || message+="; ALERT: the maintenance window could not be closed"
   cleanup_release full || message+="; ALERT: the release lock could not be removed"

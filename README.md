@@ -339,12 +339,8 @@ the server).** When a release fails and the build is put back, `ti-release`
 first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25)
 and removes its lock, then prints one final line that names a close that
 failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
-(`ALERT: the release lock could not be removed`). Once it starts replacing
-programs it exits 1 even when its output is closed or has no reader (before
-then, output it cannot write stops the run with nothing replaced, and an
-install or rollback started with its output closed is refused at once, before
-it locks or replaces anything: `could not write to stdout; nothing
-replaced`), and a
+(`ALERT: the release lock could not be removed`). Output that is closed or
+has no reader during that close and removal does not cut them short, and a
 hang-up or stop signal during the close does not cut the cleanup or the final
 line. `ti-release` now needs `timeout`, which the
 server has; without it nothing is installed ([server](docs/manual/server.md),
