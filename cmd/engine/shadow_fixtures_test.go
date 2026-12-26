@@ -312,11 +312,13 @@ func momentumHeldDryRunLog(t *testing.T) string {
 // shares, the only share rule it pairs with. The account opens holding AAA
 // and CCC, which both months pick, beside cash. SPY falls 1% a session over
 // January's last five sessions and then rises again, so January is decided
-// risk-off, its halved weights trimming the held names and buying the
-// Treasury: a rebalance that sells, so the cash-account rule skips every
-// planned buy as cash-account-sold. February is decided risk-on, its full
-// weights above both holdings, so it plans buys and no sell and the rule
-// leaves them to the budget (ADR 0026, amendment of 2026-12-25;
+// risk-off: its halved weights sell part of CCC and would buy AAA, held
+// below its weight, and the Treasury, a rebalance that sells, so the
+// cash-account rule skips both buys as cash-account-sold and releases the
+// sell alone. February is decided risk-on: its full weights put AAA below
+// its weight and leave CCC inside the rebalance band, so it plans one buy,
+// of AAA, and no sell, and the rule leaves it to the budget (ADR 0026,
+// amendment of 2026-12-25;
 // docs/manual/momentum.md). A dry run sends nothing, so nothing fills and the
 // book stays as it opened. Prices and holdings are invented.
 func momentumCashAccountDryRunLog(t *testing.T) string {
@@ -364,7 +366,7 @@ func momentumCashAccountDryRunLog(t *testing.T) string {
 // cash-account log under the current rules holds a selling month, whose
 // every planned buy is skipped as cash-account-sold and none released, and
 // a following buy-only month, whose buys are planned and released with no
-// skip, so a change to the cash-account rule's skip decides a committed log
+// skip; every release is of an order planned under its own tag, so a change to the cash-account rule's skip decides a committed log
 // differently (ADR 0026, amendment of 2026-12-25; ADR 0016).
 func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
 	id := event.TargetWeightStrategyMomentum
@@ -374,7 +376,17 @@ func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
 	planned := map[string][]event.OrderPlannedPayload{}
 	skipped := map[string][]event.OrderSkippedPayload{}
 	released := map[string]int{}
-	tagOf := map[string]string{}
+	plannedTag := map[string]string{}
+	// release counts a release under its own tag, and fails one of an order
+	// not planned under that tag: a release of a buy the rule skipped is
+	// never planned, so it spends what the rule held back (ADR 0026,
+	// amendment of 2026-12-25, "The rule").
+	release := func(p event.OrderReleasedPayload) {
+		if tag, ok := plannedTag[p.ClientOrderID]; !ok || tag != p.Tag {
+			t.Errorf("%s releases %s %s %s under %q, an order not planned under that tag", path, p.Side, p.InstrumentID, p.ClientOrderID, p.Tag)
+		}
+		released[p.Tag]++
+	}
 	for i, e := range recoverFile(t, path).Entries {
 		decode := func(into any) {
 			if err := json.Unmarshal(e.Envelope.Payload, into); err != nil {
@@ -398,7 +410,7 @@ func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
 			var p event.OrderPlannedPayload
 			decode(&p)
 			planned[p.Tag] = append(planned[p.Tag], p)
-			tagOf[p.ClientOrderID] = p.Tag
+			plannedTag[p.ClientOrderID] = p.Tag
 		case event.OrderSkippedEventType:
 			var p event.OrderSkippedPayload
 			decode(&p)
@@ -406,7 +418,7 @@ func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
 			decode(&p)
-			released[tagOf[p.ClientOrderID]]++
+			release(p)
 		}
 	}
 	if cfg.Execution.CashRule != event.CashRuleCashAccount || cfg.Execution.ShareQuantity != event.ShareQuantityFractional {

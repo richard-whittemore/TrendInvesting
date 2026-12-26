@@ -359,11 +359,13 @@ cash-account rule as `momentum-<rules version>-cash.log`:
   fractional shares, the only share rule it pairs with ([ADR
   0026](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md),
   amendment of 2026-12-25). The account opens holding AAA and CCC beside
-  cash. January is risk-off, so its halved weights trim both holdings: a
-  rebalance that sells, so every planned buy is recorded skipped as
-  `cash-account-sold` and only the sells are released. February is
-  risk-on and plans buys and no sell, so its buys are planned and released
-  with no skip. Nothing fills, so the run holds no unsettled sale proceeds.
+  cash. January is risk-off, so its halved weights sell part of CCC (73
+  of its 200 shares) and would buy AAA, held below its weight, and the
+  Treasury IEF: a rebalance that sells, so both buys are recorded skipped
+  as `cash-account-sold` and only the CCC sell is released. February is
+  risk-on: it plans one buy, of AAA, and no sell, CCC being inside the
+  rebalance band, and that buy is planned and released with no skip.
+  Nothing fills, so the run holds no unsettled sale proceeds.
 - **Boost filled across a restart, 3 sessions** (paper, Boost rules 1.50.0
   on, account `DU0000000`): session 0 releases one buy of SPY to send. The
   venue reports a partial fill of half of it; the engine then crashes, its
@@ -417,7 +419,10 @@ run, and a paper run must name a paper account (its ID begins `DU`): the
 filled log names the invented `DU0000000`, which the replay masks as
 `<account …00>` like any account ID. The logs hold no re-plan after an
 unfilled remainder, no sale proceeds (so no cash-account budget that
-excludes unsettled ones), no `negative-cash` skip, no refusal other than `price-band`,
+excludes unsettled ones), no snapshot whose settled cash differs from its
+total cash (so the cash-account rule's settled-cash cap never binds), no
+buy phase held back by a sell still working (the cash log's January sell
+is cancelled at once, as every dry-run order is), no `negative-cash` skip, no refusal other than `price-band`,
 `engine-degraded` and `engine-halted`, no Halted state from a risk-limit breach, no
 comparison of cash (the filled log's snapshots state no cash) and no
 commission (every fill's is 0), and
