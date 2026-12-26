@@ -200,8 +200,11 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
 			"broker-values-unreadable":   "broker-values-unreadable: no retry; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
+		}, &byHand{}},
+	{"%s: sale of %s withheld, check IBKR before any sale (%s)",
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
+			"unknown-working-sell": "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
 		}, &byHand{}},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",
 		"Approval from this history is blocked: " + blockedAdvice, map[string]string{

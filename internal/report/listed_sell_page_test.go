@@ -73,6 +73,12 @@ func TestAListedSellPageNeverSaysWhoReleasedItAndRecalculatesBeforeAHandSale(t *
 			if len(got) != 1 {
 				t.Fatalf("alerts = %+v", got)
 			}
+			// Pushover shows the title and one line, so the title gives
+			// rule 2's check of IBKR first, never a bare "sell by hand"
+			// (docs/manual/alerts-and-dashboard.md, "Pushover details").
+			if want := "joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)"; got[0].Title != want {
+				t.Errorf("title %q, want %q", got[0].Title, want)
+			}
 			body := got[0].Body
 			for _, want := range []string{"CONTAINMENT REQUIRED", p.Detail, "which may be this program's own", "flat or short"} {
 				if !strings.Contains(body, want) {
@@ -109,7 +115,7 @@ func TestAListedSellPageNeverSaysWhoReleasedItAndRecalculatesBeforeAHandSale(t *
 // 2; docs/manual/states-and-kill-switch.md, "Selling by hand safely", step
 // 5).
 func TestTheListedSellPhoneLineRecalculatesBeforeAHandSale(t *testing.T) {
-	got := report.WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)")
+	got := report.WhatToDo("joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)")
 	for _, want := range []string{"CONTAINMENT REQUIRED", "may be this program's"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the phone line lacks %q: %q", want, got)

@@ -469,6 +469,14 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, hand, handSaleSteps(account, instance, attempt)),
 	}
+	if p.Reason == event.SaleWithheldUnknownWorkingSell {
+		// The listed sell's holding may be flat, short or already covered,
+		// and Pushover shows the title and one line, so the title sends the
+		// owner to IBKR before any hand sale (ADR 0019, note of 2026-12-25,
+		// rule 2: "check IBKR and decide by hand";
+		// docs/manual/alerts-and-dashboard.md, "Pushover details").
+		a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR before any sale (%s)", account, p.InstrumentID, p.Reason)
+	}
 	if attempt.blocked() {
 		a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR by orderRef first (%s)", account, p.InstrumentID, p.Reason)
 	}

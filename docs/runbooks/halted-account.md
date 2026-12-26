@@ -40,7 +40,9 @@ approve.
    is yours. For `unknown-working-sell` that is to cancel every listed sell
    and recalculate from IBKR's executions and holding before any sale by
    hand, selling nothing at or below 98%. The reporter tells you so with the urgent alert
-   `<account>: sale of <instrument> withheld, sell by hand (<reason>)`
+   `<account>: sale of <instrument> withheld, sell by hand (<reason>)`, or
+   for `unknown-working-sell`
+   `<account>: sale of <instrument> withheld, check IBKR before any sale (<reason>)`
    ([states and kill switch](../manual/states-and-kill-switch.md), "The sale
    back to 98%"); sell as "Selling by hand safely" in that chapter says. If
    approval from this history is blocked, the alert is

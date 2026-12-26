@@ -1472,7 +1472,7 @@ func alertOn(t *testing.T, alerts []report.Alert, prefix string) report.Alert {
 	return out[0]
 }
 
-// handSaleTitlePages are the pages whose title says "sell by hand" when the
+// handSaleTitlePages are the pages whose title names a hand sale when the
 // history is not blocked.
 var handSaleTitlePages = []string{"refused", "withheld, values unreadable", "withheld, unknown working sell", "withheld, not positive"}
 
@@ -1496,12 +1496,16 @@ func TestABlockedSalePagesTitleLeadsWithTheOrderRefCheck(t *testing.T) {
 }
 
 // TestAnUnblockedSalePageKeepsItsSellByHandTitle: on every history that
-// blocks nothing the titles stay main's, byte for byte.
+// blocks nothing the titles stay main's, byte for byte, but for the listed
+// sell's, whose holding may be flat, short or already covered, so its title
+// sends the owner to IBKR before any hand sale, not to one (ADR 0019, note
+// of 2026-12-25, rule 2: "check IBKR and decide by hand";
+// docs/manual/alerts-and-dashboard.md, "Pushover details").
 func TestAnUnblockedSalePageKeepsItsSellByHandTitle(t *testing.T) {
 	want := map[string]string{
 		"refused":                        "joint: sale back to 98% refused, sell by hand (SPY)",
 		"withheld, values unreadable":    "joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
-		"withheld, unknown working sell": "joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"withheld, unknown working sell": "joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
 		"withheld, not positive":         "joint: sale of SPY withheld, sell by hand (non-positive-broker-values)",
 	}
 	for history, build := range controlHistories {
