@@ -253,8 +253,9 @@ def mark_fault(payload, version, close=None):
 def check_journal(lines, client_id, mode, report, expect_batch=False):
     """Checks 1 to 4 over the adapter's journal lines for one start.
 
-    Returns (queued, latest, answered, unresolved): whether this start queued
-    a batch; the input IDs answered after the latest batch's queued line and
+    Returns (queued, delivered, latest, answered, unresolved): whether this
+    start queued a batch of its own (not one taken up after a stop); whether
+    its latest batch was delivered whole, fresh or resumed; the input IDs answered after the latest batch's queued line and
     before its outcome line (the records that batch is judged by, check 5);
     every input ID this start delivered (whose decisions check 6 reads); and
     the names whose contract the adapter could not resolve.
@@ -327,6 +328,7 @@ def check_journal(lines, client_id, mode, report, expect_batch=False):
     waits = [m.group(1) for m in (WAITS.search(line) for line in text) if m]
     caught = [m for m in (CAUGHT_UP.search(line) for line in text) if m]
     last = outcomes[-1] if outcomes else None
+    delivered = False
     latest = batches[-1] if batches else None
     if last is not None and last["outcome"] == "waiting" and (latest is None or latest["outcome"] is not last):
         # The newest word on the stream is a batch still waiting for its reading: an earlier batch delivered
@@ -342,6 +344,7 @@ def check_journal(lines, client_id, mode, report, expect_batch=False):
             report.fail("the batch files={} ended {} with {} of {} inputs answered and {} struck off ({})".format(
                 o["files"], o["outcome"], o["answered"], o["inputs"], o["struck"], o["reason"]))
         elif latest["resumed"]:
+            delivered = True
             # Taken up after a stop: its lines count the inputs that were still
             # to send (delivery.Deliverer.resume); the start that queued it sent
             # the rest, its records among them.
@@ -349,6 +352,7 @@ def check_journal(lines, client_id, mode, report, expect_batch=False):
                       "{} already committed)".format(latest["run"], latest["files"], latest["inputs"], o["answered"],
                                                      o["struck"]))
         else:
+            delivered = True
             report.ok("queued run={} files={} inputs={} (delivered: {} answered, {} already committed)".format(
                 latest["run"], latest["files"], latest["inputs"], o["answered"], o["struck"]))
     else:
@@ -365,12 +369,13 @@ def check_journal(lines, client_id, mode, report, expect_batch=False):
                         "stream no new file since ...; caught up\"): nothing shows this start delivered or needed to")
     unresolved = sorted({m.group(1) for m in (UNRESOLVED.search(line) for line in text) if m})
     # A resumed batch's records went before the stop: its own checks (5) were the queuing start's.
-    return bool(batches) and not latest["resumed"], (latest["answered"] if latest else []), answered, unresolved
+    return bool(batches) and not latest["resumed"], delivered, (latest["answered"] if latest else []), answered, unresolved
 
 
-def check_engine_log(path, snapshot_version, mode, report, queued, answered, latest=()):
+def check_engine_log(path, snapshot_version, mode, report, queued, answered, latest=(), delivered=False):
     """Checks 5 to 7 over the engine's durable log at path: the latest batch's records among the inputs it delivered
-    (latest), and the decisions in reply to every input this start delivered (answered)."""
+    (latest), and the decisions in reply to every input this start delivered (answered). delivered says the latest
+    batch reached the engine whole: only then is a missing decision said to be the batch's own."""
     try:
         found = _committed_groups(path)
     except ResolveRefused as err:
@@ -405,7 +410,7 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
     decided = [e for e in decisions if e["type"] == DECIDED]
     if not decided:
         due = NOT_YET.get(header["strategy_version"].partition("/")[0])
-        if queued:
+        if delivered:
             # A batch this start delivered that drew no decision is not reassurance by the rule's schedule alone.
             report.note("no decision yet: this start's batch drew no decision" + ("; " + due if due else ""))
         else:
@@ -481,7 +486,7 @@ def _check_batch(inputs, snapshot_version, report):
 def run(journal_path, engine_log_path, client_id, snapshot_version, mode, account="", expect_batch=False):
     """(lines, status) of the probe: every check's line, then passed (0) or FAILED (1)."""
     report = Report()
-    queued, latest, answered = False, [], []
+    queued, delivered, latest, answered = False, False, [], []
     try:
         with open(journal_path, encoding="utf-8") as f:
             journal = f.read().splitlines()
@@ -491,10 +496,10 @@ def run(journal_path, engine_log_path, client_id, snapshot_version, mode, accoun
     if journal is not None:
         if not [line for line in journal if line.strip()]:
             report.fail("the adapter's journal {} is empty: give the lines of its start".format(journal_path))
-        queued, latest, answered, unresolved = check_journal(journal, client_id, mode, report, expect_batch)
+        queued, delivered, latest, answered, unresolved = check_journal(journal, client_id, mode, report, expect_batch)
         if unresolved:
             report.note("contracts not resolved (no mark, so no order for them): {}".format(", ".join(unresolved)))
-    check_engine_log(engine_log_path, snapshot_version, mode, report, queued, answered, latest)
+    check_engine_log(engine_log_path, snapshot_version, mode, report, queued, answered, latest, delivered)
     if report.failures:
         report.lines.append("probe: FAILED, {} check(s)".format(report.failures))
     else:

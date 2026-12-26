@@ -1242,6 +1242,36 @@ class ProbeEvidenceTests(ProbeTests):
         self.assertNoDecisionNote("boost/1.48.0+abc", "Boost decides each session after its warm-up, after the "
                                   "close, from the morning delivery after it")
 
+    def resumed_journal(self, journal):
+        """journal with its batch replaced by one taken up after a stop, its one remaining input delivered."""
+        lines = journal.read_text().splitlines()
+        made = [l for l in lines if "ibkr stream queued" not in l and OUTCOME not in l and " input=" not in l]
+        made += ["x ibkr stream queued run={} files=trad-ira-2027-01-14.jsonl inputs=1 resumed=1".format(RUN),
+                 "x ibkr input=marketdata:session-closed:2027-01-14 type=market.session.closed answered with 0 decisions",
+                 "x ibkr stream batch files=trad-ira-2027-01-14.jsonl inputs=1 answered=1 struck=0 resumed=1 "
+                 "outcome=delivered reason=every input answered or already committed"]
+        return self.written(made)
+
+    def written(self, lines):
+        path = self.dir / "made.txt"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def test_a_resumed_batch_this_start_delivered_that_drew_no_decision_says_so(self):
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+        status, lines = self.probe_unchained(self.resumed_journal(self.restamped("momentum/1.48.0+abc")))
+        self.assertEqual(status, 0, lines)
+        self.assertIn("probe: no decision yet: this start's batch drew no decision; " + rule, lines)
+
+    def test_a_batch_that_never_reached_the_engine_whole_is_not_said_to_have_drawn_no_decision(self):
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+        lines = [re.sub(r"outcome=delivered", "outcome=waiting", l) if OUTCOME in l else l
+                 for l in self.restamped("momentum/1.48.0+abc").read_text().splitlines()]
+        status, out = self.probe_unchained(self.written(lines))
+        self.assertEqual(status, 1, out)
+        self.assertIn("probe: no decision yet: " + rule, out)
+        self.assertFalse(any("drew no decision" in l for l in out), out)
+
     def test_a_negative_net_liquidation_fails_naming_the_field(self):
         journal = self.tampered("account.snapshot", lambda p: p.update(net_liquidation=-5.0))
         status, lines = self.probe_unchained(journal)

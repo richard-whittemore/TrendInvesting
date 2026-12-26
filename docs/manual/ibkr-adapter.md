@@ -900,7 +900,7 @@ probe: ok holdings: none
 probe: ok reconciliation journalled (1)
 probe: ok <n> mark(s) at version 3, <n> session close(s), the last <time>
 probe: ok no order released to be sent and none refused for a missing mark
-probe: no decision yet: the first is made at the close of a month's last session, from the morning delivery after it
+probe: no decision yet: this start's batch drew no decision; the first is made at the close of a month's last session, from the morning delivery after it
 probe: passed
 ```
 
@@ -1003,13 +1003,20 @@ the month-end wording above for Momentum ([momentum](momentum.md), "1. When"),
 for Boost ([Boost](boost.md), "The rule in plain words"; "Before the first
 decision: the warm-up", where sessions before the first decision session only
 feed the readings), and `no decision yet: this start recorded no target
-decision` for a log of any other strategy. When this start delivered a batch
-and no decision came back, the note says so first and then gives the
+decision` for a log of any other strategy. When this start's latest batch was delivered whole (fresh, or resumed after a
+stop with its remaining inputs delivered) and no decision came back, the note
+says so first and then gives the
 strategy's wording: `no decision yet: this start's batch drew no decision; <the
 wording above>` (for a log of any other strategy, only `no decision yet: this
-start's batch drew no decision`). It is a note, never a failure, but it is not
-reassurance: look in the record for why the batch drew no decision
-([Boost](boost.md), "What you see in the record"). For Boost's paper start, use
+start's batch drew no decision`). A batch that was queued but did not reach the engine whole (waiting, dropped or without an
+outcome) gets the strategy's plain wording, never "drew no decision": the batch
+check names it as a failure. The note is never a failure itself. No decision is
+the normal result for a Momentum batch whose sessions hold no month's last
+session ([Momentum](momentum.md), "1. When") and for Boost's warm-up sessions
+before the first decision session ([Boost](boost.md), "Before the first
+decision: the warm-up"). Only otherwise is it not reassurance: look in the
+record for why the batch drew no decision ([Boost](boost.md), "What you see in
+the record"). For Boost's paper start, use
 `--mode paper --client-id 11 --snapshot-version 3` against
 `ti-adapter-boost`'s journal and Boost's log (marks at version 2).
 

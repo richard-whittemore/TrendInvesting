@@ -60,13 +60,13 @@ class NoDecisionYet(unittest.TestCase):
     engine's log header names: Momentum at a month's last session (docs/manual/momentum.md, "1. When"), Boost every
     session (docs/manual/boost.md, "The rule in plain words"), and neither when the header names another."""
 
-    def note(self, strategy_version, queued=False):
+    def note(self, strategy_version, queued=False, delivered=False):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "engine.log"
             path.write_text(chained([header(strategy_version)] + log_group(
                 1, [("input", "market.session.closed", 1, {"period_end": "x"})])))
             report = Report()
-            check_engine_log(str(path), 4, "dry-run", report, queued, ["e:1"])
+            check_engine_log(str(path), 4, "dry-run", report, queued, ["e:1"], delivered=delivered)
         if not queued:
             self.assertEqual(report.failures, 0, report.lines)
         notes = [line for line in report.lines if line.startswith("probe: no decision yet")]
@@ -90,7 +90,7 @@ class NoDecisionYet(unittest.TestCase):
                                                    "from the morning delivery after it"),
                               ("unknown", None)):
             with self.subTest(version=version):
-                self.assertEqual(self.note(version, queued=True),
+                self.assertEqual(self.note(version, queued=True, delivered=True),
                                  "probe: no decision yet: this start's batch drew no decision"
                                  + ("; " + rule if rule else ""))
 
