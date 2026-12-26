@@ -966,6 +966,35 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	}
 }
 
+// TestAPairedInputOfAnotherTypeIsRefusedWhenUnreadable: the latest
+// snapshot's paired reading is found by its ID alone (docs/manual/
+// reconciliation.md), so an input of another type under that ID, which no
+// reconciliation result names, reaches the cash reader: one this build
+// cannot read at its version or decode is refused, never taken as cash
+// evidence (ADR 0015; ADR 0019).
+func TestAPairedInputOfAnotherTypeIsRefusedWhenUnreadable(t *testing.T) {
+	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
+		map[string]string{"account_id": "joint"})
+	other := func(version uint32, payload any) journal.Entry {
+		return recorded(t, journal.KindInput, "a:account.reconciliation", "synthetic.other", version, payload)
+	}
+	readable := event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}
+	unread := event.ReconciliationFractionalVersion + 1
+	undecodable := other(event.ReconciliationSchemaVersion, readable)
+	undecodable.Envelope.Payload = json.RawMessage(`not json`)
+	for name, tc := range map[string]struct {
+		entry journal.Entry
+		want  string
+	}{
+		"unread version": {other(unread, readable), fmt.Sprintf("a:account.reconciliation in run-1.log is at schema version %d", unread)},
+		"undecodable":    {undecodable, "engine: decode a:account.reconciliation in run-1.log"},
+	} {
+		if _, err := restart.ReadEndState(started(snapshot, tc.entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, tc.want)
+		}
+	}
+}
+
 // TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope: a
 // Degraded scope can name orders, and "an affected order freezes its
 // instrument" (ADR 0019, amended 2026-09-24); a restart never narrows a
