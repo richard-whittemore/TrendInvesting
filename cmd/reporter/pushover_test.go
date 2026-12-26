@@ -781,18 +781,19 @@ func TestTheRehearsalReinstallsTheForwarderAfterEveryCreateAndChecksItAfterEvery
 // "Pushover details"). The room is exact, not general: under every chain
 // cause, a repeated-key break's marker included, the key stays whole while
 // three times the account's length plus both log names' lengths is at most
-// historyPageNameBudget, 147: a 20-character account between log names of 43
-// and 44 characters. A repeated-key break has the longest key, and one
-// character more cuts it, so the budget is exact. The engines' real
-// names are far shorter (accounts boost, trad-ira and roth-ira; logs named
-// like run-2026-10-24.log, from run.env's TI_RUN), so a longer instruction
-// that shrinks the budget fails here first.
+// historyPageNameBudget, 86: the longest named dry-run account in
+// deploy/etc/engines, trad-ira (an IBKR number is redacted whole), between
+// log names of 31 characters each, the limit the manual states. A
+// repeated-key break has the longest key, and one character more cuts it,
+// so the budget is exact. The engines' real log
+// names are shorter (named like run-2026-10-24.log, from run.env's TI_RUN),
+// so a longer instruction that shrinks the budget fails here first.
 func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {
-	const account = "momentum-ira-paper-2"
-	const historyPageNameBudget = 3*len(account) + 43 + 44
+	const account = "trad-ira"
+	const historyPageNameBudget = 3*len(account) + 31 + 31
 	logName := func(n int) string { return "run-" + strings.Repeat("x", n-len("run-.log")) + ".log" }
 	page := func(previous int, cause, reason string) (report.Alert, string) {
-		broken := &restart.ChainError{Run: logName(43), Previous: logName(previous), Cause: cause, Reason: reason}
+		broken := &restart.ChainError{Run: logName(31), Previous: logName(previous), Cause: cause, Reason: reason}
 		a := report.HistoryUnavailableAlert(account, report.History{Broken: broken}, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC))
 		return a, pushoverMessage(a)
 	}
@@ -808,11 +809,11 @@ func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {
 	}
 	for name, reason := range cases {
 		cause, _, _ := strings.Cut(name, " ")
-		if a, msg := page(historyPageNameBudget-3*len(account)-43, cause, reason); !whole(a, msg) {
+		if a, msg := page(historyPageNameBudget-3*len(account)-31, cause, reason); !whole(a, msg) {
 			t.Errorf("%s: the page (%d characters) cut the title or the key %q", name, utf8.RuneCountInString(msg), a.Key)
 		}
 	}
-	if a, msg := page(historyPageNameBudget-3*len(account)-43+1, restart.CauseUnreadable, repeats); whole(a, msg) || !strings.HasSuffix(a.Key, ":repeats-key") {
+	if a, msg := page(historyPageNameBudget-3*len(account)-31+1, restart.CauseUnreadable, repeats); whole(a, msg) || !strings.HasSuffix(a.Key, ":repeats-key") {
 		t.Errorf("one character past the budget still keeps the repeated-key key %q whole: the budget stated here is no longer exact", a.Key)
 	}
 }
