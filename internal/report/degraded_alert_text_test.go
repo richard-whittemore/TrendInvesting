@@ -422,25 +422,46 @@ func TestAnInstrumentResultAfterAnApprovedIncidentJoinsKnownAndUnknownScope(t *t
 // TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders: a
 // pending cash read moves no state (ADR 0019, amended 2026-10-21), so the
 // account stays in the carried incident's state, unknown orders included;
-// a carried Halted incident names no scope, so nothing is added to it.
+// a carried Halted incident names no scope, so nothing is added to it. A
+// kill-switch record that does not read leaves the switch possibly off, so
+// the advice to stop the unknown orders with it stays.
 func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing.T) {
+	const frozen = "treat the instruments of any orders the incident in force named as frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); " +
+		"sells of other instruments continue"
+	const staysOnCash = "it remains Degraded on cash if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first."
 	for _, c := range []struct {
 		state string
 		cash  []string
+		kill  string
 		want  string
 	}{
-		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; buys"},
-		{event.EngineStateHalted, nil, "the account stays Halted; buys"},
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
+			frozen + "; " + staysOnCash + unknownOrdersNote},
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "unread", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
+			frozen + "; the kill switch's latest record cannot be read, so it may be engaged, and if it is, every order is refused but the one sale back to 98%: buys and every other sell; " +
+			staysOnCash + unknownOrdersNote},
+		// An engaged switch already stops those orders, so the note
+		// advising it is left out.
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "engaged", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; the kill switch is engaged, so every order is refused but the one sale back to 98%: buys and every other sell; " +
+			staysOnCash},
+		{event.EngineStateHalted, nil, "", "the account stays Halted; while it is Halted every order is refused but the one sale back to 98%: buys and every other sell;"},
 	} {
 		s := newStream(t)
 		s.approveIncident(0, "operator-run-approved:x", c.state, nil, c.cash)
+		if c.kill != "" {
+			s.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill:0", day(0),
+				event.KillSwitchPayload{AccountID: s.accountID(), AsOf: day(0), Engaged: c.kill == "engaged", Operator: "owner", Detail: "by hand"})
+			if c.kill == "unread" {
+				s.out[len(s.out)-1].SchemaVersion = 99
+			}
+		}
 		s.pendingRead(1, "reconciliation:1", -1230, "")
 		got := reconciliationAlerts(t, s)
 		if len(got) != 1 {
 			t.Fatalf("%s: reconciliation alerts = %d", c.state, len(got))
 		}
 		for name, body := range map[string]string{"body": got[0].Body, "public body": got[0].PublicBody} {
-			if !contains(body, c.want) {
+			if !contains(body, c.want) || (c.kill == "engaged" && strings.Contains(body, unknownOrdersHead)) {
 				t.Errorf("%s %s =\n%s\nwant it to contain\n%s", c.state, name, body, c.want)
 			}
 		}
