@@ -1457,6 +1457,87 @@ func TestTheReportBlocksExactlyWhereTheToolRefuses(t *testing.T) {
 	}
 }
 
+// toolListed are the orders the operator tool's refusal of a blocked log
+// names as ones the listing may hold, and pageChecked are the orderRefs a
+// blocked page's tail sends the owner to check at IBKR.
+var (
+	toolListed  = regexp.MustCompile(`may list order\(s\) (.+?), released before it`)
+	pageChecked = regexp.MustCompile(`by orderRef for (.+?), and raise it`)
+)
+
+// TestABlockedPageChecksTheOrdersTheToolNames: on the two blocked histories
+// below, every sale page's every tail sends the owner to check at least the
+// incident's sales the operator tool's refusal says the listing may hold (the
+// tool also lists orders a -never-sent file names, which the page leaves
+// out; these histories have none) (ADR 0019, amended
+// 2026-10-17, reading 4; docs/manual/restart.md, "A listing that could name
+// the sale"; restart.ReadEndState). With two of the incident's sales released
+// before the one listing (the first retired as never sent, which frees the
+// attempt, then a second), the page names both, as the tool does. With the
+// second sale released after the first such listing and another listing
+// following, the tool stops at the first listing and names the first sale
+// alone, while the page names both: a superset, the safe side, since a
+// cancel at IBKR could hit either sale or the evidence of it.
+func TestABlockedPageChecksTheOrdersTheToolNames(t *testing.T) {
+	histories := map[string]struct {
+		build      func(s *stream)
+		tool, page string
+	}{
+		"both released before the listing": {func(s *stream) {
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("sale-1", "joint")
+			s.laterSale(1, "sale-2")
+			s.unreadableListing(1)
+		}, "sale-1, sale-2", "sale-1, sale-2"},
+		"the second released after the first listing": {func(s *stream) {
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.unreadableListing(0)
+			s.retiredUnsent("sale-1", "joint")
+			s.laterSale(1, "sale-2")
+			s.unreadableListing(1)
+		}, "sale-1", "sale-1, sale-2"},
+	}
+	for history, h := range histories {
+		for page, c := range salePages {
+			t.Run(history+"/"+page, func(t *testing.T) {
+				s := newStream(t)
+				h.build(s)
+				c.add(s)
+				_, err := restart.ReadEndState(toolEntries(s), "joint", "run.log")
+				if err == nil {
+					t.Fatal("the tool reads the log, want it refused over the listing")
+				}
+				m := toolListed.FindStringSubmatch(err.Error())
+				if len(m) != 2 {
+					t.Fatalf("the tool's refusal names no listed orders: %v", err)
+				}
+				if m[1] != h.tool {
+					t.Fatalf("setup: the tool names %q, want %q", m[1], h.tool)
+				}
+				for path, alerts := range readers(t, s, "boost", c.paths...) {
+					body := pageOn(t, alerts, c.key)
+					tails := pageChecked.FindAllStringSubmatch(body, -1)
+					if len(tails) == 0 {
+						t.Errorf("%s: the page names no orders to check:\n%s", path, body)
+					}
+					for _, got := range tails {
+						if got[1] != h.page {
+							t.Errorf("%s: the page checks %q, want %q (the tool names %q):\n%s", path, got[1], h.page, h.tool, body)
+						}
+						for _, id := range strings.Split(h.tool, ", ") {
+							if !slices.Contains(strings.Split(got[1], ", "), id) {
+								t.Errorf("%s: the page leaves out %s, which the tool names", path, id)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 // alertOn is the one alert keyed with prefix.
 func alertOn(t *testing.T, alerts []report.Alert, prefix string) report.Alert {
 	t.Helper()

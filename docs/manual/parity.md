@@ -451,7 +451,7 @@ so is the owner's runbook for making its four backtests by hand in
 QuantConnect's web IDE and comparing them
 ([`docs/research/parity-892-runbook.md`](../research/parity-892-runbook.md),
 2026-12-24); its runs are pending, and the IRA has traded on paper since
-2026-11-30 without it. A PASS from its comparison is provisional: it is cmd/parity's PASS plus format checks, and the checks table is not yet read row by row nor fill quantities reconciled with each order's quantity and final status (the runbook, Step 5).
+2026-11-30 without it. A PASS from its comparison is provisional: it is cmd/parity's PASS plus format checks, with the checks table read row by row and each order's fill quantities reconciled with its quantity and final status, until the supervisor records it as complete evidence (the runbook, Step 5).
 
 - **The template.** `momentum/ira_parity_log.py` gains four settings. Only
   `SHARE_QUANTITY` is a switch, `"whole"` by default so the October IRA runs

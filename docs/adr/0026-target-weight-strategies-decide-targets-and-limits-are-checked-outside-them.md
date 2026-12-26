@@ -2798,6 +2798,10 @@ Implementation follows in steps. The manual's "Built today and not built
 yet" table and `docs/manual/operator.md`, "When a settled record fails its
 check", say which parts are built.
 
+## Note (2026-12-26, ratified by the supervisor): a queued retirement is checked at IBKR again before it is sent
+
+Amends "The adapter" in the amendment of 2026-10-22. A retirement already queued in the outbox is checked again just before it is sent. The relay reads IBKR's open orders and today's executions afresh, only on a link that is up and reconciled and does not change during the read. A read that is cut off, or made on a link that changed, holds the retirement unsent. If IBKR shows the order's tag, or the relay's record already says IBKR showed it, the adapter records it at the broker (`at-broker`, the decision and then the mark), keeps the retirement queued and unsent, and stops. It stops again at every start until the owner settles it with `resolve --sent`, which strikes off every retirement of the order. A queued retirement the relay cannot match to one order and its retiring input stops the adapter with nothing read, sent or struck. Stated limits: an order IBKR ended in an earlier session is not read (ADR 0025 point 5), and a retirement already sent and awaiting the engine's reply is asked for again unchecked (ADR 0027 section 4). In both cases the engine's refusal of a later venue report on a retired order is the backstop, and it holds only once IBKR reports on the order. A quiet open Boost order after a delivered retirement sends no venue report, and Boost has no rule refusing a broker listing that shows a retired order (Momentum has one, by the note of 2026-12-24), so that order has no engine backstop, pending the owner's decision on #1975.
+
 ## Note (2026-12-26, ratified by the supervisor): cash-account is D7-F only
 
 The supervisor ratified this stricter rule under the owner's standing

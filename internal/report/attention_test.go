@@ -202,12 +202,17 @@ func (s *stream) settled(n int, input string, explained bool) {
 	s.caused("later:" + input)
 }
 
+// reconciliationLine is a reconciliation that needs action's phone line: the
+// every-alert opener, then the recovery runbook (alerts-and-dashboard.md,
+// "Pushover details").
+const reconciliationLine = "Read this alert and every other alert first: if any says approval from this history is blocked or \"check IBKR by orderRef first\", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it; otherwise follow docs/runbooks/reconciliation.md, \"First, in every case\"."
+
 // TestWhatToDoAboutAReconciliationGoesByWhetherItNeedsAction: an increase and
 // a decrease found pending share one title, and only the increase, which is
 // for information, is spared the recovery runbook (alerts-and-dashboard.md,
 // "Action needed or for information").
 func TestWhatToDoAboutAReconciliationGoesByWhetherItNeedsAction(t *testing.T) {
-	const runbook = "Follow docs/runbooks/reconciliation.md, \"First, in every case\"."
+	const runbook = reconciliationLine
 	for _, c := range []struct {
 		name      string
 		change    int64
@@ -244,7 +249,7 @@ func TestWhatToDoAboutAnyOtherKindIsWhatItsTitleSays(t *testing.T) {
 		}
 		// The title is a reconciliation's, so the kind alone decides.
 		a := report.Alert{Kind: k, NoAction: true, Title: "joint: reconciliation pending-cash-read (close:reconciliation:1)"}
-		if got, want := report.WhatToDoAbout(a), "Follow docs/runbooks/reconciliation.md, \"First, in every case\"."; got != want || got != report.WhatToDo(a.Title) {
+		if got, want := report.WhatToDoAbout(a), reconciliationLine; got != want || got != report.WhatToDo(a.Title) {
 			t.Errorf("%q: WhatToDoAbout = %q, want %q", k, got, want)
 		}
 	}

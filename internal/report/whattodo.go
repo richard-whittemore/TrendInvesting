@@ -51,6 +51,23 @@ const acknowledgeAlert = `Run operator acknowledge with the full key, looking it
 // reading 4; docs/manual/alerts-and-dashboard.md, "Pushover details").
 const readFullAlertFirst = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
 
+// readEveryAlertFirst opens the phone line of every page whose body cannot
+// say approval from this history is blocked but whose line names an order, a
+// cancel, a fresh run, a resume, an engine or adapter start, a hand sale, or
+// a runbook, manual row or table that leads to one: only another alert can
+// say the history is blocked, so the line holds the owner from all of those
+// until every alert is read, and fails closed when they cannot all be read
+// (ADR 0019, amended 2026-10-17, reading 4; fail closed, AGENTS.md;
+// docs/manual/alerts-and-dashboard.md, "Pushover details"). It cannot warn of
+// a blocked history that no alert has announced yet.
+const readEveryAlertFirst = "Read this alert and every other alert first: if any says approval from this history is blocked or \"check IBKR by orderRef first\", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it"
+
+// everyAlertFirst puts line behind readEveryAlertFirst: the line's own steps
+// come only after "; otherwise ", with its first letter lowercased.
+func everyAlertFirst(line string) string {
+	return readEveryAlertFirst + "; otherwise " + strings.ToLower(line[:1]) + line[1:]
+}
+
 // handSaleStop is the guard a hand sale waits for (states-and-kill-switch.md,
 // "Selling by hand safely", step 1).
 const handSaleStop = "stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard)"
@@ -102,21 +119,21 @@ const blockedStopFirst = "first " + handSaleStop + ", and keep both stopped."
 // row changed alone fails the audit.
 var whatToDo = []whatToDoEntry{
 	{"%s: reconciliation %s (%s)",
-		"Follow docs/runbooks/reconciliation.md, \"First, in every case\".", nil, nil},
+		everyAlertFirst("Follow docs/runbooks/reconciliation.md, \"First, in every case\"."), nil, nil},
 	{"%s: order refused (%s)",
-		"Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do.", nil, nil},
+		everyAlertFirst("Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do."), nil, nil},
 	{"%s: no recorded mark for %s",
-		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); then the runbook.", nil, nil},
+		everyAlertFirst("Check the adapter is receiving prices (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); then the runbook."), nil, nil},
 	{"%s: sale of %s withheld (%s)",
 		readFullAlertFirst + "; otherwise check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
 	{"%s: engine %s (%s)",
-		acknowledgeAlert + ", then follow the halted-account runbook.", nil, nil},
+		everyAlertFirst(acknowledgeAlert + ", then follow the halted-account runbook."), nil, nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
 		readFullAlertFirst + "; otherwise find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil, nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
 		readFullAlertFirst + "; otherwise find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, then read the full alert for how to start again.", nil, nil},
 	{"%s: decision withheld (%s)",
-		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil, nil},
+		everyAlertFirst("Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do."), nil, nil},
 	{"%s: no engine heartbeat",
 		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>.", nil, nil},
 	{"%s: the orders in the journal cannot be read",
@@ -124,7 +141,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the reporter cannot read the journal",
 		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it.", nil, nil},
 	{"%s: the run's settings file is missing",
-		"Write run.env back as docs/runbooks/durable-log.md, \"Restarting an engine\", says; the next firing follows the log.", nil, nil},
+		everyAlertFirst("Write run.env back as docs/runbooks/durable-log.md, \"Restarting an engine\", says; the next firing follows the log."), nil, nil},
 	{"%s: the reporter cannot check the heartbeat",
 		"Install a build whose calendar covers the year.", nil, nil},
 	{"%s: the reporter cannot deliver to %s",
@@ -138,9 +155,9 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the history of earlier runs is unavailable",
 		"If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal (docs/manual/restart.md); otherwise, before any restart, restore the earlier log the full text names from a backup as the engine wrote it, keeping its modification time and owned by ti-trader, and check that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: a restored log looks newer than the current run",
-		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
+		everyAlertFirst("Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\")."), nil, nil},
 	{"%s: rebalance withheld (%s)",
-		"Read the reason in the title and the row of that reason in the chapter that explains it.", nil, nil},
+		everyAlertFirst("Read the reason in the title and the row of that reason in the chapter that explains it."), nil, nil},
 	{"%s: reading after the close could not stand for the close",
 		"Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session.", nil, nil},
 	{"%s: %s withheld this month (missing mark: %s — %s)",
@@ -148,7 +165,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the server's clock failed its check",
 		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]allowance{"": {"the clock check run by hand, not an order", []string{"Run the check by hand"}}}}},
 	{"%s: IB Gateway is logged out",
-		"Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
+		everyAlertFirst("Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\")."), nil, nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
 		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
 	{"%s: sell of %s released for sending, state unverified (latest session read ending %s)",
@@ -182,11 +199,11 @@ var whatToDo = []whatToDoEntry{
 	{"%s: broker snapshot could not read %s",
 		"Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA).", nil, nil},
 	{"%s: broker snapshot record could not be read",
-		"Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\".", nil, nil},
+		everyAlertFirst("Look at the account in IBKR's own app and read the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); if the adapter has stopped, settle it by the IBKR adapter chapter, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", then, after an approved fresh run of the engine, the row \"awaits its reply from an earlier engine run\"."), nil, nil},
 	{"%s: sale back to 98%% released for sending (%s)",
 		"Find the client order ID in the full alert on your private ntfy server or the dashboard, then check IBKR for an order with that order reference.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
-		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
+		everyAlertFirst("If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR."), nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",
 		"Check IBKR for this order and its executions before acting: a fill after IBKR ended the order, or one whose count is in doubt, may bring no further alert.", nil, nil},
 	{"%s: sale back to 98%% failed (%s, %s)",
@@ -218,31 +235,31 @@ var whatToDo = []whatToDoEntry{
 			"unknown-working-sell": {"the reason's own name, which orders no sale, comes before the guard", []string{"unknown-working-sell"}},
 		}}},
 	{"%s: sell of %s ended %s, %s shares still held",
-		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{}},
+		everyAlertFirst("Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says."), nil, &byHand{}},
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
-		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+		everyAlertFirst("Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says."), nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
 		}}},
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told",
-		"Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+		everyAlertFirst("Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says."), nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later decision may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
 		}}},
 	{"%s: sell of %s held back, %s of its %s shares counted as already being sold",
-		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, &byHand{exempt: map[string]allowance{
+		everyAlertFirst("If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says."), nil, &byHand{exempt: map[string]allowance{
 			"": {"it clears an incident and starts a fresh run to release the held sell, and orders no sale by hand", []string{"leaves the sell refused", "an open sell of it", "the sell ended", "\"A sell held back\""}},
 		}}},
 	{"%s: state at reporter start: %s",
 		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and its full key, read on the server (operator, \"Acknowledging an alert\").", nil, nil},
 	{"%s: %s failed",
-		"Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.", nil, nil},
+		everyAlertFirst("Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says."), nil, nil},
 	{"%s: %s still failing",
-		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.", nil, nil},
+		everyAlertFirst("Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel."), nil, nil},
 	{"%s: waiting for a complete IBKR reading since %s",
-		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own and sends nothing that waits for it until a reading is complete.", nil, nil},
+		everyAlertFirst("Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own and sends nothing that waits for it until a reading is complete."), nil, nil},
 	{"%s: delivery %s waits for a complete IBKR reading",
-		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil, nil},
+		everyAlertFirst("Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete."), nil, nil},
 	{"%s: %d deliveries wait for a complete IBKR reading",
-		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil, nil},
+		everyAlertFirst("Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete."), nil, nil},
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil, nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary

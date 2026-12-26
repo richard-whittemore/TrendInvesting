@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -794,4 +796,172 @@ func committedFromRawLines(t *testing.T, path string) (journal.Recovery, rawComm
 		}
 	}
 	return recovery, commit
+}
+
+// overlongFragments are the final fragments longer than any line the writer
+// writes that a log may end in after its committed groups: plain bytes, and
+// the exact mark of a clean stop followed by a zero-filled region, the shape
+// a power loss can leave (ADR 0027 §5).
+var overlongFragments = map[string]func(recovery journal.Recovery) []byte{
+	"plain bytes": func(journal.Recovery) []byte { return bytes.Repeat([]byte("x"), 8<<20+1) },
+	"after the stop mark": func(recovery journal.Recovery) []byte {
+		mark := fmt.Sprintf(`{"stopped":{"sequence":%d,"record_hash":%q}}`, len(recovery.Entries), recovery.FinalRecordHash)
+		return append([]byte(mark), make([]byte, 9<<20)...)
+	},
+}
+
+// appendFragment appends fragment to the log at path.
+func appendFragment(t *testing.T, path string, fragment []byte) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(fragment); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// refuseOnTheRefusal runs opts and wants the committed refusal's stop for a
+// person, and none of the advice for a log that is unrecoverable or cannot
+// be read: no set-aside step, no fault to fix, no give-up steps.
+func refuseOnTheRefusal(t *testing.T, name string, opts options) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := run(ctx, opts, io.Discard)
+	cancel()
+	if err == nil {
+		t.Fatalf("%s: run() went on past a committed refusal", name)
+	}
+	assertRefusalStop(t, name, err)
+	if _, statErr := os.Stat(opts.logPath); !os.IsNotExist(statErr) {
+		t.Errorf("%s: the refused run left a durable log behind", name)
+	}
+}
+
+// assertRefusalStop wants err to be the committed refusal's stop for a
+// person and nothing else.
+func assertRefusalStop(t *testing.T, name string, err error) {
+	t.Helper()
+	var refused *refusedDamagedLogError
+	if !errors.As(err, &refused) {
+		t.Errorf("%s: %v is not a refused damaged log", name, err)
+	}
+	for _, want := range []string{"the run stopped for a person at", "Do not start on this log. Do not quarantine the log."} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q does not say %q", name, err, want)
+		}
+	}
+	for _, advice := range []string{"and start again", "could not be read", "fix the fault", "give-up", quarantineFolder + "/", "An unrecoverable log"} {
+		if strings.Contains(err.Error(), advice) {
+			t.Errorf("%s: %q gives advice for another case, %q", name, err, advice)
+		}
+	}
+}
+
+// A final fragment longer than any line the writer writes is damage, but it
+// never turns a committed refusal's stop for a person into advice to set
+// the log aside, whether or not it begins with the mark of a clean stop:
+// both starts still stop on the refusal (ADR 0027, note of 2026-12-25,
+// second; docs/manual/restart.md).
+func TestAnOverlongFragmentKeepsTheRefusalStop(t *testing.T) {
+	for name, fragment := range overlongFragments {
+		t.Run(name, func(t *testing.T) {
+			first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+			log := recoverFile(t, first.logPath)
+			path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+			recovered := recoverFile(t, path)
+			appendFragment(t, path, fragment(recovered))
+			if _, err := journal.RecoverLog(bytes.NewReader(readFile(t, path))); err == nil {
+				t.Fatal("the log with an overlong fragment recovered without damage")
+			}
+			dir := filepath.Dir(path)
+			next := boostOptions(t, dir)
+			next.resumePath = path
+			refuseOnTheRefusal(t, "resume", next)
+
+			next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+			next.approvalPath = writeApproval(t, dir, filepath.Base(path), recovered.FinalRecordHash, false)
+			refuseOnTheRefusal(t, "fresh run", next)
+		})
+	}
+}
+
+// An older log whose committed refusal sits behind an overlong fragment
+// still stops both starts when a newer run follows it: every log in the
+// directory is read to find the latest run, and that read stops for a
+// person on the refusal, never passing the damaged log over and never
+// advising it be set aside (ADR 0027, note of 2026-12-25, second;
+// docs/manual/restart.md; fail closed, AGENTS.md).
+func TestAnOlderOverlongFragmentKeepsTheRefusalStop(t *testing.T) {
+	for name, fragment := range overlongFragments {
+		t.Run(name, func(t *testing.T) {
+			first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+			log := recoverFile(t, first.logPath)
+			older := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+			appendFragment(t, older, fragment(recoverFile(t, older)))
+			dir := filepath.Dir(older)
+			// The newer run, another run and not a resume of the older one,
+			// holds the configuration and an account snapshot, more than its
+			// configuration, and no refusal.
+			second := refusedObservationLog(t, event.ReconciliationEventType, json.RawMessage(`{}`))
+			other := recoverFile(t, second.logPath)
+			control := rewriteLog(t, "second.log", other, other.Header, func(i int) bool { return i < 2 }, nil)
+			newer := filepath.Join(dir, "second.log")
+			if err := os.WriteFile(newer, readFile(t, control), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := refusalStop(recoverFile(t, newer).Entries); err != nil {
+				t.Fatalf("the newer run holds a refusal: %v", err)
+			}
+			then := time.Now()
+			if err := os.Chtimes(older, then.Add(-time.Hour), then.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(newer, then, then); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := readLogs(options{logPath: filepath.Join(dir, "next.log")})
+			if err == nil {
+				t.Fatal("readLogs went on past an older committed refusal")
+			}
+			assertRefusalStop(t, "readLogs", err)
+			next := boostOptions(t, dir)
+			next.resumePath = newer
+			refuseOnTheRefusal(t, "resume", next)
+
+			next.resumePath, next.asOf = "", boostSession(4).Format(time.RFC3339)
+			next.approvalPath = writeApproval(t, dir, filepath.Base(newer), recoverFile(t, newer).FinalRecordHash, false)
+			refuseOnTheRefusal(t, "fresh run", next)
+		})
+	}
+}
+
+// Without a committed refusal, a log ending in an overlong fragment is
+// unrecoverable, the damage the set-aside steps name (ADR 0027, note of
+// 2026-12-25, second).
+func TestAnOverlongFragmentWithNoRefusalIsUnrecoverable(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	path := rewriteLog(t, "first.log", log, log.Header, func(i int) bool { return i == 0 }, nil)
+	if err := refusalStop(recoverFile(t, path).Entries); err != nil {
+		t.Fatalf("the control log holds a refusal: %v", err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var unrecoverable *unrecoverableLogError
+	if _, err := recoverLogFile(path); !errors.As(err, &unrecoverable) {
+		t.Fatalf("recoverLogFile() error = %v, want an unrecoverable log", err)
+	}
 }

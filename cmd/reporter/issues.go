@@ -494,7 +494,11 @@ func (s *issuesSender) open(a report.Alert) error {
 // or label removal failed only finishes when tried again. An issue the owner
 // closed by hand is given the closing comment too, so the alert's next
 // incident opens a new issue (send); an alert with no issue is resolved.
-func (s *issuesSender) resolve(key string) error {
+func (s *issuesSender) resolve(key string) error { return s.resolveWith(key, clearedLine) }
+
+// resolveWith is resolve, closing with line as the closing comment's text. A
+// retry posts no second comment, so an issue keeps the line posted first.
+func (s *issuesSender) resolveWith(key, line string) error {
 	ctx, cancel, err := s.begin()
 	if err != nil {
 		return err
@@ -527,7 +531,7 @@ func (s *issuesSender) resolve(key string) error {
 	// comment, so a close tried again posts nothing more: closed, it is
 	// taken as closed by overflow (open), which needs no comment.
 	if !done && !overflow {
-		if err := s.tracker.Comment(ctx, issue.Number, "Resolved: this alert has cleared.\n\n"+id); err != nil {
+		if err := s.tracker.Comment(ctx, issue.Number, line+"\n\n"+id); err != nil {
 			return s.note(err, false)
 		}
 	}
@@ -600,8 +604,8 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 }
 
 // closeForgotten closes, on every issue tracker, the issue of each alert
-// whose key begins with one of prefixes, the alerts the run has forgotten
-// (forget), and of each whose close failed at an earlier firing, whether or
+// whose key begins with one of prefixes or is one of exact, the alerts the
+// run has forgotten (forget, forgetAlert), and of each whose close failed at an earlier firing, whether or
 // not its fault is back, and then drops the tracker's record of it, so the
 // same key arising again is a new incident: a new issue, which notifies (ADR
 // 0019, "Alerting": once per incident). It runs after every alert is
@@ -614,8 +618,12 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 // incident opens a fresh issue that names the one left open, and an
 // unfinished close never suppresses it. A close-retry record of another
 // family, or with a count no firing writes, is refused, kept and closes
-// nothing.
-func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
+// nothing. Each issue closes with line(key) as its closing comment, or
+// clearedLine when line is nil.
+func closeForgotten(senders []sender, prefixes, exact []string, line func(string) string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) error {
+	if line == nil {
+		line = func(string) string { return clearedLine }
+	}
 	var failures []error
 	for _, s := range senders {
 		r, ok := s.(*issuesSender)
@@ -625,7 +633,7 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 		due, refused := map[string]bool{}, map[string]bool{}
 		for k := range seen {
 			ch, key, _ := strings.Cut(k, "|")
-			if ch == s.name() && slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
+			if ch == s.name() && (slices.Contains(exact, key) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) })) {
 				due[key] = true
 			}
 		}
@@ -673,7 +681,7 @@ func closeForgotten(senders []sender, prefixes []string, seen map[string]bool, s
 			}
 			delete(r.closing, key)
 			delete(r.asked, key)
-			if err := r.resolve(key); err != nil {
+			if err := r.resolveWith(key, line(key)); err != nil {
 				// A close counts as a try only when a close request was sent
 				// to GitHub and refused: not when it failed before any
 				// request was sent (the listing, the comments or the
@@ -1379,3 +1387,20 @@ func boundedLine(s string) string {
 	}
 	return cut + evidenceLineCut
 }
+
+// The closing lines of a history-unavailable issue, chosen when the close is
+// made from what this firing found, so a retry says what is true at its
+// firing (docs/manual/alerts-and-dashboard.md, "How an issue closes").
+const (
+	// supersededLine closes the issue of a break at the link of this
+	// firing's break, of another kind.
+	supersededLine = "Closed: the break at this link is now of another kind. A newer alert carries the current advice; this alert's advice no longer applies."
+	// currentAgainLine closes an earlier close's issue whose alert is the
+	// current break again, so it opens a fresh issue at the next firing.
+	currentAgainLine = "Closed: an earlier close of this alert was pending. This alert is current again and opens a fresh issue at the next firing."
+	// pendingCloseLine closes an earlier close's issue when this firing
+	// neither found the chain whole nor found this break.
+	pendingCloseLine = "Closed by the reporter: an earlier close of this alert was pending."
+	// clearedLine closes the issue of an alert that has cleared.
+	clearedLine = "Resolved: this alert has cleared."
+)

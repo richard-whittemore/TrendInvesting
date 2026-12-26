@@ -407,6 +407,30 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		forget(report.HistoryUnavailableKeyPrefix(account), seen, sent, repeats)
 		forgotten = append(forgotten, report.HistoryUnavailableKeyPrefix(account))
 	}
+	// A break at a link withdraws every other kind's alert at exactly that
+	// link, by exact key: an unreadable earlier log's key begins the key of
+	// one that repeats a key (alerts-and-dashboard.md, "The history across
+	// restarts"). It is worked out at every firing with a break, so a firing
+	// stopped before its close is finished by the next. The forget is saved
+	// before any page; a save that fails is said in the alert and fails the
+	// firing, and the alert is still delivered (ADR 0019, "Alerting": a page
+	// is never withheld).
+	var superseded []string
+	currentHistory := ""
+	if i := slices.IndexFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindHistoryUnavailable }); !waiting && refused == nil && history.Broken != nil && i >= 0 {
+		currentHistory = alerts[i].Key
+		superseded = report.HistorySupersededKeys(account, history.Broken)
+		if supersedeHistory(currentHistory, superseded, seen, sent, repeats) {
+			if err := record(); err != nil {
+				failures = append(failures, err)
+				alerts[i].Body += " " + historyStateNotSaved
+			}
+		}
+	}
+	wholeChain := !waiting && refused == nil && history.Broken == nil
+	closingLine := func(key string) string {
+		return historyClosingLine(key, currentHistory, superseded, wholeChain)
+	}
 	if !waiting && refused == nil && examined && !slices.ContainsFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindRestoredLogNewer }) {
 		// A folder examined with no log newer than the current run clears
 		// the restored-log alerts delivered for the account, so the same log restored wrongly again
@@ -538,7 +562,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		failures = append(failures, err)
 	}
 	// A forgotten alert closes its issue, so its next incident is a new one.
-	if err := closeForgotten(senders, forgotten, seen, sent, repeats); err != nil {
+	if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}
 	if err := record(); err != nil {
@@ -1560,4 +1584,56 @@ func runEvidence(engineDir, marker string) string {
 		}
 	}
 	return ""
+}
+
+// historyStateNotSaved is added to a history-unavailable alert whose forget
+// of the earlier kinds at its link could not be saved (ADR 0019, "Alerting":
+// a page is never withheld, and a state that cannot be saved is said).
+const historyStateNotSaved = "The reporter's state could not be saved, so the earlier alert for this link may be sent again and a return to it may not be told; an issue closed or opened at this firing may not be tracked: check the open issues by hand."
+
+// supersedeHistory forgets, on every channel but the issue tracker's, each
+// of the superseded history-unavailable keys at the current break's link,
+// and reports whether it removed anything. Before it forgets one, the
+// current key takes the earliest observed and escalation time of the
+// link's keys, so a break that changes kind is escalated to Pushover no
+// later than it would have been had it kept its kind
+// (alerts-and-dashboard.md, "Paging invariant").
+func supersedeHistory(current string, superseded []string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) bool {
+	removed := false
+	for _, key := range superseded {
+		for _, clock := range []string{"observed", "escalation"} {
+			if old, ok := sent[channelKey(clock, key)]; ok && !old.IsZero() {
+				if now, ok := sent[channelKey(clock, current)]; !ok || now.IsZero() || old.Before(now) {
+					sent[channelKey(clock, current)] = old
+				}
+			}
+		}
+		before := len(seen) + len(sent) + len(repeats)
+		forgetAlert(key, map[string]bool{issuesChannel: true}, seen, sent, repeats)
+		removed = removed || len(seen)+len(sent)+len(repeats) != before
+	}
+	return removed
+}
+
+// historyClosingLine is the closing comment of the issue keyed key, chosen
+// when the close is made from what this firing found, so a retry says what
+// is true at its firing: one of this firing's superseded keys was withdrawn
+// by a break of another kind at its link; the current break's own key, its
+// earlier close pending, is current again; a chain read whole has cleared;
+// any other history key's pending close says only that it was pending.
+// Keys of other families close as cleared, as before
+// (alerts-and-dashboard.md, "How an issue closes").
+func historyClosingLine(key, current string, superseded []string, whole bool) string {
+	switch {
+	case retriedFamily(key) != string(report.KindHistoryUnavailable):
+		return clearedLine
+	case slices.Contains(superseded, key):
+		return supersededLine
+	case key == current:
+		return currentAgainLine
+	case whole:
+		return clearedLine
+	default:
+		return pendingCloseLine
+	}
 }

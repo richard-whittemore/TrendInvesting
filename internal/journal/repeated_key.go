@@ -17,8 +17,9 @@ const maxKeyDepth = 10000
 const maxPathSegments = event.MaxKeyPathSegments
 
 // RepeatedKeyError refuses a whole durable log or end-of-run journal whose
-// complete line Line (1 is the header), starting at byte Offset, states a key
-// twice in one object, at any depth, or states a key outside ASCII.
+// line Line (1 is the header), starting at byte Offset, complete or the part
+// of it the reader keeps (RecoverLog), states a key twice in one object, at
+// any depth, or states a key outside ASCII.
 // encoding/json keeps the last copy of a repeated key, merges a repeated
 // object, and matches keys in any case and some non-ASCII spellings, so the
 // chain can verify the decoded values while an earlier copy says otherwise.
@@ -52,16 +53,20 @@ func (e *RepeatedKeyError) Error() string {
 		e.Line, e.Offset, how, e.Path)
 }
 
-// scanRepeatedKeys walks line, the bytes of one complete line, with the
-// one key walk the live engine uses too (event.WalkKeys) to maxKeyDepth,
-// and reports the first key an object in it states twice, or a key outside
-// ASCII, as a non-nil match with Line and Offset left for the caller. Any
-// walk error, a line nested past maxKeyDepth included, is returned and is
+// scanRepeatedKeys walks line, the bytes of one line, with the one key
+// walk the live engine uses too, here across every value on the line
+// (event.WalkKeysAcrossValues) to maxKeyDepth, and reports the first key an
+// object in it states twice, or a key outside ASCII, as a non-nil match
+// with Line and Offset left for the caller. Any walk error in the line's
+// first value, a line nested past maxKeyDepth included, is returned and is
 // damage: it never falls through to ordinary decoding (ADR 0027, fail
-// closed). Bytes after the line's first value are left to the strict
-// decoder, which refuses them as trailing data.
+// closed). The walk goes on across the values after the first, so a repeat
+// in any of them is found; a walk error after the first value ends the walk
+// with no match, leaving the strict decoder to refuse those bytes as
+// trailing data, as before (ADR 0027, "How it is read", note of 2026-12-25,
+// second).
 func scanRepeatedKeys(line []byte) (*RepeatedKeyError, error) {
-	finding, err := event.WalkKeys(line, maxKeyDepth)
+	finding, err := event.WalkKeysAcrossValues(line, maxKeyDepth)
 	if err != nil || finding == nil {
 		return nil, err
 	}
@@ -81,6 +86,25 @@ func refuseRepeatedKeys(line []byte, number int, offset int64) error {
 		return repeated
 	}
 	return nil
+}
+
+// refuseRepeatInPart is the durable log reader's check of bytes it keeps
+// but does not decode in full, an incomplete or oversized line or a final
+// fragment: the *RepeatedKeyError for a repeat or a key outside ASCII the
+// walk reaches before its first failure, at line number and byte offset, or
+// nil. A walk error is not returned, since those bytes keep the outcome
+// they have without a repeat (ADR 0027, "How it is read", note of
+// 2026-12-25, second).
+func refuseRepeatInPart(part []byte, number int, offset int64) error {
+	repeated, walkErr := scanRepeatedKeys(part)
+	if repeated == nil {
+		// walkErr, if any, is the outcome those bytes keep, which the
+		// caller decides on.
+		_ = walkErr
+		return nil
+	}
+	repeated.Line, repeated.Offset = number, offset
+	return repeated
 }
 
 // readLineRepeats is journal.Read's check of the line it is about to decode,

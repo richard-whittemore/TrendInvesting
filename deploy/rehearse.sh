@@ -49,7 +49,12 @@ rehearsal_arch_matches "$goarch" "$(docker run --rm --platform "$platform" ubunt
 # same way, stamped (it refuses dry-run on an unstamped build), so the
 # rehearsal runs the real engine against the operator inbox the provisioner
 # created.
-dist=$(mktemp -d)
+dist=$(mktemp -d "${TMPDIR:-/tmp}/ti-rehearse.XXXXXX")
+# Cleanup is registered at once so a failure in any later step still removes
+# the build directory and whichever containers exist by then.
+id=""
+sd=""
+trap 'if test -n "$id$sd"; then docker rm -f ${id:+"$id"} ${sd:+"$sd"} >/dev/null 2>&1 || true; fi; rm -rf "$dist"' EXIT
 "$repo/deploy/build-data.sh" "$dist/ti-data" >/dev/null
 cp "$repo/adapter/marketdata/tests/testdata/boost-fixture.log" "$dist/boost-fixture.log"
 # The synthetic month the IRA engine replays (cmd/engine/testdata; invented
@@ -82,8 +87,6 @@ mv -f "$dist/.BUILD.new" "$dist/BUILD"
 (cd "$repo" && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 GOTOOLCHAIN=local go build \
   -tags gateway_heal_rehearsal -o "$dist/ti-gateway-heal-rehearsal" ./cmd/gateway-heal)
 id=$(docker "${args[@]}" ubuntu:24.04 bash /deploy/rehearsal/inside.sh)
-sd=""
-trap 'docker rm -f "$id" ${sd:+"$sd"} >/dev/null 2>&1 || true; rm -rf "$dist"' EXIT
 docker cp "$repo/deploy" "$id:/deploy"
 docker cp "$dist" "$id:/dist"
 # The adapter's pin check, run inside the container against the real install.

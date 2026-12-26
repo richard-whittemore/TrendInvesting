@@ -649,7 +649,10 @@ settled session only: from an hour after its close until the next session's
 close. `--asof` on a weekend or holiday means the trading day before it. A
 past session is refused before anything is fetched, because today's file
 saved under an earlier date would let a backtest use labels it could not
-have had. A rerun fetches only the source not yet recorded for the session.
+have had. Each recording's fetch time is the moment its download finished;
+if any download finishes at or after the next session's close, `sectors`
+records nothing and refuses the session the same way ("... is no longer the
+latest session"). A rerun fetches only the source not yet recorded for the session.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
 
@@ -2937,8 +2940,9 @@ including a file whose directory sync failed after the hard link.
   every hop, not only the first; each recording names the URL its body was
   actually read from.
 - **Sector labels for a past session**: `sectors` refuses a session that is
-  no longer the latest one, and the encoder refuses a sector recording
-  fetched before its session's close or after the next session's close.
+  no longer the latest one, before fetching and again once every download
+  has finished, and the encoder refuses a sector recording
+  fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit
   the request** (another session, a stock not in the snapshot, a stock named
@@ -2954,10 +2958,23 @@ including a file whose directory sync failed after the hard link.
 - **A cancelled session has price recordings.** Refused: either the day
   traded or the retraction is wrong; find out which before encoding again.
 - **A retraction for a day that is not a session by the rules, without a
-  reason, or recorded twice.** Refused.
+  reason, or recorded twice.** Refused. So is a `retraction_*.json` that is
+  not a retraction recording (its kind or source is not what `retract`
+  writes; the message names the file), two files recording the same
+  session (under any names; the message names both), and a recordings
+  folder that cannot be listed: it is never read as "no retractions". A
+  folder not made yet has none. These checks apply wherever retractions are
+  read: `encode`, `backfill`, `verify` and both data jobs.
+  Both data jobs refuse every firing until a person acts: leave the files
+  as they are, keep the message and **stop for a person**, as for
+  [a recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time).
+  Never delete a retraction file to get past the refusal.
 - **The NYSE calendar does not reach the year asked for** (it covers
   2022-2030). Refused; extend it and check it against NYSE's published
-  holidays and early closes.
+  holidays and early closes. A momentum stream's calendar lists a session
+  past its last, so a momentum stream ending on 2030-12-31 is refused too.
+  A Boost stream carries no calendar and does not look past its last
+  session, so it is encoded through 2030-12-31.
 - **A directory sync fails after installation.** The recording or stream is
   already in place. Check that it reads and keep it as [Recording](#recording)
   describes.
@@ -2999,6 +3016,10 @@ including a file whose directory sync failed after the hard link.
   stopping the job with no file changed, and a closure Massive refuses to
   answer for stopping a warm-up but no daily firing). The IRA's job and the
   same check: `RetractionConfirmedTest` in `test_tidata_momentum.py`.
+- Reading the retractions: `LoadRetractionsTest` in `test_encode.py` (a
+  folder not made yet, one that cannot be listed, a file of another kind or
+  source, two files of one session). The calendar's end: `CalendarEndTest`
+  there (a Boost stream through 2030-12-31 encoded, a momentum one refused).
 - A new IRA file read as the adapter reads it before it is listed:
   `StrictReadBeforeListingTest` in `test_tidata_momentum.py`, and
   `OneStrictReadTests` in `adapter/ibkr/tests/test_ira.py`, which puts one

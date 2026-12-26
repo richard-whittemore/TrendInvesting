@@ -3014,6 +3014,65 @@ class RetireTests(unittest.TestCase):
     def retired_entries(self):
         return [e for e in self.outbox.load() if e["event_type"] == "execution.order.retired"]
 
+    def test_check_queued_retirement_follows_the_closed_table_on_the_last_decision_and_the_mark(self):
+        # ADR 0026, note of 2026-12-26: a queued retirement is matched on the
+        # relay's own record before IBKR is read; anything outside the table
+        # stops for a person with nothing read, sent or struck.
+        def decide(decision, input_id, **more):
+            return lambda: self.pending.record_decision(dict({
+                "client_order_id": "tw-1", "decision": decision, "input_id": input_id, "reason": "by hand",
+                "at": "2026-10-17T13:40:00Z", "session_date": "2026-10-17"}, **more))
+        cases = (
+            ("retired_never_sent_read", [], "read"),
+            ("at_broker_decision_stops", [decide("at-broker", "session:0")], "stop"),
+            ("retired_marked_at_broker", [lambda: self.pending.mark("tw-1", "at-broker")], "stop"),
+            ("owners_sent_part_way", [decide("sent", None), lambda: self.pending.mark("tw-1", "at-broker")], "stop"),
+            ("last_decision_never_sent", [decide("never-sent", "session:0")], "invalid"),
+            # A never-sent decision carrying the ended run's log is a
+            # settle-ended-run a stop left part way: the message names the way on.
+            ("settlement_left_part_way", [decide("never-sent", "session:0", log="/state/engine-1.log")], "invalid"),
+            ("mark_sent", [lambda: self.pending.mark("tw-1", "sent")], "invalid"),
+        )
+        for name, changes, outcome in cases:
+            with self.subTest(case=name):
+                self.setUp()
+                relay_module.retire_order(self.pending, released("tw-1")["payload"], "session over",
+                                          "its session is over", "adapter", RETIRED_AT, date(2026, 10, 17), "session:0")
+                for change in changes:
+                    change()
+                reads = []
+                relay = self.relay(lambda: None, broker=lambda: reads.append(1) or holding()())
+                [entry] = self.retired_entries()
+                before = Path(self.outbox.path).read_bytes()
+                if outcome == "read":
+                    relay.check_queued_retirement(entry)
+                    self.assertEqual(reads, [1])
+                elif outcome == "stop":
+                    with self.assertRaises(relay_module.NeverSentAtBroker) as caught:
+                        relay.check_queued_retirement(entry)
+                    self.assertEqual(reads, [], "the record wins: no read")
+                    self.assertEqual(self.pending.handovers(), {"tw-1": "at-broker"})
+                    # Nothing was read, so the stop names the record, not
+                    # what IBKR shows now, and the chapter the stop is in.
+                    message = str(caught.exception)
+                    self.assertIn("the adapter's record says IBKR showed an open order or execution", message)
+                    self.assertNotIn("but IBKR shows", message)
+                    self.assertIn("--sent", message)
+                    self.assertIn("docs/manual/ibkr-adapter.md", message)
+                else:
+                    with self.assertRaises(HandoverRecordInvalid) as caught:
+                        relay.check_queued_retirement(entry)
+                    self.assertEqual(reads, [])
+                    message = str(caught.exception)
+                    self.assertIn("does not match it to one order and its retiring input", message)
+                    self.assertIn("leave the adapter stopped, change no file", message)
+                    way_on = "run relay.py settle-ended-run again for /state/engine-1.log to finish the settlement"
+                    if name == "settlement_left_part_way":
+                        self.assertIn(way_on, message)
+                    else:
+                        self.assertNotIn("settle-ended-run", message)
+                self.assertEqual(Path(self.outbox.path).read_bytes(), before, "never struck by the check")
+
     def test_an_order_whose_session_is_over_is_retired_by_the_relay_which_goes_on(self):
         # Refused before any mark for its session being over, the order is
         # retired without the owner: journalled for the engine as a refusal

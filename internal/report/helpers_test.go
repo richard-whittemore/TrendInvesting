@@ -60,16 +60,25 @@ func (s *stream) add(eventType string, version uint32, id string, at time.Time, 
 }
 
 // markCause is the cause the engine stamps on a refusal mark, the ID of the
-// input it marks (replay.Stamp), and "" for any other record.
+// input it marks (replay.Stamp), and on an IRA's approval acceptance, the ID
+// of the approval it decided on (docs/manual/restart.md, "The IRA records
+// which approval it accepted"); "" for any other record.
 func markCause(eventType string, raw []byte) string {
-	if eventType != event.InputRefusedEventType {
-		return ""
+	switch eventType {
+	case event.InputRefusedEventType:
+		var mark struct {
+			InputID string `json:"input_id"`
+		}
+		_ = json.Unmarshal(raw, &mark)
+		return mark.InputID
+	case event.RunApprovalAcceptedEventType:
+		var accepted struct {
+			ApprovalID string `json:"approval_id"`
+		}
+		_ = json.Unmarshal(raw, &accepted)
+		return accepted.ApprovalID
 	}
-	var mark struct {
-		InputID string `json:"input_id"`
-	}
-	_ = json.Unmarshal(raw, &mark)
-	return mark.InputID
+	return ""
 }
 
 func (s *stream) bar(n int, instrument string, closePrice float64) {

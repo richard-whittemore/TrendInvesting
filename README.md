@@ -190,6 +190,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
   for an urgent sale"; its adapter part is on the server, and it waits for
   the next engine, on rules 1.40.0 or later).
+- A queued retirement is **checked at IBKR again before it is sent**; one
+  IBKR shows stops the adapter at every start until `--sent` (built, not
+  yet installed; `docs/manual/ibkr-adapter.md`, "A queued retirement is
+  checked at IBKR before it is sent").
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
@@ -226,9 +230,14 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **IB Gateway** runs twice on the server: `ti-gateway` for the joint login
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
-  encrypted login file. Each gets only its own login at startup, but the
-  two processes share a service user. If another login displaces
-  one, it takes its IBKR session back and pages once. Each listens on every
+  encrypted login file. At startup the joint Gateway stages only the login
+  the selector names, and the IRA instance ignores the selector and stages
+  only its own login, each into that instance's own runtime directory.
+  Separate service directories keep their state apart, and the IRA instance
+  uses a fixed display (100) while the joint Gateway picks one
+  automatically, so neither collides with the other by accident, but the two processes share a service user, so this is not a
+  security boundary between them ([manual](docs/manual/server.md#the-traditional-iras-gateway)).
+  If another login displaces one, it takes its IBKR session back and pages once. Each listens on every
   interface, and a port guard (`ti-gateway-guard.service`) lets only the
   server itself reach its API port.
   Each waits out IBKR's nightly reset and scheduled maintenance, and a
@@ -335,7 +344,8 @@ Inside longer words it masks paper IDs (`DU` followed by four or more digits,
 or `DU` or `DF` followed by five or more uppercase letters or digits including
 at least one digit; everything from the `DU` or `DF` to the end of the run of
 capitals and digits is masked), live IDs (`U` followed by
-seven or eight digits) and any account number known from this run's journal.
+seven or more digits, with the whole digit run masked) and any account number
+known from this run's journal.
 It replaces any key containing a detected number with `[redacted]`. It may
 also hide surrounding text when keys overlap or an escape sits beside a
 redaction. For a repeating alert,

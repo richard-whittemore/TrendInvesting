@@ -61,6 +61,17 @@ def getter(*queue):
     return (lambda url: sectors.http_get(url, opener=opener)), opener
 
 
+def advancing(clock, step, *queue):
+    """A getter whose every download takes ``step`` on the clock ``clock[0]``."""
+    get, _ = getter(*queue)
+
+    def timed(url):
+        answer = get(url)
+        clock[0] += step
+        return answer
+    return timed
+
+
 class ParseTest(unittest.TestCase):
     def test_the_iwv_file_gives_each_equitys_gics_sector_and_its_date(self):
         as_of, rows = sectors.parse_iwv(iwv_csv(("AAPL", "Information Technology", "Equity"),
@@ -213,6 +224,38 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(sectors.Backdated):
                 sectors.record_sectors(d, D(2026, 3, 26), get=get, now=NOW)
             self.assertEqual((os.listdir(d), opener.requests), ([], []))
+
+    def test_each_recording_is_stamped_when_its_retrieval_completed(self):
+        # Inside 2026-03-27's window (its close to 2026-03-30's close), each
+        # fetch time is the moment its own download finished.
+        clock = [dt.datetime(2026, 3, 27, 22, 0, tzinfo=dt.timezone.utc)]
+        get = advancing(clock, dt.timedelta(minutes=3), iwv_csv(("A", "Energy", "Equity")), screener(("A", "Energy")))
+        with tempfile.TemporaryDirectory() as d:
+            sectors.record_sectors(d, D(2026, 3, 27), get=get, now=lambda: clock[0])
+            self.assertEqual([record.read(os.path.join(d, name))["fetched_at"] for name in
+                              ("sectors-iwv_2026-03-27.json", "sectors-nasdaq_2026-03-27.json")],
+                             ["2026-03-27T22:03:00Z", "2026-03-27T22:06:00Z"])
+
+    def test_a_download_finishing_at_or_after_the_next_close_writes_nothing(self):
+        # Started inside 2026-03-27's window, which ends at the next
+        # session's close (20:00 UTC on 2026-03-30); a file that finished
+        # at or after it may describe a later session, so neither recording
+        # is kept. Both fetched: the iShares file finishes at 19:59, in the
+        # window, the screener at 20:00, at its end. Only the screener missing: it
+        # finishes at 20:00:30.
+        for start, recorded, queue in (
+                ((19, 58, 0), False, (iwv_csv(("A", "Energy", "Equity")), screener(("A", "Energy")))),
+                ((19, 59, 30), True, (screener(("A", "Energy")),))):
+            clock = [dt.datetime(2026, 3, 30, *start, tzinfo=dt.timezone.utc)]
+            get = advancing(clock, dt.timedelta(minutes=1), *queue)
+            with tempfile.TemporaryDirectory() as d, self.subTest(iwv_recorded=recorded):
+                if recorded:
+                    record.write(d, records([("A", "Energy", "Equity")], [])[0])
+                before = sorted(os.listdir(d))
+                with self.assertRaisesRegex(sectors.Backdated,
+                                            "no longer the latest session.*at or after the next session's close"):
+                    sectors.record_sectors(d, D(2026, 3, 27), get=get, now=lambda: clock[0])
+                self.assertEqual(sorted(os.listdir(d)), before)
 
     def test_a_session_not_yet_settled_or_not_a_trading_day_is_refused(self):
         get, opener = getter()
