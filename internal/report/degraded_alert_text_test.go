@@ -428,25 +428,32 @@ func TestAnInstrumentResultAfterAnApprovedIncidentJoinsKnownAndUnknownScope(t *t
 func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing.T) {
 	const frozen = "treat the instruments of any orders the incident in force named as frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); " +
 		"sells of other instruments continue"
+	const staysOnCash = "it remains Degraded on cash if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first."
 	for _, c := range []struct {
-		state      string
-		cash       []string
-		unreadKill bool
-		want       string
+		state string
+		cash  []string
+		kill  string
+		want  string
 	}{
-		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, false, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
-			frozen + "; its Degraded scope takes in cash if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first." + unknownOrdersNote},
-		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, true, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
+			frozen + "; " + staysOnCash + unknownOrdersNote},
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "unread", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
 			frozen + "; the kill switch's latest record cannot be read, so it may be engaged, and if it is, every order is refused but the one sale back to 98%: buys and every other sell; " +
-			"its Degraded scope takes in cash if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first." + unknownOrdersNote},
-		{event.EngineStateHalted, nil, false, "the account stays Halted; while it is Halted every order is refused but the one sale back to 98%: buys and every other sell;"},
+			staysOnCash + unknownOrdersNote},
+		// An engaged switch already stops those orders, so the note
+		// advising it is left out.
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "engaged", "the account stays Degraded on cash [total-cash] and any orders the incident in force named; the kill switch is engaged, so every order is refused but the one sale back to 98%: buys and every other sell; " +
+			staysOnCash},
+		{event.EngineStateHalted, nil, "", "the account stays Halted; while it is Halted every order is refused but the one sale back to 98%: buys and every other sell;"},
 	} {
 		s := newStream(t)
 		s.approveIncident(0, "operator-run-approved:x", c.state, nil, c.cash)
-		if c.unreadKill {
+		if c.kill != "" {
 			s.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill:0", day(0),
-				event.KillSwitchPayload{AccountID: s.accountID(), AsOf: day(0), Operator: "owner", Detail: "by hand"})
-			s.out[len(s.out)-1].SchemaVersion = 99
+				event.KillSwitchPayload{AccountID: s.accountID(), AsOf: day(0), Engaged: c.kill == "engaged", Operator: "owner", Detail: "by hand"})
+			if c.kill == "unread" {
+				s.out[len(s.out)-1].SchemaVersion = 99
+			}
 		}
 		s.pendingRead(1, "reconciliation:1", -1230, "")
 		got := reconciliationAlerts(t, s)
@@ -454,7 +461,7 @@ func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing
 			t.Fatalf("%s: reconciliation alerts = %d", c.state, len(got))
 		}
 		for name, body := range map[string]string{"body": got[0].Body, "public body": got[0].PublicBody} {
-			if !contains(body, c.want) {
+			if !contains(body, c.want) || (c.kill == "engaged" && strings.Contains(body, unknownOrdersHead)) {
 				t.Errorf("%s %s =\n%s\nwant it to contain\n%s", c.state, name, body, c.want)
 			}
 		}

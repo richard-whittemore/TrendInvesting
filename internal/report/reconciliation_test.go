@@ -9,6 +9,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
 // caused marks the stream's last record as caused by input, as the engine
@@ -407,7 +408,7 @@ func TestAPendingCashReadStatesTheTruth(t *testing.T) {
 
 // TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal: an increase never
 // says buys continue while the gate refuses them. Halted refuses every order,
-// the kill switch every other order, and Degraded every buy and the orders of
+// and so does the kill switch, and Degraded every buy and the orders of
 // the instruments its scope freezes, with only the margin account's one sale
 // back to 98% passing the first two, checked in that order
 // (risklimit.Gate.Check; ADR 0026, points 3 and 4; ADR 0019, amended
@@ -416,8 +417,9 @@ func TestAPendingCashReadStatesTheTruth(t *testing.T) {
 // switch would refuse. The gate's own detail, which states the cash read's
 // effect on buys as if nothing else refused them, is cut to its figures. An
 // unexplained difference makes a Normal account Degraded on cash, widens a
-// Degraded scope to cash, and leaves a Halted account Halted, since Halted
-// overrides Degraded (ADR 0019). Each such alert needs action and repeats.
+// Degraded scope to cash, leaves one already on cash Degraded on cash, and
+// leaves a Halted account Halted, since Halted overrides Degraded (ADR
+// 0019). Each such alert needs action and repeats.
 func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 	kill := func(s *stream, engaged bool) {
 		s.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill:0", day(0),
@@ -445,6 +447,7 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 		mayBe            = "the kill switch's latest record cannot be read, so it may be engaged, and if it is, "
 		staysHalted      = "; it stays Halted if unexplained after"
 		widens           = "; its Degraded scope takes in cash if unexplained after"
+		staysOnCash      = "; it remains Degraded on cash if unexplained after"
 		becomes          = "; it becomes Degraded if unexplained after"
 		tltBoost         = "the account stays Degraded on instruments [TLT]; while it is Degraded every buy is refused; the named instruments are frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); sells of other instruments continue"
 		tltIRA           = "the account stays Degraded on instruments [TLT]; while it is Degraded every buy is refused; the named instruments are frozen; sells of other instruments continue"
@@ -469,14 +472,14 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 			"the account stays Normal; buys are withheld until the reader explains it; " + mayBe + boostAll + becomes,
 			"the account stays Normal; buys are withheld until the reader explains it; " + mayBe + iraAll + becomes},
 		{"Degraded on an instrument", onTLT, 50000, tltBoost + widens, tltIRA + widens},
-		{"Degraded on cash", onCash, 50000, cashOnly + widens, cashOnly + widens},
+		{"Degraded on cash", onCash, 50000, cashOnly + staysOnCash, cashOnly + staysOnCash},
 		{"Halted, kill switch engaged", both(halted, func(s *stream) { kill(s, true) }), 50000,
 			"the account stays Halted; while it is Halted " + boostAll + staysHalted, "the account stays Halted; while it is Halted " + iraAll + staysHalted},
 		{"Halted, kill switch unreadable", both(halted, unread), -50000,
 			"the account stays Halted; while it is Halted " + boostAll + staysHalted, "the account stays Halted; while it is Halted " + iraAll + staysHalted},
 		{"Degraded on cash, kill switch engaged", both(onCash, func(s *stream) { kill(s, true) }), 50000,
-			"the account stays Degraded on cash [total-cash]; the kill switch is engaged, so " + boostAll + widens,
-			"the account stays Degraded on cash [total-cash]; the kill switch is engaged, so " + iraAll + widens},
+			"the account stays Degraded on cash [total-cash]; the kill switch is engaged, so " + boostAll + staysOnCash,
+			"the account stays Degraded on cash [total-cash]; the kill switch is engaged, so " + iraAll + staysOnCash},
 		{"Degraded on an instrument, kill switch unreadable", both(onTLT, unread), 50000,
 			tltBoost + "; " + mayBe + boostAll + widens, tltIRA + "; " + mayBe + iraAll + widens},
 	} {
@@ -490,13 +493,11 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 					s.add(event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", day(0).Add(-time.Hour), cfg)
 				}
 				c.before(s)
-				// The detail as the gate writes it (risklimit.Gate.Reconcile,
+				// The detail with the direction clause the gate writes
+				// (risklimit.PendingCashDirection, in risklimit.Gate.Reconcile's
 				// pending-cash-read), whose effect on buys holds on a Normal
 				// account with the kill switch off only.
-				direction := "it is a cash increase of 500.00 USD, like a deposit: this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested"
-				if c.residual < 0 {
-					direction = "it is a cash decrease of 500.00 USD, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue"
-				}
+				direction := risklimit.PendingCashDirection(c.residual, "USD")
 				s.pendingReadDetail(2, "reconciliation:1", c.residual, "", "pending-cash-read: total cash: book 1000.00, IBKR 1500.00; the Flex reader has read IBKR's cash transactions only through 2024-01-04, so a deposit or withdrawal it has not yet recorded may explain it; "+
 					direction+"; the account stays Normal; the difference is checked again at each reconciliation until the reader's records explain it, or it is Degraded on cash once the reader has covered 20240105 or more than 2 sessions have closed since")
 				got, err := report.Alerts(s.out, "momentum")
@@ -529,6 +530,65 @@ func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
 	}
 }
 
+// TestAPendingCashReadUnderAnUnreadKillSwitchKeepsAnEarlierDecrease: an
+// increase found while an earlier decrease is undecided leaves every buy
+// withheld for certain, so with the kill switch unread the text says that
+// first and then what an engaged switch would refuse (ADR 0019, amended
+// 2026-10-21; risklimit.Gate.Check).
+func TestAPendingCashReadUnderAnUnreadKillSwitchKeepsAnEarlierDecrease(t *testing.T) {
+	s := newStream(t)
+	s.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill:0", day(0),
+		event.KillSwitchPayload{AccountID: s.accountID(), AsOf: day(0), Operator: "owner", Detail: "by hand"})
+	s.out[len(s.out)-1].SchemaVersion = 99
+	s.pendingRead(1, "reconciliation:1", -25050, "")
+	s.pendingRead(2, "reconciliation:2", 50000, "")
+	var pending []report.Alert
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range got {
+		if strings.Contains(a.Title, "pending-cash-read") {
+			pending = append(pending, a)
+		}
+	}
+	if len(pending) != 2 {
+		t.Fatalf("want a pending alert per pending read, got %+v", got)
+	}
+	const want = "the account stays Normal; buys are withheld while an earlier cash decrease is undecided; the kill switch's latest record cannot be read, so it may be engaged, and if it is, every order is refused but the one sale back to 98%: buys and every other sell; it becomes Degraded if unexplained after"
+	for _, body := range []string{pending[1].Body, pending[1].PublicBody} {
+		if !strings.Contains(body, want) {
+			t.Errorf("text:\n%s\nwant it to say:\n%s", body, want)
+		}
+	}
+}
+
+// TestAPendingCashReadNeverKeepsABuyEffectItCannotFind: outside Normal the
+// gate's detail is cut to what comes before its effect on buys
+// (risklimit.PendingCashIncreaseEffect, risklimit.PendingCashDecreaseEffect);
+// a detail that does not carry either effect as the gate writes it is cut to
+// its first clause, so a reworded effect never contradicts the refusal
+// (AGENTS.md, fail closed on unknown).
+func TestAPendingCashReadNeverKeepsABuyEffectItCannotFind(t *testing.T) {
+	s := newStream(t)
+	s.engineState(0, event.EngineStateHalted, event.EngineStateReasonReconciliationUnverifiable)
+	s.pendingReadDetail(1, "reconciliation:1", 50000, "", "pending-cash-read: total cash: book 1000.00, IBKR 1500.00; it is a cash increase of 500.00 USD, so buys go on as before; the account stays Halted")
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range got {
+		if !strings.Contains(a.Title, "pending-cash-read") {
+			continue
+		}
+		if strings.Contains(a.Body, "buys go on") || !strings.Contains(a.Body, "Reconciliation close:reconciliation:1: pending-cash-read: total cash: book 1000.00, IBKR 1500.00.") {
+			t.Errorf("body %s\nwant the detail cut to its figures", a.Body)
+		}
+		return
+	}
+	t.Fatalf("alerts = %+v", got)
+}
+
 // TestAPendingCashReadSaysIsWhenItsInputMovedTheState: when one reconciliation
 // input settles an earlier pending difference as Degraded on cash and pends
 // its own cash difference, the state that input caused is the state the
@@ -556,7 +616,7 @@ func TestAPendingCashReadSaysIsWhenItsInputMovedTheState(t *testing.T) {
 	if len(pending) != 2 {
 		t.Fatalf("want a pending alert per pending read, got %d in %+v", len(pending), got)
 	}
-	want := "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-04; the Flex reader has not covered that day yet; the account is Degraded on cash [total-cash]; while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding; its Degraded scope takes in cash if unexplained after the Flex reader covers 2024-01-04 or more than 2 sessions close since, whichever comes first."
+	want := "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-04; the Flex reader has not covered that day yet; the account is Degraded on cash [total-cash]; while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding; it remains Degraded on cash if unexplained after the Flex reader covers 2024-01-04 or more than 2 sessions close since, whichever comes first."
 	if !strings.HasPrefix(pending[1].Body, want) {
 		t.Errorf("body:\n%s\nwant it to start:\n%s", pending[1].Body, want)
 	}

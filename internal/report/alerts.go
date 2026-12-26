@@ -12,6 +12,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
 // Severity is how loudly an alert is delivered.
@@ -1062,12 +1063,15 @@ func pendingCashAlert(account string, boost bool, e event.Envelope, p event.Reco
 		verb = "stays"
 	}
 	// An unexplained difference is Degraded on cash: it widens a Degraded
-	// scope to cash, and Halted overrides it (ADR 0019; risklimit.Gate.tighten).
+	// scope to cash, leaves one already on cash as it is, and Halted
+	// overrides it (ADR 0019; risklimit.Gate.tighten).
 	becomes := "it becomes Degraded"
-	switch after.state {
-	case event.EngineStateHalted:
+	switch {
+	case after.state == event.EngineStateHalted:
 		becomes = "it stays Halted"
-	case event.EngineStateDegraded:
+	case after.state == event.EngineStateDegraded && slices.Contains(after.cash, event.ReconciliationComponentCash):
+		becomes = "it remains Degraded on cash"
+	case after.state == event.EngineStateDegraded:
 		becomes = "its Degraded scope takes in cash"
 	}
 	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; %s if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
@@ -1109,11 +1113,12 @@ const (
 // every order, both passing only the margin account's one sale back to 98%
 // (boost; ADR 0019, amended 2026-10-15 and 2026-10-16); then Degraded refuses
 // every buy and the orders of the instruments its scope freezes (ADR 0019,
-// amended 2026-09-24), every sell sized from IBKR's latest holding. A
-// kill-switch record that does not read may be engaged: what Degraded, or on a
-// Normal account withholds (the cash read's refusal of buys), refuses for
-// certain comes first, then what an engaged switch would. It is "" on a
-// Normal account with the kill switch off, where the cash read alone decides.
+// amended 2026-09-24), every sell sized from IBKR's latest holding. When the
+// kill-switch record does not read, the switch may be engaged: the text gives
+// first what is refused for certain (Degraded's refusals, or on a Normal
+// account withholds, the cash read's refusal of buys, "" when it refuses
+// none), then what an engaged switch would refuse. It is "" on a Normal
+// account with the kill switch off, where the cash read alone decides.
 func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withholds string) string {
 	all := "every order is refused: buys, sells and exits"
 	if boost {
@@ -1144,22 +1149,19 @@ func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withho
 }
 
 // withoutBuyEffect is the risk gate's pending-cash-read detail without the
-// effect on buys it gives after the direction ("like a deposit: ..." up to
-// the next clause), which holds only on a Normal account with the kill
-// switch off (risklimit.Gate.Reconcile); detail unchanged when it has none.
+// effect on buys it gives after the direction, which holds only on a Normal
+// account with the kill switch off (risklimit.PendingCashDirection). It cuts
+// the gate's own effect texts; a detail carrying neither is cut to its first
+// clause, the figures of the difference, so an effect worded otherwise is
+// never kept (AGENTS.md, fail closed on unknown).
 func withoutBuyEffect(detail string) string {
-	for _, like := range []string{"like a deposit", "like a withdrawal"} {
-		i := strings.Index(detail, like+": ")
-		if i < 0 {
-			continue
+	for _, effect := range []string{risklimit.PendingCashIncreaseEffect, risklimit.PendingCashDecreaseEffect} {
+		if strings.Contains(detail, ": "+effect) {
+			return strings.Replace(detail, ": "+effect, "", 1)
 		}
-		from := i + len(like)
-		if j := strings.Index(detail[from:], "; "); j >= 0 {
-			return detail[:from] + detail[from+j:]
-		}
-		return detail[:from]
 	}
-	return detail
+	first, _, _ := strings.Cut(detail, "; ")
+	return first
 }
 
 // cashResidual is the cash p found unexplained, in cents.
@@ -1263,19 +1265,30 @@ func (g gateState) frozen() string {
 		parts = append(parts, treat)
 	}
 	if len(parts) == 0 {
-		return "the instruments its scope names are frozen"
+		// A scope that names nothing freezes every instrument, as freezes
+		// fails closed.
+		return "every instrument is to be treated as frozen, since its scope names none"
 	}
 	return strings.Join(parts, "; ")
 }
 
 // otherSells states what the sells outside the frozen instruments do: they
 // continue, unless its orders freeze every instrument
-// (everyInstrumentFrozen), so no other sell goes.
+// (everyInstrumentFrozen) or its scope names nothing (freezes), so no other
+// sell goes.
 func (g gateState) otherSells() string {
-	if g.everyInstrumentFrozen() {
+	if g.everyInstrumentFrozen() || g.scopeless() {
 		return "no other sell goes."
 	}
 	return "sells of other instruments continue."
+}
+
+// scopeless reports that the state names no instrument, order or cash
+// component and its orders are neither unstated nor unknown, a Degraded
+// record that should not occur (name), which freezes treats as freezing
+// every instrument.
+func (g gateState) scopeless() bool {
+	return len(g.instruments)+len(g.orders)+len(g.cash) == 0 && !g.ordersUnstated && !g.ordersUnknown
 }
 
 // unknownOrdersNote is the sentence that follows the effect when the

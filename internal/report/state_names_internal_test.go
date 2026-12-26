@@ -4,7 +4,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // The summary's engine states are the event package's names, not copies of
@@ -46,6 +49,24 @@ func TestSummaryStatesAliasTheEventStates(t *testing.T) {
 	for name := range want {
 		if !found[name] {
 			t.Errorf("summary.go declares no %s", name)
+		}
+	}
+}
+
+// A Degraded state whose scope names nothing should not occur (name), and
+// the gate's model fails closed on it to freezing every instrument
+// (freezes), so what a pending cash read says it refuses never claims that
+// sells of other instruments continue (AGENTS.md, fail closed on unknown).
+func TestAScopelessDegradedStateFreezesEveryInstrumentInItsText(t *testing.T) {
+	scopeless := gateState{state: event.EngineStateDegraded}
+	if !scopeless.freezes("SPY") {
+		t.Fatal("freezes no longer fails closed on a scope that names nothing")
+	}
+	for _, boost := range []bool{false, true} {
+		got := refusedOutsideNormal(boost, scopeless, killOff, "")
+		if !strings.Contains(got, "every instrument is to be treated as frozen, since its scope names none") || !strings.HasSuffix(got, "no other sell goes") ||
+			strings.Contains(got, "continue") {
+			t.Errorf("boost %v: %q; want every instrument treated as frozen and no other sell", boost, got)
 		}
 	}
 }
