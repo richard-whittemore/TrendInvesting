@@ -46,8 +46,19 @@ func TestApproveWritesNothingPastABrokenReconciliationGroup(t *testing.T) {
 		return groupResult(t, b, "reconciliation-result:joint:"+b.ID+":pending-cash:"+input, input, c)
 	}
 	own := ownReconciliationResult(t, b)
+	// An own result whose reconciliation ID is not its reading's, as
+	// reconcile.Reconcile never writes it.
+	renamed := ownReconciliationResult(t, b)
+	var rp event.ReconciliationResultPayload
+	if err := json.Unmarshal(renamed.Envelope.Payload, &rp); err != nil {
+		t.Fatal(err)
+	}
+	rp.ReconciliationID += ":renamed"
+	raw := encoded(t, rp)
+	renamed.Envelope.Payload, renamed.Envelope.PayloadHash = raw, event.HashPayload(raw)
 	for name, groups := range map[string][][]journal.Entry{
-		"no result of its own": {{{Kind: journal.KindInput, Envelope: a}}},
+		"own reconciliation ID not its reading's": {{{Kind: journal.KindInput, Envelope: b}, renamed}},
+		"no result of its own":                    {{{Kind: journal.KindInput, Envelope: a}}},
 		"settles no open pending": {
 			{{Kind: journal.KindInput, Envelope: b}, settle("ibkr:account.broker.snapshot:z:account.reconciliation", event.ReconciliationExplained), own},
 		},
