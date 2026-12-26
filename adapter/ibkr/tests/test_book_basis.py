@@ -21,7 +21,7 @@ if str(tests_dir) not in sys.path:
 
 import book_basis
 from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
-from relay import RELEASED, ResolveRefused, read_engine_log
+from relay import RELEASED, ResolveRefused, _shown_name, read_engine_log
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT, OTHER_ACCOUNT
 from test_delivery import commit
@@ -1266,6 +1266,150 @@ class StartupWalkTests(unittest.TestCase):
             ACCOUNT, previous_log="bad\x00.log", previous_log_final_hash=final_hash(self.root / "a.log")))
         with self.assertRaisesRegex(ResolveRefused, "names previous_log 'bad[\\\\]x00[.]log', not a log file name"):
             previous_close(str(self.root / "b.log"), fresh=True, account_id=ACCOUNT)
+
+
+class DuplicateExecutionTests(unittest.TestCase):
+    """One IBKR execution (fill_id) at most once in each list the adapter counts since the previous close, pending
+    included: a second copy stops previous_close before it returns a basis or keeps one (docs/manual/reconciliation.md,
+    "What can go wrong"; AGENTS.md: fail closed). Synthetic figures only."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+
+    def earlier(self, name, *copies):
+        """A chain: name-a.log states a starting book, then commits copies ((input ID, payload, version)) after
+        it; name-b.log is a fresh run stating no book. (fresh log, kept file path)."""
+        first, fresh = str(self.root / (name + "-a.log")), str(self.root / (name + "-b.log"))
+        engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        for ident, payload, version in copies:
+            engine.committed.pop(ident, None)
+            commit(engine, ident, kind="execution.fill", version=version, payload=payload)
+        LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
+                                                  previous_log_final_hash=final_hash(first)))
+        return fresh, str(self.root / (name + ".basis"))
+
+    def refusal(self, *args, **kwargs):
+        with self.assertRaises(ResolveRefused) as caught:
+            previous_close(*args, account_id=ACCOUNT, **kwargs)
+        message = str(caught.exception)
+        self.assertIn("IBKR execution {} is in the fills counted since the previous close more than once"
+                      .format(_shown_name(FILL["fill_id"])), message)
+        self.assertIn("neither is counted", message)
+        self.assertIn("docs/manual/reconciliation.md", message)
+        self.assertNotIn(ACCOUNT, message)
+        self.assertNotIn(OTHER_ACCOUNT, message)
+        return message
+
+    def test_booked_and_window_overlap_books_each_fill_once(self):
+        # Row 1: booked holds the window by construction; each list is
+        # checked on its own, so the overlap is not a duplicate.
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
+        commit(engine, "fill-1", kind="execution.fill", version=5, payload=before)
+        snapshot(engine, "b1", {"TLT": 1}, 98.99)
+        after = order_fill("tw-1", "exec-2", 0.004, 1)
+        commit(engine, "fill-2", kind="execution.fill", version=5, payload=after)
+        daily, _ = previous_close(str(self.root / "a.log"), account_id=ACCOUNT)
+        self.assertEqual((daily.fills, daily.booked), ([after], [before, after]))
+        self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
+
+    def test_one_execution_twice_in_a_log_stops(self):
+        # Row 4: two inputs, one fill_id, equal content.
+        with self.subTest("this run's log"):
+            engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+            commit(engine, "fill-a", kind="execution.fill", version=5, payload=FILL)
+            commit(engine, "fill-b", kind="execution.fill", version=5, payload=FILL)
+            message = self.refusal(str(self.root / "a.log"))
+            for ident in ("fill-a", "fill-b"):
+                self.assertIn("input {} at line".format(_shown_name(ident)), message)
+            self.assertIn("in a.log", message)
+            self.assertIn("with the same content", message)
+        with self.subTest("an earlier run's log, no kept file written"):
+            fresh, cache = self.earlier("twice", ("fill-a", FILL, 5), ("fill-b", FILL, 5))
+            message = self.refusal(fresh, cache)
+            self.assertIn("in twice-a.log", message)
+            self.assertFalse(Path(cache).exists(), "a refusal keeps nothing")
+        with self.subTest("control: the same chain without the duplicate keeps its bases"):
+            fresh, cache = self.earlier("once", ("fill-a", FILL, 5))
+            previous_close(fresh, cache, account_id=ACCOUNT)
+            self.assertTrue(Path(cache).exists())
+
+    def test_one_input_committed_twice_in_a_log_stops(self):
+        # Row 4a: the same input ID twice in one log, each a record of its
+        # own that the hash chain verifies.
+        fresh, cache = self.earlier("same-id", ("fill", FILL, 5), ("fill", FILL, 5))
+        message = self.refusal(fresh, cache)
+        self.assertEqual(message.count("input {} at line".format(_shown_name("fill"))), 2, message)
+        self.assertFalse(Path(cache).exists())
+
+    def test_one_execution_with_differing_content_stops(self):
+        # Row 5: any field differing, filled_at compared as instants.
+        cases = (("price", dict(FILL, price=402.5), 5, "differing in price"),
+                 ("commission", dict(FILL, commission=2.0), 5, "differing in commission"),
+                 ("quantity", dict(FILL, quantity=8), 5, "differing in quantity"),
+                 ("side", dict(FILL, side="sell"), 5, "differing in side"),
+                 ("instrument", dict(FILL, instrument_id="TLT"), 5, "differing in instrument_id"),
+                 ("order", dict(FILL, client_order_id="tw-2"), 5, "differing in client_order_id"),
+                 ("instant", dict(FILL, filled_at="2027-01-14T15:00:01Z"), 5, "differing in filled_at"),
+                 ("same instant", dict(FILL, filled_at="2027-01-14T10:00:00-05:00"), 5, "with the same content"),
+                 ("version 6", dict(FILL, quantity=90000, quantity_scale=10000), 6,
+                  "differing in quantity, quantity_scale"))
+        for name, other, version, said in cases:
+            with self.subTest(name):
+                fresh, cache = self.earlier(name.replace(" ", "-"), ("fill-a", FILL, 5), ("fill-b", other, version))
+                self.assertIn(said, self.refusal(fresh, cache))
+        with self.subTest("account"):
+            # A logged copy of another account stops earlier (_fill_of), so
+            # this one comes queued; the account is named, never its number.
+            engine = LoggedEngine(str(self.root / "acct.log"),
+                                  approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+            commit(engine, "fill-a", kind="execution.fill", version=5, payload=FILL)
+            message = self.refusal(str(self.root / "acct.log"),
+                                   pending=[("fill-q", dict(FILL, account_id=OTHER_ACCOUNT, price=1.0))])
+            self.assertIn("differing in account, price", message)
+
+    def test_a_committed_fill_and_a_queued_copy_stop(self):
+        # Row 6: a log copy and an outbox copy under different IDs.
+        fresh, cache = self.earlier("queued", ("fill-a", FILL, 5))
+        message = self.refusal(fresh, cache, pending=[("fill-q", dict(FILL))])
+        self.assertIn("input {} at line".format(_shown_name("fill-a")), message)
+        self.assertIn("in queued-a.log", message)
+        self.assertIn("outbox entry {}".format(_shown_name("fill-q")), message)
+
+    def test_two_queued_copies_stop(self):
+        # Row 7: two outbox entries under different IDs.
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        message = self.refusal(str(self.root / "a.log"), pending=[("fill-1", dict(FILL)), ("fill-2", dict(FILL))])
+        for ident in ("fill-1", "fill-2"):
+            self.assertIn("outbox entry {}".format(_shown_name(ident)), message)
+        del engine
+
+    def test_a_queued_fill_committed_since_the_loop_read_the_log_is_not_a_duplicate(self):
+        # The engine may commit an outbox fill between the loop's read of
+        # the log and the walk's: the queued entry is then the very input
+        # this run's log commits under its ID, the invariant's own exception.
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
+        daily, _ = previous_close(str(self.root / "a.log"), pending=[("fill", dict(FILL))], account_id=ACCOUNT)
+        self.assertEqual(daily.fills, [FILL])
+        with self.subTest("other content under that ID is no such copy"):
+            self.assertIn("differing in price", self.refusal(str(self.root / "a.log"),
+                                                              pending=[("fill", dict(FILL, price=1.0))]))
+        with self.subTest("an earlier run's input left queued is its own stop's (relay.EarlierRunInput)"):
+            fresh, cache = self.earlier("earlier-left", ("fill", FILL, 5))
+            previous_close(fresh, cache, pending=[("fill", dict(FILL))], account_id=ACCOUNT)
+        with self.subTest("nor beside a second logged copy"):
+            fresh, cache = self.earlier("second-copy", ("fill", FILL, 5), ("fill-b", FILL, 5))
+            self.refusal(fresh, cache, pending=[("fill", dict(FILL))])
+
+    def test_a_chain_with_neither_basis_still_refuses_a_duplicate(self):
+        engine = LoggedEngine(str(self.root / "a.log"))
+        commit(engine, "fill-a", kind="execution.fill", version=5, payload=FILL)
+        self.assertEqual(previous_close(str(self.root / "a.log"), account_id=ACCOUNT), (None, None))
+        commit(engine, "fill-b", kind="execution.fill", version=5, payload=FILL)
+        self.refusal(str(self.root / "a.log"))
 
 
 if __name__ == "__main__":

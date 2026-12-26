@@ -2721,7 +2721,8 @@ class AdapterLoop:
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
                                            {fill["client_order_id"] for fill in pending}, fresh=True,
-                                           account_id=self.config.account_id)
+                                           account_id=self.config.account_id,
+                                           pending=[(e["id"], e["payload"]) for e in fills if e["id"] not in committed])
         return daily, cumulative, pending
 
     def _check_book_basis(self):

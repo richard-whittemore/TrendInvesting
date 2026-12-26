@@ -88,7 +88,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import report_versions
 from outbox_guard import CannotJudge, _amount
-from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
+from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, _shown_name, is_fill, run_chain
 from reports import FILL_TYPE
 from wire import kinds
 from quantities import shares, units, SCALE
@@ -330,18 +330,25 @@ def _explained_cash(groups):
     return explained
 
 
-def _groups(runs, own):
+def _groups(runs, own, origins):
     """Each committed group of runs, each (log path, groups, approval), newest first, read only when reached.
 
     Each is (name, mine, group, by_id, explained): the log's name, whether
     it is the run now running's (own says whether runs' first is), the
     group, the log's inputs by ID and its explained reconciliations.
+    origins, one previous_close call's own map, gains for each fill input
+    reached id(payload) -> Origin, so the duplicate-execution check can name
+    every copy (_refuse_duplicates); holding the payload keeps its id from
+    being reused within the call.
     """
     for n, (path, groups, _) in enumerate(runs):
         name = os.path.basename(path)
         by_id = {group[0][2]["id"]: group[0][2] for group in groups if group[0][1] == LOG_INPUT}
         explained = _explained_cash(groups)
         for group in reversed(groups):
+            at, kind, envelope = group[0]
+            if kind == LOG_INPUT and envelope["type"] == FILL_TYPE:
+                origins[id(envelope["payload"])] = Origin(envelope["payload"], envelope["id"], name, at)
             yield name, own and n == 0, group, by_id, explained
 
 
@@ -608,7 +615,84 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, account_id):
+# Where a fill counted since the previous close came from: its payload (held
+# so its id is not reused), its input ID, its log's name and its line there
+# (_groups).
+Origin = namedtuple("Origin", "payload input_id log line")
+
+
+def _instant(text):
+    """filled_at as an instant, so one time written in two offsets is one time; the text itself when unreadable."""
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")) if isinstance(text, str) else text
+    except ValueError:
+        return text
+
+
+def _differing(payloads):
+    """The fields, sorted, in which any of payloads differs from the first (a missing field differs); filled_at is
+    compared as an instant, and account_id is named "account", never by its value (the message reaches logs and
+    pages)."""
+    first, missing = payloads[0], object()
+    fields = set()
+    for other in payloads[1:]:
+        for field in set(first) | set(other):
+            mine, theirs = first.get(field, missing), other.get(field, missing)
+            if field == "filled_at":
+                mine, theirs = _instant(mine), _instant(theirs)
+            if mine is missing or theirs is missing or mine != theirs or type(mine) is not type(theirs):
+                fields.add(field)
+    return sorted("account" if field == "account_id" else field for field in fields)
+
+
+def _refuse_duplicates(lists, pending, origins, cache_path):
+    """Raise ResolveRefused when one IBKR execution (fill_id) is in any of lists, each with pending, more than once.
+
+    lists are the fills counted since the previous close: the daily window,
+    the cumulative window and the booked list, each checked on its own, as
+    booked holds the windows by construction. pending is the outbox's queued
+    fills, (entry ID, payload) pairs. A copy is never picked, nor are both
+    counted: the adapter stops for a person (docs/manual/reconciliation.md,
+    "What can go wrong"; AGENTS.md: fail closed). The one overlap that is
+    not a duplicate is a queued entry that is the very input a log of the
+    chain commits under its ID with that content, its only logged copy: in
+    this run's log, the engine committed it after the loop read the log, so
+    the loop could not set it aside; in an earlier run's, it is the input
+    that run left, which stops the start with its own recovery
+    (relay.EarlierRunInput; docs/manual/ibkr-adapter.md, "The book basis").
+    """
+    for fills in lists:
+        copies = {}
+        for payload in fills:
+            copies.setdefault(payload["fill_id"], []).append((origins.get(id(payload)), None, payload))
+        for entry_id, payload in pending:
+            copies.setdefault(payload["fill_id"], []).append((None, entry_id, payload))
+        for execution, held in copies.items():
+            logged = [origin for origin, entry_id, _ in held if entry_id is None]
+            if len(logged) == 1 and logged[0] is not None:
+                held = [copy for copy in held if copy[1] is None or copy[1] != logged[0].input_id
+                        or _differing([logged[0].payload, copy[2]])]
+            if len(held) < 2:
+                continue
+            named = []
+            for origin, entry_id, _ in held:
+                if entry_id is not None:
+                    named.append("outbox entry {}".format(_shown_name(entry_id)))
+                elif origin is not None:
+                    named.append("input {} at line {} in {}".format(_shown_name(origin.input_id), origin.line,
+                                                                     origin.log))
+                else:
+                    named.append("a copy kept from the runs before this one in {}".format(cache_path))
+            fields = _differing([payload for _, _, payload in held])
+            raise ResolveRefused(
+                "IBKR execution {} is in the fills counted since the previous close more than once: {}, {}; neither "
+                "is counted. Check the execution in IBKR's trades and tell the developer; do not edit the log or the "
+                "outbox (docs/manual/reconciliation.md)".format(
+                    _shown_name(execution), ", ".join(named),
+                    "differing in " + ", ".join(fields) if fields else "with the same content"))
+
+
+def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, account_id, pending=()):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
     cache_path, when given, is where the bases of the runs before this one
@@ -624,16 +708,23 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, 
     Run approval in them that is not its log's second record (relay.run_chain
     refuses one only on a log it walks; ADR 0027, amended 2026-10-17); a
     caller that must find one passes fresh.
+
+    pending is the outbox's queued fills, (entry ID, payload) pairs in
+    outbox order. One IBKR execution twice in the fills counted since the
+    previous close, pending included, raises ResolveRefused before any
+    basis is returned or kept (_refuse_duplicates).
     """
+    origins = {}
+    to_keep = None
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)
-    current = _groups([(path, groups, approval)], own=True)
+    current = _groups([(path, groups, approval)], own=True, origins=origins)
     daily, unexplained, later, complete = _walk(current, account_id)
     if daily is None or unexplained is None:
         # A kept pair belongs only to the earlier runs (ADR 0027).
         key = _key(path, approval) if cache_path else None
         before = _kept(cache_path, key, account_id) if key and not fresh else None
-        rest = _groups(runs, own=False)
+        rest = _groups(runs, own=False, origins=origins)
         if before is None:
             found = _walk(rest, account_id, daily, unexplained)
             # One walk on for every order wanted, this run's too: rest is
@@ -647,8 +738,10 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, 
             before = found
             # Only a walk for both historical bases can populate the cache.
             # A skipped slot is neither absent nor this run's to keep (ADR 0027).
+            # Kept only once the duplicate-execution check below passes, so a
+            # refusal keeps nothing (docs/manual/reconciliation.md).
             if key and daily is None and unexplained is None:
-                _keep(cache_path, key, before)
+                to_keep = before
         if daily is None:
             daily = _after(before[0], later)
             if daily is not None and unexplained is not None:
@@ -662,10 +755,14 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, 
         unexplained = unexplained if unexplained is not None else _after(before[1], later)
         later, complete = later + list(before[2]), complete | before[3]
     else:
-        rest = itertools.chain(current, _groups(runs, own=False))
+        rest = itertools.chain(current, _groups(runs, own=False, origins=origins))
     _complete(rest, later, complete, _orders(later) | set(orders), account_id)
     if daily is not None and unexplained is None:
         unexplained = daily._replace(positions={})
     booked = later[::-1]
+    _refuse_duplicates([[] if daily is None else daily.fills, [] if unexplained is None else unexplained.fills, booked],
+                       list(pending), origins, cache_path)
+    if to_keep is not None:
+        _keep(cache_path, key, to_keep)
     return (None if daily is None else daily._replace(booked=booked),
             None if unexplained is None else unexplained._replace(booked=booked))

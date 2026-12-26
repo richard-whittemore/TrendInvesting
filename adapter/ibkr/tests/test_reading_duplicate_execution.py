@@ -137,5 +137,37 @@ class DuplicateExecutionTests(unittest.TestCase):
         loop.close()
 
 
+    def assert_stops_both_once_counted(self, loop, shares, cash, *named):
+        """The reading and the start stop with book_basis's duplicate-execution refusal, naming every copy."""
+        for row, run in (("the reading", lambda: self.comparison(loop, shares, cash)),
+                         ("the start", loop._check_book_basis)):
+            with self.subTest(row):
+                with self.assertRaises(ResolveRefused) as caught:
+                    run()
+                message = str(caught.exception)
+                self.assertIn("IBKR execution {} is in the fills counted since the previous close more than once"
+                              .format(_shown_name(FILL["fill_id"])), message)
+                for text in named:
+                    self.assertIn(text, message)
+                self.assertIn("docs/manual/reconciliation.md", message)
+                self.assertNotIn(ACCOUNT, message)
+                self.assertNotIn(ACCOUNT[2:], message)
+
+    def test_one_input_committed_twice_in_a_log_stops(self):
+        # The same input ID twice in this run's log, each its own record the
+        # hash chain verifies: the loop's check compares input IDs, so the
+        # book basis's own check stops it (docs/manual/reconciliation.md).
+        loop = self.loop()
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.engine.committed.pop("fill")
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=FILL)
+        self.assert_stops_both_once_counted(loop, 149, "99997", "with the same content")
+        with self.subTest("a restart on the same files stops again"):
+            loop.close()
+            again = self.loop()
+            with self.assertRaises(ResolveRefused):
+                again._check_book_basis()
+            again.close()
+
 if __name__ == "__main__":
     unittest.main()
