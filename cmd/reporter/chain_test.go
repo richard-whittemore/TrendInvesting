@@ -385,8 +385,8 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			for _, a := range alerts {
 				if strings.Contains(a.Title, "history of earlier runs") {
 					historyCount++
-					if !strings.Contains(a.Body, "Restore the named earlier log from a backup") {
-						t.Errorf("damaged history lost its restore advice: %s", a.Body)
+					if !strings.Contains(a.Body, "If the reason says the earlier log repeats a key, leave it exactly as it is") || !strings.Contains(a.Body, "; otherwise restore the named earlier log from a backup") {
+						t.Errorf("damaged history lost its repeated-key guard or its restore advice: %s", a.Body)
 					}
 				}
 				if strings.Contains(a.Body, note) {
@@ -431,7 +431,7 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			}
 			own := strings.Join(r.to("ntfy.private.test"), "\n")
 			if tc.accountChange {
-				if strings.Contains(own, "history unavailable") || strings.Contains(own, "history of earlier runs") || strings.Contains(own, "Restore the named earlier log") {
+				if strings.Contains(own, "history unavailable") || strings.Contains(own, "history of earlier runs") || strings.Contains(own, "restore the named earlier log") {
 					t.Errorf("account change carried broken-history advice: %s", own)
 				}
 				if !strings.Contains(own, "Equity vs SPY: Run run2.log: "+note) || !strings.Contains(own, "engine halted") || !strings.Contains(own, "order refused") {
@@ -445,7 +445,9 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			if tc.accountChange && !strings.Contains(paged, "halted") {
 				t.Errorf("pushover did not take the engine's halt: %s", paged)
 			}
-			if strings.Contains(paged, "changed") {
+			// The title of the note; the history alert's own phone line says
+			// "unchanged", which is not the note.
+			if strings.Contains(paged, "account changed") {
 				t.Error("account change paged")
 			}
 		})

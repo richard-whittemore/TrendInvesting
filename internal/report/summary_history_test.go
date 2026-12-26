@@ -200,3 +200,42 @@ func TestAStartInProgressIsNamedInTheComparison(t *testing.T) {
 		t.Fatalf("text:\n%s", text)
 	}
 }
+
+// TestHistoryUnavailableNeverAdvisesRestoringOverALogThatRepeatsAKey: the
+// alert, its what-to-do line and its Pushover line put the repeated-key case
+// first, leaving that log exactly as it is, before any restore advice, which
+// is only for a log that does not repeat a key (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key").
+func TestHistoryUnavailableNeverAdvisesRestoringOverALogThatRepeatsAKey(t *testing.T) {
+	broken := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log repeats a key"}
+	a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1))
+	for what, text := range map[string]string{"alert": a.Body, "what to do": report.WhatToDo(a.Title), "pushover": report.WhatToDoAbout(a)} {
+		guard := strings.Index(text, "If the reason says the earlier log repeats a key, leave it exactly as it is")
+		restore := strings.Index(strings.ToLower(text), "restore")
+		if guard < 0 || restore < guard || !strings.Contains(text, `docs/runbooks/durable-log.md, "A log that repeats a key"`) || !strings.Contains(text, "otherwise") {
+			t.Errorf("%s does not put the repeated-key case before restore advice: %s", what, text)
+		}
+	}
+}
+
+// TestHistoryUnavailableAtALogItselfNeverAdvisesARestore: a break at a log
+// itself (its own approval misplaced, its identity, no approval, a current
+// log that does not read) names no earlier log, so the alert gives no
+// restore advice at all: keep that log unchanged and stop for a person
+// (docs/manual/restart.md; AGENTS.md rule 6). The what-to-do and Pushover
+// lines, fixed per title, say so before any restore advice.
+func TestHistoryUnavailableAtALogItselfNeverAdvisesARestore(t *testing.T) {
+	for _, cause := range []string{restart.CauseApproval, restart.CauseIdentity, restart.CauseUnapproved, restart.CauseUnreadable} {
+		broken := &restart.ChainError{Run: "run2.log", Cause: cause, Reason: "keep the log unchanged and stop for a person (docs/manual/restart.md)"}
+		a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1))
+		if strings.Contains(strings.ToLower(a.Body), "restore") || !strings.Contains(a.Body, "keep run2.log unchanged and stop for a person") {
+			t.Errorf("%s: alert at the log itself advises a restore or no stop: %s", cause, a.Body)
+		}
+		for what, text := range map[string]string{"what to do": report.WhatToDo(a.Title), "pushover": report.WhatToDoAbout(a)} {
+			stop := strings.Index(text, "if the full text names no earlier log, keep the log it names unchanged and stop for a person")
+			if stop < 0 || strings.Index(strings.ToLower(text), "restore") < stop {
+				t.Errorf("%s: %s does not put the break at a log itself before restore advice: %s", cause, what, text)
+			}
+		}
+	}
+}
