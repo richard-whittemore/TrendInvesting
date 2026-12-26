@@ -448,8 +448,60 @@ func TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport(t *testing.T) {
 		o := s.toSend(1, "tw-a")
 		unnamed(s, "unnamed-after", day(1).Add(30*time.Second))
 		s.retired(sessionOver(o, day(1).Add(time.Minute)))
-		if _, text := summaryText(t, s, "2024-01-03"); contains(text, "without being sent") || contains(text, "never sent") {
+		// This report does not read, so it is unread and the Momentum run
+		// refuses the retirement it precedes: the line stays released.
+		if _, text := summaryText(t, s, "2024-01-03"); !contains(text, "tw-a buy 9 SPY limit 101.00: released (send requested)\n") || contains(text, "retired") {
 			t.Errorf("an unnamed report after the release leaves the order called unsent:\n%s", text)
+		}
+	})
+	// A readable report naming an order never released pages nothing and
+	// refuses no retirement, so only the per-order reading of unnamed
+	// reports keeps the retired line from certifying non-delivery.
+	readable := func(s *stream, id string, at time.Time) {
+		s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, id, at,
+			event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: "tw-9", OrderID: "9", InstrumentID: "SPY", Side: event.OrderSideBuy,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})
+	}
+	const reportedLine = "tw-a buy 9 SPY limit 101.00: released (send requested) (retired as session over, but IBKR reported on it: check IBKR)\n"
+	const unsentLine = "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n"
+	for name, c := range map[string]struct {
+		at   func(release, retire time.Time) time.Time
+		want string
+	}{
+		"a readable unnamed report before its release": {func(release, _ time.Time) time.Time { return release.Add(-time.Minute) }, unsentLine},
+		// The Momentum run refuses a retirement after a report that may be
+		// about the order (event.OrderReports.Retire), so the line stays
+		// released.
+		"a readable unnamed report between":              {func(release, _ time.Time) time.Time { return release.Add(30 * time.Second) }, "tw-a buy 9 SPY limit 101.00: released (send requested)\n"},
+		"a readable unnamed report after its retirement": {func(_, retire time.Time) time.Time { return retire.Add(time.Minute) }, reportedLine},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := momentumStream(t)
+			release, retire := day(1), day(1).Add(time.Minute)
+			at := c.at(release, retire)
+			if at.Before(release) {
+				readable(s, "unnamed", at)
+			}
+			o := s.toSend(1, "tw-a")
+			if at.After(release) && at.Before(retire) {
+				readable(s, "unnamed", at)
+			}
+			s.retired(sessionOver(o, retire))
+			if at.After(retire) {
+				readable(s, "unnamed", at)
+			}
+			if _, text := summaryText(t, s, "2024-01-03"); !contains(text, c.want) {
+				t.Errorf("summary lacks %q:\n%s", c.want, text)
+			}
+		})
+	}
+	t.Run("an unreadable unnamed report after its retirement", func(t *testing.T) {
+		s := momentumStream(t)
+		o := s.toSend(1, "tw-a")
+		s.retired(sessionOver(o, day(1).Add(time.Minute)))
+		unnamed(s, "unnamed-after", day(1).Add(2*time.Minute))
+		if _, text := summaryText(t, s, "2024-01-03"); !contains(text, reportedLine) {
+			t.Errorf("summary lacks %q:\n%s", reportedLine, text)
 		}
 	})
 	t.Run("no venue report", func(t *testing.T) {

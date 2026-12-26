@@ -86,6 +86,10 @@ type Order struct {
 	// must not say no venue received it (fail closed, AGENTS.md; the day's
 	// summary reads the same evidence, Summary's markRetired).
 	venueReported bool
+	// venueReportUnpaged is set when one of those reports raised no page of
+	// its own (one that can be read and names no order released before it),
+	// so the retirement notice must not promise that the report is paged.
+	venueReportUnpaged bool
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -272,10 +276,12 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				}
 				continue
 			}
+			var about []*Order // the orders this venue's report may be about
 			if e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType {
 				id := reportNames(e)
-				if _, released := byID[id]; released {
+				if o, released := byID[id]; released {
 					reported[id] = true
+					about = []*Order{o}
 				} else {
 					// Naming no order, or one not released before it (the ID
 					// may be damaged: cut short, a trailing space), it may be
@@ -288,9 +294,15 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 					for _, o := range orders {
 						o.venueReported = true
 					}
+					about = orders
 				}
 			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
+			if u == nil {
+				for _, o := range about {
+					o.venueReportUnpaged = true
+				}
+			}
 			if accepted != nil && (e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType) {
 				accepted[i] = readReport
 			}
@@ -786,8 +798,12 @@ func (o Order) handAdvice() string {
 // notice was delivered; a venue's report that names no order readably, or
 // names one not released before it (its ID may be damaged), counts for every
 // retired order released before it (ADR 0026, point 2, "Boost", clarified
-// 2026-12-16; event.VenueReportNames), never for one released after it. The report pages in its own right (UnreadReportAlerts;
-// fail closed, AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
+// 2026-12-16; event.VenueReportNames), never for one released after it. The
+// notice says the report is paged separately only when every such report is
+// unread and so pages in its own right (UnreadReportAlerts); one that can be
+// read and names no order released before it raises no page, so the notice
+// then says it may be the only word of it and to check IBKR (fail closed,
+// AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
 // retired with shares unsold is paged separately by SellEndedAlerts (ADR
 // 0026, amendment of 2026-12-05). A
 // release with Send false is never sent and never alerts (ADR 0026, point 3,
@@ -823,8 +839,12 @@ func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, wit
 			var body string
 			switch {
 			case o.venueReported:
-				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
-					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID)
+				paged := "The venue's report is paged separately."
+				if o.venueReportUnpaged {
+					paged = "The venue's report that may be about it raises no page of its own, so this notice may be the only word of it: check IBKR before acting."
+				}
+				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. %s",
+					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID, paged)
 			case isMomentum(strategy):
 				body = fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
 					order, o.RetiredBy, retiredAt, o.RetirementDetail)

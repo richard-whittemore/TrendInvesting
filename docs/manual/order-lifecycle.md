@@ -308,7 +308,13 @@ another case, may be about any order released before it, so every retired
 order released before that report gets the "IBKR reported on it" message
 too: in place of the plain one if that was not yet sent, after it if it
 was. An order released after the report cannot be its subject and keeps its
-plain message. A
+plain message. The "IBKR reported on it" message ends "The venue's report is
+paged separately." only when the report behind it is paged ("venue report
+… not read"). A report that can be read but names an order not released
+before it raises no page of its own (reconciliation's to explain, except in
+a Boost dry run, where it is paged), so the message then says the report
+raises no page of its own and may be the only word of it, and to check IBKR
+before acting. A
 dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
