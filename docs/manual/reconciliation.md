@@ -836,9 +836,12 @@ commission in both figures. A commission posting that names no fill in that
 list is still counted as a cost.
 
 Two cases are not covered yet, and both fail closed: they show a difference
-of the commission and stop the account for a person. (So does a fill logged
-before both books but stamped at or after one, for example one logged
-between the close and the post-close reading.)
+of the commission in the figures; where the cash must be explained to the
+cent (an account whose book states cash) that is an unexplained cash
+difference, which makes the account Degraded on cash until a person
+explains it. (So does an earlier run's fill logged before both books but
+stamped at or after one, for example one logged between the close and the
+post-close reading.)
 
 - **An earlier run's fill stamped before both books.** It is in neither
   window's fills, so it is not in the list, and a late posting of its

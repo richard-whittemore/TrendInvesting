@@ -1945,7 +1945,8 @@ them. Each window's own fills alone move its cash, as before. A posting
 that names no fill in the set still counts as a cost.
 
 What this note does not do, both failing closed (a false difference of the
-commission, which stops the account for a person):
+commission; where the engine compares cash to the cent it is an unexplained
+cash difference, Degraded on cash, for a person to explain):
 
 - **A fill before both bases.** An earlier run's fill stamped before both
   bases' cutoffs is in neither basis's fills, so the adapter does not match
