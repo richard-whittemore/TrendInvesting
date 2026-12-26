@@ -848,9 +848,10 @@ func TestBlockedRefusedSaleLeadsWithTheOrderRefCheck(t *testing.T) {
 
 // TestBlockedWithheldSaleLeadsWithTheOrderRefCheck: a sale withheld for a
 // reason that counts as the attempt leads with the orderRef check. For an
-// unknown working sell it keeps CONTAINMENT REQUIRED but drops "cancel or
-// settle it first": that sell may be the earlier sale itself, so it is
-// checked first. A history with no such listing keeps the imperative.
+// unknown working sell it keeps CONTAINMENT REQUIRED but drops the advice to
+// cancel the listed sells: that sell may be the earlier sale
+// itself, so it is checked first. A history with no such listing keeps the
+// imperative: sell nothing by hand yet, stop first.
 func TestBlockedWithheldSaleLeadsWithTheOrderRefCheck(t *testing.T) {
 	for _, name := range []string{"withheld, values unreadable", "withheld, unknown working sell"} {
 		for _, blocked := range []bool{true, false} {
@@ -864,13 +865,13 @@ func TestBlockedWithheldSaleLeadsWithTheOrderRefCheck(t *testing.T) {
 			for path, alerts := range readers(t, s, "boost", allPaths...) {
 				body := pageOn(t, alerts, "sale-by-hand:")
 				if !blocked {
-					if name == "withheld, unknown working sell" && !strings.Contains(body, "CONTAINMENT REQUIRED: a sell is working at IBKR that this program did not release; cancel or settle it first") {
+					if name == "withheld, unknown working sell" && !strings.Contains(body, "CONTAINMENT REQUIRED: IBKR lists a sell of SPY, which may be this program's own released sale or one placed elsewhere. why: unknown-working-sell. It counts as this incident's one attempt, so the program will not try again: sell nothing by hand yet: first stop the adapter, then the engine") {
 						t.Errorf("%s/%s, not blocked: the page lost its imperative:\n%s", name, path, body)
 					}
 					continue
 				}
 				checkOnlyTail(t, name+"/"+path, body, "so the program will not try again: "+blockedLeadIn+". "+refusal("boost", "sale-1"))
-				if name == "withheld, unknown working sell" && !strings.Contains(body, "CONTAINMENT REQUIRED: a sell is working at IBKR that this program did not release. ") {
+				if name == "withheld, unknown working sell" && !strings.Contains(body, "CONTAINMENT REQUIRED: IBKR lists a sell of SPY, which may be this program's own released sale or one placed elsewhere. ") {
 					t.Errorf("%s/%s: the page lost CONTAINMENT REQUIRED:\n%s", name, path, body)
 				}
 			}
@@ -1188,7 +1189,9 @@ var controlHistories = map[string]func(s *stream, listed bool){
 // mainBodies are the SHA-256 digests of the plain history's pages as the
 // reporter wrote them before blocked histories had their own wording, by
 // page, the same from every reader: a history with no blocking listing
-// reads byte for byte as it did.
+// reads byte for byte as it did. The unknown working sell's is its page in
+// the listed-sell wording, which says the listed sell may be the program's
+// own and recalculates before any hand sale (ADR 0019, note of 2026-12-25).
 var mainBodies = map[string]string{
 	"failed":                         "61aafa7e8b74b38ece7babb063442ac9a261dcbeecfa5a72d620d5be88af89c5",
 	"failed, end marked":             "ba1d9ada809ffae855019d6da8a567fe0c471655d40cec1eaad9e04e78e6fab2",
@@ -1200,13 +1203,13 @@ var mainBodies = map[string]string{
 	"urgent alarm":                   "83d9c620124aafe94c44059832ddb5480d1ac8be186b4b7fb27d8c3e30f2c212",
 	"urgent alarm, waiting":          "8d882b37462529f9f04e2f382f59c80f436bef6b907306feb8c1a5c86813fab2",
 	"withheld, not positive":         "8ab8ab7fca63797190d24e82134558f87cca850c55a066e58cb5f49dbbbcae14",
-	"withheld, unknown working sell": "dccddfae6d946dc958e6f9502dc0111b5c7e6cc672aa696e301358d5e42a3d7f",
+	"withheld, unknown working sell": "3f6e83a1ff6c51920757087992f5c4a2f1b0b9ff49c28a8b4dbdd4c104324c27",
 	"withheld, values unreadable":    "8b1469634bd4cfd82709d088997371bcd5a254383fc16dd711ce26c0863fc33b",
 }
 
 // TestAdviceWithoutABlockedHistoryIsUnchanged: with no listing that could
 // name an incident sale released before it, every sale page reads byte for
-// byte as before, cancel step and "cancel or settle it first" included, and
+// byte as before, cancel step and the listed-sell imperative included, and
 // a listing that does not block changes no page. These bodies are also the
 // corpus each invitation pattern must match, so the patterns bite, and the
 // fixed tails match none.
@@ -1469,7 +1472,7 @@ func alertOn(t *testing.T, alerts []report.Alert, prefix string) report.Alert {
 	return out[0]
 }
 
-// handSaleTitlePages are the pages whose title says "sell by hand" when the
+// handSaleTitlePages are the pages whose title names a hand sale when the
 // history is not blocked.
 var handSaleTitlePages = []string{"refused", "withheld, values unreadable", "withheld, unknown working sell", "withheld, not positive"}
 
@@ -1493,12 +1496,16 @@ func TestABlockedSalePagesTitleLeadsWithTheOrderRefCheck(t *testing.T) {
 }
 
 // TestAnUnblockedSalePageKeepsItsSellByHandTitle: on every history that
-// blocks nothing the titles stay main's, byte for byte.
+// blocks nothing the titles stay main's, byte for byte, but for the listed
+// sell's, whose holding may be flat, short or already covered, so its title
+// sends the owner to IBKR before any hand sale, not to one (ADR 0019, note
+// of 2026-12-25, rule 2: "check IBKR and decide by hand";
+// docs/manual/alerts-and-dashboard.md, "Pushover details").
 func TestAnUnblockedSalePageKeepsItsSellByHandTitle(t *testing.T) {
 	want := map[string]string{
 		"refused":                        "joint: sale back to 98% refused, sell by hand (SPY)",
 		"withheld, values unreadable":    "joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
-		"withheld, unknown working sell": "joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"withheld, unknown working sell": "joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
 		"withheld, not positive":         "joint: sale of SPY withheld, sell by hand (non-positive-broker-values)",
 	}
 	for history, build := range controlHistories {
