@@ -393,8 +393,8 @@ func TestAnUnplacedMarkPagesNoDryRunSell(t *testing.T) {
 
 // Beside an unplaced mark only a release recorded as a dry-run's is spared
 // its withheld card: one recorded in paper or live mode is carded even when
-// its send flag reads false, as the validator accepts that record and the
-// engine sends by its mode, so the flag alone is no proof it was never sent
+// its send flag reads false, as the validator accepts that record and a
+// false flag on a paper or live release is no proof it was never sent
 // (fail closed, AGENTS.md; ADR 0026, point 3).
 func TestAnUnplacedMarkCardsAPaperSellWhoseSendFlagReadsFalse(t *testing.T) {
 	run := &logRun{t: t}

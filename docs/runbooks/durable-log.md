@@ -437,7 +437,11 @@ whether it is the crashed run. The message says which case it is.
    1. Write the disk off (replace it or restore the folder from backup;
       do not keep retrying it).
    2. Move the unreadable log, unchanged, into the quarantine folder as
-      evidence, as in "An unrecoverable log" step 2 (a move needs no read).
+      evidence, as in "An unrecoverable log" step 2 (a move needs no read),
+      then on to an evidence folder outside the state directory before the
+      fresh run: a Boost start refuses while it sits there, and so does a
+      later `-resume`, Boost or IRA (docs/manual/restart.md, "A log set
+      aside in quarantine").
    3. Start a fresh run from a reconciled baseline (ADR 0019's recovery
       procedure), with an approval naming the latest run the engine can
       still read. The engine can check the approval only against that older
@@ -500,8 +504,11 @@ whether it is the crashed run. The message says which case it is.
    began a fresh run (`recorded the owner's approval`) after the log was last
    written, so a later run supersedes it. With such a line, follow "An
    unrecoverable log" step 2 to move it, unchanged, into the quarantine
-   folder (a move needs no read), then start again. With no line, treat it as
-   case 2: leave it where it is.
+   folder (a move needs no read), then on to an evidence folder outside the
+   state directory, since a Boost start and a later `-resume`, Boost or IRA,
+   refuse while it sits there (docs/manual/restart.md, "A log set aside in
+   quarantine"), then start again. With no line, treat it as case 2: leave
+   it where it is.
 4. If the engine then reads the log and finds its content unrecoverable,
    follow "An unrecoverable log".
 
@@ -514,6 +521,11 @@ What to do:
 1. Do not move the log into the quarantine folder, and do not edit, delete or restore a backup over it. It is evidence (AGENTS.md rule 6; ADR 0018).
 2. Stop and ask the owner. The repeat means a recorded input or decision says two things at once, and which one the run acted on cannot be read from the log.
 3. Leave the engine stopped until the owner decides.
+
+   This holds for a log already in `quarantine/` that the engine names as
+   repeating a key: it is not moved by the procedure in [A log set aside in
+   quarantine](../manual/restart.md#a-log-set-aside-in-quarantine), whatever
+   another refusal of that folder says; stop for a person.
 
 There is no way in the system today to set such a log aside: the engine stays stopped, and no step here ends that. The owner decides, by comparing what the line states for the repeated key, or, for a key outside ASCII, whether `encoding/json` would match it to another key the line or its target holds (the reader refuses every such key, matched or not). Any way out is a code change or an owner-approved procedure, which is not written yet. The live engine now refuses such an input before reading it only for the types "The live path" below names, and only when the input is recorded; a new log can still hold a repeated key in a record of another type (an `account.margin.reading`, for example), which the engine decided from on whichever copy `encoding/json` kept. Do not infer from this log alone that nothing was acted on: the owner checks the account's orders and positions against IBKR.
 
@@ -561,13 +573,23 @@ with step 3 as that message says).
    already in quarantine: `mv -n` skipped it), stop for a person: both files
    are evidence; neither is moved again or renamed by guesswork.
 
-   The engine reads only the state directory's root logs; it lists the
-   quarantine folder's entries to refuse a Boost start, and never reads
-   their contents, so the file is kept and no longer counted as a run.
+   The engine reads only the state directory's root logs to find the latest
+   run, so the file is kept and no longer counted as a run. It lists the
+   quarantine folder's entries to refuse a Boost start, and on a `-resume`
+   (either strategy) reads the start of each entry only to refuse (ADR 0027,
+   "An unrecoverable log is set aside", note of 2026-12-26).
    **For Boost, a log left in `quarantine/` refuses every start** (the
    engine's message says so): move it on to an evidence folder as
    [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
-   says before the start. The IBKR
+   says before the start. **For an IRA, a log left there refuses every
+   `-resume`** unless it is shown to be a committed prefix of the resumed
+   log ending in neither a clean stop nor a torn tail, so move it on the same way before the run you approve, or its crash
+   resume is refused. A log that continued or followed an older run (a
+   resume of it, or a fresh run approved from it) means that older run is
+   never resumed: the engine refuses that `-resume` while the set-aside log
+   is in quarantine, and once it is moved out the engine cannot tell, so
+   never resume it; if unsure, treat it as continued. A same-start log that
+   cannot be read through ends the resume route too. The IBKR
    adapter still reads a superseded log through the chain of Run approvals
    when it is one of those its manual says to keep ([paper
    trading](../manual/paper-trading.md), "cannot read the engine's durable

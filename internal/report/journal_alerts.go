@@ -18,7 +18,9 @@ import (
 // without an instance, as Alerts does, and a journal whose orders do not
 // read (OrderLifecycles). It also refuses a reconciliation result recorded
 // as an input. Only an engine decision can settle a pending cash read
-// (ADR 0019). The reporter adds the orders' notices itself
+// (ADR 0019). It and JournalAlertsForDashboard both refuse an approval
+// acceptance the engine cannot read back by its place in the log
+// (acceptancePlaced). The reporter adds the orders' notices itself
 // (UnacknowledgedAlerts): they need its clock, its -ack-within and what it
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
@@ -72,6 +74,11 @@ type journalReports struct {
 func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool) ([]Alert, []Order, error) {
 	_, strategy, err := AccountOf(envelopes)
 	if err != nil {
+		return nil, nil, err
+	}
+	// Both refuse an approval acceptance the engine cannot read back by its
+	// place in the log, which only entries show (acceptancePlaced).
+	if err := acceptancePlaced(entries); err != nil {
 		return nil, nil, err
 	}
 	accepted := make(map[int]bool)
