@@ -670,10 +670,13 @@ printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
 it ends the `go test` processes it started ("Ending processes", below) and
 exits non-zero. A test binary that a `go test` was running can outlive the
 interrupted run until its own `-timeout`: neither a TERM nor an INT sent to
-`go test` alone makes go end its test binary, and ending that binary as well
-would take a signal to a process group, which "Ending processes" rules out. The coverage profiles are merged into `coverage.out`, each
-block's counters summed, so `make coverage` reads it as one run's. Standard
-library only; `make go-test-shards-test` runs its tests.
+`go test` alone makes go end its test binary. Ending that binary as well
+would take a signal to a process group; this runner signals only through
+its own Popen handles and makes no kill call of its own ("Ending
+processes", below), so it does not. The coverage profiles are merged into
+`coverage.out`, each block's counters summed, so `make coverage` reads it
+as one run's. Standard library only; `make go-test-shards-test` runs its
+tests.
 
 ## The uncovered-branch audit
 
