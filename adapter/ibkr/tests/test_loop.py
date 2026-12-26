@@ -4332,8 +4332,8 @@ class LoopTests(unittest.TestCase):
         # was read: one whose numbers the outbox's reader accepts but the
         # adapter never writes (an exponent past a float's range, NaN,
         # Infinity), or whose spacing is not the adapter's, is still set
-        # aside whole, printed as it is, and struck off (fail closed,
-        # AGENTS.md).
+        # aside whole, printed as it is with each account number masked
+        # (ADR 0028), and struck off (fail closed, AGENTS.md).
         cases = (('"limit_price":401.5', '"limit_price":1e309'),
                  ('"limit_price":401.5', '"limit_price":NaN'),
                  ('"limit_price":401.5', '"limit_price":-Infinity'),
