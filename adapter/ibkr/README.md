@@ -118,9 +118,9 @@ every install.
 - **An unavailable balance is not zero** (ADR 0019). In the stand-alone
   reader (`account.read_snapshot`), a missing tag or end marker, a drop
   mid-read, an IBKR error, or no server time raises `SnapshotIncomplete`,
-  which names what is missing; the production read (`snapshot.read_account`)
-  marks those components unreadable instead, as below. A conflicting or
-  unparseable value raises `SnapshotInvalid`.
+  which names what is missing, and a conflicting or unparseable value raises
+  `SnapshotInvalid`. The production read (`snapshot.read_account`) raises
+  neither for these: it marks the affected components unreadable, as below.
 - **IBKR's timestamps.** IBKR does not timestamp positions or account
   values. A reading starts with the adapter's own receipt time as a local
   fallback, and asks IBKR for one server time (`reqCurrentTime`) after every
