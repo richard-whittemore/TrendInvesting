@@ -72,7 +72,13 @@ stopped for a person to investigate").
 for a person**, even on a fill. The engine and adapter check each committed
 `strategy.input.refused` record against its own group. It must be a
 decision with a valid version 1 refusal or version 2 processing failure.
-Each top-level payload field must appear exactly once. The mark's `input_id` and
+Each top-level payload field must appear exactly once, and a payload with
+more fields than the four a processing failure has is refused at the fifth,
+however long it is. Its reason must not be blank: a reason of only spaces,
+tabs, line breaks or the separator characters U+001C to U+001F is refused.
+The engine also refuses a payload that is not valid UTF-8 text or holds a
+lone surrogate escape (such as `\ud800` without its pair), which it would
+otherwise read as the replacement character. The mark's `input_id` and
 `input_type` must match the group's input, and its envelope's
 `causation_id` must be that input's ID. A mark recorded as an input fails
 this check too (see [A refusal mark recorded as an input](#a-refusal-mark-recorded-as-an-input)). The adapter stops as soon as the group commits, regardless
