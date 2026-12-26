@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -151,8 +153,19 @@ func TestAnAmbiguousBrokerSnapshotUnderAnOversizedIDStopsWithNoReply(t *testing.
 			if _, err := conn.Write(oversizedIDFrame(t, feed, id, at, ambiguous)); err != nil {
 				t.Fatalf("send the snapshot: %v", err)
 			}
-			if line, err := replies.ReadBytes('\n'); err == nil || len(line) != 0 {
-				t.Fatalf("the snapshot was answered %.300s (%v), want no frame and the connection ended", line, err)
+			// A later input follows on the same connection. The write may
+			// fail once the connection has ended; only a reply, or a commit
+			// of the later input, would prove the stopped run read it.
+			later := json.RawMessage(`{"account_id":"` + cfg.AccountID + `","as_of":"2025-02-03T15:02:00Z","market_open":true,"unreadable":[],` +
+				`"net_liquidation":10000,"excess_liquidity":10000,"positions":[],"open_orders":[]}`)
+			feed.sequence++
+			_, _ = conn.Write(rawFrame(t, feed, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:later", at.Add(2*time.Minute), later))
+			// The connection must end by the server closing it: EOF, or a
+			// reset when the close drops the unread later input (Linux Unix
+			// sockets). A read deadline timeout, or any other error, would
+			// mean it was kept open without a reply.
+			if line, err := replies.ReadBytes('\n'); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) || len(line) != 0 {
+				t.Fatalf("the snapshot was answered %.300s (%v), want no frame and the connection ended by the server", line, err)
 			}
 			_ = conn.Close()
 			err = stop()
@@ -200,21 +213,10 @@ func TestAnAmbiguousBrokerSnapshotUnderAnOversizedIDStopsWithNoReply(t *testing.
 			if !errors.As(err, &repeated) || repeated.Key != "quantity" {
 				t.Fatalf("the log reads back as %.300v, want the repeated key refused", err)
 			}
-			dir := filepath.Dir(opts.logPath)
-			for name, start := range map[string]options{"resume": momentumOptions(t, dir), "fresh run": momentumOptions(t, dir)} {
-				start.mode, start.configPath = modePaper, opts.configPath
-				start.outPath, start.logPath = filepath.Join(dir, "next.journal"), filepath.Join(dir, "next.log")
-				if name == "resume" {
-					start.resumePath = opts.logPath
-				} else {
-					start.asOf = "2025-02-03T21:00:00Z"
-					start.approvalPath = writeJSON(t, "fresh-approval.json", event.OperatorRunApprovedPayload{
-						AccountID: cfg.AccountID, PreviousLog: filepath.Base(opts.logPath), PreviousLogFinalHash: strings.Repeat("0", 64),
-						ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
-					})
-				}
-				refuse(t, name, start, "stop for a person, keep the log unchanged")
-			}
+			assertBothStartsRefuse(t, opts, momentumOptions, "2025-02-03T21:00:00Z", event.OperatorRunApprovedPayload{
+				AccountID: cfg.AccountID, ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.February, 4, 13, 0, 0, 0, time.UTC),
+				Momentum: &event.MomentumStateInForce{},
+			})
 			if !bytes.Equal(readFile(t, opts.logPath), stopped) {
 				t.Error("a start changed the stopped log, want it byte-identical")
 			}
