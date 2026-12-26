@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strings"
 	"sync"
@@ -275,28 +276,55 @@ func assertRecorderReplayable(t *testing.T, recorder *journal.Recorder, configur
 	}
 }
 
-// awaitBlockedOnMutex returns once some goroutine is parked acquiring a
-// sync.Mutex from inside a frame whose function name contains frame. Parking
-// is the synchronisation point a "this call must be blocked" assertion needs:
+// goroutineID returns the calling goroutine's ID, read from the first line of
+// its own stack ("goroutine N [running]:").
+func goroutineID(t *testing.T) int {
+	t.Helper()
+	var buf [64]byte
+	head := string(buf[:runtime.Stack(buf[:], false)])
+	var id int
+	if _, err := fmt.Sscanf(head, "goroutine %d [", &id); err != nil {
+		t.Fatalf("parse the goroutine ID from %q: %v", head, err)
+	}
+	return id
+}
+
+// awaitBlockedOnMutex returns once the goroutine with the given ID is parked
+// acquiring a sync.Mutex and the first frame below the sync and runtime
+// frames is one whose function name contains frame. Tying the match to the
+// goroutine the test started, and to the lock acquired directly by the named
+// function, keeps a leftover goroutine from an earlier test or iteration, or a
+// different mutex acquired deeper in a call, from satisfying it. Parking is
+// the synchronisation point a "this call must be blocked" assertion needs:
 // without it a goroutine that has merely not been scheduled yet would pass the
 // same check. The deadline only detects a stalled test; it is never the proof
 // of blocking.
-func awaitBlockedOnMutex(t *testing.T, frame string) {
+func awaitBlockedOnMutex(t *testing.T, id int, frame string) {
 	t.Helper()
 	deadline := time.Now().Add(testWaitBound(t))
+	prefix := fmt.Sprintf("goroutine %d [", id)
 	for {
 		var dump strings.Builder
 		if err := pprof.Lookup("goroutine").WriteTo(&dump, 2); err != nil {
 			t.Fatalf("read the goroutine dump: %v", err)
 		}
 		for _, stack := range strings.Split(dump.String(), "\n\n") {
-			header, _, _ := strings.Cut(stack, "\n")
-			if strings.Contains(header, "sync.Mutex.Lock") && strings.Contains(stack, frame) {
-				return
+			lines := strings.Split(stack, "\n")
+			if !strings.HasPrefix(lines[0], prefix) || !strings.Contains(lines[0], "sync.Mutex.Lock") {
+				continue
+			}
+			for _, line := range lines[1:] {
+				if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "sync.") || strings.HasPrefix(line, "internal/sync.") || strings.HasPrefix(line, "runtime.") {
+					continue
+				}
+				if strings.Contains(line, frame) {
+					return
+				}
+				break
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no goroutine reached a blocked mutex acquisition in %s", frame)
+			t.Fatalf("goroutine %d did not reach a blocked mutex acquisition directly in %s", id, frame)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -367,7 +395,9 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	// the first's.
 	secondDone := make(chan struct{})
 	var secondErr error
+	secondID := make(chan int, 1)
 	go func() {
+		secondID <- goroutineID(t)
 		_, _, _, secondErr = guard.answer(context.Background(), engine, recorder, stubInputAt(t, "bar-2", 2), nil)
 		close(secondDone)
 	}()
@@ -376,7 +406,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	// can only be parked acquiring guard's lock. Waiting until it is parked
 	// there, rather than for elapsed time, means a goroutine that has not yet
 	// run cannot satisfy the check below.
-	awaitBlockedOnMutex(t, "(*wireGuard).answer")
+	awaitBlockedOnMutex(t, <-secondID, "(*wireGuard).answer")
 	requireNotDone(t, secondDone, "the second call completed while the first was still blocked; it must be serialised behind it, not run concurrently with it")
 
 	// Only now does the first call's own handler body actually finish —
@@ -406,7 +436,8 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	// it is not itself what was blocking, only what waits for a call
 	// already in flight.
 	idleDone := make(chan struct{})
-	go func() { guard.close(); close(idleDone) }()
+	closeID := make(chan int, 1)
+	go func() { closeID <- goroutineID(t); guard.close(); close(idleDone) }()
 	select {
 	case <-idleDone:
 	case <-time.After(testWaitBound(t)):
@@ -899,9 +930,10 @@ func TestWireGuardCloseWaitsForAnInFlightCall(t *testing.T) {
 	}
 
 	idleDone := make(chan struct{})
-	go func() { guard.close(); close(idleDone) }()
+	closeID := make(chan int, 1)
+	go func() { closeID <- goroutineID(t); guard.close(); close(idleDone) }()
 
-	awaitBlockedOnMutex(t, "(*wireGuard).close")
+	awaitBlockedOnMutex(t, <-closeID, "(*wireGuard).close")
 	requireNotDone(t, idleDone, "close returned while a call was still in flight")
 
 	close(release)
@@ -974,11 +1006,13 @@ func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T
 	}
 
 	idle := make(chan struct{})
+	closeID := make(chan int, 1)
 	go func() {
+		closeID <- goroutineID(t)
 		guard.close()
 		close(idle)
 	}()
-	awaitBlockedOnMutex(t, "(*wireGuard).close")
+	awaitBlockedOnMutex(t, <-closeID, "(*wireGuard).close")
 	requireNotDone(t, idle, "close returned while a decision still held the lock")
 	release()
 	select {
