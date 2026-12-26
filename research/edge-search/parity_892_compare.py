@@ -53,9 +53,19 @@ name on a case-insensitive volume) or over a file already rendered,
 and then writes no file at all. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
+Every row of cmd/parity's checks table is read (checks_table): the table
+must be there once, in its exact form, with the run's IRA checks each once
+and in cmd/parity's order, each row's result following from its counts, and
+every row a PASS; anything else is exit 2 (a row that fails, exit 1). Each
+order's fills are reconciled with its quantity and final status
+(check_fills): a Filled order's fills are its whole quantity, no order fills
+more than its quantity or against its direction, any other order's fills
+fall short of it, and only a status that can follow a part fill
+(PartiallyFilled, Canceled, CancelPending, UpdateSubmitted) has any; anything
+else is exit 2, naming the order.
+
 A PASS here is provisional (the runbook, Step 5): it is cmd/parity's PASS
-plus these format checks; the checks table is not read row by row and fill
-quantities are not reconciled with each order's quantity and final status.
+plus these format checks.
 
 Run it from anywhere; cmd/parity is built at the repository root with
 GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits, and GOWORK=off.
@@ -280,6 +290,55 @@ def _events(oid, events, where):
     if len({e["orderEventId"] for e in events}) != len(events):
         raise InputError("{}: order {} has an event twice".format(where, oid))
     return sorted(events, key=lambda e: e["orderEventId"])
+
+
+#: QuantConnect's OrderStatus values (LEAN's Orders/OrderTypes.cs; the
+#: Filled, Canceled, Invalid and CancelPending values cmd/parity names,
+#: internal/parity/ira.go): any other number is refused.
+_FILLED = 3
+_STATUSES = {0: "New", 1: "Submitted", 2: "PartiallyFilled", _FILLED: "Filled", 5: "Canceled", 6: "None",
+             7: "Invalid", 8: "CancelPending", 9: "UpdateSubmitted"}
+#: The statuses an order that has filled part of its quantity can end in:
+#: partly filled, or cancelled (or its cancel or an update pending) after a
+#: part filled. New, Submitted, None and Invalid orders have filled nothing.
+_PART_FILLED = {2, 5, 8, 9}
+
+
+def check_fills(orders, where):
+    """Reconcile each order's fills with its quantity and final status, as
+    cmd/parity reads them (internal/parity/ira.go DecodeOrders: quantity and
+    status from the order, the shares filled the sum of its events'
+    fillQuantity): the quantity a nonzero number; the status one of
+    QuantConnect's (_STATUSES); every fill in the quantity's direction or
+    zero; the shares filled no more than the quantity; a Filled order's
+    fills its whole quantity; any other order's fills short of it, and none
+    at all unless its status can follow a part fill (_PART_FILLED). Equal
+    within 1e-9 of a share per share ordered, so fractional fills that sum
+    in floating point are read as they add up. Any other order is an
+    InputError naming it: a download whose fills contradict its orders is
+    not evidence (fail closed, AGENTS.md rule 5)."""
+    for o in orders:
+        oid = o["id"]
+        q, status = _one(o, "quantity", where, ABSENT), _one(o, "status", where, ABSENT)
+        if isinstance(q, bool) or not isinstance(q, (int, float)) or q != q or q in (0, float("inf"), -float("inf")):
+            raise InputError("{}: order {} has no nonzero numeric quantity".format(where, oid))
+        if type(status) is not int or status not in _STATUSES:
+            raise InputError("{}: order {} has status {!a}, not one of QuantConnect's".format(where, oid, status))
+        fills = [e["fillQuantity"] for e in o["events"]]
+        if any(f * q < 0 for f in fills):
+            raise InputError("{}: order {} has a fill against its quantity {}'s direction".format(where, oid, q))
+        filled, want, tol = sum(abs(f) for f in fills), abs(q), 1e-9 * max(1.0, abs(q))
+        name = _STATUSES[status]
+        if filled > want + tol:
+            raise InputError("{}: order {} filled {} shares, more than its quantity {}".format(where, oid, filled, q))
+        if status == _FILLED and filled < want - tol:
+            raise InputError("{}: order {} is Filled but its fills total {} of its quantity {}".format(
+                where, oid, filled, q))
+        if status != _FILLED and filled >= want - tol:
+            raise InputError("{}: order {} filled its quantity {} but its status is {}, not Filled".format(
+                where, oid, q, name))
+        if status not in _PART_FILLED and status != _FILLED and filled != 0:
+            raise InputError("{}: order {} filled {} shares but its status is {}".format(where, oid, filled, name))
 
 
 def orders_of(body, where):
@@ -525,12 +584,67 @@ class GoRunner:
             self.folder = None
 
 
-def passed(status, report):
+#: The checks table cmd/parity writes (internal/parity/parity.go Markdown):
+#: its header and rule lines, matched whole, and the checks of one IRA run
+#: in the order CompareIRA writes them (internal/parity/ira.go), the
+#: differences check last.
+_TABLE_HEADER = "| Run | Check | Threshold | Compared | Failures | Max difference | Result |"
+_TABLE_RULE = "| --- | --- | --- | --- | --- | --- | --- |"
+_IRA_CHECKS = ("ira-months", "ira-export", "ira-plan", "ira-scale", "ira-orders", "ira-sequence", "differences")
+#: Only the differences check may compare nothing and pass (parity.go,
+#: differencesCheck: MayBeEmpty; Check.Pass).
+_MAY_BE_EMPTY = {"differences"}
+#: A row: run and check, the threshold (any text), the counts as Go's %d
+#: writes them, the largest difference, and PASS or FAIL.
+_TABLE_ROW = re.compile(r"\| ([A-Z0-9_]+) \| ([a-z-]+) \| (.+) \| (0|[1-9][0-9]*) \| (0|[1-9][0-9]*) \| "
+                        r"([^|]+) \| (PASS|FAIL) \|")
+
+
+def checks_table(run, report):
+    """The rows of the checks table in run's report, as (check, compared,
+    failures, result): an InputError when the table is missing or written
+    twice, a row is not in cmd/parity's form or its result does not follow
+    from its counts (Check.Pass: no failures, and something compared unless
+    the check may be empty), or the rows are not run's IRA checks, each once
+    and in order. The rows end at the first blank line."""
+    lines = report.splitlines()
+    starts = [i for i, line in enumerate(lines) if line == _TABLE_HEADER]
+    if len(starts) != 1:
+        raise InputError("{}: the report has {} checks tables, not one".format(run, len(starts)))
+    i = starts[0] + 1
+    if i >= len(lines) or lines[i] != _TABLE_RULE:
+        raise InputError("{}: the checks table has no rule line under its header".format(run))
+    rows = []
+    for line in lines[i + 1:]:
+        if line == "":
+            break
+        m = _TABLE_ROW.fullmatch(line)
+        if m is None:
+            raise InputError("{}: a checks table row is not in cmd/parity's form: {!a}".format(run, line[:120]))
+        row_run, check, _, compared, failures, _, result = m.groups()
+        if row_run != run:
+            raise InputError("{}: the checks table has a row of run {}".format(run, row_run))
+        compared, failures = int(compared), int(failures)
+        if (result == "PASS") != (failures == 0 and (compared > 0 or check in _MAY_BE_EMPTY)):
+            raise InputError("{}: checks table row {} says {} with {} compared and {} failures".format(
+                run, check, result, compared, failures))
+        rows.append((check, compared, failures, result))
+    else:
+        raise InputError("{}: the checks table is not ended by a blank line".format(run))
+    if tuple(r[0] for r in rows) != _IRA_CHECKS:
+        raise InputError("{}: the checks table has checks {}, not cmd/parity's {}".format(
+            run, ", ".join(r[0] for r in rows) or "none", ", ".join(_IRA_CHECKS)))
+    return rows
+
+
+def passed(status, report, rows):
     """cmd/parity's own verdict, read strictly: a pass only when it exited
     0, its report has exactly one line naming Overall and that line is
-    **Overall: PASS**, and FAIL appears nowhere in the report."""
+    **Overall: PASS**, FAIL appears nowhere in the report, and every row
+    of its checks table (checks_table) is a PASS."""
     verdicts = [line for line in report.splitlines() if "Overall" in line]
-    return status == 0 and verdicts == [_PASS_LINE] and "FAIL" not in report
+    return (status == 0 and verdicts == [_PASS_LINE] and "FAIL" not in report
+            and all(r[3] == "PASS" for r in rows))
 
 
 def _compare_run(run, listing, months, calendar, runner, out):
@@ -543,7 +657,8 @@ def _compare_run(run, listing, months, calendar, runner, out):
     print(report.encode("ascii", "backslashreplace").decode("ascii"), file=out)
     if status not in (0, 1):
         raise InputError("{} could not compare (exit {})".format(run, status))
-    return 0 if passed(status, report) else 1
+    rows = checks_table(run, report)
+    return 0 if passed(status, report, rows) else 1
 
 
 def _read_all(directory, pairs):
@@ -558,6 +673,7 @@ def _read_all(directory, pairs):
             path = os.path.join(directory, run + "_results.json")
             body = _load(path)
             orders = orders_of(body, path)
+            check_fills(orders, path)
             # A results file that names its backtest names the one recorded.
             # Required: without it nothing binds this file to the run
             # recorded, and an earlier download could pass as this run.

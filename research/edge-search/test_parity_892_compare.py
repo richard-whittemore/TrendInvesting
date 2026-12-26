@@ -34,10 +34,22 @@ def setUpModule():
         unittest.addModuleCleanup(patcher.stop)
 
 
+#: The checks of an IRA run's report, in the order cmd/parity writes them
+#: (internal/parity/ira.go CompareIRA, then the differences check).
+_CHECKS = ["ira-months", "ira-export", "ira-plan", "ira-scale", "ira-orders", "ira-sequence", "differences"]
+
+
+def _rows(run, failing=()):
+    """The checks table's rows for run, each check passing unless named in
+    failing. Synthetic thresholds and counts."""
+    return "".join("| {} | {} | t | 3 | {} | 0 | {} |\n".format(
+        run, name, 1 if name in failing else 0, "FAIL" if name in failing else "PASS") for name in _CHECKS)
+
+
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
     if rows is None:
-        rows = "| {} | ira-plan | t | 3 | {} | 0 | {} |\n".format(run, 0 if verdict == "PASS" else 1, verdict)
+        rows = _rows(run, () if verdict == "PASS" else ("ira-plan",))
     return "- {}: 3 months\n\n| Run | Check | Threshold | Compared | Failures | Max difference | Result |\n" \
         "| --- | --- | --- | --- | --- | --- | --- |\n{}\n**Overall: {}**\n\nNo differences.\n".format(
             run, rows, verdict)
@@ -66,8 +78,10 @@ def _record(run="IRA_PARITY", **change):
 
 def _orders(run="IRA_PARITY", record=None):
     tag = "IRAPARITY1 " + json.dumps(_record(run) if record is None else record)
-    return {"2": {"id": 2, "tag": tag, "events": [_event(2, 1, "submitted"), _event(2, 2)]},
-            "1": {"id": 1, "tag": "IRAORD1 2020-01 buy", "events": [_event(1, 1, "submitted"), _event(1, 2)]}}
+    return {"2": {"id": 2, "tag": tag, "quantity": 1.0, "status": 3,
+                  "events": [_event(2, 1, "submitted"), _event(2, 2)]},
+            "1": {"id": 1, "tag": "IRAORD1 2020-01 buy", "quantity": 1.0, "status": 3,
+                  "events": [_event(1, 1, "submitted"), _event(1, 2)]}}
 
 
 _STATS = {"Fundamentals": "reads=1 hits=2", "IraParity": "delay=1 logged=1 bytes=9 dummies=0 lost=0"}
@@ -264,6 +278,80 @@ class CompareTest(unittest.TestCase):
             with self.subTest(report=report):
                 code, out = self._with_report(0, report)
                 self.assertEqual(code, 1, out)
+
+    # The checks table, read row by row (internal/parity/parity.go Markdown;
+    # internal/parity/ira.go CompareIRA writes its checks in one order).
+
+    def test_a_pass_needs_every_check_row_present_in_order(self):
+        rows = _rows("IRA_D7F_PARITY").splitlines(True)
+        for name, table in (("a row missing", "".join(rows[:-1])),
+                            ("a row twice", "".join(rows + rows[-1:])),
+                            ("rows out of order", "".join([rows[1], rows[0]] + rows[2:])),
+                            ("another run's rows", _rows("IRA_PARITY")),
+                            ("an unknown check", "".join(rows).replace("ira-scale", "ira-other")),
+                            ("no rows", "")):
+            with self.subTest(name=name):
+                code, out = self._with_report(0, _report("IRA_D7F_PARITY", rows=table))
+                self.assertEqual(code, 2, out)
+                self.assertIn("checks table", out)
+
+    def test_a_missing_or_malformed_checks_table_is_an_input_error(self):
+        base = _report("IRA_D7F_PARITY")
+        header = "| Run | Check | Threshold | Compared | Failures | Max difference | Result |\n"
+        rule = "| --- | --- | --- | --- | --- | --- | --- |\n"
+        for name, report in (("no header", base.replace(header, "")),
+                             ("no separator", base.replace(rule, "")),
+                             ("header twice", base.replace(header, header + rule + header)),
+                             ("a cell missing", base.replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
+                                                             "| ira-plan | t | 3 | 0 | PASS |")),
+                             ("a count not a number", base.replace("| ira-plan | t | 3 |", "| ira-plan | t | x |")),
+                             ("a lower-case result", base.replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
+                                                                  "| ira-plan | t | 3 | 0 | 0 | pass |")),
+                             ("no blank line after the table", base.replace(
+                                 "| differences | t | 3 | 0 | 0 | PASS |\n\n",
+                                 "| differences | t | 3 | 0 | 0 | PASS |\n**x**\n\n"))):
+            with self.subTest(name=name):
+                code, out = self._with_report(0, report)
+                self.assertEqual(code, 2, out)
+                self.assertIn("checks table", out)
+
+    def test_a_row_whose_result_does_not_follow_from_its_counts_is_an_input_error(self):
+        # cmd/parity's Check.Pass: no failures, and something compared
+        # unless the check may be empty (only differences may).
+        base = _report("IRA_D7F_PARITY")
+        for name, report in (("a pass with failures", base.replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
+                                                                    "| ira-plan | t | 3 | 1 | 0 | PASS |")),
+                             ("a pass that compared nothing", base.replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
+                                                                            "| ira-plan | t | 0 | 0 | 0 | PASS |"))):
+            with self.subTest(name=name):
+                code, out = self._with_report(0, report)
+                self.assertEqual(code, 2, out)
+                self.assertIn("checks table", out)
+
+    def test_an_empty_differences_check_passes(self):
+        report = _report("IRA_D7F_PARITY").replace("| differences | t | 3 |", "| differences | t | 0 |")
+        code, out = self._with_report(0, report)
+        self.assertEqual(code, 0, out)
+
+    def test_a_threshold_with_its_own_punctuation_is_read(self):
+        report = _report("IRA_D7F_PARITY").replace("| ira-scale | t |", "| ira-scale | shares exact; abs <= 1e-09 (x) |")
+        code, out = self._with_report(0, report)
+        self.assertEqual(code, 0, out)
+
+    def test_a_failing_row_fails_the_run(self):
+        for check in _CHECKS:
+            with self.subTest(check=check):
+                rows = _rows("IRA_D7F_PARITY", (check,))
+                code, out = self._with_report(1, _report("IRA_D7F_PARITY", "FAIL", rows=rows))
+                self.assertEqual(code, 1, out)
+
+    def test_passed_reads_the_rows_not_only_the_verdict(self):
+        # A table whose rows fail under a PASS verdict and no FAIL word: the
+        # rows are read (a lone FAILED result would otherwise slip by).
+        report = _report("IRA_D7F_PARITY").replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
+                                                   "| ira-plan | t | 3 | 0 | 0 | PASSED |")
+        code, out = self._with_report(0, report)
+        self.assertEqual(code, 2, out)
 
     def test_the_tool_unable_to_compare_is_an_input_error(self):
         self._pair()
@@ -648,6 +736,62 @@ class CompareTest(unittest.TestCase):
         code, out = self._go(c.GoRunner(build=_script("exit 0"), after_build=moved))
         self.assertEqual(code, 2)
         self.assertIn("changed during the build", out)
+
+    # Fill quantities reconciled with each order's quantity and final status
+    # (internal/parity/ira.go DecodeOrders: fills are the events' fill
+    # quantities; QuantConnect's OrderStatus, Filled = 3).
+
+    def _fills(self, quantity, status, fills):
+        orders = _orders("IRA_PARITY")
+        order = orders["1"]
+        order["events"] = [dict(_event(1, n + 1), fillQuantity=q) for n, q in enumerate(fills)]
+        for key, value in (("quantity", quantity), ("status", status)):
+            if value is c.ABSENT:
+                order.pop(key)
+            else:
+                order[key] = value
+        self._pair()
+        self._results("IRA_PARITY", orders=orders)
+        return self._compare("is", _passing("is"))
+
+    def test_consistent_fills_pass(self):
+        for name, quantity, status, fills in (("filled in one", 4.0, 3, [4.0]),
+                                              ("filled in parts", 4, 3, [0.0, 1.0, 3.0]),
+                                              ("a sell filled", -4.0, 3, [-1.0, -3.0]),
+                                              ("fractional parts", 0.3, 3, [0.1, 0.2]),
+                                              ("cancelled unfilled", 4.0, 5, [0.0]),
+                                              ("cancelled part filled", 4.0, 5, [1.0]),
+                                              ("partly filled", -4.0, 2, [-1.0]),
+                                              ("working", 4.0, 1, [0.0]),
+                                              ("refused", 4.0, 7, [0.0])):
+            with self.subTest(name=name):
+                code, out = self._fills(quantity, status, fills)
+                self.assertEqual(code, 0, out)
+
+    def test_inconsistent_fills_are_an_input_error_naming_the_order(self):
+        for name, quantity, status, fills in (("filled but short", 4.0, 3, [1.0]),
+                                              ("filled but nothing filled", 4.0, 3, [0.0]),
+                                              ("fills beyond the quantity", 4.0, 2, [3.0, 2.0]),
+                                              ("filled beyond the quantity", 4.0, 3, [5.0]),
+                                              ("a fill against the direction", 4.0, 3, [5.0, -1.0]),
+                                              ("a sell filled as a buy", -4.0, 3, [4.0]),
+                                              ("fills in full but cancelled", 4.0, 5, [4.0]),
+                                              ("fills in full but partly filled", 4.0, 2, [4.0]),
+                                              ("fills but submitted", 4.0, 1, [1.0]),
+                                              ("fills but new", 4.0, 0, [1.0]),
+                                              ("fills but refused", 4.0, 7, [1.0]),
+                                              ("an unknown status", 4.0, 4, [0.0]),
+                                              ("a status not an integer", 4.0, "Filled", [4.0]),
+                                              ("a boolean status", 4.0, True, [0.0]),
+                                              ("no status", 4.0, c.ABSENT, [4.0]),
+                                              ("no quantity", c.ABSENT, 3, [4.0]),
+                                              ("a quantity not a number", "4", 3, [4.0]),
+                                              ("a boolean quantity", True, 3, [1.0]),
+                                              ("a zero quantity", 0.0, 3, [0.0])):
+            with self.subTest(name=name):
+                code, out = self._fills(quantity, status, fills)
+                self.assertEqual(code, 2, out)
+                self.assertIn("order 1", out)
 
     def test_nested_events_get_the_checks_of_listed_events(self):
         for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
