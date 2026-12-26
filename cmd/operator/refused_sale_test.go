@@ -658,34 +658,32 @@ func TestACancellationOnlyTheGateRefusedNeedsTheBook(t *testing.T) {
 	}
 }
 
-// TestTheApprovalSaysWhenItCannotReadTheSalesReports: in a log whose order
-// record this build does not read, the tool could not look for refused
-// reports and cannot rule out a sale. It says so, never that there are none,
-// and writes no approval until the book is stated (fail closed).
+// TestTheApprovalSaysWhenItCannotReadTheSalesReports: a Boost log whose
+// release this build does not read is refused outright, book or no book,
+// since an unreadable release may be one a later listing shows retired
+// (ADR 0026, note of 2026-12-26, clarification of 2026-12-26; fail closed,
+// AGENTS.md). No approval is written either way.
 func TestTheApprovalSaysWhenItCannotReadTheSalesReports(t *testing.T) {
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
 	endedLog(t, path, event.TargetWeightStrategyBoost, []event.Envelope{{ID: "released:1", Type: event.OrderReleasedEventType, SchemaVersion: 99, Payload: encoded(t, map[string]int{"x": 1})}})
 	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
-	_, err := invoke(t, args...)
-	if err == nil {
-		t.Fatal("approved with no stated book, want it refused")
-	}
-	for _, want := range []string{"operator: no approval is written without a stated book: run-1.log ", "could not be read for", "schema version 99",
-		"-positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD", "don't round it: stop and raise it"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("refusal %q does not contain %q", err, want)
+	for _, try := range [][]string{args, append(append([]string{}, args...), "-positions", "SPY=40", "-cash", "0", "-currency", "USD")} {
+		said, err := invoke(t, try...)
+		if err == nil {
+			t.Fatalf("approved %v, printing %q, want it refused", try, said)
 		}
-	}
-	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the refused approval's file: %v, want none", err)
-	}
-	said, err := invoke(t, append(args, "-positions", "SPY=40", "-cash", "0", "-currency", "USD")...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(said, "CHECK IBKR FIRST") || !strings.Contains(said, "could not be read for") {
-		t.Errorf("printed %q, want it to say the reports could not be checked", said)
+		for _, want := range []string{"engine: run-1.log cannot be read back: ", "released:1", "schema version 99"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("refusal %q does not contain %q", err, want)
+			}
+		}
+		if strings.Contains(said, "CHECK IBKR FIRST") {
+			t.Errorf("printed %q, want no stated-book warning for a refused log", said)
+		}
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the refused approval's file: %v, want none", err)
+		}
 	}
 }
 

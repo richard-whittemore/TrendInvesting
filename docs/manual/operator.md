@@ -896,10 +896,16 @@ be cut short or have a stray space, so the report may be about that sale, and
 the engine reads it the same way ([engine](engine.md), "A refused report from
 IBKR, and the order it names"). It may also be about an order an earlier run
 released; the tool can't tell, so check IBKR all the same. So is a Boost log that `could not be read for reports`,
-because an order record is at a version this tool does not read: check IBKR's
-orders, trades and holdings against everything the run released. (An IRA's log
-with such a record is refused outright, book or no book: see the table below,
-`cannot be read back`.)
+because an order report is at a version this tool does not read: check IBKR's
+orders, trades and holdings against everything the run released. A Boost log
+whose order release, recovered decision or broker snapshot's account or
+open-order rows cannot be read is not approved with that warning: it is
+refused outright, book or no book (`engine: <log> cannot be read back`), since
+the unreadable record could hide a retired order IBKR still lists (ADR 0026,
+note of 2026-12-26, clarification of 2026-12-26). An IRA's log with an order
+record it cannot read is refused outright too: see the table below,
+`cannot be read back`. For either, the way on is a first run the owner
+approves from the book read in IBKR.
 
 A report on an order released as a buy before the report arrived is not listed
 and needs no book, as long as the report itself says buy. If it says sell,

@@ -935,7 +935,14 @@ may add under 2 MiB on Boost's daily firing, its rerun and the momentum
 stream. The price is time: each firing reads every action recording a row
 at a time three times (once for its windows, and twice for each kind's
 actions: the ids it needs, then their rows), so a firing takes longer than
-before, about 1.5 times as long to read the actions. Measured on synthetic
+before, about 1.5 times as long to read the actions. Writing a recording
+holds no whole copy of its text either: the job takes the digest and writes
+the file as the record is encoded, so writing a synthetic 22.9 MB recording
+peaks at about 0.2 MB beyond the record itself (holding three whole copies,
+as before 2026-12-26, it peaked at about 76 MB). The price is time again:
+the file is encoded twice by Python's slower step-by-step encoder, so that
+write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
+recording, about 1 MB, takes about 0.2 s. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456

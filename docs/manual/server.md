@@ -2266,12 +2266,22 @@ channel still needs its state-at-start page, the reporter sends it when
 there is something in force. See "The delivery rules" in
 [Where alerts go](alerts-and-dashboard.md#where-alerts-go).
 
-The firing that detects this must save the correction before sending
-anything. If the write or either disk flush fails, the firing fails without
-sending alerts or pinging the outside heartbeat. Check the reporter's
-output and the state folder's free space and permissions. The unit's
-failure hook can page separately, subject to maintenance, an earlier page
-for the same failure and a working channel.
+The firing that detects this saves the correction before sending
+anything. If that write or either disk flush fails, no alert is held back:
+the firing sends from the corrected start time, so a refusal logged before
+the old start time still reaches you. The same holds when any other write of
+the reporter file before or between the account's alerts fails (an expired
+receipt pruned, a channel added, a records set-aside ended, a history
+forget, a paging-delay clock, a delivery record), even one between two
+channels of the same alert. From then on, the account's alerts and the
+state-at-start page of that firing, on every channel sent them after the
+failure, have titles starting "Reporter state not
+saved." and bodies that say a write to the state file failed. The firing
+fails without pinging the outside heartbeat, and the unit's failure hook
+pages separately, subject to maintenance, an earlier page for the same
+failure and a working channel. Check the reporter's output and the state
+folder's free space and permissions. An alert sent by such a firing may
+arrive again at the next one, since its delivery was not recorded.
 
 A firing that stops early because every delivery channel is unavailable,
 or because `run.env` is there but cannot be read, still loads an existing
@@ -2307,7 +2317,12 @@ What can still undo a correction:
   the reporter's other writes before delivery. The failure hook's record is
   on the same disk and may hang too; then the outside heartbeat, with no
   ping, is what pages.
-- A correction save that fails still stops delivery, as above.
+- A correction that cannot be saved leaves the old start time on disk;
+  the alerts still go, marked, but once the clock passes that time an event
+  logged after the failed firing and before it is hidden. Check the log.
+- A channel added at a firing whose first save fails gets no start time on
+  disk, so the next firing gives it a later one. Events logged between the
+  two firings are history for that channel only. Check the log.
 
 **Gateway journals and outage timers** have separate rules. After a
 backward step the journals can hold lines dated later than the time now.
@@ -2943,8 +2958,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   state-at-start page is separate: it can still name a failed unit whose
   answer was usable. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
-  keeps its page, and holds back nothing. The log line names the unit and,
-  for a page or a resolve that could not be delivered, which of the two:
+  keeps its page, and holds back nothing. The log line names the unit and
+  the step that failed: `page` covers the unit's page, `resolve` the resolve
+  of a recovered one, and the close of an episode that has ended is logged as
+  `page` when it happens with a page and as `resolve` otherwise (always so for
+  the port guard's retry at each firing):
   `reporter: a resolve-only unit's (a job's or the Gateway port guard's)
   page or resolve could not be completed and is retried at the next firing:
   <unit>: page: ...`. The page of a unit that was not
