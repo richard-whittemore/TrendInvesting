@@ -815,11 +815,12 @@ func secretValues(getenv func(string) string, secretsFile string) []string {
 type unitSample struct {
 	failed     bool
 	state      string // systemd's ActiveState
+	subState   string // systemd's SubState
 	invocation string
 }
 
 // sampleUnits asks systemd for the state and invocation of each unit
-// (`systemctl show -p ActiveState -p InvocationID`). A systemctl that cannot
+// (`systemctl show -p ActiveState -p SubState -p InvocationID`). A systemctl that cannot
 // be run, does not answer, or answers an ActiveState systemd does not define
 // (knownActiveStates) is an error, never "none failed": an unchecked unit is
 // not a healthy one. Each such unit is left out of the samples and named in
@@ -852,15 +853,27 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered ActiveState=%q, which is not a state systemd defines: %s", unit, state, consequence))
 			continue
 		}
-		samples[unit] = unitSample{failed: state == "failed", state: state, invocation: props["InvocationID"]}
+		samples[unit] = unitSample{failed: state == "failed", state: state, subState: props["SubState"], invocation: props["InvocationID"]}
 	}
 	return samples, errors.Join(failures...)
 }
 
-// showUnit is `systemctl show -p ActiveState -p InvocationID <unit>`, read
-// into its properties, with no judgement of what they say.
+// gatewayGuardUnit is the Gateway port guard, a oneshot with
+// RemainAfterExit=yes (deploy/systemd/ti-gateway-guard.service).
+const gatewayGuardUnit = "ti-gateway-guard.service"
+
+// guardLoaded is whether a sample shows the guard's rules loaded: active with
+// SubState=exited, its oneshot's state after a successful load. Inactive
+// (stopped or never loaded) is not that evidence (docs/manual/server.md,
+// "A failed unit").
+func guardLoaded(sample unitSample) bool {
+	return sample.state == "active" && sample.subState == "exited"
+}
+
+// showUnit is `systemctl show -p ActiveState -p SubState -p InvocationID
+// <unit>`, read into its properties, with no judgement of what they say.
 func showUnit(systemctl, unit string) (map[string]string, error) {
-	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
+	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", unit)
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
@@ -937,7 +950,9 @@ func splitUnits(list string) []string {
 // once (failedRun), and not again while it is among the newest resolved runs
 // (the bounded handled record, written in the same save as the removal), and an inactive or active
 // unit under any run resolves its episode (ADR 0019, "Alerting": each
-// incident once). The returned errors split by cause: a failure to deliver or
+// incident once). The Gateway port guard, monitored or resolve-only,
+// resolves only when active with SubState=exited (guardLoaded), and a failure
+// of it a window held pages once the window has closed while it is not. The returned errors split by cause: a failure to deliver or
 // sample for a resolve-only unit is soft (logged by the caller and retried at
 // the next firing), and every other error, including any failure to persist
 // the record, is hard and fails the firing (ADR 0019: delivery state is
@@ -961,7 +976,10 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		for _, unit := range append(append([]string{}, units...), resolveOnly...) {
 			sample := samples[unit]
 			resolves := slices.Contains(resolveOnly, unit)
-			fail := func(err error) {
+			// A resolve-only unit's soft error names the unit and what could
+			// not be done (op, a page or a resolve), since several kinds of
+			// unit are only resolved (checkResolveUnits).
+			fail := func(op string, err error) {
 				if err == nil {
 					return
 				}
@@ -974,7 +992,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					hardErrs = append(hardErrs, persist)
 				}
 				if other != nil {
-					softErrs = append(softErrs, other)
+					softErrs = append(softErrs, fmt.Errorf("%s: %s: %w", unit, op, other))
 				}
 			}
 			if resolves {
@@ -989,19 +1007,88 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					continue
 				}
 			}
+			// The firing's classification only ever adds near: the step's
+			// start and the clock read at this unit's decision, under the
+			// lock as the window is, count too (alerts-and-dashboard.md,
+			// "Maintenance windows": a capital-safety unit failure is never
+			// held).
+			decided := func() bool {
+				return near || sessionNear(at) || (clock != nil && sessionNear(clock()))
+			}
+			// The page's sample time: none for a resolve-only unit, which is
+			// asked under the lock (failedRun).
+			pageSampledAt := sampledAt
+			if resolves {
+				pageSampledAt = time.Time{}
+			}
+			if !sample.failed && unit == gatewayGuardUnit && !guardLoaded(sample) {
+				// The guard's incident ends only once its rules are known
+				// loaded, whichever list names it; stopped, never loaded or a
+				// missing SubState keeps it open, failing closed. A failure a
+				// window held is not over either: once the window has closed
+				// it pages as a failed run, never left silent (ADR 0019,
+				// "Alerting"; docs/manual/server.md, "A failed unit";
+				// alerts-and-dashboard.md, "Maintenance windows"). Every
+				// firing after the window pages each open episode again, so a
+				// channel that missed its page gets it; one that took it is
+				// sent nothing (pageRun). A released run already seen recovered
+				// is over and only said in the recovered line; any other
+				// released run is recorded observed
+				// before its held record is dropped, as the hook does, so a
+				// page every channel missed stays an open episode; with no
+				// channel at all the held records are kept. The guard rule
+				// decides no new resolve, but an ended episode's close still
+				// waiting on a channel is retried at every firing, as it is
+				// anywhere (closeOver; a repeat within the firing re-sends
+				// only to a channel whose resolve failed, as one that took
+				// it is forgotten).
+				var runs []string
+				if (window == nil || window().IsZero()) && len(senders) > 0 {
+					prefix := report.UnitFailedKeyPrefix(unit)
+					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
+						changed = true
+						run := strings.TrimPrefix(h.alertKey, prefix)
+						if handledRun(u, unit, run) {
+							// Seen recovered inside the window: over, as at
+							// any close (alerts-and-dashboard.md,
+							// "Maintenance windows").
+							if note != nil {
+								note(recoveredLine(unit, h.until))
+							}
+							continue
+						}
+						if !episodeOpen(u, unit) {
+							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
+						}
+						runs = append(runs, run)
+					}
+					for invocation := range unitRecords(u, unit) {
+						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
+							runs = append(runs, invocation)
+						}
+					}
+					slices.Sort(runs)
+					for _, run := range runs {
+						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
+					}
+				}
+				var over []string
+				for invocation := range unitRecords(u, unit) {
+					if episodeOver(u, unit, invocation) {
+						over = append(over, invocation)
+					}
+				}
+				fail("resolve", closeOver(u, unit, over, senders, setAside, at))
+				if note != nil && episodeOpen(u, unit) {
+					note(fmt.Sprintf("%s is %s (%s) and not active (exited): its incident is kept open", unit, sample.state, sample.subState))
+				}
+				continue
+			}
 			if sample.failed {
 				if sample.invocation == "" {
 					sample.invocation = unnamedRun
 				}
-				// The firing's classification only ever adds near: the step's
-				// start and the clock read at this unit's decision, under the
-				// lock as the window is, count too (alerts-and-dashboard.md,
-				// "Maintenance windows": a capital-safety unit failure is never
-				// held).
-				decided := near || sessionNear(at)
-				if clock != nil {
-					decided = decided || sessionNear(clock())
-				}
+				decided := decided()
 				if hold := holdFor(unitFailure(unit), decided, window); !hold.IsZero() {
 					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
@@ -1023,10 +1110,8 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				routed := policy.classified(decided)
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
-				case resolves:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
 				default:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
 				}
 				continue
 			}
@@ -1056,7 +1141,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					continue
 				}
 				handleRuns(u, unit, key, invocation, at)
-				fail(resolveKey(u, key, senders, setAside, at))
+				fail("resolve", resolveKey(u, key, senders, setAside, at))
 			}
 		}
 		if changed {
