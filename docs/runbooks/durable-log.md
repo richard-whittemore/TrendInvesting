@@ -430,8 +430,7 @@ whether it is the crashed run. The message says which case it is.
 2. **A disk fault on a log that is or may be the latest run** ("it is or may
    be the latest run", given when no log holding a record was modified after
    it; a log the engine could not read or recover never counts as one: a
-   read fault, a repeated key, an unrecoverable log, or a refusal behind a
-   damaged fragment; a log read cleanly whose committed records hold a
+   read fault, a repeated key, or an unrecoverable log; a log read cleanly whose committed records hold a
    refusal that stops both starts still counts, and so names this log
    superseded, step 3): fix
    the disk the error names and start again, leaving the log where
@@ -674,8 +673,9 @@ for a person, that stop still comes first, from the engine and from `operator
 approve`, and the log is not set aside. That holds for an older log behind a
 newer run too: every log in the folder is read to find the latest run, so
 the older log's refusal stops every start. It answers ahead of any other
-log's read fault or damage, so neither log is set aside; and such a log never
-counts as a later log holding a record when another log cannot be read,
-since its file time may date the damage, not its records. A partial
+log's read fault or damage, so neither log is set aside; and a log whose refusal
+sits behind a damaged final fragment never counts as a later log holding a
+record when another log cannot be read, since its file time may date the
+damage, not its records. A partial
 line anywhere but the end is not a torn tail: it is damage, refused as in
 "An unrecoverable log".
