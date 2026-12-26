@@ -14,7 +14,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// Each firing reloads the reporter settings and the same delivery record.
+// Each firing reloads the reporter settings and the same delivery record,
+// with the Flex reader's status showing a reading began that day.
 // The relay answers both phone channels without contacting either service.
 func flexFiring(t *testing.T, instance string) func(time.Time, string) *relay {
 	t.Helper()
@@ -31,6 +32,8 @@ func flexFiring(t *testing.T, instance string) func(time.Time, string) *relay {
 	return func(at time.Time, settings string) *relay {
 		t.Helper()
 		writeFileT(t, config, settings)
+		// A reading began at each firing, so only the token is tested here.
+		writeFileT(t, dir+"/cash-movements.jsonl.status.json", readStatus(at.Truncate(time.Second), "20200101"))
 		r := &relay{sent: map[string][]string{}}
 		if err := run(args, get, func() time.Time { return at }, io.Discard, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)

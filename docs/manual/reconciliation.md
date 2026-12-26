@@ -1452,9 +1452,27 @@ one for an install, `ti-maintenance` by hand; 30 minutes at most) the page is
 held, and sent after it closes if the reader is still failed. It is not repeated: a reading that
 fails again, the next morning too, is the same failure until one reads well.
 So a reader that stays broken for days says nothing new until the withheld
-sessions or a Degraded account do. A reader systemd refuses to start because
-the secrets are locked is not a failed unit, and sends no page (next
-section).
+sessions or a Degraded account do.
+
+**When no reading ran.** A reader systemd refuses to start (the secrets still locked after a boot:
+"Assertion failed"), or whose timer is stopped, is not a failed unit, so the
+page above never comes. The reporter checks for it instead (built 2026-12-26),
+for the readers whose [token expiry](#flex-token-expiry) it tracks (Boost and
+the Traditional IRA): from 09:00 New York on a trading day, after every
+reader's last firing and the adapter's wait for the executions proof, a status
+file whose `checked_at` is from an earlier day, or one that is missing or
+cannot be read, sends one urgent page, `<account>: no Flex reading began this
+trading morning (ti-flex@<account>.service)`. It is not repeated while no
+reading begins. Any reading that begins, even one set aside (whose failed unit
+then pages), resolves it; a later trading morning with no reading is a new
+page. Weekends and holidays are not checked.
+
+What to do: `systemctl status ti-flex@<instance>` and `systemctl list-timers
+ti-flex@<instance>.timer`. If the start was refused because the secrets are
+locked, unlock them ([server](server.md), "Unlocking the secrets after a
+boot"), then `sudo systemctl start ti-flex@<instance>` and check `journalctl
+-u ti-flex@<instance>` says it read. If the timer is not listed, enable it
+again (`sudo systemctl enable --now ti-flex@<instance>.timer`).
 
 **The status file.** `sudo cat
 /var/lib/trend-investing/flex/<instance>/cash-movements.jsonl.status.json`
@@ -1550,6 +1568,7 @@ of its own, leave the file as it is and tell the developer.
 | A $12.30 fee and a $12.30 credit, both unrecorded | Not detected: cash is compared as one net total, and the two cancel. | The statement is the only check. |
 | `<account>: Flex token expiry date <problem>` | The date is missing or invalid. One routine notice explains why the reporter cannot time a reminder. | Record the expiry date from this account's paper login in `reporter.env` as YYYY-MM-DD. See [Flex token expiry](#flex-token-expiry). |
 | `<account>: Flex token <expires or expired> on <date>` | Weekly warnings start 30 days before expiry. One urgent alert follows at 7 days or when first detected later. | Generate a new token with this account's paper login and update the expiry date in `reporter.env`. Follow [Flex token expiry](#flex-token-expiry). |
+| `<account>: no Flex reading began this trading morning (ti-flex@<account>.service)` | By 09:00 New York on a trading day the reader began no reading: its status file's last reading is from an earlier day, or the file is missing or cannot be read. Its unit did not fail, so no other page came. Deposits, withdrawals, costs and the executions proof are not read | Unlock the secrets if a boot left them locked, enable the reader's timer again if `systemctl list-timers` does not list it, then `sudo systemctl start ti-flex@<instance>` and check it read. The commands are under "When no reading ran", above |
 | `ti-flex@<instance>` failed; its status file says IBKR's Flex Web Service **rejected the token or the query** (error 1012 the token expired, see [Flex token expiry](#flex-token-expiry) to renew and record the new date, 1015 the token is invalid, 1014 the query is invalid, 1011, 1013 or 1016 the service, its IP address or the account is not allowed, and 1010 and 1020, which the reader treats the same way; these codes are from IBKR's documentation, not yet verified against a live statement) | The Flex reader is set aside for this reading: no request for the statement is made, nothing is written to the ledger, and the token is never printed. Trading is unaffected. It tries again at the next firing | In Client Portal, check the Flex Web Service is on and the token not expired (generate a new one if it is), and the query ID; correct `TI_IBKR_FLEX_TOKEN` or `TI_IBKR_FLEX_QUERY_ID` in the file the status names. Use the [Flex token expiry table](#flex-token-expiry) to find the right command for that file. Never put an IRA's token in secrets.env. Then `sudo systemctl start ti-flex@<instance>` and check `journalctl -u ti-flex@<instance>` says it read |
 | `ti-flex@<instance>` failed; its status file says the Flex Web Service **gave no statement** (busy, error 1009; too many requests from the token, 1018, still answered after the reader asked again 10, 30 and 60 seconds later; not ready, 1003 to 1008; still generating after 30 tries 10 seconds apart, 1019; the codes from IBKR's documentation, not yet verified against a live statement; or IBKR could not be reached, or answered with a redirect, which the reader never follows since the token would go with it) | Set aside for this reading, nothing written; the next firing asks again. The reader keeps IBKR's limit of 1 request a second and 10 a minute for the token across both queries, every poll counted, and starts the trades query 5 seconds after the cash query. Every account's reader shares the server's one Flex lock, so only one reading runs at a time, whichever token it uses (a lock on `/var/lib/trend-investing/flex`; the reader that takes it waits 61 seconds before its first request, so a reader stopped straight after a request still leaves its minute to the next); another account's reader waits for it at most 4 minutes, then sets itself aside, asking IBKR nothing, with "another Flex reader on this server held the Flex token". So a 1018 should come only when something off the server uses the same token | Nothing, if the next firing reads. If it keeps failing, check the server's network and IBKR's system status; for 1018, that no other program (a second server, a portfolio tool) asks IBKR's Flex Web Service with the same token |
 | `ti-flex@<instance>` failed; its status file says the Flex statement **is for another account**, or a row is | The whole statement is refused and nothing of it is written; neither account number is printed | Make the Flex query cover this account (Client Portal, the query's account selection); for one query covering several accounts this account must be among them |
@@ -1618,7 +1637,9 @@ of its own, leave the file as it is and tell the developer.
 - Built: the engine's reconciliation, the daily summary and the dashboard all
   read the ledger's deposits and withdrawals (see the sections above).
   A reading the Flex reader sets aside pages you once, as a failed unit (above,
-  "When it cannot read"). Not built: a reminder while it stays broken. Built since: the reader records the commissions, fees and
+  "When it cannot read"), and a trading morning with no reading begun pages
+  once from the reporter (above, "When no reading ran"). Not built: a
+  reminder while it stays broken. Built since: the reader records the commissions, fees and
   broker interest it parses in the costs ledger, and the reporter and the
   dashboard total them (alerts and dashboard chapter, "Costs"). That narrows
   what the cash-drift bound has to allow for, since a fee or an interest
