@@ -92,10 +92,11 @@ def key_from_file(path):
     "Running it"): the key alone on one line, or NAME=VALUE lines, as the
     server's secrets.env (deploy/etc/secrets.env.example), of which only the
     one ``MASSIVE_API_KEY=`` line is read. Lines end at "\n" with an optional
-    "\r" before it, and only ASCII spaces and tabs are trimmed; Python's
-    wider line breaks and whitespace (form feed, U+2028, no-break space and
-    the like) are not, so a key holding one is refused, never cut short and
-    accepted. Blank lines and ``#`` comment lines are ignored, a UTF-8
+    "\r" before it; a "\r" ending the file's last line with no "\n" after it
+    is removed too and accepted (the key is whole, nothing fails open). Only
+    ASCII spaces and tabs are trimmed; Python's wider line breaks and
+    whitespace (form feed, U+2028, no-break space and the like) are not, so
+    a key holding one is refused, never cut short and accepted. Blank lines and ``#`` comment lines are ignored, a UTF-8
     byte-order mark is dropped, and "" is returned for a file with nothing
     else in it. Anything else is refused, fail closed: any line, a comment
     included, holding another line break (a "\r" not before the "\n", or
