@@ -103,15 +103,16 @@ func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 // these suffixes: a run long enough to reach the rules the short run never
 // does, a run that opens with a held book, a run whose order the risk
 // gate refuses, moving the account to Degraded, a paper run whose order
-// fills in part, then crashes, resumes and fills the rest, and a run that
-// moves to Halted (docs/manual/shadow-replay.md, "In the release and
-// nightly on main").
+// fills in part, then crashes, resumes and fills the rest, a run that
+// moves to Halted, and a run under the cash-account rule
+// (docs/manual/shadow-replay.md, "In the release and nightly on main").
 const (
 	longShadowLogSuffix    = "-long.log"
 	heldShadowLogSuffix    = "-held.log"
 	refusedShadowLogSuffix = "-refused.log"
 	filledShadowLogSuffix  = "-filled.log"
 	haltedShadowLogSuffix  = "-halted.log"
+	cashShadowLogSuffix    = "-cash.log"
 )
 
 // shadowRun is one synthetic run of a strategy that is committed as a log:
@@ -135,6 +136,7 @@ var furtherShadowRuns = map[string][]shadowRun{
 	event.TargetWeightStrategyMomentum: {
 		{heldShadowLogSuffix, momentumHeldDryRunLog},
 		{refusedShadowLogSuffix, momentumRefusedDryRunLog},
+		{cashShadowLogSuffix, momentumCashAccountDryRunLog},
 	},
 }
 
@@ -302,6 +304,151 @@ func momentumHeldDryRunLog(t *testing.T) string {
 		t.Fatalf("stop the engine: %v", err)
 	}
 	return opts.logPath
+}
+
+// momentumCashAccountDryRunLog records a synthetic Momentum dry run over
+// two month ends with the real engine, under the cash-account rule
+// (execution.cash_rule cash-account, account_type cash) with fractional
+// shares, the only share rule it pairs with. The account opens holding AAA
+// and CCC, which both months pick, beside cash. SPY falls 1% a session over
+// January's last five sessions and then rises again, so January is decided
+// risk-off, its halved weights trimming the held names and buying the
+// Treasury: a rebalance that sells, so the cash-account rule skips every
+// planned buy as cash-account-sold. February is decided risk-on, its full
+// weights above both holdings, so it plans buys and no sell and the rule
+// leaves them to the budget (ADR 0026, amendment of 2026-12-25;
+// docs/manual/momentum.md). A dry run sends nothing, so nothing fills and the
+// book stays as it opened. Prices and holdings are invented.
+func momentumCashAccountDryRunLog(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := boostConfiguration(t, momentumConfigPath)
+	cfg.Execution.CashRule, cfg.Execution.AccountType = event.CashRuleCashAccount, event.AccountTypeCash
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := momentumOptions(t, dir)
+	opts.configPath = filepath.Join(dir, "momentum-cash.json")
+	if err := os.WriteFile(opts.configPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessions := weekdays(time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC), time.Date(2025, time.March, 3, 0, 0, 0, 0, time.UTC))
+	opts.asOf = sessions[0] + "T21:00:00Z"
+	// January's sessions are 0 to 21; SPY falls from session 17 to 21.
+	const fallFrom, fallTo = 16, 21
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", 2)
+	for _, in := range momentumInputs(t, syntheticMonths{
+		sessions: sessions,
+		price: func(n monthName, i int) float64 {
+			if n.id != "SPY" || i <= fallFrom {
+				return monthPrice(n, i)
+			}
+			low := monthPrice(n, fallFrom) * math.Pow(0.99, float64(min(i, fallTo)-fallFrom))
+			return math.Round(low*math.Pow(n.g, float64(max(i-fallTo, 0)))*100) / 100
+		},
+		cash:      10000,
+		positions: []event.AccountPosition{{InstrumentID: "AAA", Quantity: 40}, {InstrumentID: "CCC", Quantity: 200}},
+	}) {
+		feed.send(in)
+	}
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// TestTheCommittedLogsReachMomentumsCashAccountRule: Momentum's committed
+// cash-account log under the current rules holds a selling month, whose
+// every planned buy is skipped as cash-account-sold and none released, and
+// a following buy-only month, whose buys are planned and released with no
+// skip, so a change to the cash-account rule's skip decides a committed log
+// differently (ADR 0026, amendment of 2026-12-25; ADR 0016).
+func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
+	id := event.TargetWeightStrategyMomentum
+	path := filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+cashShadowLogSuffix)
+	var cfg event.TargetWeightConfigurationPayload
+	var targets []string
+	planned := map[string][]event.OrderPlannedPayload{}
+	skipped := map[string][]event.OrderSkippedPayload{}
+	released := map[string]int{}
+	tagOf := map[string]string{}
+	for i, e := range recoverFile(t, path).Entries {
+		decode := func(into any) {
+			if err := json.Unmarshal(e.Envelope.Payload, into); err != nil {
+				t.Fatalf("decode %s: %v", e.Envelope.ID, err)
+			}
+		}
+		if i == 0 {
+			decode(&cfg)
+		}
+		if e.Kind != journal.KindDecision {
+			continue
+		}
+		switch e.Envelope.Type {
+		case event.TargetsDecidedEventType:
+			var p event.TargetsDecidedPayload
+			decode(&p)
+			if p.Outcome == event.TargetsOutcomeDecided {
+				targets = append(targets, e.Envelope.ID)
+			}
+		case event.OrderPlannedEventType:
+			var p event.OrderPlannedPayload
+			decode(&p)
+			planned[p.Tag] = append(planned[p.Tag], p)
+			tagOf[p.ClientOrderID] = p.Tag
+		case event.OrderSkippedEventType:
+			var p event.OrderSkippedPayload
+			decode(&p)
+			skipped[p.Tag] = append(skipped[p.Tag], p)
+		case event.OrderReleasedEventType:
+			var p event.OrderReleasedPayload
+			decode(&p)
+			released[tagOf[p.ClientOrderID]]++
+		}
+	}
+	if cfg.Execution.CashRule != event.CashRuleCashAccount || cfg.Execution.ShareQuantity != event.ShareQuantityFractional {
+		t.Fatalf("%s opens with execution %+v, want the cash-account rule with fractional shares", path, cfg.Execution)
+	}
+	if len(targets) != 2 {
+		t.Fatalf("%s: %d decided month ends, want two", path, len(targets))
+	}
+	selling, buyOnly := targets[0], targets[1]
+	var sells, buys int
+	for _, p := range planned[selling] {
+		if p.Side == event.OrderSideSell {
+			sells++
+		} else {
+			buys++
+		}
+	}
+	if sells == 0 || buys != 0 {
+		t.Errorf("the selling month plans %d sells and %d buys, want sells and no buy", sells, buys)
+	}
+	if len(skipped[selling]) == 0 {
+		t.Errorf("the selling month skips nothing, want its planned buys skipped as %s", event.OrderSkippedCashAccountSold)
+	}
+	for _, p := range skipped[selling] {
+		if p.Side != event.OrderSideBuy || p.Reason != event.OrderSkippedCashAccountSold {
+			t.Errorf("the selling month skips %+v, want only buys skipped as %s", p, event.OrderSkippedCashAccountSold)
+		}
+	}
+	if released[selling] != sells {
+		t.Errorf("the selling month releases %d orders, want its %d sells alone", released[selling], sells)
+	}
+	buys = 0
+	for _, p := range planned[buyOnly] {
+		if p.Side != event.OrderSideBuy {
+			t.Errorf("the buy-only month plans %+v, want buys alone", p)
+			continue
+		}
+		buys++
+	}
+	if buys == 0 || len(skipped[buyOnly]) != 0 || released[buyOnly] != buys {
+		t.Errorf("the buy-only month plans %d buys, skips %+v and releases %d, want buys each released and none skipped", buys, skipped[buyOnly], released[buyOnly])
+	}
 }
 
 // shadowLogsSums pins every committed log's SHA-256, so a log cut short,

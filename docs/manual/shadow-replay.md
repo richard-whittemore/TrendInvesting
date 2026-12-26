@@ -315,8 +315,9 @@ with Boost's long run as `boost-<rules version>-long.log`, each
 strategy's run from a held book as `<strategy>-<rules version>-held.log`,
 each strategy's run whose order the risk gate refuses as
 `<strategy>-<rules version>-refused.log`, Boost's paper run with fills as
-`boost-<rules version>-filled.log` and Boost's run that moves to Halted as
-`boost-<rules version>-halted.log`:
+`boost-<rules version>-filled.log`, Boost's run that moves to Halted as
+`boost-<rules version>-halted.log` and Momentum's run under the
+cash-account rule as `momentum-<rules version>-cash.log`:
 
 - **Boost, 30 sessions** (dry run): the 200-session trend is never ready,
   so every decision is the 98% weight; one buy planned and released with
@@ -352,6 +353,17 @@ each strategy's run whose order the risk gate refuses as
   moves to Degraded with AAA in its scope, and the buy of CCC that follows
   is refused because a Degraded account allows no buy
   (`engine-degraded`). Nothing is released.
+- **Momentum under the cash-account rule, two month ends** (dry run,
+  Momentum rules 1.52.0 on): the configuration states
+  `execution.cash_rule` `cash-account` with `account_type` `cash` and
+  fractional shares, the only share rule it pairs with ([ADR
+  0026](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md),
+  amendment of 2026-12-25). The account opens holding AAA and CCC beside
+  cash. January is risk-off, so its halved weights trim both holdings: a
+  rebalance that sells, so every planned buy is recorded skipped as
+  `cash-account-sold` and only the sells are released. February is
+  risk-on and plans buys and no sell, so its buys are planned and released
+  with no skip. Nothing fills, so the run holds no unsettled sale proceeds.
 - **Boost filled across a restart, 3 sessions** (paper, Boost rules 1.50.0
   on, account `DU0000000`): session 0 releases one buy of SPY to send. The
   venue reports a partial fill of half of it; the engine then crashes, its
@@ -397,13 +409,15 @@ What the committed logs cover, by log:
 | A fill delivered twice under one fill ID, counted once (recorded across a crash and resume; the replay itself never resumes) | `boost-1.50.0-filled.log` |
 | A safety-state change: Normal to Halted (`strategy.engine.state`, `reconciliation-unverifiable`, no scope) | `boost-1.50.0-halted.log` |
 | A buy refused because the account is Halted (`engine-halted`) | `boost-1.50.0-halted.log` (SPY) |
+| The cash-account rule: a selling month's buys skipped (`strategy.order.skipped`, `cash-account-sold`) and a buy-only month's buys planned | `momentum-1.52.0-cash.log` |
 
 All but the filled log are dry runs, so no order is sent and none fills.
 A dry run refuses any venue report, so a log with fills has to be a paper
 run, and a paper run must name a paper account (its ID begins `DU`): the
 filled log names the invented `DU0000000`, which the replay masks as
 `<account …00>` like any account ID. The logs hold no re-plan after an
-unfilled remainder, no sale proceeds, no refusal other than `price-band`,
+unfilled remainder, no sale proceeds (so no cash-account budget that
+excludes unsettled ones), no `negative-cash` skip, no refusal other than `price-band`,
 `engine-degraded` and `engine-halted`, no Halted state from a risk-limit breach, no
 comparison of cash (the filled log's snapshots state no cash) and no
 commission (every fill's is 0), and

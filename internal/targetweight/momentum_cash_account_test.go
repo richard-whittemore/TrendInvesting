@@ -168,12 +168,16 @@ func TestCashAccountRunReplays(t *testing.T) {
 	}
 }
 
-// TestCashAccountBudgetExcludesUnsettledProceeds: after February's sells
-// fill, a buy-only decision inside the settlement window is budgeted from
-// total cash less the fills' gross rounded up to the cent, capped by settled
-// cash when the snapshot reads it, and from total cash once the window has
-// passed (ADR 0026, amendment of 2026-12-25, "Budget" and "Settlement
-// window"). Figures are synthetic.
+// TestCashAccountBudgetExcludesUnsettledProceeds: after the run's sells
+// fill, a snapshot as of the earliest sell fill plus the engine's settlement
+// window is budgeted from total cash less every sell fill's gross rounded up
+// to the cent, capped by settled cash when the snapshot reads it (a cent
+// either side of the cap), and a snapshot a nanosecond past the latest sell
+// fill's window from total cash (ADR 0026, amendment of 2026-12-25, "Budget"
+// and "Settlement window"). It reads the window from the engine, so it does
+// not pin the ADR's 7 days or bracket a fill just inside and just outside
+// them; TestCashAccountBudgetAcrossSellingMonths writes the 7 days itself.
+// Figures are synthetic.
 func TestCashAccountBudgetExcludesUnsettledProceeds(t *testing.T) {
 	r := simulateMomentum(t, momentumOptions{mutate: cashAccount})
 	var first, last time.Time
