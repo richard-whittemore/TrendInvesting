@@ -667,9 +667,23 @@ recognise another unit's key (the Massive key, the Flex token) by its value:
 those programs never print theirs, and addresses and account numbers are
 still taken out of a page by their shape. The
 views are made at `sudo ti-unlock`, again at every `sudo ti-secrets edit
-secrets.env`, and by `sudo ti-secrets migrate` (which `provision.sh services`
-runs) from an already unlocked copy, asking for nothing; `sudo ti-secrets
-lock` removes them with the rest. A unit asserts its view, so while it is
+secrets.env` (quitting without a change too, so a view removed or damaged
+since the unlock is made whole again), and by `sudo ti-secrets migrate`
+(which `provision.sh services` runs) from an already unlocked copy, asking
+for nothing; `sudo ti-secrets lock` removes them with the rest. Each of
+these commands first makes every file it will put in the in-memory folder
+(the unlocked copies and every view) in full, as a temporary file of its
+own; if any one cannot be made, it stops, says "nothing changed", and the
+unlocked copies and the views stay exactly as they were. (`migrate` first
+renames a legacy `ibkr-login.env` to `ibkr-login-joint.env`, so when it
+stops there it says instead that no view was replaced and that rename is
+kept.) Only then does it
+rename them into place, the views first and the unlocked `secrets.env`
+last, so a new unlocked `secrets.env` means its views were already put in
+place from it. Each rename is one step, but the renames happen one after
+another, not all at once: a crash in the moment between two can leave some
+views new and some old. `sudo ti-unlock` again, or the same edit quit
+without a change, makes them whole. A unit asserts its view, so while it is
 missing systemd refuses the start, as it does while locked. The engines read
 no secret and are handed none; they still wait for the unlock. A new key a
 program reads must be added to its view in `deploy/secrets.sh`
@@ -735,8 +749,10 @@ value at its next start: the reporter at its next firing, the Gateway after
 `sudo systemctl restart ti-gateway`. A wrong passphrase writes nothing, and
 quitting without a change writes nothing for an existing file. Closing an
 unchanged first-edit template creates nothing. Save an actual change to
-create an optional login. An unlocked copy that differs from the encrypted
-file is made again from it. `sudo ti-secrets
+create an optional login. Quitting without a change while the secrets are
+unlocked still makes the file's unlocked copy (and, for `secrets.env`,
+every unit's view) again from the encrypted file, so one that differs from
+it or is missing is repaired. `sudo ti-secrets
 status` lists each file as encrypted or not and unlocked or locked, and shows
 no secret.
 
@@ -753,9 +769,11 @@ folder, its temporary folder or beside the file: do not point it at a folder
 of your own for backups. Core dumps are off for the command and the editor.
 
 If an edit is cut short after the new encrypted file is written (a crash, a
-lost connection), the file's unlocked copy is missing, never the old value:
-its units refuse to start until `sudo ti-unlock`, or the same edit quit
-without a change, makes it again. If a command is killed before it cleans
+lost connection), the file's unlocked copy (and, for `secrets.env`, the
+units' views) is missing, never the old value: its units refuse to start
+until `sudo ti-unlock`, or the same edit quit without a change, makes it
+again. An edit whose new unlocked copy or view cannot be made in memory
+stops before the encrypted file is replaced, and says nothing changed. If a command is killed before it cleans
 up, it can leave an encrypted temporary file beside the file, named
 `.<name>.gpg.tmp.` and six characters (for example
 `/etc/trend-investing/.secrets.env.gpg.tmp.Ab12Cd`): the next `ti-secrets`
