@@ -1,6 +1,8 @@
 package targetweight_test
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -646,4 +648,44 @@ func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 	if targetweight.RulesVersion == "1.46.0" {
 		t.Fatal("want 1.47.0 or later once an IRA listing stops a momentum retirement")
 	}
+}
+
+// A Boost broker snapshot that lists an order already retired as never sent
+// is now refused, where 1.50.0 read it and named the order, so a journal
+// holding a retirement and a later listing of that order need not replay
+// under the earlier rules (ADR 0016; ADR 0026, note of 2026-12-26).
+func TestRulesVersionDeclaresBoostListingRefusal(t *testing.T) {
+	t.Parallel()
+
+	if !rulesAtLeast(t, targetweight.RulesVersion, "1.53.0") {
+		t.Fatalf("RulesVersion = %s, want 1.53.0 or later once a joint listing of a retired order stops a Boost run", targetweight.RulesVersion)
+	}
+}
+
+// rulesAtLeast reports whether rules version got is want or later, read as
+// major.minor.patch numbers, never as text.
+func rulesAtLeast(t *testing.T, got, want string) bool {
+	t.Helper()
+	parse := func(v string) [3]int {
+		var n [3]int
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			t.Fatalf("rules version %q is not major.minor.patch", v)
+		}
+		for i, part := range parts {
+			x, err := strconv.Atoi(part)
+			if err != nil || x < 0 {
+				t.Fatalf("rules version %q is not major.minor.patch", v)
+			}
+			n[i] = x
+		}
+		return n
+	}
+	g, w := parse(got), parse(want)
+	for i := range g {
+		if g[i] != w[i] {
+			return g[i] > w[i]
+		}
+	}
+	return true
 }

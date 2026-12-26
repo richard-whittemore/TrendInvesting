@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 // decidedEntry is a recorded strategy.targets.decided decision whose latch
@@ -180,7 +182,9 @@ func TestTheLatchIsReadAtEveryVersionARetainedBoostLogHolds(t *testing.T) {
 // TestEveryCommittedReplayLogStillReads: each retained log of both live
 // strategies, recorded by the rules versions since 1.34.0, reads back, a
 // Boost log's latch as its last decision states it (ADR 0015;
-// docs/manual/shadow-replay.md).
+// docs/manual/shadow-replay.md). A Boost log holding an approval under
+// earlier rules not listed in BoostRecoverableRules is refused instead, by
+// the rules check (ADR 0016, note of 2026-12-25).
 func TestEveryCommittedReplayLogStillReads(t *testing.T) {
 	logs, err := filepath.Glob("../../cmd/engine/testdata/shadow-replay/*.log")
 	if err != nil || len(logs) == 0 {
@@ -215,6 +219,11 @@ func TestEveryCommittedReplayLogStillReads(t *testing.T) {
 			}
 		}
 		end, err := restart.ReadEndState(recovery.Entries, cfg.AccountID, filepath.Base(path))
+		if err != nil && strings.Contains(err.Error(), "does not establish the current Boost rules "+targetweight.RulesVersion) &&
+			!strings.HasPrefix(filepath.Base(path), "boost-"+targetweight.RulesVersion) &&
+			!slices.ContainsFunc(targetweight.BoostRecoverableRules(), func(v string) bool { return strings.HasPrefix(filepath.Base(path), "boost-"+v) }) {
+			continue
+		}
 		if err != nil || end.Latched != last.Boost.LatchedAfter {
 			t.Errorf("%s: latched %t, %v; want %t", path, end.Latched, err, last.Boost.LatchedAfter)
 		}

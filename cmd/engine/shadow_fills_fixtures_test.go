@@ -296,7 +296,10 @@ func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 	}
 	for _, e := range entries {
 		path := filepath.Join(shadowLogsDir, e.Name())
-		if strings.HasSuffix(e.Name(), ".log") && path != filled && path != halted {
+		// An earlier rules version's filled or halted log is left out too: its
+		// account has no session compared without the current one beside it.
+		if strings.HasSuffix(e.Name(), ".log") && path != filled && path != halted &&
+			!strings.HasSuffix(e.Name(), filledShadowLogSuffix) && !strings.HasSuffix(e.Name(), haltedShadowLogSuffix) {
 			others = append(others, path)
 		}
 	}
