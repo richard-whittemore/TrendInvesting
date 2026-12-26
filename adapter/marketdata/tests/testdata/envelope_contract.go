@@ -3,7 +3,7 @@
 // feed the exact stream, one envelope per line, on stdin.
 //
 // Every envelope must pass Envelope.Validate, carry one of the six
-// type/version pairs the encoder writes (payloadFor lists them: the full and
+// type/version pairs the encoder writes (kinds lists them: the full and
 // compact streams' kinds and a retracted session), and decode into its
 // payload with no unknown field (a misspelt key would otherwise decode as a
 // zero value) and pass that payload's Validate. Sequences are contiguous
@@ -30,32 +30,30 @@ import (
 
 type validated interface{ Validate() error }
 
-func payloadFor(e event.Envelope) (validated, error) {
-	switch {
-	case e.Type == event.SessionCalendarEventType && e.SchemaVersion == event.SessionCalendarSchemaVersion:
-		return &event.SessionCalendarPayload{}, nil
-	case e.Type == event.UniverseSnapshotEventType && e.SchemaVersion == event.UniverseSnapshotSchemaVersion:
-		return &event.UniverseSnapshotPayload{}, nil
-	case e.Type == event.CompletedBarEventType && e.SchemaVersion == event.CompletedBarAdjustedVersion:
-		return &event.CompletedBarAdjustedPayload{}, nil
-	case e.Type == event.SessionClosedEventType && e.SchemaVersion == event.SessionClosedSchemaVersion:
-		return &event.SessionClosedPayload{}, nil
-	case e.Type == event.CloseHistoryEventType && e.SchemaVersion == event.CloseHistorySchemaVersion:
-		return &event.CloseHistoryPayload{}, nil
-	case e.Type == event.SessionRetractedEventType && e.SchemaVersion == event.SessionRetractedSchemaVersion:
-		return &event.SessionRetractedPayload{}, nil
-	}
-	return nil, fmt.Errorf("unexpected type/schema %s/%d", e.Type, e.SchemaVersion)
+// kinds is the one table of the six type/version pairs the encoder writes and
+// the payload each decodes into: payloadFor looks a pair up in it and
+// -require-all-kinds checks the stream against it, so a kind added to one
+// cannot be missing from the other.
+var kinds = []struct {
+	eventType string
+	version   uint32
+	payload   func() validated
+}{
+	{event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, func() validated { return &event.SessionCalendarPayload{} }},
+	{event.UniverseSnapshotEventType, event.UniverseSnapshotSchemaVersion, func() validated { return &event.UniverseSnapshotPayload{} }},
+	{event.CompletedBarEventType, event.CompletedBarAdjustedVersion, func() validated { return &event.CompletedBarAdjustedPayload{} }},
+	{event.SessionClosedEventType, event.SessionClosedSchemaVersion, func() validated { return &event.SessionClosedPayload{} }},
+	{event.CloseHistoryEventType, event.CloseHistorySchemaVersion, func() validated { return &event.CloseHistoryPayload{} }},
+	{event.SessionRetractedEventType, event.SessionRetractedSchemaVersion, func() validated { return &event.SessionRetractedPayload{} }},
 }
 
-// allKinds lists the six event types payloadFor accepts.
-var allKinds = []string{
-	event.SessionCalendarEventType,
-	event.UniverseSnapshotEventType,
-	event.CompletedBarEventType,
-	event.SessionClosedEventType,
-	event.CloseHistoryEventType,
-	event.SessionRetractedEventType,
+func payloadFor(e event.Envelope) (validated, error) {
+	for _, k := range kinds {
+		if e.Type == k.eventType && e.SchemaVersion == k.version {
+			return k.payload(), nil
+		}
+	}
+	return nil, fmt.Errorf("unexpected type/schema %s/%d", e.Type, e.SchemaVersion)
 }
 
 func main() {
@@ -64,7 +62,7 @@ func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1<<20), 1<<30)
 	seen := map[string]bool{}
-	kinds := map[string]bool{}
+	carried := map[string]bool{}
 	var last uint64
 	n := 0
 	for scanner.Scan() {
@@ -82,7 +80,7 @@ func main() {
 		last = e.Sequence
 		p, err := payloadFor(e)
 		must(n, err)
-		kinds[e.Type] = true
+		carried[e.Type] = true
 		dec := json.NewDecoder(bytes.NewReader(e.Payload))
 		dec.DisallowUnknownFields()
 		must(n, dec.Decode(p))
@@ -94,9 +92,9 @@ func main() {
 	}
 	if *requireAll {
 		var missing []string
-		for _, k := range allKinds {
-			if !kinds[k] {
-				missing = append(missing, k)
+		for _, k := range kinds {
+			if !carried[k.eventType] {
+				missing = append(missing, k.eventType)
 			}
 		}
 		sort.Strings(missing)

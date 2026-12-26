@@ -150,8 +150,8 @@ var wireCoverage = map[string]wireEntry{
 	// reconciliation-result-pending.json, reconciliation-result-matched.json)
 	// in internal/restart/wire_fixtures_test.go, and journal-query reads the
 	// same two withheld-sale fixtures in
-	// internal/journalquery/wire_fixtures_test.go. Not yet held to them:
-	// journal-query's reconciliation-result decoder. The IBKR adapter's
+	// internal/journalquery/wire_fixtures_test.go. journal-query does not
+	// decode risk.reconciliation.result, so no fixture holds it to one. The IBKR adapter's
 	// book basis is held to the result's fixtures and a matched one beside
 	// it (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
@@ -167,8 +167,8 @@ var wireCoverage = map[string]wireEntry{
 	// targets-decided.json with order-released.json for its rebalance in
 	// progress (internal/restart/wire_fixtures_test.go), and journal-query
 	// reads order-skipped.json and order-refused.json
-	// (internal/journalquery/wire_fixtures_test.go). Not yet held to them:
-	// journal-query's reading of targets-decided.json.
+	// (internal/journalquery/wire_fixtures_test.go). journal-query does not
+	// decode strategy.targets.decided, so no fixture holds it to one.
 	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
 	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
 	"risk.order.refused":       {fixture: engineWire + "order-refused.json", test: engineDecisionTest, payload: func() any { return new(event.OrderRefusedPayload) }},
@@ -531,7 +531,8 @@ func checkGoTest(repo fs.FS, entry wireEntry) error {
 }
 
 // checkPythonTest checks that entry's Python test itself runs the contract
-// program with go run.
+// program with go run and passes it -require-all-kinds, so a stream that
+// drops a kind fails the test.
 func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	file, test, _ := strings.Cut(entry.test, ":")
 	raw, err := fs.ReadFile(repo, file)
@@ -563,6 +564,9 @@ func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	}
 	if !strings.Contains(body.String(), `["go", "run", "./`+entry.fixture+`"`) || strings.Contains(body.String(), "skipTest(") {
 		return fmt.Errorf("%s does not run %s", entry.test, entry.fixture)
+	}
+	if !strings.Contains(body.String(), `"-require-all-kinds"`) {
+		return fmt.Errorf("%s does not pass %s -require-all-kinds", entry.test, entry.fixture)
 	}
 	return nil
 }
@@ -622,7 +626,7 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		decodes  = "package event_test\n\nconst file = \"../../fixtures/cost.json\"\n\nfunc TestCost(t *testing.T) { load(file) }\n\n" +
 			"func load(name string) { raw, _ := os.ReadFile(name); json.Unmarshal(raw, new(event.CostPayload)) }\n"
 		contract = "package main\n\nfunc main() { if e.Type == event.CostEventType { json.Unmarshal(raw, &p) } }\n"
-		runs     = "class T:\n    def test_cost(self):\n        run([\"go\", \"run\", \"./fixtures/contract.go\"])\n\n    def test_other(self):\n        pass\n"
+		runs     = "class T:\n    def test_cost(self):\n        run([\"go\", \"run\", \"./fixtures/contract.go\",\n            \"-require-all-kinds\"])\n\n    def test_other(self):\n        pass\n"
 	)
 	costs := func() any { return new(event.CostPayload) }
 	covered := wireEntry{fixture: "fixtures/cost.json", test: "internal/event/cost_test.go:TestCost", payload: costs}
@@ -661,6 +665,7 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "skipped test", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "{ load", "{ t.Skip(); load", 1)}, want: "can be skipped"},
 		{name: "contract without the type", entry: program, files: map[string]string{"fixtures/contract.go": strings.Replace(contract, "CostEventType", "FillEventType", 1)}, want: "does not decode event.CostEventType"},
 		{name: "contract the test does not run", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "run([", "# run([", 1)}, want: "does not run fixtures/contract.go"},
+		{name: "contract the test runs without requiring every kind", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "-require-all-kinds", "-quiet", 1)}, want: "-require-all-kinds"},
 		{name: "uncounted gap", entry: wireEntry{knownGap: "x"}, want: "holds 1 known gaps, wireGaps says 0"},
 		{name: "closed gap still counted", entry: covered, gaps: 1, want: "holds 0 known gaps, wireGaps says 1"},
 		{name: "gap with a fixture", entry: wireEntry{knownGap: "x"}, gaps: 1, files: map[string]string{"adapter/ibkr/tests/testdata/cost.json": "[" + record + "]"}, want: "is recorded in adapter/ibkr/tests/testdata/cost.json"},
