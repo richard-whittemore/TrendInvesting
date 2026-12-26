@@ -136,8 +136,9 @@ A repeat found there stops for a person in the same way, ahead of a torn
 tail, a clean stop and damage, so a partial line shaped like the mark that
 repeats a key is never resumed as a crash. The check stops at the first
 bytes that are not JSON; bytes past that point, or past the prefix the reader
-keeps of an oversized line (its first 8 MiB, and one byte more for a partial
-line at the end of a log), keep their outcome below. A line with anything else after
+keeps of an oversized line (its first 8 MiB and one byte more, newline
+excluded, for a complete line as for a partial line at the end of a log),
+keep their outcome below. A line with anything else after
 its object is refused as damage.
 A partial line at the end longer than 8 MiB is damage too, even one that
 begins with a clean stop's mark, but when the log's committed records hold a refusal that stops both starts, that refusal
@@ -145,7 +146,9 @@ answers: the engine says `<log> refuses a start: the run stopped for a person
 at ...` and stops, whichever log that is. Every start reads every log in the
 folder first, so the message ends `...; every log in the directory is read to
 find the latest run, so no start goes on`. An older log behind a newer run
-stops every start the same way, and is never set aside.
+stops every start the same way, and is never set aside. That stop answers
+ahead of any other log in the folder that cannot be read or is damaged, so
+no message advises setting either log aside.
 
 #### The stop sentence
 
@@ -307,6 +310,15 @@ Before that first run:
 
 A running engine is unchanged: it reads each listing as before, and a
 crash resume replays the log as recorded. Only a new approval is refused.
+
+The reporter pages each listing that blocks: `<account>: approval from this
+history is blocked, check IBKR by orderRef first`, urgent, raised from the
+listing's own record and again only when a later listing adds a sale. It
+names at least the orders the tool names (the incident's sales), and gives
+no stop, since a running engine's own sale may still go and a stop would
+strand it. A stated limit: while a blocked Boost log holds an engine,
+adapter or Gateway unit down, Boost's exit and the margin alarm's sale back
+to 98% wait for the person who decides.
 
 ## What the approval says
 
@@ -920,7 +932,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: an older log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
+| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: a log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that, nor does another log in the folder that cannot be read or is damaged. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
 | `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs to find the latest run; it lists `quarantine`'s entries to refuse a Boost start, and a `-resume` reads the start of each entry only to refuse ([A log set aside in quarantine](#a-log-set-aside-in-quarantine)). For Boost, a log left in `quarantine/` refuses every start, and for both strategies a later `-resume` refuses while it sits there, so moving it there and starting again is refused a second time: the message says so. The message also says which older log is never resumed after this: by name when the damaged log's start reads and another log in the folder shares it (a resume of that log), else in general words (if it continued or followed an older log, or you cannot tell). | Durable log runbook, "An unrecoverable log". Never resume a log the message names. Then move the log on to an evidence folder outside the state directory as [A log set aside in quarantine](#a-log-set-aside-in-quarantine) says, before the start. |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |
@@ -978,7 +990,12 @@ not checked against the folder.
 
 **A resume, for both strategies.** Before Boost's check above, a `-resume X`
 reads the start of each entry in `quarantine/` (every spelling), opening only
-a regular file and never following a link, and only to refuse (ADR 0027, "An
+a regular file and never following a link (an entry swapped for a pipe or a
+link after it was checked is refused for an IRA, `not a regular file, not
+read` or the open's error, never waited on or read through; the opened file
+itself is checked, so a pipe put back as a regular file after the open is
+still refused), and only to
+refuse (ADR 0027, "An
 unrecoverable log is set aside", note of 2026-12-26). Nothing is created by a
 refusal, and it repeats the same way at every restart until a person acts:
 
@@ -1005,8 +1022,10 @@ an entry left in `quarantine/`, but `-resume F` is then refused while it sits
 there: an entry of X's start is another start than F's, never shown to hold
 nothing beyond F. The refusal's way on holds here too: stop for a person and
 keep every log unchanged. A fresh run approved from F, or a resume of F that
-cannot be read from its first record, gets the same refusal (a readable resume
-of F gets the continuation refusal above instead), so never move an entry out
+cannot be read from its first record, gets the same refusal (a resume of F
+whose first record reads, and that holds anything beyond F, differs from it,
+ends in a clean stop or a torn tail, or cannot be read past its start, gets
+the continuation refusal above instead), so never move an entry out
 on the message alone. Only once a person has established,
 from its records, that no run after F released an order or recorded a
 decision (for example, that every entry is of X's start, X's history and not
@@ -1076,12 +1095,20 @@ run.
 
 If anything is added after the mark, the engine treats the log as damaged and
 refuses every start until you set it aside (durable log runbook, "An
-unrecoverable log"), rather than take it for a crash. The one exception: when
-what follows the mark repeats a key or states one outside ASCII, the message
-says the log "repeats a key" (or "states a key outside ASCII"), and that
-instruction wins: stop for a person, keep the log unchanged where it is, and
-do not set it aside (durable log runbook, "A log that repeats a key"). Set a
-log aside only when the message itself says to move it.
+unrecoverable log"), rather than take it for a crash. There are two
+exceptions. When what follows the mark repeats a key or states one outside
+ASCII, the message says the log "repeats a key" (or "states a key outside
+ASCII"), and that instruction wins: stop for a person, keep the log unchanged
+where it is, and do not set it aside (durable log runbook, "A log that
+repeats a key"). And when the log's committed records hold a refusal that
+stops both starts for a person, such as a refused broker snapshot or
+reconciliation, a final fragment after it longer than any line the engine
+writes, whether or not it begins with the mark, never changes that stop: the
+message gives the refusal's stop for a person, and the log stays where it is
+(ADR 0027, note of 2026-12-25, second). Shorter bytes after the mark are the
+damage above even then: the log is refused as unrecoverable, and the
+message gives the set-aside step, not the refusal's stop. Set a log aside only when the message
+itself says to move it.
 
 The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:

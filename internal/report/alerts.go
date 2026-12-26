@@ -148,6 +148,12 @@ type Alert struct {
 	// it lasted, or none could (docs/manual/market-data.md, "When a failed
 	// reading pages you"). It is never set while the condition may still hold.
 	Ended bool
+	// blockedRefs are, on a history-blocked page only, the sales it names as
+	// orderRefs to check, joined as its body names them, as its builder
+	// took them from the log, so the state
+	// at reporter start can repeat them (KindHistoryBlocked). It is never
+	// stored: every firing rebuilds the alerts from the log.
+	blockedRefs string
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
@@ -383,7 +389,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for i, e := range envelopes {
 		out = readings.settle(out, &e)
+		was := len(incident.blocked)
 		incident.listed(incident.retirements.Observe(e))
+		if len(incident.blocked) > was {
+			out = append(out, incident.blockedAlert(e, account))
+		}
 		engineReads, decided := reports.accepted[i]
 		if engine != nil {
 			decided = !marks.names(e.ID)

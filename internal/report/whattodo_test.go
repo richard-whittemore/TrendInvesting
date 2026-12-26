@@ -789,6 +789,7 @@ var everyAlertOpenerLines = []string{
 	"%s: waiting for a complete IBKR reading since %s",
 	"%s: delivery %s waits for a complete IBKR reading",
 	"%s: %d deliveries wait for a complete IBKR reading",
+	"%s: the history of earlier runs is unavailable",
 }
 
 // fullAlertOpenerLines are the lines whose page's body is built from the
@@ -821,6 +822,8 @@ var blockedLines = []string{
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|unknown-working-sell",
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|non-positive-broker-values",
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|synthetic",
+	"%s: approval from this history is blocked, check IBKR by orderRef first",
+	"%s: state at reporter start (approval from this history is blocked): %s",
 }
 
 // fallbackLines are the lines that are the fallback alone, which places no
@@ -857,8 +860,6 @@ var namedActLines = map[string]namedActLine{
 		"it names the order only to check it and its executions at IBKR"},
 	"%s: sale back to 98%% released for sending (%s)": {"order",
 		"it names the order only to find its ID and check IBKR for it"},
-	"%s: the history of earlier runs is unavailable": {"approv,restart,resum,row,runbook",
-		"too long to carry the opener within Pushover's limit; its cases stop for a person, name a resume only to forbid it, or restore the earlier log before a restart, and the manual's Pushover details tells the owner to read every alert first all the same"},
 }
 
 // noActLines are the lines that name no act and no deferral, with why they
@@ -1050,6 +1051,7 @@ func TestAPhoneLineThatCannotSeeABlockedHistoryOpensWithTheEveryAlertOpener(t *t
 		"boost: waiting for a complete IBKR reading since 2026-12-26T14:30Z":                                           gatewayRunbook + "the adapter reads again on its own and sends nothing that waits for it until a reading is complete.",
 		"boost: delivery d-1 waits for a complete IBKR reading":                                                        gatewayRunbook + "the delivery goes to the engine on its own once a reading is complete.",
 		"boost: 2 deliveries wait for a complete IBKR reading":                                                         gatewayRunbook + "the delivery goes to the engine on its own once a reading is complete.",
+		"trad-ira: the history of earlier runs is unavailable":                                                         "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the full text says otherwise; otherwise restore the earlier log as the full text says, before any restart.",
 	} {
 		if matchFormat(title) == "" {
 			t.Fatalf("%q selects no format", title)
@@ -1060,6 +1062,60 @@ func TestAPhoneLineThatCannotSeeABlockedHistoryOpensWithTheEveryAlertOpener(t *t
 				t.Errorf("%q:\n got %q\nwant %q", sent, got, want)
 			}
 		}
+	}
+}
+
+// TestTheHistoryUnavailableLineNamesNoRestartBeforeTheOrderRefCheck: the
+// history-unavailable line cannot see whether the history is blocked, so
+// before the opener's IBKR check by orderRef it names an act only inside one
+// of the opener's own conditions or prohibitions, and its restore and its
+// restart come only after that check; the line is one sentence, so the
+// manual's first sentence carries it whole (ADR 0019, amended 2026-10-17,
+// reading 4; alerts-and-dashboard.md, "The history across restarts"; fail
+// closed, AGENTS.md).
+func TestTheHistoryUnavailableLineNamesNoRestartBeforeTheOrderRefCheck(t *testing.T) {
+	line := WhatToDo("trad-ira: the history of earlier runs is unavailable")
+	at := strings.Index(line, "check IBKR by orderRef as that alert says")
+	if at < 0 {
+		t.Fatalf("the line has no IBKR check by orderRef: %q", line)
+	}
+	for _, act := range []string{"restart", "restore the earlier log"} {
+		if i := strings.Index(line, act); i < at {
+			t.Errorf("%q first comes at %d, before the orderRef check at %d: %q", act, i, at, line)
+		}
+	}
+	before := line[:at]
+	var spans [][2]int
+	for _, phrase := range []string{
+		"approval from this history is blocked",
+		"check IBKR by orderRef first",
+		"place no order",
+		"cancel nothing",
+		"start no fresh run",
+		"never resume a stopped run or start the engine or the adapter",
+	} {
+		i := strings.Index(before, phrase)
+		if i < 0 {
+			t.Errorf("the line before the orderRef check lacks %q: %q", phrase, before)
+			continue
+		}
+		spans = append(spans, [2]int{i, i + len(phrase)})
+	}
+	for _, re := range []*regexp.Regexp{phoneActWords, handSaleWords} {
+		for _, m := range re.FindAllStringIndex(before, -1) {
+			inside := false
+			for _, s := range spans {
+				if m[0] >= s[0] && m[1] <= s[1] {
+					inside = true
+				}
+			}
+			if !inside {
+				t.Errorf("%q at %d comes before the orderRef check outside the opener's prohibitions: %q", before[m[0]:m[1]], m[0], line)
+			}
+		}
+	}
+	if strings.Contains(line, ". ") {
+		t.Errorf("the line is more than one sentence: %q", line)
 	}
 }
 
@@ -1084,6 +1140,30 @@ func TestTheEveryAlertOpenerIsOneSentenceWithNoSaleAndFailsClosed(t *testing.T) 
 	for _, want := range []string{"or you cannot read them all", "place no order", "cancel nothing", "start no fresh run", "never resume a stopped run", "or start the engine or the adapter", "by orderRef", "\"check IBKR by orderRef first\""} {
 		if !strings.Contains(opener, want) {
 			t.Errorf("the opener lacks %q: %q", want, opener)
+		}
+	}
+}
+
+// TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine: the page a listing
+// that blocks the history raises, and the state at reporter start that names
+// such a block, take the blocked line alone, with no stop: a running engine
+// is unchanged by the block and a stop would strand its own protective sale
+// (ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, "A
+// listing that could name the sale"). Behind StateAtStartTitle the same holds.
+func TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine(t *testing.T) {
+	const want = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+	cases := map[string]string{
+		"joint: approval from this history is blocked, check IBKR by orderRef first":       "%s: approval from this history is blocked, check IBKR by orderRef first",
+		"joint: state at reporter start (approval from this history is blocked): Degraded": "%s: state at reporter start (approval from this history is blocked): %s",
+	}
+	for title, format := range cases {
+		for _, shown := range []string{title, StateAtStartTitle + title} {
+			if got := matchFormat(strings.TrimPrefix(shown, StateAtStartTitle)); got != format {
+				t.Errorf("%q matches %q, want %q", shown, got, format)
+			}
+			if got := WhatToDo(shown); got != want {
+				t.Errorf("%q: phone line\n%s\nwant\n%s", shown, got, want)
+			}
 		}
 	}
 }

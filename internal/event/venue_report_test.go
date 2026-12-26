@@ -172,7 +172,8 @@ func TestWalkKeys(t *testing.T) {
 
 // TestWalkKeysAcrossValues: the durable log reader's walk goes on past a
 // line's first value, while WalkKeys, the live engine's, ends with it; a
-// walk error after the first value is neither a finding nor an error, and
+// malformed or cut-short value after the first is neither a finding nor an
+// error, a later value nested past the depth bound is the depth error, and
 // one in the first value is the error WalkKeys gives (ADR 0027, "How it is
 // read", note of 2026-12-25, second).
 func TestWalkKeysAcrossValues(t *testing.T) {
@@ -188,6 +189,9 @@ func TestWalkKeysAcrossValues(t *testing.T) {
 		"a second value cut short":    {raw: `{"a":1}{"b":`},
 		"a first value cut short":     {raw: `{"a":`, liveErr: true, acrossE: true},
 		"a repeat in the first value": {raw: `{"a":1,"a":2}{}`, live: true, across: true},
+		// A later value nested past maxDepth is still the depth error, and
+		// a repeat after it is not reached.
+		"a later value past the depth": {raw: `{}[[[[1]]]]{"a":1,"a":2}`, acrossE: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := event.WalkKeys([]byte(c.raw), 3)

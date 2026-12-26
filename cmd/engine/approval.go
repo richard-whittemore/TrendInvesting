@@ -600,19 +600,23 @@ func readLogs(opts options) ([]string, []journal.Recovery, error) {
 		names[i] = log.Name
 		recovered[i], failed[i] = recoverLogFile(prefix + log.Name)
 	}
+	// A committed refusal behind an overlong final fragment, in any log,
+	// answers before any other log's step, so a read fault or damage in
+	// another log never turns that stop for a person into advice to set a
+	// log aside. A log read cleanly whose records hold a refusal is not
+	// answered here: it reaches the steps below as a recovered log (ADR
+	// 0027, note of 2026-12-25, second; fail closed, AGENTS.md).
+	for _, err := range failed {
+		var refused *refusedDamagedLogError
+		if errors.As(err, &refused) {
+			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on", err)
+		}
+	}
 	for i, err := range failed {
 		var unrecoverable *unrecoverableLogError
 		var repeated *journal.RepeatedKeyError
-		var refused *refusedDamagedLogError
 		switch {
 		case err == nil:
-		case errors.As(err, &refused):
-			// Checked before both set-aside steps below, so an older log's
-			// committed refusal stops every start, even one from a newer
-			// run, and its damage never turns that stop into advice to set
-			// it aside (ADR 0027, note of 2026-12-25, second; fail closed,
-			// AGENTS.md).
-			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on", err)
 		case errors.As(err, &repeated):
 			// Checked first, so neither set-aside step below is reached
 			// (ADR 0027, "How it is read").

@@ -1,6 +1,6 @@
 # ADR 0019: Broker reconciliation is an input, and unexplained differences halt
 
-- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell; note 2026-12-25: a fresh run's approval reads every reconciliation group whole)
+- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell; note 2026-12-25: a fresh run's approval reads every reconciliation group whole; note 2026-12-26 by the owner: a fill's own commission covers the restart chain's fills)
 - Date: 2026-09-17
 
 ## In plain English
@@ -1918,3 +1918,47 @@ check does not verify that a settlement's evidence (the anchor, the Flex
 coverage, the transfers, the session count) would decide the same way.
 That rule is deliberately left to a later note. No engine decision,
 emission or replay byte changes, so the rules version does not change.
+
+### Note (2026-12-26, owner decision): a fill's own commission covers the restart chain's fills
+
+**Status.** Owner's yes of 2026-12-26 (it loosens a false stop, so it is
+not a stricter note the supervisor may ratify). It clarifies the
+"Commissions" point of the amendment of 2026-12-04; that text is not
+edited.
+
+**Evidence.** IBKR can post a fill's commission a day after the fill, under
+the execution's ID or a correction of it. When the fill was journalled by an
+earlier run of the restart chain (ADR 0027), the IBKR adapter's cash check
+after the close matched the posting only against this run's fills and those
+still to be delivered. It found no fill for it and counted it as a cost on
+top of the commission the fill already books, or the basis's cash already
+holds: a false difference of the commission in both the daily drift and the
+unexplained cash.
+
+**Decision.** In the "Commissions" point, "a journalled fill" means a fill
+journalled in the run *or in an earlier run of its restart chain*. The
+adapter's cash check after the close matches a commission posting against
+one set of fills, used for both comparisons: every fill this run has
+journalled, those still to be delivered, and the fills of both its bases
+(the previous close and the last explained cash), an earlier run's among
+them. Each window's own fills alone move its cash, as before. A posting
+that names no fill in the set still counts as a cost.
+
+What this note does not do, both failing closed (a false difference of the
+commission; where the engine compares cash to the cent it is an unexplained
+cash difference, Degraded on cash, for a person to explain):
+
+- **A fill before both bases.** An earlier run's fill stamped before both
+  bases' cutoffs is in neither basis's fills, so the adapter does not match
+  a late posting of its commission; it is still counted as a cost.
+- **The engine after a fresh run.** A fresh run does not replay the earlier
+  run's log, so the engine's matching (`reconcile.fillCommissions`) sees
+  only the fills its own run has journalled. After a fresh run, a late
+  posting for an earlier run's fill, dated after the engine's book, is a
+  cost to the engine's reconciliation while the adapter does not count it,
+  so the two figures can differ by that commission. The amendment's
+  statement that the adapter's `cash_drift` and `unexplained_cash` agree
+  with the engine holds except in this case.
+
+No engine decision, emission or replay byte changes, so the rules version
+does not change.

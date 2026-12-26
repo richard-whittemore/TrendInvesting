@@ -86,10 +86,16 @@ func TestDurabilityErrorsSayWhatTheyMean(t *testing.T) {
 	}
 
 	damage := (&journal.LogDamageError{Line: 4, Offset: 99, Reason: "why"}).Error()
-	for _, want := range []string{"line 4", "byte 99", "why", "not the torn tail"} {
+	for _, want := range []string{"line 4", "byte 99", "why", "not the torn tail", "nothing is replayed from it", "a person must decide what it holds"} {
 		if !strings.Contains(damage, want) {
 			t.Fatalf("damage error %q does not say %q", damage, want)
 		}
+	}
+	// Beside a final fragment past the line bound the committed records are
+	// returned for refusal detection, so "recovered" would mis-state it
+	// (ADR 0027, note of 2026-12-25, second).
+	if strings.Contains(damage, "nothing is recovered") {
+		t.Fatalf("damage error %q says nothing is recovered", damage)
 	}
 	divergence := (&journal.ResumeDivergenceError{Input: "evt-3", Reason: "why"}).Error()
 	for _, want := range []string{"evt-3", "why", "cannot continue"} {

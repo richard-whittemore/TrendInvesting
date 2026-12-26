@@ -303,6 +303,16 @@ it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
 
+**The data job in the daily summary (built, not yet installed on the
+server).** Each account's summary says when its data job last ran, whether it
+succeeded and the newest session on file, or that the result is unknown when
+systemd cannot be read
+([alerts and dashboard](docs/manual/alerts-and-dashboard.md#the-data-jobs-line)).
+It is information only and pages nothing. Each account's dashboard card
+shows when the last run ended and whether it succeeded, but not the
+sessions: the dashboard reads no journal (built, not yet installed on the
+server).
+
 **Flex token reminders (built, pending installation).** The reporter uses
 each paper login's [expiry date](docs/manual/reconciliation.md#flex-token-expiry)
 in `reporter.env` to warn weekly from 30 days out and page once in the
@@ -370,6 +380,8 @@ to acknowledge it.
 
 A watchdog that restarts networking when the primary network interface fails
 and a page when CPU steal stays high also await installation. So does the
+reporter update that pages when a broker listing blocks approval from Boost's
+history. So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and

@@ -134,6 +134,21 @@ for f in "$repo"/internal/maintenance/testdata/markers/*.json; do
     *) if run 1793214000 is-open >/dev/null 2>&1; then fail "is-open calls $(basename "$f") open"; fi ;;
   esac
 done
+# A read that fails part-way is not a snapshot to trust: a cat that prints a
+# whole open marker and then fails reads as no window (the failure is not
+# masked by whatever runs after the read).
+mkdir "$work/badcat"
+printf '#!/bin/bash\n/bin/cat "$@"\nexit 1\n' >"$work/badcat/cat"
+chmod +x "$work/badcat/cat"
+cp "$repo/internal/maintenance/testdata/markers/open-valid.json" "$TI_MAINTENANCE_FILE"
+PATH=$work/badcat:$PATH run 1793214000 status >"$work/out" 2>&1 || fail "status failed on a failing read: $(cat "$work/out")"
+grep -q 'maintenance window closed' "$work/out" || fail "status trusts a marker whose read failed: $(cat "$work/out")"
+if PATH=$work/badcat:$PATH run 1793214000 is-open >/dev/null 2>&1; then fail "is-open trusts a marker whose read failed"; fi
+# A readable folder at the marker cannot be read as a file: no window.
+rm -f "$TI_MAINTENANCE_FILE"; mkdir "$TI_MAINTENANCE_FILE"
+run 1793214000 status >"$work/out" 2>&1 || fail "status failed on a folder at the marker: $(cat "$work/out")"
+grep -q 'maintenance window closed' "$work/out" || fail "status trusts a folder at the marker: $(cat "$work/out")"
+rmdir "$TI_MAINTENANCE_FILE"
 rm -f "$TI_MAINTENANCE_FILE"
 # No half-written marker is left behind.
 run $t0 start --replace 5m >/dev/null

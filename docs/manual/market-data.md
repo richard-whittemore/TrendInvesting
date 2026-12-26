@@ -69,29 +69,30 @@ on one line. Or it may hold `NAME=VALUE` lines, like the server's
 `secrets.env`: then only the one `MASSIVE_API_KEY=` line is read, and every
 other entry is ignored. Blank lines and `#` comment lines are ignored in both
 layouts, spaces and tabs around a line and Windows line endings are dropped,
-and so is a UTF-8 byte-order mark. Only a newline ends a line: a form feed,
-a Unicode line or paragraph separator or a no-break space inside the key is
-not a line end or padding, so the key is refused, never cut short. Anything
-else is refused, and nothing is fetched: a file that is not UTF-8 text; a
-file with any line, a comment line included, that holds a line break other
-than the newline (a carriage return not just before it, a form feed, a
-Unicode line or paragraph separator and the like), since such a break could
-hide the key line inside a comment; a
-file of more than one line with no `=` in it; a `NAME=VALUE` file with a line
-whose part before the first `=` is not a variable name (letters, digits and
-`_`, not starting with a digit: a value wrapped onto a second line, say, or
-`=value` or `two words=1`), or with no `MASSIVE_API_KEY=` line, an empty one,
-or two of them, or whose line right after the `MASSIVE_API_KEY=` line is an
-entry with an empty value or one made only of `=` (the shape of a key's tail
-wrapped onto a second line, such as `abcd==`; put a blank line or a comment
-between the key and an entry left empty); or a key that is not one run of printable ASCII characters
-with no space, quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
+and so is a UTF-8 byte-order mark. A carriage return that ends the last line
+of the file, with no newline after it, is dropped the same way and the key is
+accepted: it is the whole key, so nothing is cut short. Only a newline ends a
+line: a form feed, a Unicode line or paragraph separator or a no-break space
+inside the key is not a line end or padding, so the key is refused, never cut
+short. Anything else is refused, and nothing is fetched: a file that is not
+UTF-8 text; a file with any line, a comment line included, that holds a line
+break other than the newline (a carriage return not just before it, a form
+feed, a Unicode line or paragraph separator and the like), since such a break
+could hide the key line inside a comment; a file of more than one line with no
+`=` in it; a `NAME=VALUE` file with a line whose part before the first `=` is
+not a variable name (letters, digits and `_`, not starting with a digit: a
+value wrapped onto a second line, say, or `=value` or `two words=1`), or with
+no `MASSIVE_API_KEY=` line, an empty one, or two of them, or whose line right
+after the `MASSIVE_API_KEY=` line is an entry with an empty value or one made
+only of `=` (the shape of a key's tail wrapped onto a second line, such as
+`abcd==`; put a blank line or a comment between the key and an entry left
+empty); or a key that is not one run of printable ASCII characters with no
+space, quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
 contains `=` must be given in the `MASSIVE_API_KEY=` form, which keeps
 everything after the first `=`. The refusal names the file but never shows
 anything in it. A file with nothing but blank and comment lines counts as no
-key, so the Keychain is tried next. (The daily data job,
-`ti-data`, always reads the `MASSIVE_API_KEY=` line; see "The daily data
-job".)
+key, so the Keychain is tried next. (The daily data job, `ti-data`, always
+reads the `MASSIVE_API_KEY=` line; see "The daily data job".)
 
 ## Recording
 
@@ -1720,8 +1721,11 @@ waiting, which also counts as success): stop there and read `sudo journalctl
 session's.
 
 The IRA's adapter, `ti-adapter@trad-ira`, delivers that file to the engine
-("Who delivers it", above). The daily summary and the dashboard have no line
-for the data job yet.
+("Who delivers it", above). Each account's daily summary has a line for its
+data job's last run: when it ended, whether it succeeded, and the newest
+session in the stream file it wrote or found ([alerts and
+dashboard](alerts-and-dashboard.md#the-data-jobs-line), "The data job's
+line"). The dashboard has no line for the data job yet.
 
 ### A file the adapter would refuse
 
@@ -2904,7 +2908,18 @@ including a file whose directory sync failed after the hard link.
   one line and no MASSIVE_API_KEY= line", "has a line that is not
   NAME=VALUE", "needs exactly one nonblank MASSIVE_API_KEY= line" or "holds a
   key that is not one printable token"). Put the key alone on one line, or on
-  one `MASSIVE_API_KEY=` line, with no quotes or spaces.
+  one `MASSIVE_API_KEY=` line, with no quotes or spaces. Two more refusals
+  have their own remedies:
+  - "has a line break other than a newline": some line, a comment included,
+    holds a carriage return anywhere but at a line's end, or another break
+    such as a form feed, a vertical tab or a Unicode line or paragraph
+    separator. Rewrite the file with plain newlines only (a Windows `\r\n`
+    ending is fine), so no hidden break can swallow the key line.
+  - "has an empty entry right after the MASSIVE_API_KEY= line": the line after
+    the key is an entry with nothing after its `=` (or only `=`), which is the
+    shape of a key wrapped onto a second line. Put the whole key on its one
+    `MASSIVE_API_KEY=` line; if the empty entry is meant, put a blank line or a
+    comment between the two.
 - **A Massive, ECB or sector-source download is cut short.** A body that ends
   before the length its response stated (the connection closed part-way) is
   refused ("download ended before its stated length"), not read as whole: a

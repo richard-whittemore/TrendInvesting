@@ -787,7 +787,11 @@ firing of each timer runs normally; the data job's next firing catches up
 every session it missed.
 
 **Changing the passphrase:** `sudo ti-secrets passphrase`. It asks for the
-current one, then the new one twice (at least 12 characters). It writes a new
+current one, then the new one twice (at least 12 characters). A new
+passphrase the same as the current one is refused before anything is
+written ("the new passphrase is the same as the old one; nothing
+changed"), since the old one would still open every file; the same holds for
+`--resume` below. It writes a new
 copy of every file under the new passphrase and checks each by decrypting
 it, and only then renames them over the old files, one after another. The
 old passphrase then opens nothing. A journal,
@@ -2858,7 +2862,23 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   could not deliver, a firing retries the page. It never reminds or holds back
   the heartbeat. A firing that sees it `active (exited)` after a successful
   load resolves the incident; this is the normal state of its oneshot with
-  `RemainAfterExit=yes`. Fix the rules and load the guard as described under
+  `RemainAfterExit=yes`. Any other state keeps the incident open: `inactive`
+  (stopped, or never loaded) is not evidence that the rules loaded, so,
+  unlike a job, the guard is never resolved by being inactive. The same holds
+  if the guard is listed under `-units` instead. While its incident is kept
+  this way, each firing logs `reporter: ti-gateway-guard.service is <state>
+  (<substate>) and not active (exited): its incident is kept open`. An
+  incident already resolved, whose close one channel has yet to take, is not
+  kept open: its close is retried at each firing whatever the guard's state,
+  and no such line is logged for it. A guard
+  failure held by a maintenance window is paged at the first firing after the
+  window closes unless the guard is `active (exited)` by then; a guard stopped
+  meanwhile does not silence it, and a channel that missed that page is sent
+  it again at each later firing until it takes it. A held failure the guard
+  recovered from (`active (exited)`) inside the window is over even if the
+  guard is stopped afterwards: the firing after the window logs `held during
+  maintenance and recovered: ti-gateway-guard.service (<window end>)`, pages
+  nothing and keeps no incident open, and a later failure pages as its own. Fix the rules and load the guard as described under
   "The server's own guard on the Gateway's ports".
 - The reason is the failed run's own last journal line. A run that wrote
   nothing (a start systemd refused, such as a missing `run.env`) is explained
@@ -2880,7 +2900,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   state-at-start page is separate: it can still name a failed unit whose
   answer was usable. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
-  keeps its page, and holds back nothing. The page of a unit that was not
+  keeps its page, and holds back nothing. The log line names the unit and,
+  for a page or a resolve that could not be delivered, which of the two:
+  `reporter: a resolve-only unit's (a job's or the Gateway port guard's)
+  page or resolve could not be completed and is retried at the next firing:
+  <unit>: page: ...`. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
   the same failure recorded, after the firing started is left for the next
   firing, so a unit that fails again while a firing runs keeps its failure record
@@ -2917,7 +2941,7 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 | `<host>: IB Gateway reset wait` | Class: operational. Among matching start/reset-state evidence, the newest state records a refused-login reset wait on this night between 23:40 and the first 01:00 ET, strictly newer than the newest completed-login timestamp. An interrupted wait does not count; unrelated gateway-start diagnostics do not change the state. ntfy and the alerts repository receive one scheduled IBKR interruption notice; Pushover receives none during the wait | Let the bounded reset wait finish. At 01:00 ET ordinary logout detection and paging resume |
 | The IBKR password is wrong | Outside the nightly reset window (23:40 to 01:00 ET), the refused login is retried at most twice (3 attempts in all; any start counts, so after a good login fewer), then the unit stops, so IBKR cannot lock the login; you are paged | Check `sudo ti-gateway-login` and correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), delete `/var/lib/ti-gateway/login-failures`, start it again (`docs/runbooks/gateway-login.md`) |
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", above) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
-| A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again. Where `ti-release` manages the programs, install a release instead; only `ti-data` still comes from `dist/` |
+| A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed"; where one is installed it instead prints "no .../dist/...: the installed ... is kept unchanged", and that program is not the one missing) | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again. Where `ti-release` manages the programs, install a release instead; only `ti-data` still comes from `dist/` |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
 | CPU steal stays high (you are paged: "ti-cpu-steal.service failed") | Steal was above 30% for 15 minutes, or the counters could not be read, or the saved readings were corrupt; `journalctl -u ti-cpu-steal` says which. When steal is high, everything on the server runs slowly, and the network service can give up | If the saved readings were corrupt, do nothing: the check recovers by itself. Otherwise look at the CPU credits (burst capacity) in the Lightsail console. Find what is busy with `top`, and stop it if it is not a trading unit. If the credits run out again, the server needs a bigger plan ("Moving the server to a bigger plan"). The page ends after 15 minutes at or below 30% |
 | The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help; if the journal says "the restart command failed or did not confirm in time", `systemctl` refused or did not answer within a minute, so the restart may or may not have happened (`journalctl -u systemd-networkd` shows whether it did), and the page counts it as an attempt, not a confirmed restart. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
