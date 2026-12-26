@@ -395,3 +395,80 @@ func TestAFailedReadingPagesWhenItsAccountSnapshotDoesNotRead(t *testing.T) {
 		})
 	}
 }
+
+// TestAFailedCloseReadingEndsOnlyOnALaterUnrefusedReading: a paged failed
+// reading ends at a later reading of the account that stands for the close
+// and carries no mark of the engine's; one the engine marked (refused, failed
+// in processing, or damaged), one no later than the last, or another
+// account's leaves it open (ADR 0027; docs/manual/market-data.md, "When a
+// failed reading pages you").
+func TestAFailedCloseReadingEndsOnlyOnALaterUnrefusedReading(t *testing.T) {
+	cases := map[string]struct {
+		next func(*stream)
+		ends bool
+	}{
+		"later, unmarked": {func(s *stream) { s.reading("broker:next", "", day(2)) }, true},
+		"not later":       {func(s *stream) { s.reading("broker:next", "", day(0)) }, false},
+		"another account": {func(s *stream) {
+			s.account = "another"
+			s.reading("broker:next", "", day(2))
+		}, false},
+	}
+	for _, how := range snapshotMarks {
+		cases["later, marked "+how] = struct {
+			next func(*stream)
+			ends bool
+		}{func(s *stream) {
+			s.reading("broker:next", "", day(2))
+			s.markSnapshot(how)
+		}, false}
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newIRAStream(t)
+			s.batch(1, openOrder, "")
+			c.next(s)
+			for path, got := range pagesOnEveryPath(t, s, kindCloseReadingFailed) {
+				if len(got) != 1 {
+					t.Fatalf("%s: pages = %+v, want one", path, got)
+				}
+				ended := got[0].History && got[0].Ended && !got[0].Standing && strings.Contains(got[0].Body, "This has ended")
+				open := !got[0].History && !got[0].Ended && got[0].Standing && !strings.Contains(got[0].Body, "This has ended")
+				if c.ends && !ended || !c.ends && !open {
+					t.Errorf("%s: page = %+v, want ended %v", path, got[0], c.ends)
+				}
+			}
+		})
+	}
+}
+
+// TestARefusedReadingEndsARunOpenedByAWithheldRebalance: a run whose only
+// page is a withheld rebalance has no close-reading page to keep standing, so
+// a later reading that stands for the close ends it even when the log marks
+// it or a mark in the log does not read; the next failed reading on a day
+// with no decision pages afresh, on every path (fail toward paging, ADR 0019
+// "Alerting"; docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestARefusedReadingEndsARunOpenedByAWithheldRebalance(t *testing.T) {
+	marks := map[string]func(*stream){"unreadable input ID": func(s *stream) { s.markOutside("") }}
+	for _, how := range snapshotMarks {
+		marks["marked "+how] = func(s *stream) { s.markSnapshot(how) }
+	}
+	for name, mark := range marks {
+		t.Run(name, func(t *testing.T) {
+			s := newIRAStream(t)
+			s.batch(1, openOrder, event.WithheldStaleAccountSnapshot)
+			s.reading("broker:next", "", day(2))
+			mark(s)
+			s.batch(3, openOrder, "")
+			got := pagesOnEveryPath(t, s, kindCloseReadingFailed)
+			if _, ok := got["dashboard"]; !ok {
+				t.Fatal("no dashboard path")
+			}
+			for path, pages := range got {
+				if len(pages) != 1 || pages[0].History || pages[0].Ended || !pages[0].Standing || !strings.Contains(pages[0].Body, "broker:3") {
+					t.Errorf("%s: pages = %+v, want one standing for broker:3", path, pages)
+				}
+			}
+		})
+	}
+}
