@@ -413,6 +413,32 @@ class KeyTest(unittest.TestCase):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
                 self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
 
+    def test_a_key_wrapped_onto_a_line_shaped_like_name_value_is_refused_not_cut_short(self):
+        # A base64 tail wrapped onto the next line reads as NAME= or NAME==;
+        # the line right after the key line must not be an empty or
+        # padding-only entry, so the key is never accepted cut short.
+        for text in ("MASSIVE_API_KEY=SECRET-KEY-do-not\nleak0123456789==\n",
+                     "MASSIVE_API_KEY=SECRET-KEY-do-not\nleak0123456789=\n",
+                     "MASSIVE_API_KEY=SECRET-KEY-do-not\r\nLEAK0123456789= \r\nTI_NTFY_TOPIC=synthetic-topic\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
+    def test_an_empty_entry_after_a_blank_line_or_comment_still_passes(self):
+        text = "MASSIVE_API_KEY=" + KEY + "\n\nTI_NTFY_TOPIC=\n# Alerts.\nTI_NTFY_SERVER=\n"
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text), keychain=None), KEY)
+
+    def test_a_line_break_hidden_inside_any_line_is_refused_not_swallowed(self):
+        # Only "\n" (with one "\r" before it) ends a line. A comment line holding
+        # another line break would otherwise hide the key line after it, and the
+        # file would count as no key and fall through to the Keychain.
+        for sep in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            for text in ("# Market data." + sep + "MASSIVE_API_KEY=" + KEY + sep,
+                         "# Market data." + sep + KEY + "\n",
+                         "# Synthetic-heading" + sep + "trailing-words\n"):
+                with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                    self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
     def test_a_key_that_is_not_one_printable_token_is_refused(self):
         for text in ("MASSIVE_API_KEY=two words\n", 'MASSIVE_API_KEY="quoted-key"\n',
                      "MASSIVE_API_KEY='quoted-key'\n", "MASSIVE_API_KEY=key#comment\n",

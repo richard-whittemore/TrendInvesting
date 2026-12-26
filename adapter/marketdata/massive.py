@@ -69,6 +69,22 @@ def load_key(env=None, secrets_file=None, keychain=keychain_key):
 
 _PADDING = " \t"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Every character str.splitlines breaks a line at, other than the "\n"
+# that ends a line here (one "\r" before it is removed first).
+_LINE_BREAKS = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _wrapped_tail(lines):
+    """Whether the line right after the ``MASSIVE_API_KEY=`` line is an entry
+    whose value is empty or only "=" padding: the shape of a base64 key's
+    tail wrapped onto a second line (``abcd==`` reads as NAME ``abcd``,
+    value ``=``), which would otherwise pass as another program's entry and
+    leave the key cut short (manual, Market data, "Running it")."""
+    at = next(i for i, line in enumerate(lines)
+              if line.partition("=")[0].strip(_PADDING) == "MASSIVE_API_KEY")
+    if at + 1 >= len(lines) or "=" not in lines[at + 1] or lines[at + 1].startswith("#"):
+        return False
+    return not lines[at + 1].partition("=")[2].strip(_PADDING + "=")
 
 
 def key_from_file(path):
@@ -81,11 +97,14 @@ def key_from_file(path):
     the like) are not, so a key holding one is refused, never cut short and
     accepted. Blank lines and ``#`` comment lines are ignored, a UTF-8
     byte-order mark is dropped, and "" is returned for a file with nothing
-    else in it. Anything else is refused, fail closed: more than one bare
-    line, a NAME=VALUE file with a line whose NAME is not a shell variable
-    name or without exactly one nonblank ``MASSIVE_API_KEY=`` line, or a key
-    that is not one printable ASCII token. A refusal names the file, never
-    anything in it."""
+    else in it. Anything else is refused, fail closed: any line, a comment
+    included, holding another line break (a "\r" not before the "\n", or
+    one of the others ``str.splitlines`` breaks at); more than one bare
+    line; a NAME=VALUE file with a line whose NAME is not a shell variable
+    name, without exactly one nonblank ``MASSIVE_API_KEY=`` line, or whose
+    next line is an entry with an empty or "="-only value (a wrapped key's
+    tail, ``_wrapped_tail``); or a key that is not one printable ASCII
+    token. A refusal names the file, never anything in it."""
     try:
         with open(path, encoding="utf-8-sig", newline="") as f:
             lines = [line.removesuffix("\r").strip(_PADDING) for line in f.read().split("\n")]
@@ -93,6 +112,11 @@ def key_from_file(path):
         raise MarketDataError("cannot read secrets file {}: {}".format(path, e.strerror)) from None
     except UnicodeDecodeError:
         raise MarketDataError("secrets file {} is not readable text".format(path)) from None
+    # Checked on every line, comments included: a comment holding another
+    # line break would hide the key line after it, and the file would count
+    # as no key and fall through to the Keychain instead of being refused.
+    if any(c in _LINE_BREAKS for line in lines for c in line):
+        raise MarketDataError("secrets file {} has a line break other than a newline".format(path))
     entries = [line for line in lines if line and not line.startswith("#")]
     if not entries:
         return ""
@@ -109,6 +133,9 @@ def key_from_file(path):
         if len(values) != 1 or not values[0]:
             raise MarketDataError("secrets file {} needs exactly one nonblank MASSIVE_API_KEY= line".format(path))
         key = values[0]
+        if _wrapped_tail(lines):
+            raise MarketDataError("secrets file {} has an empty entry right after the MASSIVE_API_KEY= line"
+                                  .format(path))
     if (not all("!" <= c <= "~" for c in key) or any(c in key for c in "\"'#")
             or key == "MASSIVE_API_KEY"):
         raise MarketDataError("secrets file {} holds a key that is not one printable token".format(path))
