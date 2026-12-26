@@ -55,6 +55,7 @@ func TestCashAccountSkipsBuysBesideASellHeldByWorkingSells(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Execution.AccountType, cfg.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
+	cfg.Execution.ShareQuantity, cfg.Execution.FractionalIncrement = event.ShareQuantityFractional, "1"
 	at := time.Date(2025, 1, 2, 21, 0, 0, 0, time.UTC)
 	h, err := New("momentum/test", cfg, Options{DecideFrom: at})
 	if err != nil {

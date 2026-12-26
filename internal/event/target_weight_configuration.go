@@ -587,6 +587,13 @@ func (c ExecutionConfiguration) validate() []error {
 	default:
 		errs = append(errs, fmt.Errorf("execution cash rule %q is not %q, %q or %q", c.CashRule, CashRuleSettled, CashRuleTotal, CashRuleCashAccount))
 	}
+	if c.CashRule == CashRuleCashAccount && c.ShareQuantity == ShareQuantityMinimumLot {
+		// Fail closed: the cash-account rule (ADR 0026, amendment of
+		// 2026-12-25) postdates D7-L's retirement (note of 2026-12-23), so
+		// no recorded run holds the pair and none may start with it.
+		errs = append(errs, fmt.Errorf("execution cash rule %q with share quantity %q is refused: a cash-account configuration is D7-F (%q) only",
+			c.CashRule, c.ShareQuantity, ShareQuantityFractional))
+	}
 	if c.ShareQuantity != ShareQuantityMinimumLot && c.ShareQuantity != ShareQuantityFractional {
 		errs = append(errs, fmt.Errorf("execution share quantity %q is not %q, or fractional", c.ShareQuantity, ShareQuantityMinimumLot))
 	}

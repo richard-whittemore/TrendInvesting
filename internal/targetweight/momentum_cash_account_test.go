@@ -15,28 +15,30 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// cashAccount configures the simulated IRA as a Cash-type account under the
-// cash-account rule (ADR 0026, amendment of 2026-12-25). The account and
-// prices are synthetic.
-func cashAccount(c *event.TargetWeightConfigurationPayload) {
-	c.Execution.AccountType, c.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
-}
-
-// cashAccountFractional is cashAccount under D7-F with an increment of one
-// share (ADR 0026, D7-F), the share rule a real cash-account run starts
-// under: the venue reports in ten-thousandths of a share.
-func cashAccountFractional(c *event.TargetWeightConfigurationPayload) {
-	cashAccount(c)
+// wholeFractional configures the simulated IRA under D7-F with an increment
+// of one share (ADR 0026, D7-F): the venue reports in ten-thousandths of a
+// share.
+func wholeFractional(c *event.TargetWeightConfigurationPayload) {
 	c.Execution.ShareQuantity, c.Execution.FractionalIncrement = event.ShareQuantityFractional, "1"
 }
 
-// cashAccountRules runs a cash-account test under each share rule (ADR 0026,
-// D7-L and D7-F).
+// cashAccount configures the simulated IRA as a Cash-type account under the
+// cash-account rule (ADR 0026, amendment of 2026-12-25), under D7-F, the
+// only share rule the configuration accepts with it. The account and prices
+// are synthetic.
+func cashAccount(c *event.TargetWeightConfigurationPayload) {
+	c.Execution.AccountType, c.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
+	wholeFractional(c)
+}
+
+// cashAccountRules lists the share rules a cash-account test runs under:
+// D7-F only, since validation refuses cash-account with D7-L (ADR 0026,
+// amendment of 2026-12-25; note of 2026-12-23, D7-L is retired).
 var cashAccountRules = []struct {
 	name   string
 	mutate func(*event.TargetWeightConfigurationPayload)
 	scale  int64 // the quantity scale the run's orders and skips carry
-}{{"D7-L", cashAccount, 0}, {"D7-F", cashAccountFractional, event.FractionalQuantityScale}}
+}{{"D7-F", cashAccount, event.FractionalQuantityScale}}
 
 func skippedBy(t *testing.T, es []event.Envelope, reason string) []event.OrderSkippedPayload {
 	t.Helper()
@@ -90,7 +92,7 @@ func TestCashAccountSellingMonthBuysNothing(t *testing.T) {
 func TestCashAccountBuyOnlyMonthPlansAsSettledCash(t *testing.T) {
 	// No sale has filled before January's decision: U is zero, and the
 	// budget is the same cash the settled-cash rule reads.
-	settled := released(t, simulateMomentum(t, momentumOptions{}).decisions)[:2]
+	settled := released(t, simulateMomentum(t, momentumOptions{mutate: wholeFractional}).decisions)[:2]
 	cash := released(t, simulateMomentum(t, momentumOptions{mutate: cashAccount}).decisions)[:2]
 	for i := range cash {
 		if cash[i].InstrumentID != settled[i].InstrumentID || cash[i].Quantity != settled[i].Quantity ||
@@ -183,6 +185,9 @@ func TestCashAccountBudgetExcludesUnsettledProceeds(t *testing.T) {
 			continue
 		}
 		gross := new(big.Rat).Mul(new(big.Rat).SetInt64(f.Quantity), new(big.Rat).SetFloat64(f.Price))
+		if f.QuantityScale > 0 {
+			gross.Quo(gross, new(big.Rat).SetInt64(f.QuantityScale))
+		}
 		cents := new(big.Rat).Mul(gross, big.NewRat(100, 1))
 		c := new(big.Int).Quo(cents.Num(), cents.Denom())
 		if new(big.Rat).SetInt(c).Cmp(cents) < 0 {
