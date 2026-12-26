@@ -115,16 +115,19 @@ every install.
   link never quiet within 10 seconds, or lost during the pump, is a
   cut-off reading, read again only on a new link; an unfinished open-order
   list also requires a new link, during an upstream outage too.
-- **An unavailable balance is not zero** (ADR 0019). A missing tag or end
-  marker, a drop mid-read, an IBKR error, or no server time raises
-  `SnapshotIncomplete`, which names what is missing. A conflicting or
+- **An unavailable balance is not zero** (ADR 0019). In the stand-alone
+  reader (`account.read_snapshot`), a missing tag or end marker, a drop
+  mid-read, an IBKR error, or no server time raises `SnapshotIncomplete`,
+  which names what is missing; the production read (`snapshot.read_account`)
+  marks those components unreadable instead, as below. A conflicting or
   unparseable value raises `SnapshotInvalid`.
 - **IBKR's timestamps.** IBKR does not timestamp positions or account
   values. A reading starts with the adapter's own receipt time as a local
   fallback, and asks IBKR for one server time (`reqCurrentTime`) after every
-  component has been collected: that time is its `as_of`. If the link failed or
-  changed before IBKR could answer, `as_of` stays the local fallback and every
-  component is marked unreadable, never zero (`snapshot.read_account`). Executions keep IBKR's time string verbatim, and `occurred_at` is its
+  component has been collected: that time is its `as_of`. If the link is down,
+  IBKR's time never comes, or the link changed at any point during the read,
+  `as_of` stays the local fallback and every component is marked unreadable,
+  never zero (`snapshot.read_account`). Executions keep IBKR's time string verbatim, and `occurred_at` is its
   UTC reading. A time with no zone is refused. Every time the engine records
   for a snapshot (`as_of`) or a fill (`filled_at`) is a whole second, as IBKR
   stamps them: the risk gate orders snapshots and fills by the second, and

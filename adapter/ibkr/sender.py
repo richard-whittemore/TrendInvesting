@@ -527,7 +527,8 @@ def release_to_request(order, mode, con_ids, session=None, recorded_contracts=No
     the New York date the relay dated the release by (relay._order_session): for an input that is
     not a fill or terminal report, the date the adapter recorded it if that is no later than the next
     NYSE session after the event's date, else the event's date so a stale order is retired; for a
-    release by a fill or terminal report, the session of the order it ends
+    release by a fill or terminal report, the NYSE session the order it ends works (its release
+    day, or the next trading day after a weekend's or holiday's release; relay._working_session)
     (ADR 0026, release-dating notes of 2026-12-11 and 2026-12-15;
     docs/manual/paper-trading.md, "A paper day"); without one the order is refused.
     """

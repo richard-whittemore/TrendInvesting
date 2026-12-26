@@ -16,8 +16,9 @@ TWS order); see order_key.
 
 The `updated` status is not produced here: an amendment's acknowledgement
 arrives as a changed openOrder, and PaperSender (sender.py) only places new
-whole-share DAY limit orders for a paper account; it never amends or replaces
-one (ADR 0026 point 2), so no amendment of its own is there to acknowledge.
+DAY limit orders for a paper account, in the account's configured share units;
+it has no amend or replace call (PaperSender.send), so no amendment of its own
+is there to acknowledge.
 """
 from collections import deque, namedtuple
 from datetime import datetime, timezone
