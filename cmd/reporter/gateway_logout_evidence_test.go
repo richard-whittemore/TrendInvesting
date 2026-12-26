@@ -42,6 +42,9 @@ func TestStartLinesPageWithoutTheLogoutRemedy(t *testing.T) {
 				if strings.Contains(m, "IB Gateway is logged out") || strings.Contains(m, "systemctl restart ti-gateway") {
 					t.Errorf("a start line read as an IBC logout: %s", m)
 				}
+				if !strings.Contains(m, "IB Gateway: IBKR's servers treated as unreachable (login status unknown)") || strings.Contains(m, "is logged in but") {
+					t.Errorf("a start with no completed login is not titled login status unknown: %s", m)
+				}
 			}
 		})
 	}
@@ -93,8 +96,8 @@ func TestARefusalDuringTheGraceIsNotDatedFromTheIncidentStart(t *testing.T) {
 	}
 	since := tuesday(13, 5).UTC().Format(time.RFC3339)
 	for _, m := range msgs {
-		if strings.Contains(m, "logged out of IBKR since about "+since) {
-			t.Errorf("a refusal newer than the incident's start is dated from it: %s", m)
+		if !strings.Contains(m, "IB Gateway is logged out") {
+			t.Errorf("a refusal during the grace lost the logged-out title: %s", m)
 		}
 		if !strings.Contains(m, "observed since about "+since) {
 			t.Errorf("the page does not give the first-observed time: %s", m)
@@ -152,5 +155,59 @@ func TestAClockStepAcrossAWindowWithAFailedSampleKeepsTheOutageOpen(t *testing.T
 	g.ibc(stamp(tuesday(8, 0), ibcCompleted), stamp(tuesday(9, 0), ibcRefused), stamp(tuesday(12, 21), ibcCompleted))
 	if h := fire(tuesday(12, 25), nil); h.Since != nil {
 		t.Fatalf("a completed login newer than the start did not close the outage: %v", h.Since)
+	}
+}
+
+// A refused login inside a start cycle is IBC's own logout evidence: a later
+// login screen of the same cycle keeps the logged-out page.
+func TestARefusalInsideAStartCycleKeepsTheLogoutRemedy(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	g := newStandInGateway(t)
+	g.ibc(stamp(tuesday(1, 0), ibcCompleted), stamp(tuesday(9, 0), ibcStarting), stamp(tuesday(9, 1), ibcLoggedOut), stamp(tuesday(9, 2), ibcRefused), stamp(tuesday(9, 3), ibcLoggedOut))
+	dir := t.TempDir()
+	for _, minute := range []int{0, 5, 10} {
+		if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msgs := gatewayMessages(r)
+	if len(msgs) != 2 {
+		t.Fatalf("%d pages, want 1 per channel", len(msgs))
+	}
+	for _, m := range msgs {
+		if !strings.Contains(m, "IB Gateway is logged out") {
+			t.Errorf("a refusal in this start cycle lost the logged-out title: %s", m)
+		}
+	}
+}
+
+// A start line as IBC's newest event is an outage: an unreadable adapter
+// journal must not suppress its page, and the firing still fails
+// (docs/manual/server.md, "The Gateway is logged out").
+func TestGatewayAdapterReadFailureDoesNotSuppressAStartOutage(t *testing.T) {
+	for _, newest := range []string{ibcStarting, "host gateway-start[1]: gateway-start: cannot start IBC: synthetic failure"} {
+		for _, failure := range []string{"fail", "malformed"} {
+			t.Run(failure, func(t *testing.T) {
+				g := newStandInGateway(t)
+				start := tuesday(12, 0)
+				g.ibc(stamp(start.Add(-2*time.Hour), ibcCompleted), stamp(start.Add(-time.Hour), newest))
+				if failure == "malformed" {
+					g.adapter("not-a-time " + linkLost)
+				} else {
+					g.flag(failure+"-ti-adapter-boost.service", true)
+				}
+				p := &policyRecorder{channel: "ntfy"}
+				path := filepath.Join(t.TempDir(), "gateway.json")
+				for _, offset := range []time.Duration{0, 10 * time.Minute} {
+					err := gatewayNoticeStepError(t, g, path, start.Add(offset), p, "ti-adapter-boost.service")
+					if err == nil || !strings.Contains(err.Error(), "could not read") {
+						t.Errorf("adapter read fault must fail the firing after deciding the outage: %v", err)
+					}
+				}
+				if len(p.alerts) != 1 {
+					t.Fatalf("start outage suppressed by an adapter read fault: %+v", p.alerts)
+				}
+			})
+		}
 	}
 }

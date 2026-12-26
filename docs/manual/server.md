@@ -2187,13 +2187,16 @@ Unrelated `gateway-start:` diagnostics do not change the state.
 Only IBC's own lines are logout evidence: `Unrecognized Username or Password`,
 `login retries stopped`, a `gateway-start: reset wait: login refused at` record,
 and `LoginState is LOGGED_OUT` outside a start cycle (with no
-`gateway-start: starting IBC` since the last completed login). When the newest
+`gateway-start: starting IBC` since the last completed login or IBC's last
+refusal or stopped-retries line). When the newest
 login event is instead a start line, or the login screen of a restart still
-waiting for its login, the outage still opens and pages, but under the
-unreachable title, which refuses a hand restart: the journals do not establish
-whether the Gateway is logged in. A failing start keeps paging through the
+waiting for its login, the outage still opens and pages, titled “IB Gateway:
+IBKR's servers treated as unreachable (login status unknown)”, which refuses a
+hand restart: the journals do not establish whether the Gateway is logged in.
+An unreadable adapter journal does not suppress that page; the firing still
+fails. A failing start keeps paging through the
 unit-failure rule too. The logged-out page dates the outage from when it was
-first observed, and says IBC's logout may be newer than that: a refusal that
+first observed, and says the logout itself may be newer than that: a refusal that
 arrives inside an outage opened earlier is not dated from the outage's start.
 The reporter reads every line that holds `Login has completed`, but counts
 one as a completed login only by the healer's rule ("Gateway healer", above):

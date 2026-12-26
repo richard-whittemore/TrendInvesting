@@ -346,11 +346,17 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		// waiting for its login, keep the outage but not the logout's title
 		// or hand restart (docs/manual/server.md, "The Gateway is logged out").
 		ibcOut := false
-		if n := len(ibc); len(reasons) > 0 {
+		// IBC's newest event is not a completed login: an outage whatever
+		// its title, so an unreadable adapter journal cannot suppress its
+		// page (docs/manual/server.md, "The Gateway is logged out").
+		ibcDown := len(reasons) > 0
+		if n := len(ibc); ibcDown {
 			ibcOut = ibcLogout(ibc[n-1])
 			if strings.Contains(ibc[n-1], "LoginState is LOGGED_OUT") {
 				for i := n - 2; i >= 0; i-- {
-					if loginCompleted(ibc[i]) {
+					// A completed login, or IBC's own logout line in this
+					// cycle, ends the scan: a refusal keeps the logout.
+					if loginCompleted(ibc[i]) || ibcLogout(ibc[i]) && !strings.Contains(ibc[i], "LoginState is LOGGED_OUT") {
 						break
 					}
 					if strings.Contains(ibc[i], "gateway-start: starting IBC") {
@@ -372,7 +378,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		for _, unit := range adapters {
 			lines, err := journalQuery(journalctl, unit, linkEvent)
 			if err != nil {
-				if !ibcOut {
+				if !ibcDown {
 					return gatewayEvidence{}, err
 				}
 				readErr = errors.Join(readErr, err)
@@ -382,7 +388,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			since, line, restored, lostAhead, err := lostSince(lines, now)
 			if err != nil {
 				err = fmt.Errorf("reporter: the gateway check could not read %s's link events: %w", unit, err)
-				if !ibcOut {
+				if !ibcDown {
 					return gatewayEvidence{}, err
 				}
 				readErr = errors.Join(readErr, err)
