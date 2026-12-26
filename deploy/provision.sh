@@ -1196,12 +1196,14 @@ $busy"
   # (deploy/mac-mini/test-container.sh).
   local operator_ok=0
   if test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$snapshot/operator"; then
-    local op_stamp='' op_desc='no build stamp' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
+    local op_stamp='' op_desc='a build stamp that could not be checked' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
     if op_stamp=$(build_stamp "$snapshot/operator"); then
       op_desc="build $op_stamp"
     else
-      # build_stamp's reason, when it gave one, says why the stamp was refused.
+      # build_stamp's reason, when it gave one, says why the stamp was refused;
+      # with none, the check itself failed (the manual's stamp check says "check failed").
       case $op_stamp in
+        none) op_desc='no build stamp' ;;
         malformed) op_desc='a malformed build stamp' ;;
         'more than one distinct stamp') op_desc='more than one distinct build stamp' ;;
       esac
