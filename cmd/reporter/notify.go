@@ -392,13 +392,25 @@ func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
 func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
-	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), unsavedCorrections...)
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), nil, unsavedCorrections...)
+}
+
+// deliverNoted is deliver for the account's pages, which say when the
+// reporter's state could not be saved: note is asked at each send, so a
+// page sent after any failed save of the firing says so, including the
+// routing save and one between two channels of this alert (ADR 0019,
+// "Alerting": a page is never withheld, and a state that cannot be saved is
+// said; alerts-and-dashboard.md, "The delivery rules").
+func deliverNoted(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, note func() string) error {
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), note)
 }
 
 // deliverClassified is deliver with the session classification its receipts
 // are kept under (keepReceipt), for a caller that has already routed the
 // alert under a firing's classification and passes a nil policy (pageRun).
-func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, near bool, unsavedCorrections ...string) error {
+// A non-nil note is asked just before each send; a non-empty answer marks
+// that page (withStateNotSaved; deliverNoted).
+func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, near bool, note func() string, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -473,7 +485,13 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if seen[key] {
 			repeat = repeats[key] + 1
 		}
-		err := s.send(a, repeat)
+		page := a
+		if note != nil {
+			if n := note(); n != "" {
+				page = withStateNotSaved(a, n)
+			}
+		}
+		err := s.send(page, repeat)
 		if _, echo := s.(echoOnly); echo {
 			continue
 		}
