@@ -50,7 +50,10 @@ that same snapshot.
 While anything is to go first (held) it waits, and is still owed. What it
 records is sent in the turn that read it; one still in the outbox at a later
 turn or start is dropped (drop_unsent), as a margin reading is: sent late it
-would size a sale from old figures. So a stop between its reconciliation and
+would size a sale from old figures. Only its own two inputs are dropped, known
+by type, ID and what _record writes in them together (urgent_input); anything
+else whose ID ends as theirs does stops the adapter at the outbox guard, and a
+retirement named after one goes to the engine as any retirement does. So a stop between its reconciliation and
 itself leaves the reconciliation alone with the engine, as a reconnect's is,
 and the sale waits for the next scheduled snapshot.
 
@@ -68,7 +71,7 @@ from collections import namedtuple
 from delivery import market_open, nyse_calendar
 from flex import _write_whole
 from margin_reading import MARGIN_READING_TYPE, _time
-from relay import LOG_INPUT, RETIRED_ID, RETIRED_TYPE, _committed_groups
+from relay import LOG_INPUT, OUTBOX_FIELDS, OutboxInvalid, _committed_groups, _is_queued_retirement, _is_text
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, broker_snapshot_record, reconciliation_record
 
 log = logging.getLogger("ibkr")
@@ -90,6 +93,63 @@ SENT_IDS = (ID_SUFFIX, ID_SUFFIX + ":" + RECONCILIATION_TYPE)
 WHY = "read during the session for a margin-alarm sale withheld as stale (ADR 0019, amended 2026-12-15)"
 _NEXT = ("it is not tried again for this alarm: the next scheduled full snapshot decides the sale again, and the "
          "page stands (docs/runbooks/margin-warning.md)")
+
+
+
+class UrgentIdentityUnclear(ValueError):
+    """A saved input whose type, ID and recorded identity disagree about whether it is an extra snapshot's input."""
+
+
+def urgent_input(item, where):
+    """Whether saved input item is one of the two inputs _record writes for an extra snapshot, as it writes them.
+
+    where is "pending" (an envelope: id, type, schema_version, event_time,
+    payload), "outbox" or "staged" (an entry: id, event_type, ...; a stream
+    entry's type and payload are its envelope's). An extra snapshot's input
+    is known by its type, its ID and _record's own evidence together, never
+    by its ID alone: a retirement named after one (relay._is_queued_retirement)
+    is not one, and goes to the engine as any retirement does (ADR 0026,
+    amended 2026-10-22, "The adapter"). It raises UrgentIdentityUnclear, and
+    nothing else, for an item with no usable ID, one that states an extra
+    snapshot's evidence under another ID, and one that ends as an extra
+    snapshot's input does but is not one as the adapter records it: which it
+    is, is a person's to decide (fail closed, AGENTS.md;
+    docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    ident = item.get("id")
+    if not _is_text(ident):
+        raise UrgentIdentityUnclear("it has no usable ID")
+    if where == "pending":
+        entry = {"id": ident, "event_type": item.get("type"), "schema_version": item.get("schema_version"),
+                 "event_time": item.get("event_time"), "payload": item.get("payload")}
+        whole = "run" not in item and "envelope" not in item
+    else:
+        entry = item
+        whole = tuple(sorted(item)) == OUTBOX_FIELDS
+    head = item.get("envelope") if where != "pending" and isinstance(item.get("envelope"), dict) else entry
+    kind = head.get("type") if head is not entry else entry["event_type"]
+    payload = head.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if not ident.endswith(SENT_IDS):
+        reference = payload.get("reconciliation_id")
+        if (kind == BROKER_SNAPSHOT_TYPE and payload.get("not_as_of_close") == WHY
+                or kind == RECONCILIATION_TYPE and _is_text(reference) and reference.endswith(SENT_IDS)):
+            raise UrgentIdentityUnclear("it states an extra full snapshot's identity under an ID that is not one's")
+        return False
+    suffix = SENT_IDS[1] if ident.endswith(SENT_IDS[1]) else SENT_IDS[0]
+    if whole and len(ident) > len(suffix):
+        if suffix == ID_SUFFIX and kind == BROKER_SNAPSHOT_TYPE and payload.get("as_of_close") is False and payload.get(
+                "market_open") is True and payload.get("not_as_of_close") == WHY:
+            return True
+        if suffix != ID_SUFFIX and kind == RECONCILIATION_TYPE and payload.get("reconciliation_id") == ident:
+            return True
+    try:
+        if _is_queued_retirement(entry):
+            return False
+    except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError):
+        pass  # an entry its check cannot read is no retirement as retire_order queues one
+    raise UrgentIdentityUnclear("it ends as an extra full snapshot's input does but is not one as the adapter records it")
+
 
 Episode = namedtuple("Episode", "alarm alarm_at instrument sale answered")
 """A margin-alarm sale withheld as stale and still waiting: the alarm's input ID, when that input was read, the
@@ -125,6 +185,12 @@ def episode(groups):
             elif decision["type"] == PLANNED and _is_sale(p, (p.get("sale") or {}).get("trigger"), found):
                 found = None
     return found
+
+
+def _shown(ident):
+    """An ID as a stop shows it (relay._shown_name), or "no usable ID"."""
+    from relay import _shown_name
+    return _shown_name(ident) if _is_text(ident) else "no usable ID"
 
 
 def _is_sale(payload, trigger, found):
@@ -171,19 +237,31 @@ class UrgentSnapshots:
         """Strike an extra snapshot an earlier turn or start left in the outbox, but an input awaiting its reply.
 
         That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4). A retirement named after an extra
-        snapshot's input ends as its ID does, but is never struck here: it is
-        checked at IBKR before it is sent, as any other (Relay.check_queued_retirement;
-        ADR 0026, amended 2026-10-22, "The adapter", and its note of
-        2026-12-26), and struck unsent the engine would hold a never-sent
-        order as working (fail closed, AGENTS.md).
+        input is (ADR 0027 section 4). Only an entry urgent_input finds to be
+        one is struck: a retirement named after an extra snapshot's input is
+        never struck here, since it is checked at IBKR before it is sent, as
+        any other (Relay.check_queued_retirement; ADR 0026, amended
+        2026-10-22, "The adapter", and its note of 2026-12-26), and struck
+        unsent the engine would hold a never-sent order as working. An entry
+        it cannot judge, or a pending input with no usable ID beside one it
+        would strike, raises relay.OutboxInvalid with nothing struck (fail
+        closed, AGENTS.md). The outbox guard refuses both first, so this is
+        reached only for an entry appended between the two.
         """
-        left = [e["id"] for e in self._outbox.load()
-                if e["id"].endswith(SENT_IDS) and e["event_type"] != RETIRED_TYPE and not e["id"].startswith(RETIRED_ID)]
+        left = []
+        for e in self._outbox.load():
+            try:
+                if urgent_input(e, "outbox"):
+                    left.append(e["id"])
+            except UrgentIdentityUnclear as err:
+                raise OutboxInvalid("outbox {} entry {} cannot be judged: {}".format(
+                    self._outbox.path, _shown(e.get("id")), err)) from None
         if not left:
             return
         waiting = self._pending.load()
-        left = [i for i in left if waiting is None or waiting.get("id") != i]
+        if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
+            raise OutboxInvalid("the pending input has no usable ID, so no extra full snapshot is struck beside it")
+        left = [i for i in left if waiting is None or waiting["id"] != i]
         if left:
             self._outbox.strike_all(left)
             log.warning("ibkr extra full snapshot dropped unsent: %s was not sent when it was read; %s",
@@ -197,7 +275,7 @@ class UrgentSnapshots:
         instrument named, or (None, why).
         """
         if self._judge:
-            if (self._pending.load() or {}).get("id", "").endswith(SENT_IDS):
+            if self._awaits_reply():
                 return False  # an extra snapshot's input awaits its reply: judged once that is in the log
             self._look()
         owed = self._owed
@@ -231,6 +309,22 @@ class UrgentSnapshots:
         why = why or self._record(owed, *found)
         self._settle(why)
         return not why
+
+    def _awaits_reply(self):
+        """Whether the pending input's ID ends as an extra snapshot's does, whatever urgent_input says of it.
+
+        A pending input that is not an object, or has no usable ID, raises
+        relay.OutboxInvalid: its ID is never suffix-tested (fail closed,
+        AGENTS.md). One that ends so but is not an extra snapshot's input, a
+        retirement named after one or an entry the guard refuses, holds too:
+        nothing is judged until the engine has answered it.
+        """
+        waiting = self._pending.load()
+        if waiting is None:
+            return False
+        if not isinstance(waiting, dict) or not _is_text(waiting.get("id")):
+            raise OutboxInvalid("the pending input has no usable ID")
+        return waiting["id"].endswith(SENT_IDS)
 
     def _look(self):
         """Judge the engine's log: the episode open now, and whether its extra snapshot is still owed.

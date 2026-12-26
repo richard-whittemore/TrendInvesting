@@ -14,6 +14,7 @@ if adapter_dir not in sys.path:
     sys.path.insert(0, adapter_dir)
 
 import test_delivery as fixtures
+import test_urgent_snapshot as test_urgent
 import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
@@ -31,6 +32,8 @@ from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, AccountReadin
 from test_loop import released_order
 from test_relay import saved_evidence
 from urgent_snapshot import ID_SUFFIX
+
+_shown = outbox_guard._shown_id
 
 AT = "2027-01-14T22:05:00Z"
 RATIOS = [(sign * excess, nl) for sign in (1, -1) for excess, nl in ((1e300, 1e-300), (1e-300, 1e300))]
@@ -153,6 +156,40 @@ def differing_stream_copies():
     }
 
 
+def urgent_ambiguities():
+    """Entries that end as an extra snapshot's input does, or state its identity, but are not one as _record writes it.
+
+    Each passes the margin checks, so only the urgent-identity rule refuses
+    it (urgent_snapshot.urgent_input; docs/manual/ibkr-adapter.md, "The
+    margin ratio").
+    """
+    urgent = dict(snapshot("u" + ID_SUFFIX), payload=dict(snapshot()["payload"], market_open=True,
+                                                         not_as_of_close=urgent_snapshot.WHY))
+    urgent.pop("run")
+    recon_id = "u" + ID_SUFFIX + ":account.reconciliation"
+    recon = dict(id=recon_id, event_type="account.reconciliation", schema_version=1, event_time=AT,
+                 payload=dict(account_id=ACCOUNT, reconciliation_id=recon_id, trigger="morning", as_of=AT,
+                              unreadable=[], positions=[], total_cash=0))
+    return {
+        # Row 6: another type under an urgent suffix.
+        "margin_reading": reading("r" + ID_SUFFIX),
+        "fill": dict(reading("f" + ID_SUFFIX), event_type="execution.fill"),
+        "swapped_suffix": dict(urgent, id=recon_id),
+        # Row 7b: urgent evidence under an ordinary ID.
+        "evidence_snapshot": dict(urgent, id="daily-x"),
+        "evidence_reconciliation": dict(recon, id="morning:1"),
+        # Row 8: the type and suffix, contradicting _record.
+        "other_reconciliation_id": dict(recon, payload=dict(recon["payload"], reconciliation_id="morning:1")),
+        "market_closed": dict(urgent, payload=dict(urgent["payload"], market_open=False)),
+        "other_why": dict(urgent, payload=dict(urgent["payload"], not_as_of_close="a later fill")),
+        "bare_suffix": dict(urgent, id=ID_SUFFIX),
+        "with_run": dict(urgent, run=fixtures.RUN),
+        # Row 11: a retirement named after one that retire_order would not queue.
+        "malformed_retirement": dict(reading("order-retired:tw-1:u" + ID_SUFFIX), event_type="execution.order.retired",
+                                     event_time="0001-01-01T00:00:00Z"),
+    }
+
+
 class StartTests(unittest.TestCase):
     def fresh(self, streams=True):
         self.site = fixtures.DeliveryTests()
@@ -234,6 +271,57 @@ class StartTests(unittest.TestCase):
         loop = self.fresh()
         loop.outbox.extend([dict(snapshot(excess=0), run="earlier"), dict(snapshot("tail"), run="earlier")])
         self.refused("daily", "outbox")
+
+    def test_an_ambiguous_urgent_entry_is_refused_at_start(self):
+        # Rows 6, 7b, 8 and 11 of the extra snapshot's identity: refused
+        # before resume, either drop or any send, with an unsent margin
+        # reading kept beside it.
+        for name, entry in urgent_ambiguities().items():
+            for where in ("outbox", "pending", "pending_struck"):
+                if name == "with_run" and where != "outbox":
+                    continue  # its envelope states no run: as pending it is _record's own
+                with self.subTest(case=name, where=where):
+                    loop = self.fresh()
+                    loop.outbox.append(reading("beside"))
+                    if where != "outbox":
+                        self.waiting(entry)
+                    if where != "pending_struck":
+                        loop.outbox.append(entry)
+                    self.refused(_shown(entry["id"]), "pending" if where != "outbox" else "outbox", "cannot be judged")
+
+    def test_an_ambiguous_urgent_entry_in_a_move_stops_before_resume(self):
+        # Row 9: a staged line carries its batch's run, so a suffixed one is
+        # never _record's; judged in both copies before delivery.resume.
+        for in_outbox in (True, False):
+            with self.subTest(in_outbox=in_outbox):
+                loop = self.fresh()
+                entry = dict(snapshot("tail" + ID_SUFFIX))
+                stage(loop, [snapshot(), entry], queued=0)
+                if in_outbox:
+                    loop.outbox.append(entry)
+                self.refused("tail" + ID_SUFFIX, loop.delivery.staged.path, "extra full snapshot")
+
+    def test_the_exact_urgent_pair_and_a_retirement_named_after_one_pass_at_start(self):
+        loop = self.fresh()
+        pair = test_urgent.urgent_pair()
+        retirement = test_urgent.queued_retirement(pair[1]["id"])
+        for entry in pair + [retirement]:
+            self.assertIsNone(outbox_guard._problem(entry, "outbox"))
+            self.assertIsNone(outbox_guard._problem(test_urgent.as_pending(entry), "pending"))
+        loop.close()
+
+    def test_pending_with_no_usable_id_beside_an_urgent_pair_stops_first(self):
+        # Row 10, the loop: the pending-ID refusal stops before either drop,
+        # the pair kept byte for byte.
+        for ident in (None, "", 5, True, [], {}):
+            with self.subTest(ident=ident):
+                loop = self.fresh()
+                pair = test_urgent.urgent_pair()
+                loop.outbox.extend(pair)
+                envelope = self.waiting(reading())
+                envelope["id"] = ident
+                loop.pending.save(envelope)
+                self.refused("the pending input has no usable ID")
 
     def test_urgent_snapshot_and_pending_daily_including_after_strike(self):
         for urgent, pending, struck in ((True, False, False), (True, True, False),
@@ -1304,6 +1392,19 @@ class RunningTests(unittest.TestCase):
                 loop.outbox.append(reading("passing"))
                 loop.outbox.append(reading(excess=excess, nl=nl))
                 self.stopped("tick", "outbox", "ratio rule", str(excess), str(nl))
+
+    def test_an_ambiguous_urgent_entry_is_refused_while_running(self):
+        for name, entry in urgent_ambiguities().items():
+            for where in ("outbox", "pending"):
+                if name == "with_run" and where != "outbox":
+                    continue  # its envelope states no run: as pending it is _record's own
+                with self.subTest(case=name, where=where):
+                    loop = self.started()
+                    loop.outbox.append(reading("beside"))
+                    if where == "pending":
+                        self.waiting(entry)
+                    loop.outbox.append(entry)
+                    self.stopped(_shown(entry["id"]), where, "cannot be judged")
 
     def test_running_ratio_refusal_keeps_an_unsent_urgent_pair(self):
         for version, close in SNAPSHOTS:

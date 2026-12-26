@@ -5,6 +5,7 @@ snapshot read at or after the alarm's reading. The adapter takes one, once an
 alarm, and never because of it stops, repeats itself or hides another stop.
 Synthetic figures only; nothing here reaches IBKR.
 """
+import json
 import sys
 import tempfile
 import threading
@@ -19,17 +20,20 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+import outbox_guard
+import test_loop as loop_fixtures
 import test_margin_reading as margin
+import urgent_snapshot
 from connection import StopRequested
 from engine_client import EngineRejected
 from engine_double import LoggedEngine
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from incomplete_read import EPISODE_SUFFIX
 from margin_reading import MARGIN_READING_TYPE
-from relay import EngineUnavailable
-from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money
+from relay import OUTBOX_SUFFIX, EngineUnavailable, Outbox, OutboxInvalid, PendingInput, retire_order
+from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, TOTAL_CASH, Money
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, AccountReading,
-                      broker_snapshot_record)
+                      broker_snapshot_record, reconciliation_record)
 from delivery import nyse_calendar
 from orders import AccountNotNamed
 from test_delivery import RUN, SPY_CON_ID
@@ -775,6 +779,247 @@ class ExtraSnapshotTests(unittest.TestCase):
                 mock.patch.object(loop._incomplete, "judge_clock", lambda: calls.append("clock")):
             loop.step()
         self.assertEqual(calls[1:], ["clock", 5.0, "clock", 15.0, "clock", 30.0, "clock"])
+
+
+def urgent_pair(prefix="ibkr:account.broker.snapshot:1"):
+    """The two outbox entries UrgentSnapshots._record writes for one extra snapshot, as it writes them."""
+    reading = AccountReading(
+        account_id=ACCOUNT, positions={"SPY": 147}, open_orders=[], unread=frozenset(),
+        as_of=ny(WEDNESDAY, 10, 0), balances={NET_LIQUIDATION: Money(Decimal(1000), "USD"),
+                                              EXCESS_LIQUIDITY: Money(Decimal(500), "USD"),
+                                              TOTAL_CASH: Money(Decimal(10), "USD")})
+    snapshot_id = prefix + urgent_snapshot.ID_SUFFIX
+    reconciliation_id = snapshot_id + ":" + RECONCILIATION_TYPE
+    records = ((reconciliation_id, reconciliation_record(reading, reconciliation_id)),
+               (snapshot_id, broker_snapshot_record(reading, True, {"SPY": 401.17}, why=urgent_snapshot.WHY)))
+    return [{"id": i, "event_type": r.event_type, "schema_version": r.schema_version, "event_time": r.payload["as_of"],
+             "payload": r.payload} for i, r in records]
+
+
+def queued_retirement(input_id):
+    """The retirement relay.retire_order queues for a released order named after input_id, as it queues it."""
+    with tempfile.TemporaryDirectory() as held:
+        pending = PendingInput(str(Path(held) / "pending.json"))
+        order = json.loads((loop_fixtures.TESTDATA / "paper_released.json").read_text())
+        retire_order(pending, order, "session over", "its session is over", "adapter",
+                     datetime(2026, 10, 16, 20, 30, tzinfo=timezone.utc), loop_fixtures.SESSION, input_id,
+                     entry_id="order-retired:tw-paper-1:" + input_id)
+        [entry] = Outbox(pending.path + OUTBOX_SUFFIX).load()
+    return entry
+
+
+def as_pending(entry):
+    """An outbox entry as the envelope that waits in the pending file (AdapterLoop._envelope's fields)."""
+    return {"id": entry["id"], "type": entry["event_type"], "envelope_version": 1,
+            "schema_version": entry["schema_version"], "event_time": entry["event_time"],
+            "recorded_at": "2026-10-16T20:30:00Z", "sequence": 9, "source": "adapter/ibkr",
+            "strategy_version": "boost/1.40.0+test", "configuration_hash": "0" * 64, "payload_hash": "0" * 64,
+            "payload": entry["payload"]}
+
+
+class UrgentInputTests(unittest.TestCase):
+    """urgent_snapshot.urgent_input: an extra snapshot's input by its type, ID and recorded identity together.
+
+    Fail closed (AGENTS.md; docs/manual/ibkr-adapter.md, "The margin ratio"
+    and "The extra full snapshot for an urgent sale"): only the two inputs
+    the adapter writes for one are struck unsent; a retirement named after
+    one is not; anything else that ends as one does is refused.
+    """
+
+    def verdict(self, entry, where="outbox"):
+        try:
+            return urgent_snapshot.urgent_input(entry, where)
+        except urgent_snapshot.UrgentIdentityUnclear:
+            return "refused"
+
+    def test_the_exact_pair_is_urgent_wherever_it_waits(self):
+        for entry in urgent_pair():
+            with self.subTest(kind=entry["event_type"]):
+                self.assertIs(urgent_snapshot.urgent_input(entry, "outbox"), True)
+                self.assertIs(urgent_snapshot.urgent_input(as_pending(entry), "pending"), True)
+
+    def test_an_entry_ending_in_neither_suffix_is_not_urgent(self):
+        # A new unit pin (the helper is new): an ordinary ID, with no urgent
+        # evidence, is judged as it always was.
+        reconciliation, snap = urgent_pair()
+        daily = dict(snap, id="ibkr:account.broker.snapshot:2",
+                     payload=dict(snap["payload"], not_as_of_close="a later fill"))
+        standalone = dict(reconciliation, id="morning:1", payload=dict(reconciliation["payload"],
+                                                                       reconciliation_id="morning:1"))
+        contains = dict(daily, id="x" + urgent_snapshot.ID_SUFFIX + ":later")
+        odd_reference = dict(standalone, payload=dict(standalone["payload"], reconciliation_id=5))
+        for name, entry in (("daily", daily), ("standalone", standalone), ("contains", contains),
+                            ("non_text_reconciliation_id", odd_reference)):
+            for where in ("outbox", "staged", "pending"):
+                with self.subTest(case=name, where=where):
+                    item = as_pending(entry) if where == "pending" else dict(entry, run=RUN) if where == "staged" else entry
+                    self.assertIs(urgent_snapshot.urgent_input(item, where), False)
+
+    def test_urgent_evidence_under_an_ordinary_id_is_refused(self):
+        reconciliation, snap = urgent_pair()
+        for name, entry in (("snapshot", dict(snap, id="daily")),
+                            ("reconciliation", dict(reconciliation, id="morning:1"))):
+            for where in ("outbox", "pending"):
+                with self.subTest(case=name, where=where):
+                    item = as_pending(entry) if where == "pending" else entry
+                    self.assertEqual(self.verdict(item, where), "refused")
+
+    def test_an_urgent_id_contradicting_its_record_is_refused(self):
+        reconciliation, snap = urgent_pair()
+        cases = {
+            "other_reconciliation_id": dict(reconciliation, payload=dict(reconciliation["payload"],
+                                                                         reconciliation_id="morning:1")),
+            "as_of_close": dict(snap, payload=dict(snap["payload"], as_of_close=True)),
+            "market_closed": dict(snap, payload=dict(snap["payload"], market_open=False)),
+            "other_why": dict(snap, payload=dict(snap["payload"], not_as_of_close="a later fill")),
+            "run": dict(snap, run=RUN),
+            "envelope": dict(snap, envelope=as_pending(snap)),
+            "bare_suffix": dict(snap, id=urgent_snapshot.ID_SUFFIX),
+            "swapped_suffix": dict(snap, id=reconciliation["id"]),
+            "other_type": dict(snap, event_type="execution.report"),
+            "account_snapshot": dict(snap, event_type=ACCOUNT_SNAPSHOT_TYPE),
+            "margin_reading": dict(snap, event_type=MARGIN_READING_TYPE),
+        }
+        for name, entry in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.verdict(entry), "refused")
+        for where in ("staged",):
+            for entry in urgent_pair():
+                with self.subTest(where=where, kind=entry["event_type"]):
+                    # A staged line carries its batch's run, never _record's fields alone.
+                    self.assertEqual(self.verdict(dict(entry, run=RUN), where), "refused")
+
+    def test_a_retirement_named_after_an_extra_snapshot_is_not_urgent(self):
+        for input_id in urgent_pair()[1]["id"], urgent_pair()[0]["id"]:
+            with self.subTest(input_id=input_id):
+                entry = queued_retirement(input_id)
+                self.assertIs(urgent_snapshot.urgent_input(entry, "outbox"), False)
+                self.assertIs(urgent_snapshot.urgent_input(as_pending(entry), "pending"), False)
+
+    def test_a_malformed_retirement_named_after_an_extra_snapshot_is_refused(self):
+        entry = queued_retirement(urgent_pair()[1]["id"])
+        cases = {
+            "year_one": dict(entry, event_time="0001-01-01T00:00:00Z"),
+            "no_reason": dict(entry, payload=dict(entry["payload"], reason="")),
+            "other_cid": dict(entry, payload=dict(entry["payload"], client_order_id="tw-paper-2")),
+            "extra_field": dict(entry, run=RUN),
+        }
+        for name, item in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.verdict(item), "refused")
+        for field in ("event_time", "schema_version"):
+            with self.subTest(pending_missing=field):
+                waiting = as_pending(entry)
+                del waiting[field]
+                self.assertEqual(self.verdict(waiting, "pending"), "refused")
+
+    def test_a_non_text_id_is_never_suffix_tested(self):
+        snap = urgent_pair()[1]
+        for ident in (None, "", 5, True, [], {}):
+            with self.subTest(ident=ident):
+                with self.assertRaises(urgent_snapshot.UrgentIdentityUnclear):
+                    urgent_snapshot.urgent_input(dict(snap, id=ident), "outbox")
+                waiting = as_pending(snap)
+                waiting["id"] = ident
+                with self.assertRaises(urgent_snapshot.UrgentIdentityUnclear):
+                    urgent_snapshot.urgent_input(waiting, "pending")
+        with self.assertRaises(urgent_snapshot.UrgentIdentityUnclear):
+            urgent_snapshot.urgent_input({k: v for k, v in as_pending(snap).items() if k != "id"}, "pending")
+
+    def snapshots(self, outbox, waiting):
+        """An UrgentSnapshots over an outbox of entries and a pending file holding waiting (None for none)."""
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        path = str(Path(held.name) / "pending.json")
+        box = Outbox(path + OUTBOX_SUFFIX)
+        box.extend(outbox)
+        pending = SimpleNamespace(load=lambda: waiting)
+        return box, urgent_snapshot.UrgentSnapshots(str(Path(held.name) / "engine.log"), path + CLAIM_SUFFIX, box,
+                                                    pending, now=lambda: ny(WEDNESDAY, 10, 0), new_id=lambda t: t)
+
+    def test_a_non_text_pending_id_raises_a_stop_in_drop_unsent_and_step(self):
+        snap = urgent_pair()[1]
+        for ident in (None, 5, True, [], {}, ""):
+            with self.subTest(ident=ident):
+                waiting = as_pending(snap)
+                waiting["id"] = ident
+                box, urgent = self.snapshots(urgent_pair(), waiting)
+                before = box.load()
+                with self.assertRaises(OutboxInvalid):
+                    urgent.drop_unsent()
+                self.assertEqual(box.load(), before, "nothing struck")
+                with self.assertRaises(OutboxInvalid):
+                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+        for name, waiting in (("not_an_object", ["x"]), ("no_id", {k: v for k, v in as_pending(snap).items()
+                                                                    if k != "id"})):
+            with self.subTest(pending=name):
+                box, urgent = self.snapshots([], waiting)
+                with self.assertRaises(OutboxInvalid):
+                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+
+    def test_step_holds_while_a_suffixed_pending_input_awaits_its_reply(self):
+        retirement = queued_retirement(urgent_pair()[1]["id"])
+        ambiguous = dict(urgent_pair()[1], event_type="execution.report")
+        for name, entry in (("snapshot", urgent_pair()[1]), ("retirement", retirement), ("ambiguous", ambiguous)):
+            with self.subTest(case=name):
+                box, urgent = self.snapshots([], as_pending(entry))
+                with mock.patch.object(urgent, "_look", side_effect=AssertionError("judged")):
+                    self.assertIs(urgent.step(lambda: "", lambda instrument: (None, "unused")), False)
+        with self.subTest(case="ordinary"):
+            box, urgent = self.snapshots([], as_pending(dict(urgent_pair()[1], id="daily")))
+            with mock.patch.object(urgent, "_look") as looked:
+                urgent.step(lambda: "", lambda instrument: (None, "unused"))
+            looked.assert_called_once_with()
+
+    def test_drop_unsent_strikes_only_the_exact_pair_and_refuses_the_ambiguous(self):
+        pair, retirement = urgent_pair(), queued_retirement(urgent_pair()[1]["id"])
+        with self.subTest(case="pair_and_retirement"):
+            box, urgent = self.snapshots(pair + [retirement], None)
+            with self.assertLogs("ibkr", "WARNING"):
+                urgent.drop_unsent()
+            self.assertEqual(box.load(), [retirement])
+        with self.subTest(case="pending_kept"):
+            box, urgent = self.snapshots(pair, as_pending(pair[1]))
+            with self.assertLogs("ibkr", "WARNING"):
+                urgent.drop_unsent()
+            self.assertEqual(box.load(), [pair[1]])
+        with self.subTest(case="ambiguous"):
+            ambiguous = dict(pair[1], id="x" + urgent_snapshot.ID_SUFFIX, event_type="execution.report")
+            box, urgent = self.snapshots(pair + [ambiguous], None)
+            with self.assertRaises(OutboxInvalid):
+                urgent.drop_unsent()
+            self.assertEqual(box.load(), pair + [ambiguous], "nothing struck")
+
+    def test_the_guard_and_the_drop_use_one_verdict(self):
+        # Scoped to text-ID entries that pass the margin checks: those come
+        # first in the guard, so a margin refusal is kept as the more specific.
+        reconciliation, snap = urgent_pair()
+        retirement = queued_retirement(snap["id"])
+        table = [(e, True) for e in (reconciliation, snap)] + [(retirement, False)] + [
+            (dict(snap, id="daily", payload=dict(snap["payload"], not_as_of_close="a later fill")), False),
+            (dict(snap, event_type="execution.report"), "refused"),
+            (dict(snap, payload=dict(snap["payload"], market_open=False)), "refused"),
+            (dict(snap, id="daily"), "refused"),
+            (dict(retirement, event_time="0001-01-01T00:00:00Z"), "refused")]
+        real = urgent_snapshot.urgent_input
+        for entry, expected in table:
+            with self.subTest(id=entry["id"], kind=entry["event_type"]):
+                self.assertEqual(self.verdict(entry), expected)
+                with mock.patch.object(urgent_snapshot, "urgent_input", wraps=real) as spy:
+                    why = outbox_guard._problem(entry, "outbox")
+                spy.assert_called_with(entry, "outbox")
+                self.assertEqual(why is not None, expected == "refused", why)
+                box, urgent = self.snapshots([entry], None)
+                with mock.patch.object(urgent_snapshot, "urgent_input", wraps=real) as spy:
+                    if expected == "refused":
+                        with self.assertRaises(OutboxInvalid):
+                            urgent.drop_unsent()
+                    else:
+                        with self.assertLogs("ibkr", "DEBUG"):
+                            urgent.drop_unsent()
+                            urgent_snapshot.log.debug("drop done")
+                spy.assert_called_with(entry, "outbox")
+                self.assertEqual(box.load(), [] if expected is True else [entry])
 
 
 def group(n, kind, payload, *decisions):

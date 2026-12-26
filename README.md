@@ -164,8 +164,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   checks the pending input, the entire outbox and this run's whole staged
   batch if any part remains to queue. A zero in a readable margin balance,
   an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
-  snapshot's net liquidation, settled cash or total cash included) or a
-  reading it cannot judge stops the adapter with the files intact. Every
+  snapshot's net liquidation, settled cash or total cash included), a
+  reading it cannot judge, or an input whose ID ends as the extra full
+  snapshot's do but which is not one of its two inputs as the adapter writes
+  them (nor a retirement as the adapter queues one) stops the adapter with
+  the files intact. Every
   turn while running checks the pending input and the outbox as saved
   before that turn the same way, except that a zero is not refused, before
   any cleanup or send; what the turn itself records is checked at the top
