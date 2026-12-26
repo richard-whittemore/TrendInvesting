@@ -313,6 +313,15 @@ class ClientTest(unittest.TestCase):
         self.assertEqual([r["ticker"] for p in got for r in p["results"]], ["AAA", "BBB", "CCC"])
         self.assertEqual(len(opener.requests), 3)
 
+    def test_a_last_page_that_takes_the_total_past_the_cap_is_refused(self):
+        pages, sizes = self.three_ticker_pages()
+        client, opener, _ = make_client(*pages)
+        with mock.patch.object(massive, "MAX_PAGED_BYTES", sum(sizes) - 1):
+            with self.assertRaisesRegex(massive.MarketDataError,
+                                        "pagination of tickers exceeded {} bytes".format(sum(sizes) - 1)):
+                client.tickers(DAY, "CS")
+        self.assertEqual(len(opener.requests), 3)
+
     def test_the_total_paged_byte_cap_is_256_mib(self):
         self.assertEqual(massive.MAX_PAGED_BYTES, 256 * 1024 * 1024)
 

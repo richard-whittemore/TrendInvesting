@@ -435,9 +435,9 @@ class Client:
     def pages(self, path, params):
         """Every page of one paged answer. Refuses the whole answer, before
         requesting another page, once its pages' summed raw size passes
-        MAX_PAGED_BYTES or it reaches MAX_PAGES and still points onward, so
-        one answer cannot hold more than that in memory (manual, Market data,
-        Recording)."""
+        MAX_PAGED_BYTES or it reaches MAX_PAGES and still points onward. The
+        cap counts downloaded bytes; the parsed pages held are a few times
+        larger (manual, Market data, Recording)."""
         endpoint = _endpoint(path)
         first, total = self._fetch(_request_url(path, params))
         out, seen = [first], set()

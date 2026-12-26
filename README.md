@@ -51,7 +51,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The Python [data job](docs/manual/market-data.md#recording)
   (`adapter/marketdata/`) checks every page of Massive's bars, ticker listings,
   splits and dividends before recording them. A malformed page or a request
-  for more than 300 pages or 256 MB of pages leaves the session or action
+  for more than 300 pages or 256 MiB of pages leaves the session or action
   window open for retry.
   Request diagnostics identify the endpoint without printing URLs or query
   strings. If a directory sync fails after installation, the complete file
