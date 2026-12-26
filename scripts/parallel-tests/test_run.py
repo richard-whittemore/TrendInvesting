@@ -1163,24 +1163,25 @@ class RunTest(unittest.TestCase):
         run.terminate()  # the driver this test started, and nothing else
         self.assertEndsWithin(15, "test_a", "test_b")
         self.assertIsNone(run.poll())
+        out = run.communicate(timeout=30)[0].decode(errors="replace")
+        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
+        # The driver has exited, so it is no longer rewriting its targets file.
         self.assertEqual(sorted(self.targets()), ["test_a", "test_b"])
         self.assertIn("test_a", self.kills())
         self.assertLessEqual(set(self.kills()), {"test_a", "test_b"})
-        out = run.communicate(timeout=30)[0].decode(errors="replace")
-        self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
         self.assertEnded("test_a", "test_b")
 
-    def test_four_children_ignoring_term_are_all_killed_in_one_grace(self):
+    def test_eight_children_ignoring_term_are_all_killed_in_one_grace(self):
         # A sanity check of the wiring, upper bound only: one shared deadline, not one grace per child.
-        names = ["test_{}".format(n) for n in "abcd"]
+        names = ["test_{}".format(n) for n in "abcdefgh"]
         self.write_hanging(*names, on_term="signal.signal(signal.SIGTERM, signal.SIG_IGN)")
-        run = self.driver("", 4, grace=1.0)
+        run = self.driver("", 8, grace=1.0)
         for name in names:
             self.wait_for(name + ".hung")
         began = time.monotonic()
         run.terminate()  # the driver this test started, and nothing else
         out = run.communicate(timeout=60)[0].decode(errors="replace")
-        self.assertLess(time.monotonic() - began, 3, out[-2000:])
+        self.assertLess(time.monotonic() - began, 5, out[-2000:])
         self.assertEqual(run.returncode, 128 + signal.SIGTERM, out[-2000:])
         self.assertEnded(*names)
 

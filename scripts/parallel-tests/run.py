@@ -223,8 +223,8 @@ def run_units(units, workers, args, work):
             for unit in running:
                 unit.show()
         cancel()  # whether or not anything ran, no timer outlives the run's ending
-        # Not reached if stop() raised; the reference then keeps its units, which is safe only because the
-        # signals stay ignored on that path, so no handler runs.
+        # Not reached if stop() raised; the reference then keeps its units, which is safe because terminate()
+        # already set reaped on every such unit, so send() skips them.
         RUNNING = []
 
 
