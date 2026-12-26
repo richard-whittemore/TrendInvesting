@@ -577,7 +577,9 @@ def previous_close(engine_log_path, cache_path=None, orders=(), fresh=False, *, 
     walk so, so a log lost or changed since is found (ADR 0027; ADR 0019,
     fail closed). Without fresh (the default) a kept pair that reads and
     matches the run's approval is taken in place of the earlier runs'
-    logs, so a log lost or changed since it was kept is not found; a
+    logs, so a log lost or changed since it was kept is not found, nor a
+    Run approval in them that is not its log's second record (relay.run_chain
+    refuses one only on a log it walks; ADR 0027, amended 2026-10-17); a
     caller that must find one passes fresh.
     """
     runs = run_chain(engine_log_path)

@@ -18,6 +18,7 @@ import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
 import margin_reading
+import outbox_guard
 import relay
 import urgent_snapshot
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH, Money
@@ -125,6 +126,31 @@ def no_effects(loop):
         yield
         for spy in spies:
             spy.assert_not_called()
+
+
+def differing_stream_copies():
+    """Outbox stream entries whose outer copy and envelope differ only as JSON types, or by an envelope field left
+    out where the outer copy states null: each is a disagreement, never one input (relay._is_outbox_entry;
+    docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    def entry(change):
+        item = snapshot("stream")
+        item.pop("run")
+        payload = json.loads(json.dumps(item["payload"]))
+        envelope = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, item["id"], AT, payload, 1)
+        whole = dict(item, envelope=envelope)
+        change(whole)
+        return whole
+
+    def null_time(e):
+        e["event_time"] = None
+        del e["envelope"]["event_time"]
+
+    return {
+        "as_of_close false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(as_of_close=0)),
+        "schema_version 2, envelope 2.0": entry(lambda e: e["envelope"].update(schema_version=2.0)),
+        "market_open false, envelope 0": entry(lambda e: e["envelope"]["payload"].update(market_open=0)),
+        "envelope omits event_time": entry(null_time),
+    }
 
 
 class StartTests(unittest.TestCase):
@@ -378,6 +404,12 @@ class StartTests(unittest.TestCase):
                         Path(loop.outbox.path).write_text(encode([entry]))
                     else:
                         stage(loop, [entry], encode=encode)
+                        if not token.startswith("9"):
+                            # The staged read refuses a number the outbox's
+                            # strict writer cannot encode before any judging.
+                            self.refused(loop.delivery.staged.path, "line 1 holds a number the adapter never writes",
+                                         exception=delivery.DeliveryRecordInvalid)
+                            continue
                     self.refused("daily", location, "cannot be judged", "excess_liquidity")
 
     def test_a_saved_unset_marker_or_subnormal_figure_is_refused(self):
@@ -1111,11 +1143,13 @@ class StartTests(unittest.TestCase):
                         envelope[spelling] = kind
                     entry = dict(item, event_type=None, envelope=envelope)
                     if where == "outbox":
-                        loop.outbox.append(entry)
-                        self.refused("stream", loop.outbox.path, "cannot be judged", "event type")
+                        # Written directly: the outbox's own writer refuses it.
+                        Path(loop.outbox.path).write_text(json.dumps([entry]))
+                        self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
                     else:
                         stage(loop, [snapshot(), entry], 1)
-                        self.refused("stream", loop.delivery.staged.path, "line 2", "cannot be judged", "event type")
+                        self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                                     exception=delivery.DeliveryRecordInvalid)
 
     def test_a_saved_entry_whose_event_type_is_not_text_is_refused(self):
         for kind in (None, 7, ""):
@@ -1129,7 +1163,8 @@ class StartTests(unittest.TestCase):
             with self.subTest(envelope=envelope):
                 loop = self.fresh()
                 stage(loop, [snapshot(), dict(id="tail", envelope=envelope)], 1)
-                self.refused("tail", loop.delivery.staged.path, "line 2", "cannot be judged", "envelope")
+                self.refused(loop.delivery.staged.path, "line 2 is not an outbox entry",
+                             exception=delivery.DeliveryRecordInvalid)
 
     def test_a_decision_read_failure_during_the_order_check_still_reports_the_stop(self):
         loop = self.released()
@@ -1389,6 +1424,14 @@ class RunningTests(unittest.TestCase):
                 Path(loop.outbox.path).write_text(json.dumps(content))
                 self.stopped(f"{loop.outbox.path} is not a list of inputs", restart=False)
 
+    def test_outbox_copies_differing_bool_and_number_stop_the_turn(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.started()
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.stopped(f"{loop.outbox.path} is not a list of inputs as the adapter records them")
+                self.loop.close()
+
     def test_running_refusal_between_parts_of_a_tracked_batch_keeps_its_tracking(self):
         self.fresh()
         fixtures.write_stream(self.site.folder, fixtures.FRIDAY, fixtures.session_envelopes(
@@ -1572,6 +1615,40 @@ class PassingTurnTests(unittest.TestCase):
         self.assertEqual(len(self.engine.inputs(MARGIN_READING_TYPE)), 1)
 
 
+    def test_delivery_written_batch_passes_start_and_turn(self):
+        # A batch the real writer staged, stream envelopes included, is not
+        # refused at start, in the outbox's key order or another
+        # (docs/manual/redelivery.md, "What can go wrong").
+        for reorder in (False, True):
+            with self.subTest(reorder=reorder):
+                site = fixtures.DeliveryTests()
+                self.addCleanup(site.doCleanups)
+                site.setUp()
+                written = fixtures.session_envelopes([fixtures.date(2027, 1, 12), fixtures.date(2027, 1, 13),
+                                                      fixtures.FRIDAY])
+                fixtures.write_stream(site.folder, fixtures.FRIDAY, written)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    loop = site.loop(engine=site.stopping(3, True))
+                    loop.start()
+                    with self.assertRaises(fixtures.EngineUnavailable):
+                        site.settle(loop)
+                    loop.close()
+                    staged = Path(loop.delivery.staged.path)
+                    self.assertTrue(staged.read_text(), "a part is left in the staged file")
+                    if reorder:
+                        path = Path(loop.outbox.path)
+                        entries = json.loads(path.read_text())
+                        self.assertTrue(entries)
+                        path.write_text(json.dumps([dict(reversed(list(e.items()))) for e in entries]))
+                    restarted = site.loop()
+                    self.assertEqual(outbox_guard.start_refusals(restarted.pending, restarted.outbox,
+                                                                 restarted.delivery)[0], [])
+                    restarted.start()
+                    site.settle(restarted)
+                site.assert_each_once_in_order(written)
+                restarted.close()
+
+
 class CheckWhileRunningTests(unittest.TestCase):
     """The running check alone, without the loop."""
 
@@ -1708,3 +1785,181 @@ class NullPendingPresenceTests(unittest.TestCase):
         for word in (f"pending {self.pending.path}", "not an input object", STOP):
             self.assertIn(word, message)
         self.assertEqual((Path(self.pending.path).read_text(), Path(self.outbox.path).read_text()), before)
+
+
+class CopiesAtStartTests(unittest.TestCase):
+    """At start, saved copies of one input that differ are never resumed, struck or shown as the commit's
+    content (docs/manual/ibkr-adapter.md, "The margin ratio" and the stop table)."""
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+
+    def test_staged_and_outbox_copies_disagreeing_stop_before_resume(self):
+        # queued 1: a part put in the outbox but not yet counted, so its copy is in both files.
+        for queued, change in ((0, dict(excess=41)), (0, dict(close=True)), (None, dict(excess=41)),
+                               (1, dict(excess=41))):
+            with self.subTest(queued=queued, change=change):
+                loop = self.fresh()
+                tail = snapshot("tail")
+                stage(loop, [tail] if queued == 0 else [snapshot(), tail], queued)
+                loop.outbox.append(snapshot("tail", **change))
+                self.engine.decide(loop._envelope(tail, relay.read_engine_log(self.site.engine_log)))
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    message = self.refused('"tail"', loop.delivery.staged.path, "cannot be judged: its copies disagree")
+                resume.assert_not_called()
+                self.assertNotIn("committed, same content", message)
+                self.assertIn("could not be judged against the engine log", message)
+
+    def test_outbox_copies_differing_bool_and_number_stop_before_resume(self):
+        for name, entry in differing_stream_copies().items():
+            with self.subTest(name):
+                loop = self.fresh()
+                # Written directly: the outbox's own writer refuses it.
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
+
+    def test_identical_staged_and_outbox_copies_keep_resume_accounting(self):
+        # The move a stop left half made is finished first: the outbox copy is
+        # struck once, so the input is counted once and sent once
+        # (delivery.Deliverer.resume; docs/manual/redelivery.md, "What can go wrong").
+        loop = self.fresh()
+        tail = snapshot("tail")
+        stage(loop, [tail], queued=0)
+        loop.outbox.append(tail)
+        self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike, \
+                self.assertLogs("ibkr", level="INFO") as logs:
+            loop.start()
+            self.site.settle(loop)
+        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("tail",)])
+        self.assertEqual([e["id"] for e in self.engine.received], ["tail"])
+        self.assertEqual(loop.outbox.load(), [])
+        queued, = [line for line in logs.output if "stream queued" in line]
+        self.assertIn(" inputs=1 resumed=1", queued)
+        outcome, = [line for line in logs.output if "outcome=delivered" in line]
+        counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
+        self.assertEqual(counts, dict(inputs=1, answered=1, struck=0))
+        self.assertIn(" resumed=1", outcome)
+
+    def test_start_keeps_no_content_of_a_staged_line_no_other_copy_names(self):
+        # The staged file is read a line at a time so it is never held whole:
+        # only a staged line whose ID a pending or outbox copy names can
+        # differ from another copy (docs/manual/redelivery.md, "What can go wrong").
+        loop = self.fresh()
+        stage(loop, [snapshot("one"), snapshot("two"), snapshot("tail")], queued=0)
+        loop.outbox.append(snapshot("tail"))
+        with mock.patch.object(relay, "_canonical_json", wraps=relay._canonical_json) as canonical:
+            self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        kept = [c.args[0] for c in canonical.call_args_list if isinstance(c.args[0], list)]
+        self.assertEqual(len(kept), 2, "the outbox copy and its staged copy only")
+        self.assertTrue(all(k == kept[0] for k in kept))
+
+    def test_log_view_is_unjudged_when_copies_of_the_id_differ(self):
+        loop = self.fresh()
+        entry = snapshot(excess=0)
+        self.engine.decide(loop._envelope(entry, relay.read_engine_log(self.site.engine_log)))
+        self.waiting(snapshot(excess=40))
+        loop.outbox.append(entry)
+        message = self.refused('"daily"', "zero")
+        self.assertNotIn("committed, same content", message)
+        self.assertIn("could not be judged against the engine log", message)
+
+    def test_log_view_tells_a_boolean_from_a_number(self):
+        for saved, logged in ((False, 0), (True, 1)):
+            with self.subTest(saved=saved, logged=logged):
+                loop = self.fresh()
+                entry = snapshot(excess=0)
+                entry["payload"]["market_open"] = saved
+                committed = snapshot(excess=0)
+                committed["payload"]["market_open"] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                message = self.refused('"daily"', "committed, other content")
+                self.assertNotIn("committed, same content", message)
+
+
+class CommittedCopyTests(unittest.TestCase):
+    """A saved copy is struck as committed only when it is the committed input, type for type
+    (docs/manual/paper-trading.md)."""
+
+    fresh = StartTests.fresh
+    started = RunningTests.started
+
+    def test_drain_never_strikes_a_copy_differing_from_the_commit_by_type(self):
+        for field, saved, logged in (("market_open", False, 0), ("market_open", True, 1),
+                                     ("excess_liquidity", 40, 40.0)):
+            with self.subTest(field=field, saved=saved, logged=logged):
+                loop = self.started(streams=False)
+                entry = snapshot("typed")
+                entry["payload"][field] = saved
+                committed = snapshot("typed")
+                committed["payload"][field] = logged
+                self.engine.decide(loop._envelope(committed, relay.read_engine_log(self.site.engine_log)))
+                loop.outbox.append(entry)
+                before = Path(loop.outbox.path).read_bytes()
+                with mock.patch.object(relay.Outbox, "strike") as strike, \
+                        self.assertRaisesRegex(relay.OutboxInvalid, "carries other content than the input the engine "
+                                                                    "committed"):
+                    loop.step()
+                strike.assert_not_called()
+                self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
+                loop.close()
+        with self.subTest("same content, type for type"):
+            loop = self.started(streams=False)
+            entry = snapshot("typed")
+            self.engine.decide(loop._envelope(snapshot("typed"), relay.read_engine_log(self.site.engine_log)))
+            loop.outbox.append(entry)
+            sent = list(self.engine.received)
+            with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike:
+                loop.step()
+            self.assertEqual([c.args[1:] for c in strike.call_args_list], [("typed",)])
+            self.assertEqual(loop.outbox.load(), [])
+            self.assertEqual(self.engine.received, sent)
+            loop.close()
+
+
+class StagedShapeAtStartTests(unittest.TestCase):
+    """At start every staged line is read by the staged batch's rules before resume
+    (docs/manual/market-data.md, "What happens to the file")."""
+
+    fresh = StartTests.fresh
+    refused = StartTests.refused
+
+    def test_classifiable_but_incomplete_staged_line_stops_before_resume(self):
+        whole = snapshot("tail")
+        no_version, no_time, no_run = dict(whole), dict(whole), dict(whole)
+        del no_version["schema_version"], no_time["event_time"], no_run["run"]
+        no_correlation = fixtures._stream_entry("bar")
+        del no_correlation["envelope"]["correlation_id"]
+        cases = {
+            "no schema_version": ([no_version], "line 2 is not an outbox entry"),
+            "no event_time": ([no_time], "line 2 is not an outbox entry"),
+            "an extra field": ([dict(whole, note="x")], "line 2 is not an outbox entry"),
+            "neither run nor envelope": ([no_run], "line 2 is not an outbox entry"),
+            "another run": ([dict(whole, run="other")], "line 2 is not an outbox entry"),
+            "an ID an earlier line names": ([whole, whole], "line 3 names an input an earlier line names"),
+            "an ID an earlier line names, other content": ([whole, snapshot("tail", excess=41)],
+                                                           "line 3 names an input an earlier line names"),
+            "a stream entry of another run": ([fixtures._stream_entry("bar", run="other")],
+                                              "line 2 is not an outbox entry"),
+            "a stream entry with no correlation_id": ([no_correlation], "line 2 is not an outbox entry"),
+        }
+        # Outer copy and envelope differing only as JSON types are two inputs, never one (relay._is_outbox_entry).
+        for name in ("as_of_close false, envelope 0", "market_open false, envelope 0"):
+            cases["a stream entry whose " + name] = ([differing_stream_copies()[name]], "line 2 is not an outbox entry")
+        for name, (tail, reason) in cases.items():
+            with self.subTest(name):
+                loop = self.fresh()
+                stage(loop, [snapshot()] + tail, 1)
+                self.refused(loop.delivery.staged.path, reason, exception=delivery.DeliveryRecordInvalid)
+
+    def test_non_finite_number_anywhere_in_staged_line_stops_before_resume(self):
+        for token in ("NaN", "Infinity", "1e400"):
+            with self.subTest(token=token):
+                loop = self.fresh()
+                entry = snapshot("tail")
+                entry["payload"]["unread"] = "TOKEN"
+                stage(loop, [snapshot(), entry], 1, encode=lambda e: json.dumps(e).replace('"TOKEN"', token))
+                self.refused(loop.delivery.staged.path, "line 2 holds a number the adapter never writes",
+                             exception=delivery.DeliveryRecordInvalid)

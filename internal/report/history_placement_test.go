@@ -25,7 +25,7 @@ func approvalEnvelope(t *testing.T, name string, p *event.OperatorRunApprovedPay
 	at := day(0)
 	return event.Envelope{ID: "approved:" + name, Type: event.OperatorRunApprovedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion,
 		SchemaVersion: event.OperatorRunApprovedSchemaVersion, EventTime: at, RecordedAt: at,
-		Sequence: 2, Source: "test", StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw}
+		Sequence: 2, Source: testSource(event.OperatorRunApprovedEventType), StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw}
 }
 
 // inputs is a recovery of the envelopes, each a committed input.
@@ -145,5 +145,106 @@ func TestTheChainAndTheReadersAgreeOnWhereTheApprovalIs(t *testing.T) {
 				t.Fatalf("applied = %t, chain error = %v; the two disagree", applied, chainErr)
 			}
 		})
+	}
+}
+
+// iraRun is a synthetic IRA paper log as the engine starts one: its
+// configuration, its approval naming previous (a starting book when ""),
+// the run's acceptance of that approval, then a bar. Its final record hash
+// is hash.
+func iraRun(t *testing.T, name, previous, previousHash, hash string) journal.Recovery {
+	t.Helper()
+	encode := func(p any) json.RawMessage {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	at := day(0)
+	shaped := func(id, eventType string, version uint32, seq uint64, p any) event.Envelope {
+		raw := encode(p)
+		return event.Envelope{ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version, EventTime: at, RecordedAt: at,
+			Sequence: seq, Source: testSource(eventType), StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw}
+	}
+	approval := event.OperatorRunApprovedPayload{AccountID: "ira", ApprovedBy: "owner", ApprovedAt: at, Momentum: &event.MomentumStateInForce{}}
+	if previous == "" {
+		approval.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 1000, Currency: "USD"}
+	} else {
+		approval.PreviousLog, approval.PreviousLogFinalHash = previous, previousHash
+	}
+	cfg := shaped("cfg:"+name, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, 1,
+		event.TargetWeightConfigurationPayload{StrategyID: event.TargetWeightStrategyMomentum, AccountID: "ira", Mode: event.TradingModePaper})
+	ap := shaped("approved:"+name, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, 2, approval)
+	accepted := shaped("accepted:"+name, event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, 0,
+		event.RunApprovalAcceptedPayload{AccountID: "ira", ApprovalID: ap.ID, ApprovalSequence: 2})
+	bar := otherBar(t)
+	bar.Sequence = 3
+	return journal.Recovery{FinalRecordHash: hash, Entries: []journal.Entry{
+		{Kind: journal.KindInput, Envelope: cfg}, {Kind: journal.KindInput, Envelope: ap},
+		{Kind: journal.KindDecision, Envelope: accepted}, {Kind: journal.KindInput, Envelope: bar},
+	}}
+}
+
+// TestForHistoryKeepsTheApprovalAcceptance: an IRA run's acceptance of its
+// approval is the only evidence the approval was applied (ADR 0027, note of
+// 2026-10-28), and the chain of runs reads it, so ForHistory keeps it.
+func TestForHistoryKeepsTheApprovalAcceptance(t *testing.T) {
+	kept := report.ForHistory(iraRun(t, "run1.log", "", "", run1Hash), "SPY")
+	for _, e := range kept.Entries {
+		if e.Kind == journal.KindDecision && e.Envelope.Type == event.RunApprovalAcceptedEventType {
+			return
+		}
+	}
+	t.Fatalf("kept %+v, want the approval acceptance kept", kept.Entries)
+}
+
+// TestEarlierRunsOfAnIRAChainFollowThroughTheHistoryCache: earlier IRA logs
+// kept between reads by ForHistory still follow whole, each with its
+// acceptance, so the history is not broken by the cache.
+func TestEarlierRunsOfAnIRAChainFollowThroughTheHistoryCache(t *testing.T) {
+	const run2Hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	logs := map[string]journal.Recovery{
+		"run1.log": iraRun(t, "run1.log", "", "", run1Hash),
+		"run2.log": iraRun(t, "run2.log", "run1.log", run1Hash, run2Hash),
+	}
+	current := iraRun(t, "run3.log", "run2.log", run2Hash, "sha256:3")
+	chain, err := restart.FollowChain("run3.log", func(name string) (journal.Recovery, error) {
+		if name == "run3.log" {
+			return current, nil
+		}
+		return report.ForHistory(logs[name], "SPY"), nil
+	})
+	if err != nil || len(chain) != 3 {
+		t.Fatalf("FollowChain = %d links, %v; want run1.log, run2.log and run3.log", len(chain), err)
+	}
+}
+
+// TestAnAcceptanceInALaterInputsGroupIsRefusedThroughTheHistoryCache: an
+// acceptance belongs to the group of the nearest input before it (ADR 0027,
+// note of 2026-10-28), so an earlier IRA log whose acceptance follows a later
+// input accepted nothing at its second record, and the chain refuses it
+// through ForHistory as it does over the whole log: the stricter side where
+// readers differ (AGENTS.md, fail closed).
+func TestAnAcceptanceInALaterInputsGroupIsRefusedThroughTheHistoryCache(t *testing.T) {
+	const run2Hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	earlier := iraRun(t, "run1.log", "", "", run1Hash)
+	e := earlier.Entries
+	e[2], e[3] = e[3], e[2]
+	e[2].Envelope.Sequence = 3
+	current := iraRun(t, "run2.log", "run1.log", run1Hash, run2Hash)
+	for _, cached := range []bool{false, true} {
+		_, err := restart.FollowChain("run2.log", func(name string) (journal.Recovery, error) {
+			if name == "run2.log" {
+				return current, nil
+			}
+			if cached {
+				return report.ForHistory(earlier, "SPY"), nil
+			}
+			return earlier, nil
+		})
+		if err == nil {
+			t.Fatalf("FollowChain (through the history cache: %v) followed run1.log, whose acceptance sits in a later input's group; want it refused", cached)
+		}
 	}
 }

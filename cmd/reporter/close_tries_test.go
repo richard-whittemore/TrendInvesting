@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,5 +179,44 @@ func TestARefusalNeverPrintsTheRecordsKey(t *testing.T) {
 	key := report.HistoryUnavailableKeyPrefix("DU0000000") + "7"
 	if got, want := refusedCloseRetry(key), closeTriesKey("")+" of family history-unavailable (key hash "+keyHash(key)[:12]+")"; got != want || strings.Contains(got, "0000000") {
 		t.Fatalf("refusedCloseRetry(%q) = %q, want %q", key, got, want)
+	}
+}
+
+// A close-retry count of maxCloseTries or more was never written by a firing
+// (the record is dropped at that count), so it is refused: the forgotten
+// alert's close is not made or given up on its word, its records are kept,
+// and the refusal names the record without its key, whether the tracker
+// would have taken the close or refused it (ADR 0019, "Alerting";
+// docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
+func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
+	for name, closeFailing := range map[string]error{"tracker takes the close": nil, "tracker refuses the close": errors.New("GitHub answered 422")} {
+		for _, count := range []int{maxCloseTries, maxCloseTries + 5} {
+			t.Run(fmt.Sprintf("%s/count %d", name, count), func(t *testing.T) {
+				tr := &fakeTracker{}
+				s := newIssues(tr)
+				prefix := report.HistoryUnavailableKeyPrefix("joint")
+				a := forgottenAlert()
+				seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
+				s.records = repeats
+				if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
+					t.Fatal(err)
+				}
+				repeats[closeTriesKey(a.Key)] = count
+				forget(prefix, seen, sent, repeats)
+				tr.closeFailing = closeFailing
+				s = newIssues(tr)
+				s.records = repeats
+				err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
+				if err == nil || !strings.Contains(err.Error(), refusedCloseRetry(a.Key)+" is refused") || strings.Contains(err.Error(), "joint") {
+					t.Fatalf("err = %v, want the record refused by its hash", err)
+				}
+				if len(tr.issues) != 1 || !tr.issues[0].open {
+					t.Fatalf("%d issues, open=%v: the refused record closed the issue", len(tr.issues), len(tr.issues) == 1 && tr.issues[0].open)
+				}
+				if !seen[channelKey(issuesChannel, a.Key)] || repeats[closeTriesKey(a.Key)] != count || unclosedCount(repeats) != 0 {
+					t.Fatalf("seen=%v repeats=%v: the refused record and its delivery must be kept, and nothing given up", seen, repeats)
+				}
+			})
+		}
 	}
 }

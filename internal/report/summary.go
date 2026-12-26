@@ -670,6 +670,11 @@ func accountPointDate(e event.Envelope) string {
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
 // snapshot and target decision (the standing-close rule needs both), every
+// approval acceptance (an IRA run's only evidence its approval was applied,
+// which FollowChain reads, ADR 0027, note of 2026-10-28) with the input
+// nearest before it, which opens the acceptance's group and so names the
+// approval it may accept (restart.FollowChain refuses one outside that
+// approval's group over the whole log, so the cached log reads alike), every
 // broker snapshot that cannot be read or says why it could not stand for
 // a close (failedReadings excludes the paired reading from the costs'
 // average and an unreadable pair from the closes too), of every fill
@@ -681,10 +686,17 @@ func accountPointDate(e event.Envelope) string {
 func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 	kept := recovery
 	kept.Entries = nil
+	group, groupKept := -1, false
 	for i, e := range recovery.Entries {
 		env := e.Envelope
 		keep := i < 2
 		switch {
+		case env.Type == event.RunApprovalAcceptedEventType:
+			if group >= 0 && !groupKept {
+				kept.Entries = append(kept.Entries, recovery.Entries[group])
+				groupKept = true
+			}
+			keep = true
 		case env.Type == event.TargetsDecidedEventType:
 			keep = true
 		case e.Kind != journal.KindInput:
@@ -701,6 +713,9 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 			if p, _, err := readBar(env); err == nil && p.InstrumentID == benchmark {
 				keep = true
 			}
+		}
+		if e.Kind == journal.KindInput {
+			group, groupKept = i, keep
 		}
 		if keep {
 			kept.Entries = append(kept.Entries, e)

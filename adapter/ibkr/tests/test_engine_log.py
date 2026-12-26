@@ -16,7 +16,7 @@ if tests_dir not in sys.path:
 import relay as relay_module
 from engine_double import LoggedEngine, final_hash, run_approval
 from relay import FollowedEngineLog, ResolveRefused, journalled_reports, read_engine_log, run_identity
-from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, chained, fill_payload, log_group, log_header, refusal
+from test_relay import CONFIGURATION, LOG_CONFIGURATION, LOG_STRATEGY, chained, fill_payload, log_group, log_header, refusal
 
 engine_log = relay_module.engine_log
 
@@ -132,8 +132,10 @@ class EngineLogTests(RefusalChecks):
                 with self.subTest(kind=kind, mark=name):
                     previous.write_text(chained([log_header()] + records))
                     approval = run_approval("joint", previous.name, final_hash(previous), starting_book=({}, 1000))
-                    self.path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 3,
-                                                                               approval)])))
+                    # The approval is the run's second record, straight after
+                    # its configuration (ADR 0027, amended 2026-10-17).
+                    self.path.write_text(chained([log_header()] + log_group(1, [CONFIGURATION]) + log_group(
+                        2, [("input", "operator.run.approved", 3, approval)])))
                     with self.assertRaisesRegex(ResolveRefused, "previous.log") as caught:
                         relay_module.run_logs(str(self.path), today=date(2026, 10, 22))
                     self.assert_stopped(caught.exception)

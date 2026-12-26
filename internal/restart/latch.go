@@ -109,12 +109,9 @@ func approvalIndex(entries []journal.Entry, logName string) (int, *event.Operato
 	// can short-circuit a reader (ADR 0027, amended 2026-10-17).
 	// An adapter cannot supply the engine's source (ADR 0025, point 3).
 	var approval *event.OperatorRunApprovedPayload
-	first, inputs := -1, 0
+	first := -1
 	for i, entry := range entries {
 		env := entry.Envelope
-		if entry.Kind == journal.KindInput {
-			inputs++
-		}
 		if entry.Kind == journal.KindDecision && env.Type == event.RunApprovalAcceptedEventType {
 			return -1, nil, acceptanceOutsideMomentum(logName, env.ID)
 		}
@@ -129,13 +126,8 @@ func approvalIndex(entries []journal.Entry, logName string) (int, *event.Operato
 		case first >= 0:
 			return -1, nil, fmt.Errorf("engine: %s holds more than one run approval, %s and %s; a run holds at most one, and the log cannot show which took effect (ADR 0027, amended 2026-10-17)", logName, entries[first].Envelope.ID, env.ID)
 		}
-		config := entries[0]
-		if inputs != 2 || !engineInput(entry) || env.Sequence != 2 ||
-			!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
-			return -1, nil, fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected Boost's configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
-		}
-		if env.ConfigurationHash != config.Envelope.ConfigurationHash {
-			return -1, nil, fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
+		if err := checkApprovalPlace(entries, i, logName); err != nil {
+			return -1, nil, err
 		}
 		p, err := checkBoostApproval(entries, env, logName)
 		if err != nil {
@@ -164,11 +156,49 @@ func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName str
 		(rules != targetweight.RulesVersion && !slices.Contains(recoverableBoostRules(), rules)) {
 		return nil, fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.RulesVersion)
 	}
+	return checkApprovalContents(entries, env, event.TargetWeightStrategyBoost, logName)
+}
+
+// checkApprovalPlace refuses the approval at index i of entries unless it
+// is where the engine applies one: the log's second record, straight after
+// its opening target-weight configuration, the two the engine's own inputs
+// at input sequences 1 and 2 (ADR 0027, amended 2026-10-17; an adapter
+// cannot supply the engine's source, ADR 0025, point 3), the approval
+// carrying the configuration's hash. The engine's resume refuses an
+// approval at any other index of the log's records, so the placement is
+// read by record, not by counting inputs: a decision before the approval
+// moves it out of its place.
+func checkApprovalPlace(entries []journal.Entry, i int, logName string) error {
+	entry, config := entries[i], entries[0]
+	env := entry.Envelope
+	if i != 1 {
+		return fmt.Errorf("engine: %s holds run approval %s at input sequence %d as its record %d, not its second record, straight after its configuration, the only place the engine applies an approval (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence, i+1)
+	}
+	if !engineInput(entry) || env.Sequence != 2 ||
+		!engineInput(config) || config.Envelope.Type != event.TargetWeightConfigurationEventType || config.Envelope.Sequence != 1 {
+		return fmt.Errorf("engine: %s holds run approval %s at input sequence %d; expected the configuration and approval as the first two inputs from the engine, at sequences 1 and 2 (ADR 0027, amended 2026-10-17)", logName, env.ID, env.Sequence)
+	}
+	if env.ConfigurationHash != config.Envelope.ConfigurationHash {
+		return fmt.Errorf("engine: %s holds run approval %s with a different configuration hash from its configuration input %s (ADR 0027, amended 2026-10-17)", logName, env.ID, config.Envelope.ID)
+	}
+	return nil
+}
+
+// checkApprovalContents applies the checks of strategy's handler that do
+// not depend on its rules version: the approval and the opening
+// configuration share the exact strategy version, the approval is at a
+// schema version the handler reads and decodes there, it is for the
+// configuration's account, and it states only strategy's state in force,
+// Boost's latch or an IRA's momentum state (ADR 0015, ADR 0016; ADR 0026,
+// point 5). For Boost these are complete: an approval that passes them
+// also passes the gate the handler restores from it, which the approval's
+// own validation already holds.
+func checkApprovalContents(entries []journal.Entry, env event.Envelope, strategy, logName string) (*event.OperatorRunApprovedPayload, error) {
 	if configVersion := entries[0].Envelope.StrategyVersion; configVersion != env.StrategyVersion {
 		return nil, fmt.Errorf("approval strategy version %q differs from the opening configuration's %q (ADR 0016)", env.StrategyVersion, configVersion)
 	}
 	if !slices.Contains(event.OperatorRunApprovedVersions(), env.SchemaVersion) {
-		return nil, fmt.Errorf("approval schema version %d is not one the Boost handler reads (ADR 0015)", env.SchemaVersion)
+		return nil, fmt.Errorf("approval schema version %d is not one the %s handler reads (ADR 0015)", env.SchemaVersion, handlerName(strategy))
 	}
 	p, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 	if err != nil {
@@ -181,10 +211,21 @@ func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName str
 	if p.AccountID != account {
 		return nil, fmt.Errorf("approval is for another account, %q, but the configuration names %q", p.AccountID, account)
 	}
-	if p.Momentum != nil {
+	switch {
+	case strategy == event.TargetWeightStrategyBoost && p.Momentum != nil:
 		return nil, fmt.Errorf("approval states an IRA's momentum state instead of Boost's latch (ADR 0026, point 5)")
+	case strategy == event.TargetWeightStrategyMomentum && p.Momentum == nil:
+		return nil, fmt.Errorf("approval states Boost's latch instead of an IRA's momentum state (ADR 0026, point 5)")
 	}
 	return &p, nil
+}
+
+// handlerName is the name a refusal gives strategy's handler.
+func handlerName(strategy string) string {
+	if strategy == event.TargetWeightStrategyMomentum {
+		return "Momentum"
+	}
+	return "Boost"
 }
 
 // engineSource is the source the engine records its own inputs with, the
