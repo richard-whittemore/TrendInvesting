@@ -704,6 +704,11 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		accountid.Bounded(text, edge, record)
 		accountPasses(bounded, record)
 	}
+	// The text is searched upper-cased byte by byte, so a known account
+	// quoted in either case is masked (fail closed). ASCII upper-casing keeps
+	// every byte offset; strings.ToUpper can change the length of non-ASCII
+	// text and so must not be used here.
+	var upperText string
 	for _, id := range accounts {
 		// Only a configured ID with the shape of a broker account number is
 		// searched for; any other (a dry-run alias with digits) is not
@@ -712,14 +717,31 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 		// The shape is read upper-cased, so an account configured in lower
 		// case is still masked (fail closed).
-		if len(id) <= len(text) && accountid.Is(strings.ToUpper(id)) {
-			matchAccountLiteral(text, id, record)
+		upperID := asciiUpper(id)
+		if len(id) <= len(text) && accountid.Is(upperID) {
+			if upperText == "" {
+				upperText = asciiUpper(text)
+			}
+			matchAccountLiteral(upperText, upperID, record)
 		}
 	}
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
 	return ends
+}
+
+// asciiUpper upper-cases ASCII letters only, so the result has the same
+// length and byte offsets as s (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func asciiUpper(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // recordAccountsBesideSpans masks a run of letters, digits and backslashes

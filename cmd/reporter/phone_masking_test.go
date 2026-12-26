@@ -969,13 +969,31 @@ func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
 // A configured account written in lower case is still an IBKR account
 // number, so it is masked inside words and as a whole token: the shape
 // check reads it upper-cased (alerts-and-dashboard.md, "Account numbers on
-// the phone").
+// the phone"). The alert is labelled by host, so only the configured
+// account can mask it.
 func TestPhoneMasksLowerCaseConfiguredAccount(t *testing.T) {
-	a := report.IncompleteReadUnreadableAlert("u0000001", "unreadable for u0000001 and xu0000001y", t0)
+	a := report.IncompleteReadUnreadableAlert("boost2", "unreadable for u0000001 and xu0000001y", t0)
 	got := phoneCopy(a, "u0000001")
-	for _, field := range []string{got.AccountID, got.Key, got.Title, got.Body} {
+	for _, field := range []string{got.Title, got.Body} {
 		if strings.Contains(field, "u0000001") {
 			t.Errorf("want the lower-case account masked, got %q", field)
+		}
+	}
+}
+
+// A known account quoted in the other case in the text is masked too: the
+// text is matched ignoring ASCII case (fail closed, alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksKnownAccountQuotedInOtherCase(t *testing.T) {
+	a := report.Alert{
+		Key:   "status:u0000001",
+		Title: "unreadable u0000001",
+		Body:  "for u0000001 and xu0000001y",
+	}
+	got := phoneCopy(a, "U0000001")
+	for _, field := range []string{got.Key, got.Title, got.Body} {
+		if strings.Contains(strings.ToUpper(field), "U0000001") {
+			t.Errorf("want the account masked whatever its case, got %q", field)
 		}
 	}
 }
