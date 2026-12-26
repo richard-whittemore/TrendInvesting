@@ -85,7 +85,7 @@ func TestMomentumMonthOneMissingMarkReleases24Buys(t *testing.T) {
 	cfg.Momentum.UniverseSize, cfg.Momentum.TopN = 25, 25
 	cfg.Limits.MaxOrdersPerDecision = 30
 	at, _ := time.Parse(time.RFC3339, momentumAsOf)
-	version := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build")
+	version := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build")
 	h, err := targetweight.New(version, cfg, targetweight.Options{DecideFrom: at})
 	if err != nil {
 		t.Fatal(err)

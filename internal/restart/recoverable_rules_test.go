@@ -146,7 +146,7 @@ func TestAListedEarlierVersionReadsAsTheCurrentRulesDo(t *testing.T) {
 		}(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			current, _ := stamped(t, targetweight.RulesVersion, "test")
+			current, _ := stamped(t, targetweight.BoostRulesVersion, "test")
 			want := readAll(current, proposal)
 			if name == "restored" {
 				for reader, w := range want {
@@ -157,7 +157,7 @@ func TestAListedEarlierVersionReadsAsTheCurrentRulesDo(t *testing.T) {
 			}
 			earlier, id := stamped(t, earlierRules, "test")
 			// An unlisted earlier version must still get the refusal text for a version that does not establish the current rules.
-			refusal := fmt.Sprintf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", "boost/"+earlierRules+"+test", targetweight.RulesVersion)
+			refusal := fmt.Sprintf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", "boost/"+earlierRules+"+test", targetweight.BoostRulesVersion)
 			for reader, got := range readAll(earlier, proposal) {
 				if reader == "end" {
 					t.Errorf("unlisted earlier rules yielded an end state %q", got)

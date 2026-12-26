@@ -655,7 +655,7 @@ func (i *incidentSale) opened(recordID string) {
 // takes back the one this log planned, when the engine applies the retirement
 // (targetweight.RetirementVerdict): any other leaves it spent (fail closed,
 // AGENTS.md). Rules 1.41.0 and earlier could plan a later sale after a
-// refused retirement (targetweight.RulesVersion), so a sale planned after one
+// refused retirement (targetweight.BoostRulesVersion), so a sale planned after one
 // leaves the attempt spent for the rest of the log, whatever becomes of the
 // later sale, as the operator tool reads it (restart.ReadEndState).
 func (i *incidentSale) planned(p event.OrderPlannedPayload) {

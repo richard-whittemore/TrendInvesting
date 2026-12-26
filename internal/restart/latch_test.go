@@ -219,8 +219,8 @@ func TestEveryCommittedReplayLogStillReads(t *testing.T) {
 			}
 		}
 		end, err := restart.ReadEndState(recovery.Entries, cfg.AccountID, filepath.Base(path))
-		if err != nil && strings.Contains(err.Error(), "does not establish the current Boost rules "+targetweight.RulesVersion) &&
-			!strings.HasPrefix(filepath.Base(path), "boost-"+targetweight.RulesVersion) &&
+		if err != nil && strings.Contains(err.Error(), "does not establish the current Boost rules "+targetweight.BoostRulesVersion) &&
+			!strings.HasPrefix(filepath.Base(path), "boost-"+targetweight.BoostRulesVersion) &&
 			!slices.ContainsFunc(targetweight.BoostRecoverableRules(), func(v string) bool { return strings.HasPrefix(filepath.Base(path), "boost-"+v) }) {
 			continue
 		}
