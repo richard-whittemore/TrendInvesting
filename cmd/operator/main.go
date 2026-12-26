@@ -486,11 +486,13 @@ func approve(args []string, out io.Writer) error {
 		// what was committed before it. A committed refusal there is the
 		// engine's stop for a person, so it answers first and the damage
 		// never turns it into advice to set the log aside (ADR 0027, note
-		// of 2026-12-25, second; fail closed, AGENTS.md). The order is the
-		// clean path's: a lone refusal mark, no start cut short, answers
-		// first; then the log's identity, so another account's refusal never
-		// answers in place of the identity refusal; then the refusal
-		// (docs/manual/restart.md, "A previous run of another account").
+		// of 2026-12-25, second; fail closed, AGENTS.md). A lone refusal
+		// mark, no start cut short, answers first; then the log's identity,
+		// so another account's refusal never answers in place of the
+		// identity refusal; then the refusal; then the damage. Unlike the
+		// clean path, a cut-short log with no refusal reaches the identity
+		// check too, and only then the damage (docs/manual/restart.md, "A
+		// previous run of another account").
 		if restart.CutShort(recovery) {
 			if refusal := refusedObservation(filepath.Base(*logPath), recovery.Entries); refusal != nil {
 				return refusal

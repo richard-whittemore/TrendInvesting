@@ -967,6 +967,33 @@ func TestAnOverlongFragmentWithNoRefusalIsUnrecoverable(t *testing.T) {
 	}
 }
 
+// A final fragment within the line bound that begins with the mark of a
+// clean stop and has bytes after it is damage with no recovery beside it,
+// even when the committed records hold a refusal: the log is unrecoverable,
+// the damage the set-aside steps name, and the refusal's stop answers only
+// for a fragment past the line bound (ADR 0027, note of 2026-12-25, second;
+// docs/manual/restart.md).
+func TestAShortTailAfterTheMarkOfARefusedLogIsUnrecoverable(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	recovered := recoverFile(t, path)
+	if err := refusalStop(recovered.Entries); err == nil {
+		t.Fatal("the log holds no committed refusal")
+	}
+	mark := fmt.Sprintf(`{"stopped":{"sequence":%d,"record_hash":%q}}`, len(recovered.Entries), recovered.FinalRecordHash)
+	appendFragment(t, path, []byte(mark+"x"))
+	recovery, err := journal.RecoverLog(bytes.NewReader(readFile(t, path)))
+	var damage *journal.LogDamageError
+	if !errors.As(err, &damage) || len(recovery.Entries) != 0 {
+		t.Fatalf("RecoverLog() = %d entries, %v, want damage and no recovery", len(recovery.Entries), err)
+	}
+	var unrecoverable *unrecoverableLogError
+	if _, err := recoverLogFile(path); !errors.As(err, &unrecoverable) {
+		t.Fatalf("recoverLogFile() error = %v, want an unrecoverable log", err)
+	}
+}
+
 // An older log that cannot be read, modified before a log whose committed
 // refusal sits behind an overlong fragment, is never called superseded by
 // it: that log's file time dates its damage, not its records, so it proves

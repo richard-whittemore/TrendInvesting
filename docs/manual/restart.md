@@ -1086,10 +1086,12 @@ ASCII"), and that instruction wins: stop for a person, keep the log unchanged
 where it is, and do not set it aside (durable log runbook, "A log that
 repeats a key"). And when the log's committed records hold a refusal that
 stops both starts for a person, such as a refused broker snapshot or
-reconciliation, damage after it (bytes after the mark, or a final fragment
-longer than any line the engine writes) never changes that stop: the message
-gives the refusal's stop for a person, and the log stays where it is (ADR
-0027, note of 2026-12-25, second). Set a log aside only when the message
+reconciliation, a final fragment after it longer than any line the engine
+writes, whether or not it begins with the mark, never changes that stop: the
+message gives the refusal's stop for a person, and the log stays where it is
+(ADR 0027, note of 2026-12-25, second). Shorter bytes after the mark are the
+damage above even then: the log is refused as unrecoverable, and the
+message gives the set-aside step, not the refusal's stop. Set a log aside only when the message
 itself says to move it.
 
 The other way round it cannot tell. A log with no mark is usually a crash,
