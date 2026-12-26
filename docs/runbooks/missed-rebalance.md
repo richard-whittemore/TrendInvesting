@@ -181,11 +181,20 @@ decide.
 If you followed the still-working page and cancelled the order at IBKR
 yourself, this page is that cancellation arriving: carry on below.
 
+If the card says `Start no run from this log, step (4) below included, until
+the cause is found`, the engine counted a report from IBKR or the adapter and
+then stopped, or a report carries more than one mark. Start no fresh run from
+that log (step 5) until the cause is found: follow
+[A report counted before the engine failed](../manual/engine.md#a-report-counted-before-the-engine-failed)
+or [A report marked more than once](../manual/engine.md#a-report-marked-more-than-once)
+first, as the card names.
+
 1. **Decide.** Leaving the shares is safe: the next month-end decides
    afresh from IBKR's holdings and sells them then if the rule no longer
    targets them. To sell them now, go on. Under a title that ends `a later
-   decision's session cannot be told` or `a later rebalance has since been
-   decided`, that month-end may already have been decided: leave any shares
+   rebalance has since been decided`, a later month-end has been decided;
+   under one that ends `a later decision's session cannot be told`, one may
+   have been. Under either, leave any shares
    that remain to a later rebalance, or, to sell shares you do not want, go
    on (ADR 0026, point 5, amended 2026-10-22: once the rebalance's orders
    are all terminal the next decision decides afresh).

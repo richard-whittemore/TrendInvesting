@@ -841,8 +841,8 @@ it does not know and stops, where it would pass over a type it does not know
   buys, and so does any other sale's "sell ended" alert from that log, its
   cannot-be-told wording included: each says to start no run from the log
   until the cause is found. Its history wording never shows, since the
-  dashboard lists no history alert and the reporter sends no page from the
-  log. **Check the sale at IBKR before you
+  dashboard lists no history alert and the reporter sends no other page from
+  the log. **Check the sale at IBKR before you
   sell anything.**
 - **The adapter does not start on the log**, for either strategy, refuses the buys
   of a Momentum rebalance (`adapter-limit:sell-fills`), and

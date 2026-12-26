@@ -697,12 +697,14 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 // TestAProcessingFailureMarkOnASessionCloseFailsClosed: a processing
 // failure's mark is valid only beside an input whose outcome is recorded
 // (event.RecordsRefusal), so one beside a session close is damaged, not read
-// as the engine having counted the close and failed. The log still keeps no
-// verdict: its orders do not read, the reporter refuses it, the dashboard
-// warns urgently that they cannot be read, and a fresh run's approval cannot
-// read it back
-// (journal.Refusals' invariant; ADR 0027, note of 2026-12-17; fail closed,
-// AGENTS.md).
+// as the engine having counted the close and failed. Its orders do not read,
+// the reporter refuses the log, the dashboard shows the urgent warning that
+// the orders cannot be read, and a fresh run's approval cannot read the
+// rebalance back (journal.Refusals' invariant; ADR 0027, note of 2026-12-17;
+// fail closed, AGENTS.md). Known limit, not pinned here: the dashboard still
+// lists the log's Momentum sell cards beside that warning, counting the
+// marked close, with share counts and fresh-run steps and no stopped-engine
+// sentence.
 func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
 	log, _ := twoSellLog(t)
 	closed := february.Add(6 * time.Hour)
