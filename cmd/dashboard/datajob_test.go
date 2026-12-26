@@ -10,9 +10,10 @@ import (
 
 // The card shows the account's data job last run, in the daily summary's
 // wording (docs/manual/alerts-and-dashboard.md, "The data job's line"):
-// systemd's answer for the unit and that run's own journal lines. Unreadable
-// state is unknown, never success (AGENTS.md: fail closed). systemctl and
-// journalctl are stand-ins; every answer here is synthetic.
+// systemd's answer for the unit, and never the journal: the dashboard has no
+// journal group, so the sessions are not shown. Unreadable state is unknown,
+// never success (AGENTS.md: fail closed). systemctl is a stand-in; every
+// answer here is synthetic.
 
 const dashRun = "0123456789abcdef0123456789abcdef"
 
@@ -21,12 +22,12 @@ func dashShow(state, result, status string) string {
 		"\nExecMainStartTimestamp=Thu 2024-01-04 11:05:01 UTC\nExecMainExitTimestamp=Thu 2024-01-04 11:06:40 UTC\n"
 }
 
-// fakeUnits answers systemctl show with show (or fails with showErr) and
-// journalctl with journal, recording each call.
+// fakeUnits answers systemctl show with show (or fails with showErr),
+// recording each call; any other command is recorded and answers nothing.
 type fakeUnits struct {
-	show, journal string
-	showErr       error
-	calls         []string
+	show    string
+	showErr error
+	calls   []string
 }
 
 func (f *fakeUnits) run(bin string, args ...string) (string, error) {
@@ -34,11 +35,11 @@ func (f *fakeUnits) run(bin string, args ...string) (string, error) {
 	if bin == "systemctl" {
 		return f.show, f.showErr
 	}
-	return f.journal, nil
+	return "", errors.New("not systemctl")
 }
 
 func dataJobHandler(dir, unit string, f *fakeUnits) http.Handler {
-	return newHandlerWith(source{dirs: []string{dir}, dataJobs: map[string]string{dir: unit}, units: unitReader{systemctl: "systemctl", journalctl: "journalctl", run: f.run}}, "SPY", os.ReadFile)
+	return newHandlerWith(source{dirs: []string{dir}, dataJobs: map[string]string{dir: unit}, units: unitReader{systemctl: "systemctl", run: f.run}}, "SPY", os.ReadFile)
 }
 
 func wantDataJob(t *testing.T, h http.Handler, want string, never ...string) {
@@ -59,11 +60,24 @@ func wantDataJob(t *testing.T, h http.Handler, want string, never ...string) {
 
 func TestTheCardShowsADataJobRunThatSucceeded(t *testing.T) {
 	dir, _ := iraDirWithSkips(t, "")
-	f := &fakeUnits{show: dashShow("inactive", "success", "0"), journal: "ti-data abc1234\n/var/lib/trend-investing/data/streams/trad-ira/run-1/trad-ira-2024-01-03.jsonl\n"}
+	f := &fakeUnits{show: dashShow("inactive", "success", "0")}
 	wantDataJob(t, dataJobHandler(dir, "ti-data@trad-ira.service", f),
-		"Data job (ti-data@trad-ira.service): last run ended 2024-01-04 11:06Z, succeeded; its stream file holds sessions through 2024-01-03")
-	if !strings.Contains(strings.Join(f.calls, "\n"), "_SYSTEMD_INVOCATION_ID="+dashRun) {
-		t.Errorf("the run's own journal lines were not read: %q", f.calls)
+		"Data job (ti-data@trad-ira.service): last run ended 2024-01-04 11:06Z, succeeded; the sessions it recorded are not shown here (the daily summary has them)",
+		"stream file")
+}
+
+// TestThePageRunsOnlySystemctlOncePerAccount pins the page's time budget
+// (unitCommandTimeout) and its sandbox: one systemctl per account's page, and
+// never journalctl, which the dashboard's unit has no group to read.
+func TestThePageRunsOnlySystemctlOncePerAccount(t *testing.T) {
+	dir, _ := iraDirWithSkips(t, "")
+	f := &fakeUnits{show: dashShow("inactive", "success", "0")}
+	rec := get(dataJobHandler(dir, "ti-data@trad-ira.service", f), http.MethodGet, "/api/summary.json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "systemctl show ") {
+		t.Errorf("calls %q, want one systemctl show", f.calls)
 	}
 }
 
@@ -87,9 +101,6 @@ func TestTheCardShowsUnreadableDataJobStateAsUnknownNeverSuccess(t *testing.T) {
 	f := &fakeUnits{show: dashShow("inactive", "success", "0"), showErr: errors.New("Failed to connect to bus")}
 	wantDataJob(t, dataJobHandler(dir, "ti-data@trad-ira.service", f),
 		"Data job (ti-data@trad-ira.service): last run unknown (systemctl show could not be run); not shown as success", ", succeeded")
-	if strings.Contains(strings.Join(f.calls, "\n"), "journalctl") {
-		t.Errorf("the journal was read with no run named: %q", f.calls)
-	}
 }
 
 func TestTheCardShowsAnotherAccountsDataJobAsUnknown(t *testing.T) {

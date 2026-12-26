@@ -390,15 +390,16 @@ clock_at "2026-10-24 19:00"
 # --- Step 8: the dashboard, on loopback.
 step dashboard
 # The card's data job line is read inside the unit's own sandbox
-# (ProtectSystem=strict, user ti-trader, the journal group): Monday's run
-# succeeded and printed its stream file, so anything but that success, an
-# unknown above all, means the unit cannot ask systemd or read the journal
-# (docs/manual/alerts-and-dashboard.md, "The data job's line").
-dash_job=$(curl -s http://127.0.0.1:8088/api/summary.json)
-if ! grep -qF 'Data job (ti-data.service): last run ended ' <<<"$dash_job" || ! grep -qF ', succeeded; its stream file holds sessions through ' <<<"$dash_job"; then
+# (ProtectSystem=strict, user ti-trader, no journal group): Monday's run
+# succeeded, so anything but that success, an unknown above all, means the
+# unit cannot ask systemd; the sessions are not shown, by design
+# (docs/manual/alerts-and-dashboard.md, "The data job's line"). One grep on
+# the Boost line's whole text, so another account's line cannot satisfy it.
+dash_job=$(curl -s --max-time 40 http://127.0.0.1:8088/api/summary.json)
+if ! grep -qE 'Data job \(ti-data\.service\): last run ended [0-9-]+ [0-9:]+Z, succeeded; the sessions it recorded are not shown here \(the daily summary has them\)' <<<"$dash_job"; then
   fail "the dashboard does not show Monday's data job run as a success: $(grep -o 'Data job ([^"]*' <<<"$dash_job")"
 fi
-pass "step 8: the dashboard unit starts on loopback and answers read-only, and shows the data job's last run, read from systemd and the journal inside its sandbox"
+pass "step 8: the dashboard unit starts on loopback and answers read-only, and shows the data job's last run, read from systemd inside its sandbox"
 
 # --- If the engine halts on its first reading. A drill of the owner's case:
 # the FIRST run (no earlier log, a -first-run approval, TI_AS_OF 20:00) halts

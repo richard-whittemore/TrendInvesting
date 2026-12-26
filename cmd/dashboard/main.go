@@ -73,9 +73,8 @@ func run(args []string, log io.Writer) error {
 	var incompleteReads stringList
 	flags.Var(&incompleteReads, "incomplete-read", "an account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: the card says the adapter waits for a complete IBKR reading while the record is there, and that its state is unknown when the record or its folder cannot be read: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; accepted only from the account's own adapters/<instance> folder; repeat for each account")
 	var dataJobFlags stringList
-	flags.Var(&dataJobFlags, "data-job", "the account's daily data job unit (ti-data.service for Boost, ti-data@<instance>.service for an IRA), whose last run the card shows from systemctl show and that run's journal lines, unknown when they cannot be read: the unit alone when one -engine-dir is given, else SOURCE=UNIT naming its -journal or -engine-dir; repeat for each account")
+	flags.Var(&dataJobFlags, "data-job", "the account's daily data job unit (ti-data.service for Boost, ti-data@<instance>.service for an IRA), whose last run, its time and result, the card shows from systemctl show alone (the sessions it recorded are not shown: the dashboard reads no journal), unknown when systemd cannot be read: the unit alone when one -engine-dir is given, else SOURCE=UNIT naming its -journal or -engine-dir; repeat for each account")
 	systemctl := flags.String("systemctl", "systemctl", "the systemctl that answers -data-job")
-	journalctl := flags.String("journalctl", "journalctl", "the journal reader that gives a data job run's stream file")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -102,7 +101,7 @@ func run(args []string, log io.Writer) error {
 		return err
 	}
 	server := &http.Server{
-		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, readings: readings, dataJobs: dataJobs, units: unitReader{systemctl: *systemctl, journalctl: *journalctl, run: runUnitCommand}, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
+		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, readings: readings, dataJobs: dataJobs, units: unitReader{systemctl: *systemctl, run: runUnitCommand}, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	_, _ = fmt.Fprintf(log, "dashboard: read-only, listening on %s\n", *addr)

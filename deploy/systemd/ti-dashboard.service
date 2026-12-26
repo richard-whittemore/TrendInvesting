@@ -35,13 +35,14 @@ Environment=TZ=America/New_York
 # in the adapter's own folder, which belongs to ti-trader, this unit's user;
 # ReadOnlyPaths below already covers it (ADR 0025, amended 2026-12-14).
 # -data-job: each account's daily data job (Boost's ti-data.service, an IRA's
-# ti-data@<instance>.service), whose last run the card shows from systemctl
-# show and that run's own journal lines, with the reporter's privileges for
-# the same reading: systemd's state is readable by any user, and the journal
-# group, below, gives the run's lines. Unreadable state shows as unknown,
-# never success; the line is information only and pages nothing
-# (docs/manual/alerts-and-dashboard.md, "The data job's line").
-SupplementaryGroups=systemd-journal
+# ti-data@<instance>.service), whose last run, its time and result, the card
+# shows from systemctl show alone: systemd's state is readable by any user.
+# The unit has no journal group (no SupplementaryGroups): a service that
+# listens on the network gains no privilege to read every unit's journal, so
+# the card does not show the sessions the run recorded (the daily summary has
+# them). Unreadable state shows as unknown, never success; the line is
+# information only and pages nothing (docs/manual/alerts-and-dashboard.md,
+# "The data job's line").
 ExecStart=/opt/trend-investing/bin/ti-dashboard -engine-dir /var/lib/trend-investing/engines/boost -engine-dir /var/lib/trend-investing/engines/trad-ira -engine-dir /var/lib/trend-investing/engines/roth-ira -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/flex/trad-ira/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/flex/roth-ira/cash-movements.jsonl -skipped-dividends /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/data/streams/trad-ira/skipped-dividends.jsonl -skipped-dividends /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/data/streams/roth-ira/skipped-dividends.jsonl -incomplete-read /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/adapters/boost/pending.json.incomplete-read -incomplete-read /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/adapters/trad-ira/pending.json.incomplete-read -incomplete-read /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/adapters/roth-ira/pending.json.incomplete-read -data-job /var/lib/trend-investing/engines/boost=ti-data.service -data-job /var/lib/trend-investing/engines/trad-ira=ti-data@trad-ira.service -data-job /var/lib/trend-investing/engines/roth-ira=ti-data@roth-ira.service -addr 127.0.0.1:8088
 Restart=on-failure
 RestartSec=10

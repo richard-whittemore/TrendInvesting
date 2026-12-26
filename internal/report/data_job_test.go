@@ -218,3 +218,28 @@ func TestReadDataJobReadsNoJournalForAnInvocationOfAnotherShape(t *testing.T) {
 		t.Errorf("line %q, calls %q", got, calls)
 	}
 }
+
+func TestReadDataJobStateReadsSystemctlOnlyAndLeavesSessionsNotShown(t *testing.T) {
+	var calls []string
+	got := report.ReadDataJobState(readThrough(showSuccess, "", nil, &calls), "systemctl", dataUnit)
+	want := "Data job (ti-data.service): last run ended 2026-12-24 11:06Z, succeeded; the sessions it recorded are not shown here (the daily summary has them)"
+	if got != want {
+		t.Errorf("line\n got %q\nwant %q", got, want)
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "systemctl show ") {
+		t.Errorf("calls %q, want one systemctl show", calls)
+	}
+}
+
+func TestReadDataJobStateKeepsTheFailedAndUnknownLines(t *testing.T) {
+	var calls []string
+	failed := strings.NewReplacer("ActiveState=inactive", "ActiveState=failed", "Result=success", "Result=exit-code", "ExecMainStatus=0", "ExecMainStatus=1").Replace(showSuccess)
+	got := report.ReadDataJobState(readThrough(failed, "", nil, &calls), "systemctl", dataUnit)
+	if !strings.Contains(got, ", FAILED (systemd: result exit-code, exit status 1)") {
+		t.Errorf("line %q", got)
+	}
+	got = report.ReadDataJobState(readThrough(showSuccess, "", errors.New("exit status 1"), &calls), "systemctl", dataUnit)
+	if got != "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success" {
+		t.Errorf("line %q", got)
+	}
+}

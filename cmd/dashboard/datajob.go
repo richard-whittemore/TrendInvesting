@@ -15,19 +15,22 @@ import (
 
 // dataJobUnit is a data job's unit name, Boost's ti-data.service or an IRA's
 // ti-data@<instance>.service (docs/manual/market-data.md, "The daily data
-// job"); no other name is put on systemctl's or journalctl's command line.
+// job"); no other name is put on systemctl's command line.
 var dataJobUnit = regexp.MustCompile(`^ti-data(@[a-z0-9][a-z0-9-]*)?\.service$`)
 
-// unitCommandTimeout bounds each systemctl or journalctl run. A page reads at
-// most two per account, three accounts in all, so a hung systemd still lets
-// the page answer within the server's 30-second write timeout.
+// unitCommandTimeout bounds each systemctl run, and runUnitCommand allows
+// one second more (WaitDelay) for it to be reaped. A page runs one systemctl
+// per account, three accounts in all, one after another, so a hung systemd
+// costs at most 3 x (4 + 1) = 15 seconds, within the server's 30-second write
+// timeout.
 const unitCommandTimeout = 4 * time.Second
 
-// unitReader asks systemd and the journal about a data job: run is the seam
-// tests replace; a nil run shows no data job line.
+// unitReader asks systemd about a data job: run is the seam tests replace; a
+// nil run shows no data job line. The dashboard's unit has no journal group,
+// so it asks nothing of the journal.
 type unitReader struct {
-	systemctl, journalctl string
-	run                   report.UnitCommand
+	systemctl string
+	run       report.UnitCommand
 }
 
 // dataJobsOf places each -data-job value as ledgersOf places a ledger, and
@@ -47,7 +50,7 @@ func dataJobsOf(values, journals, dirs []string) (map[string]string, error) {
 }
 
 // dataJobLine is the card's line for the account's data job last run, in the
-// daily summary's wording (report.ReadDataJob), read afresh on each request;
+// daily summary's wording (report.ReadDataJobState), read afresh on each request;
 // "" when no unit is given. A unit that is not this account's own (Boost's
 // ti-data.service, an IRA's ti-data@<instance>.service) is not asked of
 // systemd and is shown as unknown. The line is information only: it pages
@@ -64,15 +67,15 @@ func dataJobLine(unit, instance string, units unitReader) string {
 	if unit != own {
 		return fmt.Sprintf("Data job (%s): last run unknown (the unit is not the data job of %s, %s); not shown as success", unit, instance, own)
 	}
-	return report.ReadDataJob(units.run, units.systemctl, units.journalctl, unit)
+	return report.ReadDataJobState(units.run, units.systemctl, unit)
 }
 
-// runUnitCommand runs systemctl or journalctl, bounded by
+// runUnitCommand runs systemctl, bounded by
 // unitCommandTimeout, and returns what it printed.
 func runUnitCommand(bin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), unitCommandTimeout)
 	defer cancel()
-	//nolint:gosec // G204: the binary is the operator's -systemctl or -journalctl flag, and every unit name in args matched dataJobUnit (and the invocation systemd's shape) before this call.
+	//nolint:gosec // G204: the binary is the operator's -systemctl flag, and every unit name in args matched dataJobUnit (and the invocation systemd's shape) before this call.
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = time.Second
 	var stdout bytes.Buffer

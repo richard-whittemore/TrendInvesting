@@ -149,10 +149,9 @@ func TestTheServiceFileReadsEveryEnginesFolderAndLedger(t *testing.T) {
 }
 
 // TestTheServiceFileShowsEachAccountsDataJob: the unit names each account's
-// own data job, and is in the journal group the reporter's unit is in for the
-// same reading (deploy/systemd/ti-reporter@.service), so the run's journal
-// lines are readable inside the sandbox (docs/manual/alerts-and-dashboard.md,
-// "The data job's line").
+// own data job and is in no journal group: the dashboard reads systemd's
+// state only, so a service that listens on the network gains no privilege
+// (docs/manual/alerts-and-dashboard.md, "The data job's line").
 func TestTheServiceFileShowsEachAccountsDataJob(t *testing.T) {
 	_, execStart := serviceSettings(t, dashboardUnitPath)
 	words := strings.Fields(execStart)
@@ -177,7 +176,7 @@ func TestTheServiceFileShowsEachAccountsDataJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^SupplementaryGroups=systemd-journal$`).Match(raw) {
-		t.Error("the unit is not in the journal group, so a run's journal lines cannot be read")
+	if regexp.MustCompile(`(?m)^SupplementaryGroups=`).Match(raw) {
+		t.Error("the unit is in a supplementary group; the dashboard reads no journal")
 	}
 }

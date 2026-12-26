@@ -309,7 +309,9 @@ succeeded and the newest session on file, or that the result is unknown when
 systemd cannot be read
 ([alerts and dashboard](docs/manual/alerts-and-dashboard.md#the-data-jobs-line)).
 It is information only and pages nothing. Each account's dashboard card
-shows the same line (built, not yet installed on the server).
+shows when the last run ended and whether it succeeded, but not the
+sessions: the dashboard reads no journal (built, not yet installed on the
+server).
 
 **Flex token reminders (built, pending installation).** The reporter uses
 each paper login's [expiry date](docs/manual/reconciliation.md#flex-token-expiry)
