@@ -105,6 +105,80 @@ func FirstSuffix(s string, from int) int {
 	return -1
 }
 
+// Bounded reports account numbers whose two ends are both boundaries, where
+// boundary, one entry per offset 0 to len(s), marks the offsets the caller
+// treats as word edges, such as where a redacted key starts or ends
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone"). For
+// each boundary end it calls record once with the longest such span ending
+// there, which holds every shorter one, so the spans' union is the union of
+// every account between two boundaries. It reads s once and judges each end
+// in constant time, so it is linear however many boundaries there are. It
+// accepts exactly the spans Is accepts, the shapes of number above.
+func Bounded(s string, boundary []bool, record func(start, end int)) {
+	n := len(s)
+	// digitsFrom[e] and capsOrDigitsFrom[e]: where the run of digits, and of
+	// capitals and digits, ending at e starts; lastDigit[e]: the last digit
+	// before e, or -1; paperAt[i]: the first boundary at or after i where
+	// DU or DF starts, or n.
+	digitsFrom := make([]int, n+1)
+	capsOrDigitsFrom := make([]int, n+1)
+	lastDigit := make([]int, n+1)
+	lastDigit[0] = -1
+	for e := 1; e <= n; e++ {
+		c := s[e-1]
+		digitsFrom[e], capsOrDigitsFrom[e], lastDigit[e] = e, e, lastDigit[e-1]
+		if isDigit(c) {
+			digitsFrom[e], lastDigit[e] = digitsFrom[e-1], e-1
+		}
+		if isDigit(c) || isUpper(c) {
+			capsOrDigitsFrom[e] = capsOrDigitsFrom[e-1]
+		}
+	}
+	paperAt := make([]int, n+1)
+	paperAt[n] = n
+	for i := n - 1; i >= 0; i-- {
+		paperAt[i] = paperAt[i+1]
+		if boundary[i] && i+1 < n && s[i] == 'D' && (s[i+1] == 'U' || s[i+1] == 'F') {
+			paperAt[i] = i
+		}
+	}
+	for e := 1; e <= n; e++ {
+		if !boundary[e] {
+			continue
+		}
+		start := e
+		take := func(i int) {
+			if i >= 0 && boundary[i] {
+				start = min(start, i)
+			}
+		}
+		d := digitsFrom[e]
+		// One or two capitals and five to nine digits.
+		for m := 5; m <= 9 && e-m >= d; m++ {
+			if i := e - m - 1; i >= 0 && isUpper(s[i]) {
+				take(i)
+				if i > 0 && isUpper(s[i-1]) {
+					take(i - 1)
+				}
+			}
+		}
+		// U or DU and four or more digits.
+		if e-d >= 4 && d > 0 && s[d-1] == 'U' {
+			take(d - 1)
+			if d > 1 && s[d-2] == 'D' {
+				take(d - 2)
+			}
+		}
+		// DU or DF and five or more capitals and digits, holding a digit.
+		if i := paperAt[capsOrDigitsFrom[e]]; i+7 <= e && lastDigit[e] >= i+2 {
+			take(i)
+		}
+		if start < e {
+			record(start, e)
+		}
+	}
+}
+
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }

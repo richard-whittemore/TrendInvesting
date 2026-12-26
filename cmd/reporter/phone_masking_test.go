@@ -716,19 +716,27 @@ func TestPhoneMasksLongMalformedEscapeQuickly(t *testing.T) {
 	}
 }
 
-// An account that starts inside one redacted key occurrence and ends right
-// at the next one is not read whole by either pass; the digits left between
-// the two occurrences are masked rather than reach the phone, failing closed
-// (alerts-and-dashboard.md, "Account numbers on the phone").
-func TestRedactedKeyMasksDigitsBetweenOccurrences(t *testing.T) {
-	const key = "order:AB12345"
-	for _, body := range []string{
-		"order:AB123456789order:AB12345",
-		"see order:AB123456789order:AB12345 now",
+// Each redacted key occurrence's edges are word boundaries independently of
+// the other occurrences, so an account that starts inside one occurrence and
+// ends at the next is read whole and merges with the first occurrence into one
+// redaction, and a digit-bearing run between two occurrences stays readable
+// only when no account between boundaries covers it (alerts-and-dashboard.md,
+// "Account numbers on the phone"; internal/accountid).
+func TestRedactedKeyReadsAccountBetweenOccurrences(t *testing.T) {
+	for _, tc := range []struct{ key, body, want string }{
+		{"order:AB12345", "order:AB123456789order:AB12345", "[redacted][redacted]"},
+		{"order:AB12345", "see order:AB123456789order:AB12345 now", "see [redacted][redacted] now"},
+		{"order:AB12345", "order:AB123456order:AB12345", "[redacted][redacted]"},
+		{"order:AB12345", "order:AB1234567order:AB123456order:AB12345", "[redacted][redacted][redacted]"},
+		{"order:AB12345", "order:AB12345x1order:AB12345", "[redacted]x1[redacted]"},
+		{"order:AB12345", "order:AB1234567890order:AB12345", "[redacted]67890[redacted]"},
+		{"AB12345", "xAB12345678AB12345", "x[redacted][redacted]"},
+		{"AB12345", "xAB12345U1234AB12345", "x[redacted][redacted][redacted]"},
+		{"order:DU0000001", "order:DU000000123order:DU0000001", "[redacted][redacted]"},
+		{"order:DU0000001", "order:DU0000001X12order:DU0000001", "[redacted][redacted]"},
 	} {
-		got := phoneCopy(report.Alert{Key: key, Body: body}).Body
-		if strings.ContainsAny(got, "0123456789") {
-			t.Errorf("%q: account digits reached the phone copy: %q", body, got)
+		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
+			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
 		}
 	}
 }
@@ -759,17 +767,90 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 	}
 }
 
-// A Go escape right before an account glued to a redacted key can lose its
-// last hex digit to the account's redaction; that fails closed, no digit of
-// the account reaches the phone (alerts-and-dashboard.md, "Account
-// numbers on the phone").
-func TestRedactedKeyAfterEscapedAccountFailsClosed(t *testing.T) {
+// No digit reaches the phone when an account is split across two redacted key
+// occurrences at any offset: starting inside one and running into the gap, or
+// starting in the gap and ending inside the next, after any Go escape
+// (alerts-and-dashboard.md, "Account numbers on the phone"; internal/accountid).
+func TestRedactedKeySplitAccountsLeakNoDigit(t *testing.T) {
+	keys := []string{"order:AB12345", "order:DU0000001", "AB12345", "DU12345", "U1234567", "x:U12345"}
+	accounts := []string{
+		"AB123456789", "AB12345678", "AB123456", "DU0000003", "DUX12345", "DF1234567",
+		"U1234567", "U12345678", "DU12345", "DU1AB12345", "ZU12345", "U1234567U12345",
+	}
+	escapes := []string{"", "see ", `\x1D`, `\x1`, `\u001D`, `\101`, `\n`, `\q`, "x"}
+	checked := 0
+	for _, key := range keys {
+		for _, account := range accounts {
+			// after: the gap follows an occurrence the account starts in;
+			// before: the gap precedes an occurrence the account ends in.
+			type split struct {
+				gap           string
+				after, before bool
+			}
+			splits := []split{{account, true, true}}
+			for k := 1; k < len(account); k++ {
+				if strings.HasSuffix(key, account[:k]) {
+					splits = append(splits, split{account[k:], true, false})
+				}
+				if strings.HasPrefix(key, account[k:]) {
+					splits = append(splits, split{account[:k], false, true})
+				}
+			}
+			for _, sp := range splits {
+				for _, escape := range escapes {
+					bodies := []string{escape + key + sp.gap + key}
+					if sp.after {
+						bodies = append(bodies, key+sp.gap+key+sp.gap+key)
+					}
+					if sp.before {
+						bodies = append(bodies, escape+sp.gap+key)
+					}
+					for _, body := range bodies {
+						checked++
+						got := phoneCopy(report.Alert{Key: key, Body: body}).Body
+						// The escape's own hex digits may stay; a key occurrence
+						// can start inside it and take its last byte.
+						kept := 0
+						for kept < len(escape) && kept < len(got) && got[kept] == escape[kept] {
+							kept++
+						}
+						if strings.ContainsAny(got[kept:], "0123456789") {
+							t.Errorf("key %q, body %q: a digit reached the phone: %q", key, body, got)
+						}
+					}
+				}
+			}
+		}
+	}
+	if checked < 1000 {
+		t.Fatalf("checked only %d bodies", checked)
+	}
+}
+
+// A parsed Go escape's bytes are never part of an in-word account on either
+// pass, so an escape right before an account glued to a redacted key keeps its
+// last hex digit, as without the key, and every digit of the account is still
+// masked (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyAfterEscapedAccountKeepsEscape(t *testing.T) {
 	const key = "order:DU0000001"
-	got := phoneCopy(report.Alert{Key: key, Body: `\x1DU0000003` + key}).Body
-	// The paper account DU0000003 takes the escape's last hex digit, and
-	// the key occurrence is its own redaction.
-	if want := `\x1` + report.Redacted + report.Redacted; got != want {
-		t.Errorf("got %q, want %q: no account digit may reach the phone copy", got, want)
+	for _, tc := range []struct{ escaped, want string }{
+		{`\x1DU0000003`, `\x1D`},
+		{`\x1DF0000004`, `\x1D`},
+		{`\u001DU0000003`, `\u001D`},
+		// The escape's own digits read as a live account stay masked.
+		{`\U0000001DU0000003`, `\[redacted]D`},
+		{`\x1DFAB1234`, `\x1D`},
+		{`\101DU0000003`, `\101`},
+		{`\nDU0000003`, `\n`},
+	} {
+		got := phoneCopy(report.Alert{Key: key, Body: tc.escaped + key}).Body
+		if want := tc.want + report.Redacted + report.Redacted; got != want {
+			t.Errorf("%s: got %q, want %q", tc.escaped, got, want)
+		}
+		plain := phoneCopy(report.Alert{Key: "status:boost", Body: tc.escaped}).Body
+		if want := tc.want + report.Redacted; plain != want {
+			t.Errorf("%s without the key: got %q, want %q", tc.escaped, plain, want)
+		}
 	}
 }
 
