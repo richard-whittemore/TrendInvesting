@@ -12,6 +12,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
@@ -27,13 +28,26 @@ const paperPlaceholderAccount = "DU0000000"
 // Session 0 releases one buy of SPY to send; the venue reports a partial
 // fill of half of it; the engine then crashes (its clean stop's mark is
 // taken off, as a crash leaves the log), its log holding that one fill, and
-// is resumed from its log; the venue redelivers the partial fill, the same
-// fill ID and payload, which changes nothing, and reports the rest of the
-// order; a reconciliation holding the whole order follows, before session
-// 1; and sessions 1 and 2 close on a snapshot holding the whole order. The
-// account, closes, fills and reading are invented (ADR 0026, point 3,
-// "Mode"; ADR 0019, amended 2026-10-21; docs/manual/restart.md, "Resuming
-// after a crash").
+// is resumed from its log; the partial fill arrives again, the same fill ID
+// and payload under another input ID, which changes nothing, and the venue
+// reports the rest of the order; a reconciliation holding the whole order
+// follows, before session 1; and sessions 1 and 2 close on a snapshot
+// holding the whole order. The account, closes, fills and reading are
+// invented (ADR 0026, point 3, "Mode"; ADR 0019, amended 2026-10-21;
+// docs/manual/restart.md, "Resuming after a crash").
+//
+// The second copy is a second input, journalled under its own input ID: the
+// engine reads it as the execution it read before, by its fill ID, and
+// counts it once (ADR 0019, "Explained means", points 3 and 4: no duplicate
+// use, each change applied exactly once; event.OrderReports.CheckFill). It
+// is not ADR 0027's re-delivery on request, the same input sent again under
+// its own ID, which is answered from the committed group and never
+// journalled, so no log holds one (ADR 0027, amendment "re-delivery on
+// request"). The IBKR adapter does not send this shape: it mints every input
+// ID afresh, passes over IBKR's replay of an execution it has recorded, and
+// stops at start on two fills under different input IDs naming one
+// execution (docs/manual/ibkr-adapter.md, "One execution under two input
+// IDs"). The log pins the engine's own count, the second defence.
 func boostFilledPaperLog(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -132,20 +146,22 @@ func boostHaltedDryRunLog(t *testing.T) string {
 	return opts.logPath
 }
 
-// TestTheCommittedLogsReachFillsAcrossARestart: the filled Boost log holds
-// one buy of SPY released to send, a partial fill of it recorded before the
-// crash, its redelivery and the rest recorded after the resume, and one
-// reconciliation holding the whole order, classified explained by the two
-// fills, each counted once, with the action continue; it records no refusal
-// and no state change. So a build that drops a fill, counts a redelivered
-// one again, or loses the partial fill books a holding other than the
-// broker's and decides the committed log differently. The reconciliation
+// TestTheCommittedLogsReachAFillCountedOnce: the filled Boost log holds one
+// buy of SPY released to send, a partial fill of it recorded before the
+// crash, the same fill again under another input ID and the rest recorded
+// after the resume, and one reconciliation holding the whole order,
+// classified explained by the two fills, each counted once, with the action
+// continue; it records no refusal and no state change. So a build that drops
+// a fill, counts the fill delivered twice under one fill ID again, or loses
+// the partial fill books a holding other than the broker's and decides the
+// committed log differently. The replay never resumes, so the crash and
+// resume are how the log was recorded, not what it gates. The reconciliation
 // compares the position alone: the book's snapshots state no cash, so cash
 // is not compared, and every fill's commission is 0, so a build that books
 // a fill's price, cash or commission wrongly replays this log identically
 // (ADR 0019, amended 2026-10-21; ADR 0027 §6; docs/manual/restart.md,
 // "Resuming after a crash").
-func TestTheCommittedLogsReachFillsAcrossARestart(t *testing.T) {
+func TestTheCommittedLogsReachAFillCountedOnce(t *testing.T) {
 	id := event.TargetWeightStrategyBoost
 	path := filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+filledShadowLogSuffix)
 	_, planned, released := committedDecisions(t, id, filledShadowLogSuffix)
@@ -217,9 +233,10 @@ func TestTheCommittedLogsReachAHaltedState(t *testing.T) {
 			results = append(results, p)
 		}
 	}
+	reason := unreadablePositionsReason(t)
 	if len(results) != 1 || results[0].Classification != event.ReconciliationUnverifiable || results[0].Action != event.ReconciliationActionHalt ||
-		len(results[0].Unverifiable) != 1 {
-		t.Errorf("reconciliation results %+v, want one, unverifiable for the unreadable positions alone, with the action halt", results)
+		len(results[0].Unverifiable) != 1 || results[0].Unverifiable[0] != reason {
+		t.Errorf("reconciliation results %+v, want one, unverifiable for %q alone, with the action halt", results, reason)
 	}
 	_, planned, released := committedDecisions(t, id, haltedShadowLogSuffix)
 	if len(released) != 0 {
@@ -233,6 +250,25 @@ func TestTheCommittedLogsReachAHaltedState(t *testing.T) {
 			t.Errorf("refused %+v for planned order %s, want that order refused for %s", r, planned[i].ClientOrderID, event.RefusedEngineHalted)
 		}
 	}
+}
+
+// unreadablePositionsReason is the reason the reconcile package states when
+// a reading's positions could not be read, asked of it on a book holding
+// nothing and stating no cash, so that reason is its only one: an
+// unavailable component is not zero, so the reading is unverifiable (ADR
+// 0019; docs/manual/states-and-kill-switch.md, "The three states").
+func unreadablePositionsReason(t *testing.T) string {
+	t.Helper()
+	asOf := boostSession(haltedSession)
+	book := reconcile.PositionsBook("snapshot", event.AccountPositionsSnapshotPayload{AccountID: "account", AsOf: asOf, Currency: "USD", Positions: []event.AccountPosition{}})
+	r := reconcile.Classify(&book, nil, "reading", event.ReconciliationPayload{
+		AccountID: "account", ReconciliationID: "reading", Trigger: event.ReconciliationTriggerMorning, AsOf: asOf,
+		Unreadable: []string{event.ReconciliationComponentPositions}, Positions: []event.AccountPosition{}, Currency: "USD",
+	})
+	if len(r.Unverifiable) != 1 {
+		t.Fatalf("an unreadable positions reading on an empty book is unverifiable for %q, want one reason", r.Unverifiable)
+	}
+	return r.Unverifiable[0]
 }
 
 // TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog: a candidate

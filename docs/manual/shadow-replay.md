@@ -356,9 +356,19 @@ each strategy's run whose order the risk gate refuses as
   on, account `DU0000000`): session 0 releases one buy of SPY to send. The
   venue reports a partial fill of half of it; the engine then crashes, its
   log holding that one fill, and is resumed from its log
-  ([restart](restart.md), "Resuming after a crash"). The venue then
-  redelivers the partial fill (the same fill ID and payload), which
-  changes nothing, and reports the rest. A reconciliation holding the
+  ([restart](restart.md), "Resuming after a crash"). The partial fill
+  then arrives again (the same fill ID and payload, under another input
+  ID), which changes nothing, and the venue reports the rest. That second
+  copy is a second input, which the engine reads as the execution it read
+  before, by its fill ID, and counts once ([ADR
+  0019](../adr/0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md),
+  "Explained means", points 3 and 4). It is not the re-delivery of ADR
+  0027 (amendment "re-delivery on request"), the same input sent again
+  under its own ID, which gets the saved answer and is never journalled
+  again, so no log holds one. The IBKR adapter does not send this shape:
+  it stops at start on two fills under different input IDs naming one
+  execution ([IBKR adapter](ibkr-adapter.md), "One execution under two
+  input IDs"). The log pins the engine's own count behind it. A reconciliation holding the
   whole order follows, classified `explained` by the two fills, each
   counted once, with the action `continue`. The log committed is the
   resumed run's, which begins with a copy of the crashed one (ADR 0027
@@ -399,9 +409,9 @@ comparison of cash (the filled log's snapshots state no cash) and no
 commission (every fill's is 0), and
 Boost's sale is only to the 98% weight, not its exit from a held 147%. A
 change to those decides no committed log differently; the engine's own
-tests are what cover them. A build that drops a fill, counts a
-redelivered fill again as a new execution, or loses the partial fill and
-its redelivery fails the replay on the filled log, and only on it, at the
+tests are what cover them. A build that drops a fill, counts the fill
+delivered twice under one fill ID again as a new execution, or loses the
+partial fill and its second copy fails the replay on the filled log, and only on it, at the
 reconciliation it then decides differently; a build that moves an unverifiable
 reconciliation to Degraded instead of Halted fails it on the halted log,
 and only on it
