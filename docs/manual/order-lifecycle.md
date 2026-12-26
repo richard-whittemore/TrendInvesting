@@ -310,7 +310,8 @@ too: in place of the plain one if that was not yet sent, after it if it
 was. An order released after the report cannot be its subject and keeps its
 plain message. The "IBKR reported on it" message ends "The venue's report is
 paged separately." only when the report behind it is paged ("venue report
-… not read"). A report that can be read but names an order not released
+… not read"); a fill repeating an execution already paged so counts as
+paged, though the repeat raises no page of its own. A report that can be read but names an order not released
 before it raises no page of its own (reconciliation's to explain, except in
 a Boost dry run, where it is paged), so the message then says the report
 raises no page of its own and may be the only word of it, and to check IBKR
