@@ -318,12 +318,17 @@ def verify(path, key="rows"):
 
     iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
     Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
-    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. Only a
-    recording that fails the row-at-a-time check is read whole: once by read here, and once more before
-    that, inside iter_rows, when its layout is not write's (or it holds no rows list) and no row was
-    yielded. The two reads follow one another, so the peak is one whole read."""
+    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. A valid
+    recording not laid out as write lays it out is read whole once, inside iter_rows, and accepted; it is
+    read whole a second time, here, only when that first read refuses it, it holds no rows list, or its
+    record is not an object. The second read follows the first once its exception is dropped, so where
+    iter_rows refused the peak is about one whole read; where a record in write's layout has no rows list it
+    is more, as iter_rows holds the other fields while it reads the file whole."""
+    refused = False
     try:
         for _ in iter_rows(path, {}, key):
             pass
     except (Corrupt, ValueError, RecursionError, AttributeError):
+        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
+    if refused:
         read(path)

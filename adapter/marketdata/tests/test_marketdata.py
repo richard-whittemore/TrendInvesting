@@ -1261,7 +1261,8 @@ class RecordVerifyTest(unittest.TestCase):
                 "not JSON": "not json",
                 "no record": json.dumps({"sha256": doc["sha256"]}),
                 "a repeated field": repeated,
-                "fields out of order": json.dumps(doc),
+                "fields out of order": json.dumps({"sha256": doc["sha256"],
+                                                   "record": dict(reversed(list(doc["record"].items())))}),
                 "too deeply nested": "[" * 100000 + "]" * 100000,
                 "nested too deeply in a row": text.replace('"rows": [', '"rows": [' + deep + ", ", 1),
                 "nested too deeply in a field": text.replace('"kind": "dividends"', '"kind": ' + deep, 1),
@@ -1275,6 +1276,8 @@ class RecordVerifyTest(unittest.TestCase):
                     with open(path, "w") as f:
                         f.write(body)
                     self.assertEqual(self.outcome(record.verify, path), self.outcome(record.read, path))
+                    if name == "fields out of order":   # another layout, a valid digest: accepted, as read does
+                        self.assertIsNone(self.outcome(record.verify, path))
             with open(path, "w") as f:
                 f.write(text)
             self.assertIsNone(record.verify(path))

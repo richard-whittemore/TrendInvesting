@@ -948,9 +948,13 @@ one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
 0.5 MB (read whole, as before 2026-12-26, about 144 MB). Only a recording
 that fails that check is read whole, so it is accepted or refused exactly
-as before, with the same message; one not laid out as the job writes it, or
-with no list of rows, is read whole twice, one read after the other, so the
-peak is still that of one whole read. Measured on synthetic
+as before, with the same message. A valid recording not laid out as the job
+writes it is read whole once and accepted; it is read whole a second time
+only when that first read refuses it, it holds no list of rows, or its
+record is not an object. The second read starts once the first is freed,
+so a refused recording peaks at about one whole read; one in the job's
+layout with no list of rows peaks higher, as its other fields are held
+while it is read whole. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
