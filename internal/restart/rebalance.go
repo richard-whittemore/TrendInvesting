@@ -474,10 +474,15 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 // mark leaves the listing unmarked. So a fresh run is never approved past a
 // listing the engine refuses (ADR 0026, note of 2026-12-26; fail closed,
 // AGENTS.md). It reads the log's releases, a recovered decision's retired
-// orders (restored as released and retired, as the engine restores them;
-// ADR 0026, point 5), its venue lifecycle reports, fills, retirements and
-// refusal marks, and every broker snapshot's account and rows, refusing a
-// release, a recovered decision or a snapshot's rows that do not decode. A retirement the rule of
+// orders (ADR 0026, point 5), its venue lifecycle reports, fills,
+// retirements and refusal marks, and every broker snapshot's account and
+// rows, refusing a release, a recovered decision or a snapshot's rows that
+// do not decode (ADR 0026, clarification of 2026-12-26). Unlike the
+// engine, which restores retired orders only from a recovered decision it
+// accepted and under its configured instrument, it reads every recovered
+// decision, marked refused or not, and restores each retired order as
+// released and retired under that decision's own account and instrument:
+// that only refuses more (fail closed, AGENTS.md). A retirement the rule of
 // 1.47.0 refuses (of an order a venue record names) is read as not retired.
 // Each row is matched on the account of the release it names, so a log
 // whose own account is unread is still checked; a damaged mark is left to

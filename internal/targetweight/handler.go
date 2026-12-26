@@ -1641,7 +1641,7 @@ func (h *Handler) applyAcknowledgement(in event.Envelope) error {
 // applyBoostBrokerSnapshot reads a Boost broker snapshot: one of the run's
 // account that lists an order already retired as never sent is refused
 // whole before the risk gate or any book reads it (refuseRetiredListing),
-// and any other goes to applyBrokerSnapshot as decoded. Momentum's path never
+// and any other goes to applyBrokerSnapshot. Momentum's path never
 // reaches it: the rule is Boost's own (AGENTS.md rule 4; ADR 0026, note of
 // 2026-12-26).
 func (h *Handler) applyBoostBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
@@ -1654,7 +1654,7 @@ func (h *Handler) applyBoostBrokerSnapshot(in event.Envelope) ([]event.Envelope,
 			return nil, err
 		}
 	}
-	return h.applyBrokerSnapshot(in, p)
+	return h.applyBrokerSnapshot(in)
 }
 
 // refuseRetiredListing refuses snapshot p at its first row that has the
@@ -1680,11 +1680,14 @@ func (h *Handler) refuseRetiredListing(in event.Envelope, p event.BrokerSnapshot
 	return nil
 }
 
-// applyBrokerSnapshot records the latest broker observation p, decoded from
-// in by its caller, and journals the margin alarm when its level changes; an
-// alarm turning urgent fires the sale back to 98%. Its emissions are timed
-// at the snapshot.
-func (h *Handler) applyBrokerSnapshot(in event.Envelope, p event.BrokerSnapshotPayload) ([]event.Envelope, error) {
+// applyBrokerSnapshot records the latest broker observation and journals the
+// margin alarm when its level changes; an alarm turning urgent fires the sale
+// back to 98%. Its emissions are timed at the snapshot.
+func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
+	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
+	if err != nil {
+		return nil, err
+	}
 	if err := h.normalizeBroker(&p); err != nil {
 		return nil, err
 	}

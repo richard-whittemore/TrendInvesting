@@ -76,7 +76,7 @@ func TestFractionalInputUnits(t *testing.T) {
 		t.Fatalf("legacy negative snapshot: %v", err)
 	}
 	broker := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at, Unreadable: []string{}, Positions: []event.BrokerPosition{{InstrumentID: "AAA", Quantity: -1, Mark: 10, MarkSet: true}}, OpenOrders: []event.BrokerOrder{}, NetLiquidation: 1000, ExcessLiquidity: 1000}
-	if _, err := h.applyBrokerSnapshot(envelope(event.BrokerSnapshotEventType, 1, broker), broker); err == nil || !strings.Contains(err.Error(), "four-place") {
+	if _, err := h.applyBrokerSnapshot(envelope(event.BrokerSnapshotEventType, 1, broker)); err == nil || !strings.Contains(err.Error(), "four-place") {
 		t.Fatalf("legacy negative broker snapshot: %v", err)
 	}
 	rec := event.ReconciliationPayload{AccountID: cfg.AccountID, ReconciliationID: "synthetic", Trigger: event.ReconciliationTriggerMorning, AsOf: at, Unreadable: []string{}, Positions: snapshot.Positions, TotalCash: 1000, Currency: "USD"}

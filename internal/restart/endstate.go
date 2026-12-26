@@ -106,7 +106,11 @@ type PendingCashRead struct {
 // open-order listing after the release of an incident sale or a settled
 // order that does not identify every row refuses the reading, naming
 // logName, even if the owner will clear the incident (ADR 0019, amended
-// 2026-10-17, reading 4).
+// 2026-10-17, reading 4). A Boost log is also refused by CheckBoostListings,
+// with no incident or settlement needed: for a listing of an order it retired
+// as never sent, or for a release, recovered decision or broker snapshot's
+// rows that do not decode (ADR 0026, note of 2026-12-26 and its
+// clarification of 2026-12-26).
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
