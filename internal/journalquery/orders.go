@@ -13,8 +13,10 @@ import (
 // it skipped (ADR 0026, point 8: sized but not ordered, so no share is
 // ordered and the note gives the reason and the shares the rule
 // asked for), the order lifecycle changes it recorded, and the released
-// orders retired without being sent (ADR 0026, point 2, "Boost", amended
-// 2026-10-22), for the records that pass f. The query never treats a marked
+// orders the log retires (ADR 0026, point 2, "Boost", amended 2026-10-22),
+// for the records that pass f. A retired row is the recorded retirement, not
+// proof the order stayed off the venue: a Boost order may have reached IBKR,
+// so check IBKR by orderRef (docs/manual/order-lifecycle.md). The query never treats a marked
 // status or retirement as ending the order, even under rules 1.43.0, when
 // the engine could have counted it before failing (journal.Refusals).
 // Marked files show only positions and fixed verdicts

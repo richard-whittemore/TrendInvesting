@@ -288,7 +288,11 @@ func TestEverySaleToMakeByHandKeepsItsAlertKeyWhole(t *testing.T) {
 	}
 	var pages []report.Alert
 	for reason, key := range keys {
-		for _, how := range []string{"sell by hand", "check IBKR by orderRef first"} {
+		hand := "sell by hand"
+		if reason == "unknown-working-sell" {
+			hand = "check IBKR before any sale"
+		}
+		for _, how := range []string{hand, "check IBKR by orderRef first"} {
 			pages = append(pages, report.Alert{Key: key, Kind: report.KindSaleByHand, AccountID: account,
 				Title: account + ": sale of " + instrument + " withheld, " + how + " (" + reason + ")", Body: strings.Repeat("b", 5000)})
 		}

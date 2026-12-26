@@ -61,6 +61,18 @@ const handSaleStop = "stop the adapter, then the engine (\"Selling by hand safel
 // safely", step 5; fail closed, AGENTS.md).
 const recheckAfterCancel = "check IBKR's executions by orderRef and the holding again, and sell by hand only the part over 98% of net liquidation; if you cannot check them, keep both stopped and raise it"
 
+// recheckListed follows the cancel of every sell listed beside a withheld
+// sale (unknown-working-sell), never left to fill, since its fill on a flat
+// or short holding, or past the excess, oversells ("Selling by hand safely",
+// step 3): a listed sell, perhaps the program's own, may have filled first, and the withhold is decided before the holding is looked at,
+// so the account may be flat or short; the owner checks IBKR's fills and
+// holding and recalculates before any hand sale, and sells nothing at or
+// under 98%, which a flat or short holding is too (ADR 0019, note of
+// 2026-12-25, rules 1 and 2; states-and-kill-switch.md, "Selling by hand
+// safely", step 5; fail closed, AGENTS.md). The phone line has no room for
+// more: the page's full text says it in full.
+const recheckListed = "check fills and holding, recalculate: at or under 98%, sell nothing, else sell by hand only the excess; if you cannot check, keep both stopped, raise it"
+
 // noResumeTail ends a hand sale's line: the full alert gives the approval
 // command, the phone does not (states-and-kill-switch.md, "Selling by hand
 // safely", step 6).
@@ -188,8 +200,11 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sale of %s withheld, sell by hand (%s)",
 		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
 			"broker-values-unreadable":   "broker-values-unreadable: no retry; cancel every open order on the instrument, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
-			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: cancel or settle the working sell, confirm none is open, " + recheckAfterCancel + "; " + noResumeTail + ".",
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
+		}, &byHand{}},
+	{"%s: sale of %s withheld, check IBKR before any sale (%s)",
+		readFullAlertFirst + "; otherwise, before any hand sale, " + handSaleStop + ".", map[string]string{
+			"unknown-working-sell": "unknown-working-sell: CONTAINMENT REQUIRED: a listed sell may be this program's; cancel each until none is open, " + recheckListed + "; " + noResumeTail + ".",
 		}, &byHand{}},
 	{"%s: sale of %s withheld, check IBKR by orderRef first (%s)",
 		"Approval from this history is blocked: " + blockedAdvice, map[string]string{
@@ -227,7 +242,8 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil, nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
-	// with no channel, and the Gateway's session and reachability.
+	// with no channel, the Gateway's session and reachability, and a log of the
+	// engine's folder that repeats a key.
 	{"%s: account changed",
 		"Nothing, if the account changed as intended.", nil, nil},
 	{"%s: the daily summary has no channel: name your own ntfy server",
@@ -236,6 +252,8 @@ var whatToDo = []whatToDoEntry{
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
+	{"%s: a log in the engine's folder repeats a key",
+		"Stop for a person. Keep the log unchanged: do not quarantine, edit, delete, resume or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\").", nil, nil},
 	{"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 		"Do not restart the Gateway or start its adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service) for diagnosis only, then stop and tell the developer (give them the healer's row, if any).", nil, nil},
 }

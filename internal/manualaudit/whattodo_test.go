@@ -108,7 +108,11 @@ func (k keyedCell) label(value string) string {
 var keyedCells = map[string]keyedCell{
 	"%s: margin cushion %s": {values: []string{"warning", "urgent", "clear"}, capital: true},
 	"%s: sale of %s withheld, sell by hand (%s)": {
-		values:   []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values"},
+		values:   []string{"broker-values-unreadable", "non-positive-broker-values"},
+		prefixed: true,
+	},
+	"%s: sale of %s withheld, check IBKR before any sale (%s)": {
+		values:   []string{"unknown-working-sell"},
 		prefixed: true,
 	},
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)": {
@@ -141,6 +145,8 @@ var reporterTitles = []string{
 	"%s: %s session used by another login",
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 	"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
+	// Built by concatenation, so the source reader above cannot see it.
+	"%s: a log in the engine's folder repeats a key",
 }
 
 // TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow: each of the reporter's

@@ -139,6 +139,16 @@ class WireVersionsTest(unittest.TestCase):
                          (go_constants("cmd/engine")["decisionsSchemaVersion"],))
         self.assertEqual(relay.LOG_VERSION, go_constants("internal/journal")["LogFormatVersion"])
 
+    def test_the_release_versions_the_relay_reads_are_the_engines(self):
+        # internal/event OrderReleasedVersions, the whole-share ones first,
+        # then OrderReleasedFractionalVersion (ADR 0015; ADR 0026, D7-F).
+        self.assertEqual(relay.RELEASED, self.event["OrderReleasedEventType"])
+        source = (REPO / "internal/event/target_weight_decisions.go").read_text()
+        listed = re.search(r"func OrderReleasedVersions\(\) \[\]uint32 \{\s*return \[\]uint32\{([^}]*)\}", source)
+        self.assertEqual(tuple(self.event[name.strip()] for name in listed.group(1).split(",")),
+                         relay.RELEASED_WHOLE_VERSIONS + (relay.RELEASED_FRACTIONAL_VERSION,))
+        self.assertEqual(relay.RELEASED_FRACTIONAL_VERSION, self.event["OrderReleasedFractionalVersion"])
+
     def test_the_configuration_versions_and_the_quantity_scale_are_the_engines(self):
         self.assertEqual(engine_config.SCHEMA_VERSION, self.event["TargetWeightConfigurationSchemaVersion"])
         self.assertEqual(engine_config.FRACTIONAL_SCHEMA_VERSION,

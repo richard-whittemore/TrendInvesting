@@ -60,7 +60,7 @@ It prints `wrote .../data/parity-892/paste` and creates, for each of the
 four runs, a folder with two files. It never writes over a file already
 rendered: if `paste` already holds any of them, it stops with exit 2
 before writing anything (a write that fails part way, such as a full disk, also exits 2 and removes the files that render wrote), and you render into a new folder by naming it
-(`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`):
+(`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`). From then on, wherever these steps say `paste/<RUN>`, read the new folder (`paste-2/<RUN>`), never the earlier `paste`. The folder is refused if it is inside the repository, in any letter case of the checkout's name. A fresh render lists:
 
 ```
 ~/Desktop/Trend_Investing/data/parity-892/paste/IRA_PARITY/main.py
@@ -122,11 +122,11 @@ For each run, in the order of the table:
    create a new **Python** project and rename it to the run's name exactly
    (for example `IRA_D7F_PARITY`).
 3. Open the project's `main.py`. Select everything in it and delete it.
-   Open `paste/<RUN>/main.py` on the Mac (TextEdit is fine), select all,
+   Open `paste/<RUN>/main.py` (or `paste-2/<RUN>/main.py` if you rendered into a new folder; always the newest render) on the Mac (TextEdit is fine), select all,
    copy, and paste it into QuantConnect's `main.py`. Save.
 4. Add a second file to the project named exactly `parity_export.py` (if it
    already exists, open it and delete everything in it). Paste the whole of
-   `paste/<RUN>/parity_export.py` into it. Save.
+   the same folder's `<RUN>/parity_export.py` into it. Save.
 5. The project must hold only these two files (QuantConnect's own
    `research.ipynb` may stay). Delete any other `.py` file left from an
    earlier run.
@@ -241,13 +241,13 @@ afterwards; at most 15 minutes for the build and 10 for each run) and runs
 with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
 thresholds, which the script never sets or changes. It first prints the
-commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
+commit `cmd/parity` is built from (`cmd/parity source: commit …`) and the Go version, target (`GOOS/GOARCH`) and `GOROOT` of the compiler that builds it (`cmd/parity toolchain: …`; exit 2 if `go env -json` cannot name them), and stops
 with exit 2 if the checkout has any local change anywhere, untracked files
 included (`git status --porcelain --untracked-files=all` is not empty), an
 ignored file the build would read (a `.go` file, `go.mod`, `go.sum` or
 `go.work` that `git ls-files --others --ignored --exclude-standard` lists),
 or an index entry marked assume-unchanged or skip-worktree (`git ls-files -v`),
-or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first),
+or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first), or if `go env -json` reports any of `GOFLAGS`, `GOEXPERIMENT`, `GOTOOLCHAIN`, `CGO_ENABLED`, `GOAMD64`, `GOARM64`, `GOARCH`, `GOOS`, `GOROOT` or `GOFIPS140` other than its default (whether set in the shell or by `go env -w`; the default is what `go env` says with `GOENV=off` and those variables unset; the same check, and of the Go version, `GOROOT`, `GOOS` and `GOARCH`, is repeated after the build, and `go env` is read with `GOWORK=off` as the build is; each `go env` read may wait 900 s, as the build may, since a first run can download the `go.mod` toolchain, and there are three reads before the build and three after it, so a stalled toolchain can hold the run for up to 2700 s on each side of the build),
 since the report would then name code that was not compared: the build
 compiles more than `cmd/parity` and `internal/parity`, and runs with
 `GOWORK=off`. It checks again once the build is done, and stops with exit 2
@@ -277,7 +277,7 @@ final status. Both are listed in issue #1686.
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0` with `logged` equal to its IRA export orders, every exported month's execution settings and the `IraParity` delay are the run's, and each pair's two `Fundamentals` readings and `runs.txt` dates are the same |
 | 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or the two pairs share a date; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
-| 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set or `go env -json` reports a Go setting other than its default, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 

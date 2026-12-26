@@ -165,13 +165,20 @@ from zoneinfo import ZoneInfo
 
 from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
-from quantities import INT64_MAX, shares, valid_scale
+from quantities import INT64_MAX, SCALE, shares, valid_scale
 import report_versions
 from wire import kinds, marketdata_module
 
 engine_log = marketdata_module("engine_log")
 
 RELEASED = "risk.order.released"
+# The versions of a release the engine writes and reads (internal/event
+# OrderReleasedVersions; ADR 0015): 1 to 3 in whole shares
+# (OrderReleasedInstrumentVersion, OrderReleasedSchemaVersion,
+# OrderReleasedSafetyVersion) and 4 with quantity_scale 10000
+# (OrderReleasedFractionalVersion; ADR 0026, D7-F).
+RELEASED_WHOLE_VERSIONS = (1, 2, 3)
+RELEASED_FRACTIONAL_VERSION = 4
 # The owner's Run approval, a fresh run's second input: its previous_log
 # names, without a directory, the durable log of the run before it, beside
 # the fresh run's own (internal/event.OperatorRunApprovedPayload).
@@ -1831,10 +1838,77 @@ def _canonical(envelope, path=None):
 
 
 def released_orders(reply):
-    """The released orders a reply carries that are to be sent, in emission order."""
-    for decision in reply["payload"]["decisions"]:
-        if decision.get("type") == RELEASED and decision["payload"].get("send") is True:
-            yield decision["payload"]
+    """The released orders a reply carries that are to be sent, in emission order, as a list.
+
+    The whole reply is checked first: its payload is an object holding a
+    decisions list, each decision is a JSON object, and each release, the
+    dry-run ones too, passes _release_fault. Anything else raises
+    EngineUnavailable, naming the input and the decision, before any order
+    is returned, so no order of a reply is handed over unless every release
+    in it passes, and the input stays awaiting its reply (fail closed,
+    AGENTS.md; docs/manual/ibkr-adapter.md, "Every stop, and the command that
+    settles it").
+    """
+    payload = reply.get("payload")
+    decisions = payload.get("decisions") if isinstance(payload, dict) else None
+    if not isinstance(decisions, list):
+        raise EngineUnavailable(
+            "the engine's reply to input {} carries no decisions list the adapter can read. No order of this reply "
+            "is sent and the input stays awaiting its reply (docs/manual/ibkr-adapter.md)".format(
+                reply.get("causation_id")))
+    for n, decision in enumerate(decisions, 1):
+        if not isinstance(decision, dict):
+            raise EngineUnavailable(
+                "the engine's reply to input {}: decision {} of {} is not a JSON object ({}). No order of this "
+                "reply is sent and the input stays awaiting its reply: the engine and the adapter must be builds "
+                "of the same release (docs/manual/ibkr-adapter.md)".format(
+                    reply.get("causation_id"), n, len(decisions), type(decision).__name__))
+        if decision.get("type") != RELEASED:
+            continue
+        fault = _release_fault(decision)
+        if fault is not None:
+            raise EngineUnavailable(
+                "the engine's reply to input {} holds a {} decision {!r} (decision {} of {}) the adapter cannot read: "
+                "{}. No order of this reply is sent and the input stays awaiting its reply: the engine and the "
+                "adapter must be builds of the same release (docs/manual/ibkr-adapter.md)".format(
+                    reply.get("causation_id"), RELEASED, decision.get("id"), n, len(decisions), fault))
+    return [d["payload"] for d in decisions if d.get("type") == RELEASED and d["payload"]["send"] is True]
+
+
+def _release_fault(decision):
+    """Why a risk.order.released decision fails the relay's check before any hand-over, or None when it passes.
+
+    Only these are checked, the rest of the release being left to the
+    sender's and the limit check's own checks: its payload is a JSON
+    object; its schema version is a whole number (never a bool) among the
+    versions the engine reads (RELEASED_WHOLE_VERSIONS,
+    RELEASED_FRACTIONAL_VERSION); its quantity_scale agrees with that
+    version as internal/event quantitySchema requires (version 4 exactly
+    when the scale is 10000; an unknown scale never falls back to whole
+    shares); send is a boolean; and a release to be sent names its client
+    order ID in non-empty text. A quantity_scale of null is refused, though
+    Go's decoder reads it as 0: the engine never writes one (it omits a
+    zero scale), so it is taken as no reply of the engine's (fail closed,
+    AGENTS.md).
+    """
+    version, payload = decision.get("schema_version"), decision.get("payload")
+    if not isinstance(payload, dict):
+        return "its payload is not a JSON object"
+    if type(version) is not int or version not in RELEASED_WHOLE_VERSIONS + (RELEASED_FRACTIONAL_VERSION,):
+        return "its schema version {!r} is none the adapter reads (versions {} in whole shares, {} with " \
+               "quantity_scale {})".format(version, ", ".join(map(str, RELEASED_WHOLE_VERSIONS)),
+                                           RELEASED_FRACTIONAL_VERSION, SCALE)
+    scale = payload.get("quantity_scale", 0)
+    if not valid_scale(scale) or (version == RELEASED_FRACTIONAL_VERSION) != (scale != 0):
+        return "its schema version {} and quantity_scale {!r} disagree (version {} exactly when the scale is " \
+               "{})".format(version, scale, RELEASED_FRACTIONAL_VERSION, SCALE)
+    if "send" not in payload:
+        return "it states no send"
+    if type(payload["send"]) is not bool:
+        return "its send is {!r}, not true or false".format(payload["send"])
+    if payload["send"] and not _is_text(payload.get("client_order_id")):
+        return "it is to be sent but its client order ID {!r} is not text".format(payload.get("client_order_id"))
+    return None
 
 
 def resolve(pending, client_order_id, decision, reason, today=None, engine_log_path=None):
