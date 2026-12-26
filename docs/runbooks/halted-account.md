@@ -23,8 +23,10 @@ approve.
    or `<account>: sale back to 98% refused, check IBKR by orderRef first (<instrument>)`
    ([alerts and dashboard](../manual/alerts-and-dashboard.md)). If you cannot
    read the alert, treat it as blocked, as `reconciliation.md`, "First, in
-   every case", step 5 does. **If it is blocked, the rest of this runbook is
-   not for it: follow the page alone.** A broker listing could name an
+   every case", step 5 does. Blocked history belongs to the account's log,
+   not to one alert: **if any of the account's urgent alerts is blocked, the
+   rest of this runbook is not for this account**, whatever its other alerts
+   say. Follow the blocked page alone. A broker listing could name an
    earlier sale of the program's, which may have reached IBKR
    ([restart](../manual/restart.md), "A listing that could name the sale").
    Cancel nothing, sell nothing by hand, write no approval and start no fresh
@@ -33,9 +35,12 @@ approve.
    stop or sale step. The page tells you which: a blocked page names the stop
    only where the program will not make the sale
    ([alerts and dashboard](../manual/alerts-and-dashboard.md), "Where alerts
-   go"). If you cannot read the alert, no page tells you which: stop the
-   adapter, then the engine, and keep both stopped, as `reconciliation.md`,
-   "First, in every case", step 5 does for a blocked alert. In every case,
+   go"). If you cannot read one of the account's alerts, no page tells you
+   which: stop the adapter, then the engine, and keep both stopped, as
+   `reconciliation.md`, "First, in every case", step 5 does for a blocked
+   alert. If the account's pages differ, the stricter one decides: when any
+   blocked page names the stop, or any alert cannot be read, stop both and
+   keep them stopped. In every case,
    check IBKR open orders and executions by orderRef for the earlier sales
    the alert names, and raise it. No fresh run can be approved
    from this log
@@ -78,7 +83,8 @@ approve.
    back to 98%"); sell as "Selling by hand safely" in that chapter says. If
    approval from this history is blocked, the alert is
    `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)`
-   instead: step 1 applies. Sell nothing, check IBKR by orderRef as its full
+   instead, and step 1 applies; it applies too whenever any other urgent
+   alert of the account is blocked, whatever this one says. Sell nothing, check IBKR by orderRef as its full
    text says, and raise it.
 
 ## Find the cause
