@@ -18,6 +18,7 @@ tests_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(tests_dir))
 
 import delivery  # noqa: E402
+import relay  # noqa: E402
 from relay import Outbox, OutboxInvalid, PendingInput  # noqa: E402
 
 SNAP = {"excess_liquidity": 5.0, "net_liquidation": 10.0}
@@ -163,6 +164,30 @@ class StagedScan(unittest.TestCase):
     def test_staged_genuine_zero_is_read(self):
         rec = self.staged(raw("-0.0", entry(envelope=True, run="r-1")))
         self.assertEqual(self.batch.read(rec, "r-1", 0, 1)[0]["payload"]["excess_liquidity"], -0.0)
+
+
+
+class HandoverReadsUnchanged(unittest.TestCase):
+    """The number rule is the three saved-input loaders' only; the handover side files read as before.
+
+    A never-sent last line cut short is dropped by the repair as torn, never
+    refused as a number, so no settlement evidence is lost to the rule
+    (docs/manual/redelivery.md; docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+
+    def setUp(self):
+        self.pending = PendingInput(os.path.join(tempfile.mkdtemp(), "pending.json"))
+
+    def test_a_torn_never_sent_line_holding_an_underflowing_number_is_still_dropped_as_torn(self):
+        torn = '{"input_id": "i-1", "quantity": 1e-400'
+        Path(self.pending.never_sent_path).write_text(torn)
+        self.assertEqual(self.pending.read_never_sent(repair=True), ([], torn))
+
+    def test_a_decision_holding_an_underflowing_number_is_read_as_before(self):
+        line = '{"client_order_id": "c-1", "decision": "%s", "note": 1e-400}\n'
+        decision = sorted(relay.RECORDED_DECISIONS)[0]
+        Path(self.pending.decisions_path).write_text(line % decision)
+        self.assertEqual(self.pending.decisions(), [dict(client_order_id="c-1", decision=decision, note=0.0)])
 
 
 if __name__ == "__main__":

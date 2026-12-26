@@ -101,6 +101,13 @@ def _content(item, where):
 
 
 def _amount(payload, field):
+    """payload[field] as the float the alarm would use, or CannotJudge saying why it cannot be judged.
+
+    Invariant: a zero it returns is a zero the file states. The saved-input
+    loaders refuse a nonzero number that reads as zero before any check runs
+    (relay._stated_float; docs/manual/ibkr-adapter.md, "The margin ratio").
+    It sees only the float: any other number is judged as the float it reads as.
+    """
     value = payload.get(field)
     if type(value) not in (int, float):
         raise CannotJudge(f"{field} must be a stated JSON number")
@@ -137,6 +144,10 @@ def _declared_unreadable(payload):
     listed balance carries no value: absent, null or a JSON number equal to
     zero. A bool is never a number, and anything else is refused, a
     non-finite token included.
+
+    Invariant: a placeholder zero it passes is a zero the file states, never
+    a nonzero number that reads as zero: the saved-input loaders refuse that
+    first (relay._stated_float; docs/manual/ibkr-adapter.md, "The margin ratio").
     """
     names = payload.get("unreadable", [])
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
