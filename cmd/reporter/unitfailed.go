@@ -1050,7 +1050,10 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					// handled is recorded observed below) whatever order the
 					// record is read in. A run systemd named no invocation
 					// for is named by the time it was held, so a later such
-					// failure never shares its key.
+					// failure never shares its key, unless it joins an episode
+					// already open or begun earlier in this release, where it
+					// joins uncounted and so never displaces the newest run
+					// that episode records (failedRun).
 					released := takeHeld(u.sent, prefix, time.Time{})
 					slices.SortFunc(released, func(a, b held) int {
 						if c := a.at.Compare(b.at); c != 0 {
@@ -1061,7 +1064,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					for _, h := range released {
 						changed = true
 						run := strings.TrimPrefix(h.alertKey, prefix)
-						if run == unnamedRun {
+						if run == unnamedRun && !episodeOpen(u, unit) && len(runs) == 0 {
 							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
 						}
 						if handledRun(u, unit, run) {
@@ -1073,17 +1076,24 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 							}
 							continue
 						}
-						if !episodeOpen(u, unit) {
+						if !episodeOpen(u, unit) && run != unnamedRun {
 							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 						}
-						runs = append(runs, run)
-					}
-					for invocation := range unitRecords(u, unit) {
-						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
-							runs = append(runs, invocation)
+						if !slices.Contains(runs, run) {
+							runs = append(runs, run)
 						}
 					}
-					slices.Sort(runs)
+					// The episodes already open come first, the runs released
+					// after them in hold order, so the later run an episode
+					// keeps is the newest held.
+					var open []string
+					for invocation := range unitRecords(u, unit) {
+						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
+							open = append(open, invocation)
+						}
+					}
+					slices.Sort(open)
+					runs = append(open, runs...)
 					for _, run := range runs {
 						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
 					}
