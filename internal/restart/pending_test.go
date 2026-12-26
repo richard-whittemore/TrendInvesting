@@ -380,7 +380,14 @@ func TestAReconciliationWithNoResultOfItsOwnRefusesTheFreshRun(t *testing.T) {
 // at asOf.
 func reconciliationInput(t *testing.T, id string, asOf time.Time) journal.Entry {
 	t.Helper()
-	return recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion, event.ReconciliationPayload{AccountID: "joint", AsOf: asOf, Unreadable: []string{}})
+	return familyInput(t, id, asOf, "morning:2026-10-20")
+}
+
+// familyInput is reconciliationInput stating reconciliationID, the ID its
+// own result carries (reconcile.Reconcile copies it).
+func familyInput(t *testing.T, id string, asOf time.Time, reconciliationID string) journal.Entry {
+	t.Helper()
+	return recorded(t, journal.KindInput, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion, event.ReconciliationPayload{AccountID: "joint", ReconciliationID: reconciliationID, AsOf: asOf, Unreadable: []string{}})
 }
 
 // snapshotInput is a journalled account.snapshot input id, read at asOf,
@@ -472,7 +479,10 @@ func family(t *testing.T, entry journal.Entry, reconciliationID, repeatOf string
 // 0019, note of 2026-12-25).
 func TestABrokenRepeatFamilyRefusesTheFreshRun(t *testing.T) {
 	const log = "run-1.log"
-	in := func(id string, h int) journal.Entry { return reconciliationInput(t, id, settlementTime(h)) }
+	// Each reading states the reconciliation ID its own result copies.
+	in := func(id string, h int) journal.Entry {
+		return familyInput(t, id, settlementTime(h), "r:"+strings.TrimPrefix(id, "reconciliation:"))
+	}
 	in7, in8, in9, in10 := in("reconciliation:7", 9), in("reconciliation:8", 10), in("reconciliation:9", 11), in("reconciliation:10", 12)
 	own := func(input journal.Entry, c, reconciliationID, repeatOf string) journal.Entry {
 		id := input.Envelope.ID
@@ -485,7 +495,8 @@ func TestABrokenRepeatFamilyRefusesTheFreshRun(t *testing.T) {
 	repeat := own(in8, event.ReconciliationPendingCashRead, "r:8", "r:7")
 	opened := []journal.Entry{in7, original, in8, repeat}
 	explained, unexplained := event.ReconciliationExplained, event.ReconciliationUnexplained
-	closing := own(in9, explained, "r:in9", "")
+	closing := own(in9, explained, "r:9", "")
+	shared := familyInput(t, "reconciliation:8", settlementTime(10), "r:7")
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for name, c := range map[string]struct {
 		entries []journal.Entry
@@ -494,11 +505,11 @@ func TestABrokenRepeatFamilyRefusesTheFreshRun(t *testing.T) {
 		"orphan repeat_of":         {[]journal.Entry{in7, own(in7, event.ReconciliationPendingCashRead, "r:7", "r:6")}, "names no open original pending difference"},
 		"repeat of a repeat":       {slices.Concat(opened, []journal.Entry{in9, own(in9, event.ReconciliationPendingCashRead, "r:9", "r:8")}), "names no open original pending difference"},
 		"self":                     {[]journal.Entry{in7, own(in7, event.ReconciliationPendingCashRead, "r:7", "r:7")}, "names no open original pending difference"},
-		"shared reconciliation ID": {[]journal.Entry{in7, original, in8, own(in8, event.ReconciliationPendingCashRead, "r:7", "")}, "an open pending difference already holds reconciliation ID r:7"},
+		"shared reconciliation ID": {[]journal.Entry{in7, original, shared, own(shared, event.ReconciliationPendingCashRead, "r:7", "")}, "an open pending difference already holds reconciliation ID r:7"},
 		"repeat left open":         {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:7", explained, ""), closing}), "is not settled with its original"},
 		"repeat settled alone":     {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:8", explained, "r:7"), closing}), "settles a repeat apart from its original"},
 		"repeat in another group": {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:7", explained, ""), closing,
-			in10, settle(in10, "reconciliation:8", explained, "r:7"), own(in10, explained, "r:in10", "")}), "is not settled with its original"},
+			in10, settle(in10, "reconciliation:8", explained, "r:7"), own(in10, explained, "r:10", "")}), "is not settled with its original"},
 		"mixed classification":                {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:7", explained, ""), settle(in9, "reconciliation:8", unexplained, "r:7"), closing}), "is not settled with its original"},
 		"original's settlement repeat_of":     {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:7", explained, "r:7"), settle(in9, "reconciliation:8", explained, "r:7"), closing}), "settles an original pending difference and names a repeat_of"},
 		"repeat's settlement repeat_of wrong": {slices.Concat(opened, []journal.Entry{in9, settle(in9, "reconciliation:7", explained, ""), settle(in9, "reconciliation:8", explained, "r:8"), closing}), "is not settled with its original"},
@@ -530,7 +541,10 @@ func TestABrokenRepeatFamilyRefusesTheFreshRun(t *testing.T) {
 // 2026-12-25).
 func TestAValidSettlementInALaterGroupIsNoBarToAFreshRun(t *testing.T) {
 	const log = "run-1.log"
-	in := func(id string, h int) journal.Entry { return reconciliationInput(t, id, settlementTime(h)) }
+	// Each reading states the reconciliation ID its own result copies.
+	in := func(id string, h int) journal.Entry {
+		return familyInput(t, id, settlementTime(h), "r:"+strings.TrimPrefix(id, "reconciliation:"))
+	}
 	own := func(input journal.Entry, c, reconciliationID, repeatOf string) journal.Entry {
 		id := input.Envelope.ID
 		return family(t, caused(resultEntry(t, "reconciliation-result:joint:"+id, id, c), input), reconciliationID, repeatOf)
@@ -545,13 +559,13 @@ func TestAValidSettlementInALaterGroupIsNoBarToAFreshRun(t *testing.T) {
 	explained, unexplained := event.ReconciliationExplained, event.ReconciliationUnexplained
 	degraded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeCashComponents: []string{event.ReconciliationComponentCash}})
 	later := func(trigger journal.Entry, settlements ...journal.Entry) []journal.Entry {
-		return slices.Concat([]journal.Entry{trigger}, settlements, []journal.Entry{own(trigger, explained, "r:own:"+trigger.Envelope.ID, "")})
+		return slices.Concat([]journal.Entry{trigger}, settlements, []journal.Entry{own(trigger, explained, "r:"+strings.TrimPrefix(trigger.Envelope.ID, "reconciliation:"), "")})
 	}
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for name, entries := range map[string][]journal.Entry{
 		"explained": slices.Concat([]journal.Entry{in7, pend(in7, "r:7", "")}, later(in8, settle(in8, "reconciliation:7", explained, ""))),
 		"unexplained with its Degraded state": slices.Concat([]journal.Entry{in7, pend(in7, "r:7", "")},
-			[]journal.Entry{in8, settle(in8, "reconciliation:7", unexplained, ""), degraded, own(in8, explained, "r:own:8", "")}),
+			[]journal.Entry{in8, settle(in8, "reconciliation:7", unexplained, ""), degraded, own(in8, explained, "r:8", "")}),
 		"unexplained already Degraded, no state": slices.Concat([]journal.Entry{degraded, in7, pend(in7, "r:7", "")}, later(in8, settle(in8, "reconciliation:7", unexplained, ""))),
 		"unexplained while Halted, no state": slices.Concat([]journal.Entry{engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonReconciliationUnverifiable, Detail: "x"}), in7, pend(in7, "r:7", "")},
 			later(in8, settle(in8, "reconciliation:7", unexplained, ""))),
@@ -592,12 +606,12 @@ func TestSnapshotCausedReconciliationResultsAreNoBarToAFreshRun(t *testing.T) {
 		return family(t, caused(e, input), reconciliationID, "")
 	}
 	cashOwn := shaped(snap, "reconciliation-result:joint:snapshot:9", "snapshot:9", "snapshot-cash:snapshot:9", event.ReconciliationUnverifiable)
-	in7 := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	in7 := familyInput(t, "reconciliation:7", settlementTime(9), "r:7")
 	pending := []journal.Entry{in7, family(t, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in7), "r:7", "")}
 	settled := family(t, caused(settlementEntry(t, "reconciliation-result:joint:snapshot:9", "reconciliation:7", event.ReconciliationExplained), snap), "r:7", "")
 	closeSnap := snapshotInput(t, "snapshot:10", settlementTime(16))
 	closeCheck := shaped(closeSnap, "reconciliation-result:joint:snapshot:10", "snapshot:10", "close-snapshot:snapshot:10", event.ReconciliationMatched)
-	in8 := reconciliationInput(t, "reconciliation:8", settlementTime(12))
+	in8 := familyInput(t, "reconciliation:8", settlementTime(12), "r:8")
 	reconciled := family(t, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:8", event.ReconciliationExplained), in8), "r:8", "")
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for name, entries := range map[string][]journal.Entry{
@@ -623,7 +637,7 @@ func TestSnapshotCausedReconciliationResultsAreNoBarToAFreshRun(t *testing.T) {
 // a family's repeats are settled (ADR 0019, note of 2026-12-25; ADR 0015).
 func TestASettlementsReadingIsReadWholeOrTheFreshRunIsRefused(t *testing.T) {
 	const log = "run-1.log"
-	in7 := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	in7 := familyInput(t, "reconciliation:7", settlementTime(9), "r:7")
 	pending := family(t, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in7), "r:7", "")
 	settled := func(trigger journal.Entry) []journal.Entry {
 		id := trigger.Envelope.ID
@@ -635,7 +649,7 @@ func TestASettlementsReadingIsReadWholeOrTheFreshRunIsRefused(t *testing.T) {
 		return e
 	}
 	absent := caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", event.ReconciliationExplained), reconciliationInput(t, "reconciliation:8", settlementTime(10)))
-	in8 := reconciliationInput(t, "reconciliation:8", settlementTime(10))
+	in8 := familyInput(t, "reconciliation:8", settlementTime(10), "r:8")
 	repeat := family(t, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:8", event.ReconciliationPendingCashRead), in8), "r:8", "r:7")
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for name, c := range map[string]struct {
@@ -749,6 +763,7 @@ func TestAResultOutsideItsGroupRefusesTheFreshRun(t *testing.T) {
 		"causing input not in log": {[]journal.Entry{pending}, "its group's input reconciliation:7 is not in this log"},
 		"own result ID":            {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:9", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8"},
 		"own input_id":             {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:8", "reconciliation:9")}, "it names input reconciliation:9, not its group's reconciliation:8"},
+		"own reconciliation_id":    {[]journal.Entry{pendingIn, pending, later, family(t, own("reconciliation-result:joint:reconciliation:8", "reconciliation:8"), "morning:2026-10-19", "")}, "its reconciliation ID morning:2026-10-19 is not its input's morning:2026-10-20"},
 		"settlement result ID":     {[]journal.Entry{pendingIn, pending, later, settle("reconciliation-result:joint:reconciliation:9"), own("reconciliation-result:joint:reconciliation:8", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7"},
 		"snapshot-cash prefix":     {[]journal.Entry{snap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "cash:snapshot:9", event.ReconciliationUnverifiable)}, "its reconciliation ID cash:snapshot:9 is neither snapshot-cash:snapshot:9 nor close-snapshot:snapshot:9"},
 		"snapshot-cash suffix":     {[]journal.Entry{snap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "snapshot-cash:snapshot:8", event.ReconciliationUnverifiable)}, "its reconciliation ID snapshot-cash:snapshot:8 is neither snapshot-cash:snapshot:9 nor close-snapshot:snapshot:9"},

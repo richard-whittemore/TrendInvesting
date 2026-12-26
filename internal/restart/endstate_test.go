@@ -915,7 +915,7 @@ func TestLatestSnapshotMissingCash(t *testing.T) {
 			map[string]string{"account_id": account})
 	}
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
 	// Its own result: a reconciliation with none refuses (ADR 0019, note of
 	// 2026-12-25).
 	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
@@ -948,7 +948,7 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
 	reading := recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, event.ReconciliationSchemaVersion,
-		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
+		event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}, TotalCash: 0})
 	brokenReading := reading
 	brokenReading.Envelope.Payload = json.RawMessage(`not json`)
 	// With its own result and without: a reconciliation with none refuses
@@ -1037,7 +1037,7 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 	read := func(version uint32) error {
 		_, err := restart.ReadEndState(started(
 			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
-			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
+			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}),
 			// Its own result: a reconciliation with none refuses (ADR 0019,
 			// note of 2026-12-25).
 			caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained),

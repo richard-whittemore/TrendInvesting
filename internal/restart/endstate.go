@@ -1226,7 +1226,8 @@ func pendingCashAtEnd(entries []journal.Entry, accountID, logName string) ([]Pen
 // account than the log's, accountID, or carries another ID than risklimit
 // gives it in its group (reconciliation-result:<account>:<input>, and for a
 // settlement that ID, ":pending-cash:" and the pending input) or, as the
-// group's own result, names another input (ADR 0019, note of 2026-12-25).
+// group's own result, names another input or, in a reconciliation's group,
+// another reconciliation ID than the input's (ADR 0019, note of 2026-12-25).
 func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bool, inputs map[string]event.Envelope, accountID, logName string) error {
 	if env.CausationID == "" {
 		return brokenGroup(logName, env.ID, "it names no reconciliation input that caused it")
@@ -1250,6 +1251,22 @@ func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bo
 	}
 	if !settles && p.InputID != in.ID {
 		return brokenGroup(logName, env.ID, fmt.Sprintf("it names input %s, not its group's %s", p.InputID, in.ID))
+	}
+	if settles || in.Type != event.ReconciliationEventType {
+		return nil
+	}
+	// A reconciliation's own result carries the reading's reconciliation ID
+	// (reconcile.Reconcile copies it); the input is read at its recorded
+	// version first (ADR 0015).
+	if err := checkVersion(in, event.ReconciliationVersions(), logName); err != nil {
+		return err
+	}
+	var r event.ReconciliationPayload
+	if err := json.Unmarshal(in.Payload, &r); err != nil {
+		return fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+	}
+	if p.ReconciliationID != r.ReconciliationID {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its reconciliation ID %s is not its input's %s", p.ReconciliationID, r.ReconciliationID))
 	}
 	return nil
 }

@@ -327,7 +327,7 @@ func TestARefusedSaleHidesNoOtherRefusal(t *testing.T) {
 	// The pending result stands in the group of the reconciliation that
 	// caused it, as the engine records it.
 	reading := event.Envelope{ID: "reconciliation:7", Type: event.ReconciliationEventType, SchemaVersion: event.ReconciliationSchemaVersion,
-		Payload: encoded(t, event.ReconciliationPayload{AccountID: "joint", AsOf: saleClock(0), Unreadable: []string{}})}
+		Payload: encoded(t, event.ReconciliationPayload{AccountID: "joint", ReconciliationID: "r7", AsOf: saleClock(0), Unreadable: []string{}})}
 	pending := event.Envelope{ID: "reconciliation-result:joint:reconciliation:7", CausationID: reading.ID, Type: event.ReconciliationResultEventType, SchemaVersion: event.ReconciliationResultSchemaVersion,
 		Payload: encoded(t, event.ReconciliationResultPayload{AccountID: "joint", InputID: "reconciliation:7", ReconciliationID: "r7",
 			Classification: event.ReconciliationPendingCashRead, Action: event.ReconciliationActionAlert, CashCompared: true, Currency: "USD",

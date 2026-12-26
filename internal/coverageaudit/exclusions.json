@@ -309,6 +309,38 @@
       "statement": "return fmt.Errorf(\"%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence\", what, key, earlier)",
       "category": "unreachable-by-invariant",
       "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
+    },
+    {
+      "file": "internal/restart/endstate.go",
+      "function": "ReadEndState",
+      "statement": "return EndState{}, err",
+      "occurrence": 6,
+      "category": "unreachable-by-invariant",
+      "reason": "ReadEndState calls latestSnapshotMissingCash only after pendingCashAtEnd has returned without error, and every account.reconciliation input in the log has a result of its own (pendingCashAtEnd refuses one with none), and inGroup reads that input at its recorded version and decodes it, with the same words, before latestSnapshotMissingCash reads it (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that a caller ever skipping pendingCashAtEnd fails closed (ADR 0015) rather than reading a cash it cannot decode."
+    },
+    {
+      "file": "internal/restart/endstate.go",
+      "function": "latestSnapshotMissingCash",
+      "statement": "return false, err",
+      "occurrence": 1,
+      "category": "unreachable-by-invariant",
+      "reason": "ReadEndState calls latestSnapshotMissingCash only after pendingCashAtEnd, and every account.reconciliation input in the log has a result of its own (pendingCashAtEnd refuses one with none), and inGroup reads that input at its recorded version and decodes it, with the same words, before latestSnapshotMissingCash reads it (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that a caller ever skipping pendingCashAtEnd fails closed (ADR 0015) rather than reading a cash it cannot decode."
+    },
+    {
+      "file": "internal/restart/endstate.go",
+      "function": "latestSnapshotMissingCash",
+      "statement": "return false, fmt.Errorf(\"engine: decode %s in %s: %w\", reading.ID, logName, err)",
+      "occurrence": 1,
+      "category": "unreachable-by-invariant",
+      "reason": "ReadEndState calls latestSnapshotMissingCash only after pendingCashAtEnd, and every account.reconciliation input in the log has a result of its own (pendingCashAtEnd refuses one with none), and inGroup reads that input at its recorded version and decodes it, with the same words, before latestSnapshotMissingCash reads it (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that a caller ever skipping pendingCashAtEnd fails closed (ADR 0015) rather than reading a cash it cannot decode."
+    },
+    {
+      "file": "internal/restart/endstate.go",
+      "function": "pendingCashAtEnd",
+      "statement": "return nil, err",
+      "occurrence": 8,
+      "category": "unreachable-by-invariant",
+      "reason": "A pending result's group is its own reconciliation input, which inGroup has already read at its recorded version and decoded before inputAsOf reads its time, so inputAsOf cannot fail here (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that inGroup ever reading less fails closed (ADR 0015) rather than reading a time of zero."
     }
   ]
 }

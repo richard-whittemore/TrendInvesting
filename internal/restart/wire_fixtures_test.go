@@ -61,7 +61,7 @@ func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
 // result that is not pending leaves none (ADR 0019, amended 2026-10-21).
 func TestTheRestartCheckReadsTheEnginesPendingCashFixture(t *testing.T) {
 	// Each fixture stands in the group of the reconciliation that caused it.
-	in1, in2 := reconciliationInput(t, "reconciliation:1", settlementTime(9)), reconciliationInput(t, "reconciliation:2", settlementTime(10))
+	in1, in2 := familyInput(t, "reconciliation:1", settlementTime(9), "morning:1"), reconciliationInput(t, "reconciliation:2", settlementTime(10))
 	for name, want := range map[string][]restart.PendingCashRead{
 		"reconciliation-result-pending.json": {{InputID: "reconciliation:1", ReconciliationID: "morning:1", Residual: -1234, Currency: "USD"}},
 		"reconciliation-result.json":         nil,
