@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from marketdata import record, sectors, steps
 from marketdata.massive import MarketDataError
@@ -216,6 +217,39 @@ class RecordTest(unittest.TestCase):
             get, opener = getter()
             self.assertEqual(sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW), [])
             self.assertEqual(opener.requests, [])
+
+    def test_a_rerun_checks_the_screener_recording_a_row_at_a_time(self):
+        # The screener recording is a list of rows: its rerun check never reads it whole. The iShares recording is
+        # one text, which a check must hold whole anyway.
+        with tempfile.TemporaryDirectory() as d:
+            for rec in records([("A", "Energy", "Equity")], [("A", "Energy")]):
+                record.write(d, rec)
+            screener_path = os.path.join(d, "sectors-nasdaq_2026-03-27.json")
+            get, _ = getter()
+            real_read, real_verify = record.read, record.verify
+            read, verified = [], []
+            with mock.patch.object(record, "read", lambda p, *a, **k: read.append(p) or real_read(p, *a, **k)), \
+                    mock.patch.object(record, "verify", lambda p, *a, **k: verified.append((p, k)) or real_verify(p, *a, **k)):
+                sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+            self.assertNotIn(screener_path, read)
+            self.assertEqual(verified, [(screener_path, {"key": "rows"})])
+
+    def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):
+        for kind in ("sectors-iwv", "sectors-nasdaq"):
+            with tempfile.TemporaryDirectory() as d, self.subTest(kind):
+                for rec in records([("A", "Energy", "Equity")], [("A", "Energy")]):
+                    record.write(d, rec)
+                path = os.path.join(d, kind + "_2026-03-27.json")
+                with open(path) as f:
+                    text = f.read()
+                with open(path, "w") as f:
+                    f.write(text.replace("Energy", "Utilities", 1))
+                before = sorted(os.listdir(d))
+                get, opener = getter()
+                with self.assertRaises(record.Corrupt):
+                    sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+                self.assertEqual(opener.requests, [])
+                self.assertEqual(sorted(os.listdir(d)), before)
 
     def test_a_past_session_is_refused_before_any_fetch(self):
         # Live files describe today, so they are never saved under an earlier session.
