@@ -99,7 +99,8 @@ func moveTo(t *testing.T, from, to string) {
 // refusedResume runs opts, bounded, and checks that it is refused saying
 // every one of want and none of unwanted, and that it wrote nothing: no new
 // -log, no journal, and the state directory's root and quarantine folder
-// unchanged (fail closed, AGENTS.md).
+// unchanged, apart from the instance lock every start takes and never
+// removes (fail closed, AGENTS.md).
 func refusedResume(t *testing.T, opts options, want, unwanted []string) string {
 	t.Helper()
 	dir := filepath.Dir(opts.logPath)
@@ -135,8 +136,11 @@ func refusedResume(t *testing.T, opts options, want, unwanted []string) string {
 func listing(t *testing.T, dir string) string {
 	t.Helper()
 	var b strings.Builder
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || path == dir {
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == dir || d.Name() == instanceLockName {
 			return nil
 		}
 		b.WriteString(path)
@@ -149,6 +153,9 @@ func listing(t *testing.T, dir string) string {
 		b.WriteString("\n")
 		return nil
 	})
+	if err != nil {
+		t.Fatalf("list %s: %v", dir, err)
+	}
 	return b.String()
 }
 

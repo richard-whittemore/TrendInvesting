@@ -933,8 +933,28 @@ The check runs once, at admission, after every other refusal (an existing
 it; leave the state directory and its quarantine folder unchanged from the
 approval until the start is admitted. The operator opens its `-log` before
 this check, as it always has, so a `-log` that is a pipe can still block
-that open: name only the regular log file. IRA (Momentum) starts are not
-checked.
+that open: name only the regular log file. IRA (Momentum) fresh starts are
+not checked against the folder.
+
+**A resume, for both strategies.** Before Boost's check above, a `-resume X`
+reads the start of each entry in `quarantine/` (every spelling), opening only
+a regular file and never following a link, and only to refuse (ADR 0027, "An
+unrecoverable log is set aside", note of 2026-12-26). Nothing is created by a
+refusal, and it repeats the same way at every restart until a person acts:
+
+| Message | What it means |
+|---|---|
+| `engine: -resume names <X>, but <dir>/quarantine/<Q> is a log of the same start that continues it, or cannot be shown to hold nothing beyond it (ADR 0027 §6): a log that a set-aside run continued is never resumed, ...` | `<Q>` shares X's header and first record and holds more than X, differs from it, ends in a clean stop, or cannot be read past its start. A resume of X would lose what that run recorded. **Never resume X**, even after `<Q>` is moved out: start a fresh run from a reconciled baseline with `-approval` naming X ([durable log runbook](../runbooks/durable-log.md#an-unrecoverable-log), step 3), after moving every entry to an evidence folder outside the state directory. For an IRA the fresh run is the investigating person's recorded decision. |
+| `... <Q> repeats a key (...): it should not have been set aside; stop for a person; keep it unchanged where it is; do not move, ...` | Stop for a person. This wins over every other instruction about the same folder, including the procedure below: a log that repeats a key is never moved by it; the owner decides ([runbook](../runbooks/durable-log.md#a-log-that-repeats-a-key)). |
+| `engine: -resume names <X>, but <dir>/quarantine/<Q> (<cause>) is not shown to hold nothing beyond <X>: ... so no IRA resume goes on while it sits there` | IRA only. `<Q>` is another start (a fresh run that followed X may have been set aside), unreadable, a stray file, a folder, link or pipe. If it may be a run that continued or followed X, or you cannot tell, never resume X. Only once a person has established from its records that no run after X released an order or recorded a decision, move every entry out (the procedure below) and resume. |
+| `engine: <dir>/quarantine is a <kind>, not a plain folder, so no IRA resume goes on: ...` (or `cannot read ...; no IRA resume goes on`) | IRA only: the folder itself is not a real folder or cannot be listed. |
+
+An IRA resume goes on beside an entry only when that entry is shown to be a
+committed prefix of X that did not end in a clean stop (an abandoned copy of
+X, or the log X resumed). A Boost resume beside anything still gets Boost's
+presence refusal above. The engine cannot see a log moved out of the state
+directory (a stated limit): once you move a continuation out, it is your
+record, not the engine, that says X is never resumed.
 
 **The procedure**, done by the owner with the engine and adapter stopped and
 every prerequisite of "An unrecoverable log"
@@ -950,7 +970,11 @@ history, inbox re-delivery) still met:
    file or pipe of that name) **or a check fails, stop for a person and
    investigate; move nothing.** Every entry inside, whatever its name or
    type (a log, `notes.txt`, a subfolder, a pipe, a link), is moved out in
-   step 3: the folder must end up empty.
+   step 3: the folder must end up empty. **If the engine named an entry as
+   repeating a key, stop: it is not moved by this procedure; the owner
+   decides.** If the engine named a continuation or a later run, or you
+   cannot tell, the run it continued or followed is never resumed after the
+   move.
 2. **Inspect the evidence folder.** Choose an evidence folder physically
    outside the state directory, such as `/var/lib/trend-investing/evidence/<date>`.
    Create it with `mkdir` (no `-p`), then check with `ls -ld` that it and

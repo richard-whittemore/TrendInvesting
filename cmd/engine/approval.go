@@ -571,7 +571,8 @@ func runsByAge(opts options) (restart.Directory, error) {
 
 // quarantineFolder names the folder in a log directory into which the
 // operator moves a log the engine cannot recover, unchanged (ADR 0018). The
-// engine reads only the directory's root, so it never reads that folder.
+// engine reads only the directory's root to find the latest run; a -resume
+// reads the folder's entries only to refuse (refuseSetAsideContinuation).
 const quarantineFolder = "quarantine"
 
 // readLogs returns the names of the logs in the directory of -log, least

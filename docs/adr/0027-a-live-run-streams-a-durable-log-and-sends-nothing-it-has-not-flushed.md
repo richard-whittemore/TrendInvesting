@@ -375,6 +375,25 @@ owner decided (#365, above); it changes no owner decision. The sentence
   to an evidence folder outside the state directory (docs/manual/restart.md
   "A log set aside in quarantine"). IRA starts are unchanged.
 
+  Note (2026-12-26, stricter, fail closed; ratified by the supervisor under
+  the 2026-12-16 standing permission): on `-resume X`, for both strategies,
+  after the refusal of a `-log` that already exists, the engine reads the
+  start of each entry in that directory's quarantine folder (every spelling
+  of the 2026-12-25 note), opening only a regular file without following a
+  link, and only to refuse. An entry of X's start (same header and first
+  committed entry) that is not a committed prefix of X ending without a
+  clean stop continued X or forked from its history, so X is never resumed;
+  an entry that repeats a key is kept where it is for a person. For an IRA
+  resume, any entry not shown to be such a prefix of X refuses too, whatever
+  its start, name or type, because a fresh run that followed X may have been
+  set aside. Nothing read there is used as recovery evidence. The way on is
+  a fresh run from a reconciled baseline (ADR 0019) after every entry is
+  moved to an evidence folder outside the state directory; moving it does
+  not make X resumable, and the engine cannot see a log moved out (a stated
+  limit). For `-resume`, this note supersedes "it never reads the quarantine
+  folder", "never reads their contents" and "IRA starts are unchanged"
+  above; IRA fresh starts are still unchanged.
+
 ## Amendment (2026-10-17, accepted by the owner 2026-10-18: re-delivery on request, and an order's lifecycle state)
 
 *Accepted by the owner on 2026-10-18. It adds to §4 and §6 and changes no
