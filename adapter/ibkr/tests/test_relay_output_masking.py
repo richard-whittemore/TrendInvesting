@@ -6,6 +6,7 @@ shaped like an IBKR account number as <account>; the files they write keep the
 full evidence (docs/manual/redelivery.md). The account numbers here are
 synthetic and match the masking pattern.
 """
+import ast
 import contextlib
 import io
 import json
@@ -93,6 +94,18 @@ class SenderAccountRefusalTests(unittest.TestCase):
         self.assertNotIn(configured, message)
         self.assertIn("account", message)
         self.assertEqual(h.fake.placed, [])
+
+    def test_main_prints_only_through_say_which_masks_account_numbers(self):
+        tree = ast.parse(Path(relay_module.__file__).read_text())
+        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+        def called_names(node):
+            return [c.func.id for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)]
+
+        main_calls = called_names(funcs["main"])
+        self.assertNotIn("print", main_calls)
+        self.assertIn("_say", main_calls)
+        self.assertIn("mask_account_numbers", called_names(funcs["_say"]))
 
 
 if __name__ == "__main__":
