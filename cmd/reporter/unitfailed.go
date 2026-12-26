@@ -1094,8 +1094,13 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					}
 					slices.Sort(open)
 					runs = append(open, runs...)
+					// Released runs come from held records, not from this
+					// firing's sample, so they are paged with no sample time
+					// whichever list names the guard: an earlier release of the
+					// episode must not drop a newer one as older than the
+					// sample (ADR 0019, "Alerting": each incident once).
 					for _, run := range runs {
-						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
+						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
 					}
 				}
 				var over []string

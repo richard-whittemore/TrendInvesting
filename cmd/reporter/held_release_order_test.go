@@ -25,6 +25,13 @@ func releaseHeldGuardRuns(t *testing.T, runs map[string]time.Time) (string, *rel
 // record's directory and the stand-in systemd, for a later firing or hook.
 func releaseHeldGuardRunsIn(t *testing.T, runs map[string]time.Time) (text string, r *relay, dir string, systemd standInSystemd) {
 	t.Helper()
+	return releaseHeldGuardRunsListed(t, runs, nil, []string{gatewayGuardUnit})
+}
+
+// releaseHeldGuardRunsListed is releaseHeldGuardRunsIn with the guard named in
+// units or in resolveOnly, as the caller chooses.
+func releaseHeldGuardRunsListed(t *testing.T, runs map[string]time.Time, units, resolveOnly []string) (text string, r *relay, dir string, systemd standInSystemd) {
+	t.Helper()
 	const unit = gatewayGuardUnit
 	r = &relay{sent: map[string][]string{}}
 	systemd = newStandInSystemd(t)
@@ -46,7 +53,7 @@ func releaseHeldGuardRunsIn(t *testing.T, runs map[string]time.Time) (text strin
 	}
 	at := tuesday(17, 30)
 	stopped := map[string]unitSample{unit: {state: "inactive", subState: "dead"}}
-	if _, err := unitStep(path, nil, []string{unit}, stopped, at, systemd.journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, func(string) (unitSample, error) { return stopped[unit], nil }, nil, nil); err != nil {
+	if _, err := unitStep(path, units, resolveOnly, stopped, at, systemd.journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, func(string) (unitSample, error) { return stopped[unit], nil }, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return recordText(t, dir, "unit-failures.json"), r, dir, systemd
@@ -143,6 +150,22 @@ func TestReleasedGuardRunsKeepTheNewestHeldAsTheLaterRun(t *testing.T) {
 		second: tuesday(17, 3),
 		third:  tuesday(17, 5),
 	})
+	if !strings.Contains(text, "run:"+third) || strings.Contains(text, "run:"+second) {
+		t.Errorf("the later run kept is not the newest held: %s", text)
+	}
+}
+
+// The newest held run is the one the episode keeps whether the guard is named
+// in the sampled units or only resolved: released runs come from held records,
+// not from the firing's sample, so none is dropped as older than it (ADR 0019,
+// "Alerting": each incident once).
+func TestReleasedGuardRunsKeepTheNewestHeldWhenTheGuardIsSampled(t *testing.T) {
+	first, second, third := "11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"
+	text, _, _, _ := releaseHeldGuardRunsListed(t, map[string]time.Time{
+		first:  tuesday(17, 0),
+		second: tuesday(17, 3),
+		third:  tuesday(17, 5),
+	}, []string{gatewayGuardUnit}, nil)
 	if !strings.Contains(text, "run:"+third) || strings.Contains(text, "run:"+second) {
 		t.Errorf("the later run kept is not the newest held: %s", text)
 	}
