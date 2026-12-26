@@ -508,6 +508,63 @@ func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
 	}
 }
 
+// TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision checks that
+// when a repeated key stops the run while an abandoned decision still runs,
+// and that decision then fails to record, the run's final error names both:
+// the refusal stays first and still sends the operator to a fresh run they
+// approve, and the recording failure follows it (ADR 0027;
+// docs/manual/engine.md, "What can go wrong, and what the program does
+// then").
+func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		close(entered)
+		<-release
+		// More decisions than one input may journal: recording fails.
+		return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
+	}))
+	serving, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	guard.stop, guard.stopGrace = stop, time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	decide := newDecider(guard, engine, recorder, "test", "sha256:stub", nil)
+	done := make(chan error, 1)
+	go func() {
+		_, err := decide(ctx, stubInput(t, "first"))
+		done <- err
+	}()
+	<-entered
+	cancel()
+	refusal := errors.New("duplicate top-level JSON key")
+	guard.beforeRefusal(refusal)
+	first := guard.failure()
+	if !errors.Is(first, errRefusedDuringDecision) {
+		t.Fatalf("first cause = %v, want the refusal naming the decision still running", first)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("the abandoned decision succeeded; want its error")
+	}
+	guard.close()
+	if !recorder.Failed() {
+		t.Fatal("the abandoned decision recorded; want its recording to fail")
+	}
+	if got := guard.failure(); got == nil || got.Error() != first.Error() {
+		t.Fatalf("stop cause = %v, want it kept as %v", got, first)
+	}
+	err := guard.runFailure()
+	if !errors.Is(err, errRefusedDuringDecision) || !errors.Is(err, refusal) || !strings.HasPrefix(err.Error(), first.Error()) {
+		t.Fatalf("run = %v, want it to start with the first cause %v", err, first)
+	}
+	if !errors.As(err, new(*journal.EmissionLimitError)) {
+		t.Fatalf("run = %v, want it to name the abandoned decision's recording failure", err)
+	}
+	if serving.Err() != nil {
+		t.Fatalf("serving cancelled with %v before the grace; only the first cause arms the stop", context.Cause(serving))
+	}
+}
+
 // TestDuplicateKeyStopsAnIdleRunWithThePlainRefusal checks that with no
 // decision running, a repeated key stops the run with the refusal alone, and
 // that the transport's AfterReply hook cancels serving before it returns

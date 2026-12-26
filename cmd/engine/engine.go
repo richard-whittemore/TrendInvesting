@@ -578,7 +578,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// it. A decision that had not reached the guard by then is refused, so
 	// what is journalled and marked below is everything the run records.
 	guard.close()
-	if failure := guard.failure(); failure != nil {
+	if failure := guard.runFailure(); failure != nil {
 		serveErr = errors.Join(serveErr, failure)
 	}
 
