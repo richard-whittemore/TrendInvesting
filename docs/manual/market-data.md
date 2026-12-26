@@ -2958,10 +2958,23 @@ including a file whose directory sync failed after the hard link.
 - **A cancelled session has price recordings.** Refused: either the day
   traded or the retraction is wrong; find out which before encoding again.
 - **A retraction for a day that is not a session by the rules, without a
-  reason, or recorded twice.** Refused.
+  reason, or recorded twice.** Refused. So is a `retraction_*.json` that is
+  not a retraction recording (its kind or source is not what `retract`
+  writes; the message names the file), two files recording the same
+  session (under any names; the message names both), and a recordings
+  folder that cannot be listed: it is never read as "no retractions". A
+  folder not made yet has none. These checks apply wherever retractions are
+  read: `encode`, `backfill`, `verify` and both data jobs.
+  Both data jobs refuse every firing until a person acts: leave the files
+  as they are, keep the message and **stop for a person**, as for
+  [a recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time).
+  Never delete a retraction file to get past the refusal.
 - **The NYSE calendar does not reach the year asked for** (it covers
   2022-2030). Refused; extend it and check it against NYSE's published
-  holidays and early closes.
+  holidays and early closes. A momentum stream's calendar lists a session
+  past its last, so a momentum stream ending on 2030-12-31 is refused too.
+  A Boost stream carries no calendar and does not look past its last
+  session, so it is encoded through 2030-12-31.
 - **A directory sync fails after installation.** The recording or stream is
   already in place. Check that it reads and keep it as [Recording](#recording)
   describes.
@@ -3003,6 +3016,10 @@ including a file whose directory sync failed after the hard link.
   stopping the job with no file changed, and a closure Massive refuses to
   answer for stopping a warm-up but no daily firing). The IRA's job and the
   same check: `RetractionConfirmedTest` in `test_tidata_momentum.py`.
+- Reading the retractions: `LoadRetractionsTest` in `test_encode.py` (a
+  folder not made yet, one that cannot be listed, a file of another kind or
+  source, two files of one session). The calendar's end: `CalendarEndTest`
+  there (a Boost stream through 2030-12-31 encoded, a momentum one refused).
 - A new IRA file read as the adapter reads it before it is listed:
   `StrictReadBeforeListingTest` in `test_tidata_momentum.py`, and
   `OneStrictReadTests` in `adapter/ibkr/tests/test_ira.py`, which puts one
