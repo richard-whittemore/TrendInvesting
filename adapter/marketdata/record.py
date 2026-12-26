@@ -156,10 +156,15 @@ def read(path):
 
 def read_open(f, path):
     """The record in the open file ``f`` (named ``path`` for errors), checked
-    against its digest as read does."""
+    against its digest as read does.
+
+    Fails closed: text that is not one complete JSON document (empty,
+    truncated, not UTF-8, or nested too deeply to decode), or a document
+    that is not an object holding "record", raises Corrupt naming the path,
+    as a digest mismatch does."""
     try:
         doc = json.load(f)
-    except ValueError as e:   # empty or truncated text, or not JSON
+    except (ValueError, RecursionError) as e:   # empty, truncated or too deeply nested text, or not JSON
         raise Corrupt("{} is not a recording: its text is not a complete JSON document ({})".format(path, e)) from e
     if not isinstance(doc, dict) or "record" not in doc:
         raise Corrupt("{} is not a recording: its document is not an object holding a \"record\"".format(path))

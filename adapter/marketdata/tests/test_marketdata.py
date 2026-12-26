@@ -786,6 +786,7 @@ class RecordTest(unittest.TestCase):
             "no record key": json.dumps({"sha256": "0" * 64}),
             "empty": "",
             "truncated": whole[:len(whole) // 2],
+            "nested too deeply": "[" * 1000000 + "]" * 1000000,
         }
         for what, text in cases.items():
             with self.subTest(what):
@@ -793,7 +794,10 @@ class RecordTest(unittest.TestCase):
                     path = os.path.join(d, "bars_2026-03-27.json")
                     with open(path, "w") as f:
                         f.write(text)
-                    for reader in (record.read, lambda p: record.read_open(open(p), p)):
+                    def read_open(p):
+                        with open(p) as f:
+                            return record.read_open(f, p)
+                    for reader in (record.read, read_open):
                         with self.assertRaises(record.Corrupt) as caught:
                             reader(path)
                         self.assertIn(path, str(caught.exception))
