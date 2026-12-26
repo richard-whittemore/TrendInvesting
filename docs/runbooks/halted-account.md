@@ -33,8 +33,11 @@ approve.
    stop or sale step. The page tells you which: a blocked page names the stop
    only where the program will not make the sale
    ([alerts and dashboard](../manual/alerts-and-dashboard.md), "Where alerts
-   go"). In both, check IBKR open orders and executions by orderRef for the
-   earlier sales the alert names, and raise it. No fresh run can be approved
+   go"). If you cannot read the alert, no page tells you which: stop the
+   adapter, then the engine, and keep both stopped, as `reconciliation.md`,
+   "First, in every case", step 5 does for a blocked alert. In every case,
+   check IBKR open orders and executions by orderRef for the earlier sales
+   the alert names, and raise it. No fresh run can be approved
    from this log
    ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
    "Selling by hand safely", step 6).
