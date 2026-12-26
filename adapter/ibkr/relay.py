@@ -1574,6 +1574,46 @@ class Relay:
             raise PendingInUse("this relay was closed and no longer holds {}; it edits and sends nothing".format(
                 self._pending.path))
 
+    def check_queued_retirement(self, entry):
+        """Check queued retirement entry at IBKR just before it is sent, with no input awaiting its reply.
+
+        ADR 0026, amended 2026-10-22, "The adapter", and its note of
+        2026-12-26: no retirement of an order IBKR shows under its tag
+        reaches the engine, at send time as at queue time. In order: an
+        entry that is not a retirement as retire_order queues one raises
+        OutboxInvalid; the relay's own record is read
+        (_queued_retirement_record), and where it already says IBKR showed
+        the order the relay stops at it (NeverSentAtBroker) with no read and
+        no write made twice; otherwise IBKR's open orders and executions are
+        read afresh through broker_orders, which holds the retirement unsent
+        (NotConnected, NotReconciled, BrokerOrdersIncomplete) unless the read
+        is complete on a link reconciled and unchanged through it (ADR 0025
+        point 5). If IBKR shows the order's tag, it is recorded at the broker
+        (_record_found_at_broker), the entry is kept, unsent, and the relay
+        stops at it: every later start reaches it first and stops again
+        until the owner's --sent strikes it off. Returns when the entry may
+        be sent. The read is made outside the step lock, and every write
+        under it, as _settle does.
+        """
+        if not _is_queued_retirement(entry):
+            raise OutboxInvalid(
+                "the outbox entry {} is named or typed as a retirement but is not one as the relay queues it; it is "
+                "neither sent nor struck off: leave the adapter stopped, change no file, and give this message to "
+                "the developer (docs/manual/ibkr-adapter.md)".format(entry.get("id")))
+        cid = entry["payload"]["client_order_id"]
+        with self._step:
+            self._require_held()
+            found, retiring = _queued_retirement_record(self._pending, entry)
+            if found == "at-broker":
+                _record_found_at_broker(self._pending, cid, retiring, self._now(), self._today())
+        if found != "read":
+            raise NeverSentAtBroker(cid)
+        if cid in _tags(self._broker_orders()):
+            with self._step:
+                self._require_held()
+                _record_found_at_broker(self._pending, cid, retiring, self._now(), self._today())
+            raise NeverSentAtBroker(cid)
+
     def _settle(self, envelope):
         # A refusal record that cannot be read stops every input before
         # anything is saved, sent or settled, so it is never replaced by a
@@ -2211,6 +2251,20 @@ def _record_at_broker(pending, cid, input_id, now, today):
     left part way through --sent (_resolve), whose finding already says it
     was sent, so no finding of the relay's is recorded over it.
     """
+    _record_found_at_broker(pending, cid, input_id, now, today)
+    _strike_retirements(pending, cid)
+
+
+def _record_found_at_broker(pending, cid, input_id, now, today):
+    """The first two writes of _record_at_broker, with no strike: DECIDE_AT_BROKER for input_id, then the AT_BROKER mark.
+
+    A write already made is not made again, and none is made over the
+    owner's --sent for input_id that a stop left part way (_resolve). A
+    queued retirement found at IBKR before it is sent (Relay.check_queued_retirement)
+    is recorded with this alone: the retirement is kept in the outbox,
+    unsent, so every start reaches it first and stops at it again until the
+    owner's --sent strikes it off (ADR 0026, note of 2026-12-26).
+    """
     owners = (pending.handovers().get(cid) == AT_BROKER
               and _last_decided(pending, cid, DECIDE_SENT, input_id))
     if not owners and not _found_at_broker(pending, cid, input_id):
@@ -2219,7 +2273,51 @@ def _record_at_broker(pending, cid, input_id, now, today):
                                  "session_date": today.isoformat(), "input_id": input_id})
     if pending.handovers().get(cid) != AT_BROKER:
         pending.mark(cid, AT_BROKER)
-    _strike_retirements(pending, cid)
+
+
+def _queued_retirement_record(pending, entry):
+    """What the relay's own record says of queued retirement entry: ("read", R), ("at-broker", R) or ("owners-sent", None).
+
+    The closed table of ADR 0026's note of 2026-12-26, on the last decision
+    recorded for the order (read strictly) and its mark:
+    - retired, with no mark or never sent: R is the retiring input (None
+      for an input-less record), which an entry named after an input must
+      name; IBKR is read next ("read").
+    - at the broker, with no mark, never sent or at the broker; or retired
+      with the mark at the broker: the record wins, and the relay stops at
+      it with no read ("at-broker").
+    - the owner's sent with the mark at the broker: a --sent a stop left
+      part way; nothing is written ("owners-sent").
+    Anything else raises HandoverRecordInvalid naming the outbox and the
+    decisions file, so the relay stops for a person with nothing read,
+    sent or struck (fail closed, AGENTS.md).
+    """
+    cid = entry["payload"]["client_order_id"]
+    last = None
+    for d in pending.decisions():
+        if d.get("client_order_id") == cid:
+            last = d
+    mark = pending.handovers().get(cid)
+    decision = last.get("decision") if last is not None else None
+    retiring = last.get("input_id") if last is not None else None
+    suffix = entry["id"][len(RETIRED_ID + cid) + 1:] if entry["id"] != RETIRED_ID + cid else None
+    if decision == DECIDE_RETIRED and (suffix is None or suffix == retiring):
+        if mark in (None, NEVER_SENT):
+            return "read", retiring
+        if mark == AT_BROKER:
+            return "at-broker", retiring
+    if decision == DECIDE_AT_BROKER and mark in (None, NEVER_SENT, AT_BROKER):
+        return "at-broker", retiring
+    if decision == DECIDE_SENT and mark == AT_BROKER:
+        return "owners-sent", None
+    out = ("run relay.py settle-ended-run again for {} to finish the settlement it began; otherwise ".format(
+        last.get("log")) if decision == DECIDE_NEVER_SENT and _is_text(last.get("log")) else "")
+    raise HandoverRecordInvalid(
+        "the outbox {} queues {} retiring order {}, but the record does not match it to one order and its retiring "
+        "input (last decision {!r} for input {!r} in {}; mark {!r}); it is neither sent nor struck off and nothing is "
+        "read at IBKR: {}leave the adapter stopped, change no file, and give this message to the developer "
+        "(docs/manual/ibkr-adapter.md)".format(pending.path + OUTBOX_SUFFIX, entry["id"], cid, decision, retiring,
+                                               pending.decisions_path, mark, out))
 
 
 def _found_at_broker(pending, cid, input_id):

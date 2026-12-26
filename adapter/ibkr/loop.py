@@ -206,7 +206,7 @@ from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
-from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
+from relay import (AT_BROKER, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _same_json, _shown_name, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
@@ -3044,6 +3044,14 @@ class AdapterLoop:
                     log.info("ibkr stream input %s waits: an execution awaits its commission, so its fill is "
                              "not recorded yet", entry["id"])
                     return
+                if entry["event_type"] == RETIRED_TYPE or entry["id"].startswith(RETIRED_ID):
+                    # A queued retirement is checked at IBKR again just
+                    # before it is sent: one IBKR shows is kept, unsent, and
+                    # the adapter stops at it; a read that cannot be made in
+                    # full on a reconciled link holds it (ADR 0026, amended
+                    # 2026-10-22, "The adapter", and its note of 2026-12-26;
+                    # ADR 0025 point 5).
+                    self.relay.check_queued_retirement(entry)
                 # Recorded before it is first sent, so a restart tells this
                 # run's input from an earlier run's.
                 self.pending.record_run(entry["id"], self._followed_log.identity(),
@@ -3084,7 +3092,7 @@ class AdapterLoop:
         return reading
 
     def _hold(self, err):
-        """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.
+        """Hold the input due, or a queued retirement, when the link went or was not trusted, or a read for it was cut off (err); nothing was sent.
 
         The input stays on disk awaiting its reply and is asked for again
         (_settle_waiting) once the link is back and reconciled, whether it
@@ -3104,14 +3112,35 @@ class AdapterLoop:
             self.conn.drop("untagged-read-interrupted")
 
     def _order_due_read(self):
-        """The relay's read of IBKR's open orders and executions for an order due; a complete one ends any run of cut-offs."""
+        """The relay's read of IBKR's open orders and executions for an order due or a queued retirement.
+
+        Made only on a link that is up and reconciled, and kept only if the
+        link stayed so and did not change through the read: otherwise the
+        read is discarded, the link is to be reconciled again, and
+        NotReconciled holds the input or the queued retirement unsent (_hold),
+        as the reconcile discards a read the link changed under
+        (_link_unchanged; ADR 0025 point 5: matched in full, on a reconciled
+        link, before anything is sent). Only a read so kept ends any run of
+        cut-offs (_order_due_cut_off).
+        """
+        if not self.ready():
+            raise NotReconciled("the link is not reconciled; IBKR's orders are not read for an order due or a queued "
+                                "retirement until it is (ADR 0025 point 5)")
+        changes = self.conn.link_changes
         broker = collect_broker_orders(self.conn)
+        if self.conn.link_changes != changes or not self.ready():
+            self.conn.require_reconciliation()
+            raise NotReconciled("the link changed during the read of IBKR's orders for an order due or a queued "
+                                "retirement; the read is discarded and nothing is sent until the link is reconciled "
+                                "again (ADR 0025 point 5)")
+        # Reset only after the read is kept: a discarded read leaves the
+        # cut-offs counted (RECONCILE_CUTOFFS).
         self._order_due_cutoffs = 0
         self._reconcile_cutoffs = 0
         return broker
 
     def _order_due_cut_off(self, err):
-        """After the relay's read for an order due did not end within request_timeout with the link up (err).
+        """After the relay's read for an order due, or for a queued retirement, did not end within request_timeout with the link up (err).
 
         Nothing was marked or sent, and the input stays awaiting its reply
         on disk, so it is asked for again (_settle_waiting) only once the

@@ -186,6 +186,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
   for an urgent sale"; its adapter part is on the server, and it waits for
   the next engine, on rules 1.40.0 or later).
+- A queued retirement is **checked at IBKR again before it is sent**; one
+  IBKR shows stops the adapter at every start until `--sent` (built, not
+  yet installed; `docs/manual/ibkr-adapter.md`, "A queued retirement is
+  checked at IBKR before it is sent").
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

@@ -75,7 +75,14 @@ Re-delivery closes that gap:
   through retires it again on restart without a second record, and asking
   again for the reply that released it passes over the order. The order is
   never sent, the next input goes on, and IBKR is checked first as for any
-  order: an order IBKR shows under its tag is never retired. See [paper
+  order: an order IBKR shows under its tag is never retired. A retirement
+  still queued once its input is no longer waiting is checked at IBKR again
+  just before it is sent, on a reconciled link: one IBKR shows is kept,
+  unsent, and the adapter stops at it at every start until `resolve
+  ... --sent` ([IBKR adapter](ibkr-adapter.md), "A queued retirement is
+  checked at IBKR before it is sent", with its stated limits: an order ended
+  in an earlier session is not read, and a retirement already sent and
+  awaiting its reply is asked for again unchecked). See [paper
   trading](paper-trading.md), "What can go wrong", and
   [operator](operator.md), "Retiring an order the adapter can never send".
 - **An order an ended run left unsent is settled for the fresh run, so a
