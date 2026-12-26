@@ -3991,6 +3991,59 @@ for end in killed unflushed; do
     on "the rollback of an install $end at its end, after $next" v1.0.0 v1.0.0
   done
 done
+# When that finished install's moved.next is there but cannot be read, what it
+# moved is not known, so the older moved for the same two builds is not
+# trusted: it goes, the next rollback is refused and a repeat of the tag counts
+# every program. With no moved.next, moved is that install's own and stays.
+# The rollback stays refused until a newer tag is installed: the tag again is
+# already installed, so it changes nothing.
+for list in unreadable absent; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  expect "a whole install not flushed at its end, moved.next $list" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+  park_original "a whole install not flushed at its end, moved.next $list"
+  if test "$list" = unreadable; then
+    : >"$TI_PREFIX/releases/moved.next"
+  else
+    mv "$TI_PREFIX/releases/moved.next" "$TI_PREFIX/releases/moved"
+  fi
+  expect "v1.2.0 put back, moved.next $list" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run v1.2.0)"
+  says "v1.2.0 put back, moved.next $list" "the previous build (v1.1.0) was put back"
+  on "v1.2.0 put back, moved.next $list" v1.1.0 v1.1.0
+  if test "$list" = unreadable; then
+    if test -e "$TI_PREFIX/releases/moved"; then fail "an older moved kept beside an unreadable moved.next"; fi
+    expect "the rollback, moved.next unreadable" 1 "$(run --rollback)"
+    says "the rollback, moved.next unreadable" "a rollback cannot tell what to put back; nothing changed"
+    on "the rollback, moved.next unreadable" v1.1.0 v1.1.0
+    expect "the tag again, moved.next unreadable" 0 "$(run v1.1.0)"
+    says "the tag again, moved.next unreadable" "already installed"
+    expect "the rollback after the tag again" 1 "$(run --rollback)"
+    expect "a newer tag, moved.next unreadable" 0 "$(run v1.3.0)"
+    expect "the rollback after a newer tag" 0 "$(run --rollback)"
+    on "the rollback after a newer tag" v1.1.0 v1.1.0
+  else
+    expect "the rollback, moved.next absent" 0 "$(run --rollback)"
+    on "the rollback, moved.next absent" v1.0.0 v1.0.0
+  fi
+done
+# The same for an --auto-only repeat of a whole install's tag whose last flush
+# failed: its mark names only the auto programs, its moved.next every one. Once
+# that list cannot be read, finishing with the printed --auto-only command must
+# not take the mark for what a rollback undoes, or the weekend programs would
+# stay on the newer build.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+# An auto program replaced by hand is what makes the repeat do anything.
+fake_program "$TI_PREFIX/bin/ti-reporter" "echo ti-reporter own"
+still_auto "an --auto-only repeat not flushed at its end"
+: >"$TI_PREFIX/releases/moved.next"
+expect "the printed --auto-only command, moved.next unreadable" 0 "$(run --auto-only v1.1.0)"
+on "the printed --auto-only command, moved.next unreadable" v1.1.0 v1.1.0
+expect "the rollback after it, moved.next unreadable" 0 "$(run --rollback)"
+on "the rollback after it, moved.next unreadable" v1.0.0 v1.0.0
 # Nor does that older list make the rollback undo more: weekend programs
 # replaced by hand stay when the last install left them alone.
 for away in killed "put back"; do
