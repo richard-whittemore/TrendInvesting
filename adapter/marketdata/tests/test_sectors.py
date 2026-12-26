@@ -236,7 +236,7 @@ class RecordTest(unittest.TestCase):
                               ("sectors-iwv_2026-03-27.json", "sectors-nasdaq_2026-03-27.json")],
                              ["2026-03-27T22:03:00Z", "2026-03-27T22:06:00Z"])
 
-    def test_a_download_finishing_after_the_next_close_writes_nothing(self):
+    def test_a_download_finishing_at_or_after_the_next_close_writes_nothing(self):
         # Started inside 2026-03-27's window, which ends at the next
         # session's close (20:00 UTC on 2026-03-30); a file that finished
         # at or after it may describe a later session, so neither recording
