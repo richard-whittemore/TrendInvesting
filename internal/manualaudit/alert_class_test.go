@@ -133,6 +133,7 @@ var rewrittenTitleKinds = map[string]rewrittenTitle{
 // alert's own title, prefixed, renamed or redacted, or the phone's copy.
 var keptTitles = map[string]bool{
 	"report.StateAtStartTitle + a.Title":                 true,
+	"report.StateNotSavedTitle + a.Title":                true,
 	`"State not saved. Acknowledge by hand. " + a.Title`: true,
 	"strings.Replace(a.Title, gatewayName, g.name(), 1)": true,
 	"field(a.Title)":          true,

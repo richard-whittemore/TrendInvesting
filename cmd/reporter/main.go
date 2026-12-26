@@ -192,17 +192,20 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// journal step alone is skipped for it. Whether that is a quiet wait or a
 	// fault is decided once the state is loaded (runEvidence). Every other
 	// step of the firing is unchanged (ADR 0019, "Alerting").
+	// A firing that stops here or at buildSenders still corrects a channel
+	// start time ahead of the clock in an existing state file, and sends
+	// nothing (correctBeforeExit; server.md, "After a clock step").
 	runEnvEmpty := false
 	if *runEnv != "" {
 		empty, err := runEnvIsEmpty(*runEnv)
 		if err != nil {
-			return errors.Join(append(failures, err)...)
+			return errors.Join(append(failures, err, correctBeforeExit(*statePath, now(), out))...)
 		}
 		runEnvEmpty = empty
 	}
 	senders, faults, err := buildSenders(*channels, getenv, &bounded, out)
 	if err != nil {
-		return errors.Join(append(failures, err)...)
+		return errors.Join(append(failures, err, correctBeforeExit(*statePath, now(), out))...)
 	}
 	for _, f := range faults {
 		failures = append(failures, f.err)
@@ -286,21 +289,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	start := now()
 	// Compare with both clock readings, so a clock that catches up, or steps
-	// back, during the unit checks cannot hide a baseline ahead of it. Each
-	// stored time carries no monotonic reading, so After compares wall
-	// clocks; comparing the two readings with each other would use their
-	// monotonic readings and miss a wall-clock step. Keep even an absent
-	// channel's entry so it cannot be mistaken for a new channel on return
-	// (server.md, "After a clock step").
-	corrected := false
-	for name, at := range baselines {
-		if at.After(sampledAt) || at.After(start) {
-			baselines[name] = time.Time{}
-			corrected = true
-		}
-	}
+	// back, during the unit checks cannot hide a baseline ahead of it;
+	// comparing the two readings with each other would use their monotonic
+	// readings and miss a wall-clock step (server.md, "After a clock step").
+	corrected := correctFutureBaselines(baselines, sampledAt, start)
 	if corrected {
-		_, _ = fmt.Fprintln(out, "reporter: resetting channel baselines ahead of the clock to allow missed alerts through")
+		_, _ = fmt.Fprintln(out, baselinesResetNote)
 	}
 	pruned := pruneReceipts(seen, sent, repeats, start)
 	if pruned && !corrected {
@@ -327,6 +321,29 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				delete(baselines, name)
 			}
 		}
+	}
+	// A present zero loaded from the state file may stand on a rename whose
+	// folder flush failed, so its folder is flushed again before the first
+	// delivery, so that a power cut does not bring back the start time it
+	// replaced. A flush that succeeds is the best evidence the reporter has;
+	// a disk that misreports a flush can still lose the rename (server.md,
+	// "After a clock step"). A correction saved above flushed it already. If
+	// the flush fails, every page is still delivered; the account's alerts
+	// and the state-at-start page say so (withStateNotSaved), the firing's other
+	// pages are not marked, and the firing fails (ADR 0019, "Alerting": a
+	// page is never withheld; server.md, "After a clock step").
+	stateNote := false
+	if !corrected && hasZero(baselines) {
+		if err := syncDir(*statePath); err != nil {
+			failures = append(failures, err)
+			stateNote = true
+		}
+	}
+	noted := func(a report.Alert) report.Alert {
+		if stateNote {
+			return withStateNotSaved(a)
+		}
+		return a
 	}
 	label := *accountName
 	if label == "" {
@@ -530,7 +547,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			continue
 		}
 		if !waiting && refused == nil {
-			if err := tellStateAtStart(group, envelopes, alerts, baselines, seen, sent, repeats, at, *repeat, stateAtStartUnits, record); err != nil {
+			if err := tellStateAtStart(group, envelopes, alerts, baselines, seen, sent, repeats, at, *repeat, stateAtStartUnits, record, stateNote); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -543,13 +560,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				continue
 			}
 			current, starting := sendersFor(group, a, baselines, seen)
-			if err := deliver(current, a, seen, sent, repeats, at, *repeat, record, policy); err != nil {
+			if err := deliver(current, noted(a), seen, sent, repeats, at, *repeat, record, policy); err != nil {
 				failures = append(failures, err)
 			}
 			if len(starting) > 0 {
 				marked := a
 				marked.Title = report.StateAtStartTitle + a.Title
-				if err := deliver(starting, marked, seen, sent, repeats, at, *repeat, record, policy); err != nil {
+				if err := deliver(starting, noted(marked), seen, sent, repeats, at, *repeat, record, policy); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -799,8 +816,9 @@ func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time
 // once to each channel whose baseline follows the log's first event or
 // was corrected to zero (ADR 0019, "Alerting"; server.md, "After a clock
 // step"). Record a quiet standing too, so a later incident reaches the
-// channel only as itself.
-func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error) error {
+// channel only as itself. With stateNote the standing says the reporter's
+// state could not be saved (withStateNotSaved).
+func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error, stateNote bool) error {
 	var first time.Time
 	for _, e := range envelopes {
 		if first.IsZero() || e.EventTime.Before(first) {
@@ -836,7 +854,31 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 	// No paging policy: the standing is capital-safety, which the policy sends
 	// to every channel at once (alerts-and-dashboard.md, "Paging invariant").
 	// The caller leaves out the failed units whose own page the policy delays.
+	if stateNote {
+		return deliver(due, withStateNotSaved(a), seen, sent, repeats, at, every, record, nil)
+	}
 	return deliver(due, a, seen, sent, repeats, at, every, record, nil)
+}
+
+// withStateNotSaved is a page delivered after the reporter's state folder
+// could not be flushed: its title starts with report.StateNotSavedTitle,
+// outermost, since Pushover sends no body (as the Gateway's own "State not
+// saved." title does), and its body and public body end with
+// stateNotFlushed. The page itself is unchanged (ADR 0019, "Alerting": a page
+// is never withheld, and a state that cannot be saved is said).
+func withStateNotSaved(a report.Alert) report.Alert {
+	a.Title = report.StateNotSavedTitle + a.Title
+	note := func(text string) string {
+		if text == "" {
+			return stateNotFlushed
+		}
+		return text + " " + stateNotFlushed
+	}
+	a.Body = note(a.Body)
+	if a.PublicBody != "" {
+		a.PublicBody = note(a.PublicBody)
+	}
+	return a
 }
 
 // sortedUnits are the units of list that failed, in list order.
@@ -1483,6 +1525,12 @@ func writeAtomic(path string, raw []byte) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
 	}
+	return syncDir(path)
+}
+
+// syncDir flushes the folder of the file at path to disk, so a rename into
+// it survives a power cut.
+func syncDir(path string) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
@@ -1490,6 +1538,69 @@ func writeAtomic(path string, raw []byte) error {
 	defer func() { _ = dir.Close() }()
 	if err := syncFile(dir); err != nil {
 		return fmt.Errorf("reporter: write state: %w", err)
+	}
+	return nil
+}
+
+// baselinesResetNote is said when a channel start time ahead of the clock is
+// reset. It names no channel: a stored name may be anything.
+const baselinesResetNote = "reporter: resetting channel baselines ahead of the clock to allow missed alerts through"
+
+// correctFutureBaselines resets to a present zero each channel start time
+// strictly after any of the clock readings, and reports whether it reset one.
+// Each stored time carries no monotonic reading, so After compares wall
+// clocks. Even an absent channel's entry is kept, so it cannot be mistaken
+// for a new channel on return (server.md, "After a clock step").
+func correctFutureBaselines(baselines map[string]time.Time, readings ...time.Time) bool {
+	corrected := false
+	for name, at := range baselines {
+		for _, r := range readings {
+			if at.After(r) {
+				baselines[name] = time.Time{}
+				corrected = true
+				break
+			}
+		}
+	}
+	return corrected
+}
+
+// hasZero reports whether any channel start time is a present zero.
+func hasZero(baselines map[string]time.Time) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(baselines)), time.Time.IsZero)
+}
+
+// correctBeforeExit is what a firing that stops before delivery (no channel
+// can deliver, or run.env cannot be read) does to an existing state file: a
+// channel start time ahead of now is reset to a present zero and saved, so
+// once the clock passes the old time no alert before it stays hidden as
+// history; a present zero already on disk has its folder flushed again, since
+// the rename that wrote it may not have reached the disk (server.md, "After a
+// clock step"). It never creates a state file, records no delivery, prunes
+// nothing and keeps every refused count as read (keepRefused). Its error is
+// the read, save or flush error, for the caller to join to its own.
+func correctBeforeExit(path string, now time.Time, out io.Writer) error {
+	raw, err := readState(path)
+	if err != nil || raw == nil {
+		return err
+	}
+	st, err := splitState(path, raw)
+	if err != nil {
+		return err
+	}
+	hadZero := hasZero(st.baselines)
+	if correctFutureBaselines(st.baselines, now) {
+		_, _ = fmt.Fprintln(out, baselinesResetNote)
+		err := saveState(path, st.seen, st.sent, keepRefused(st.repeats, st.refused), st.baselines)
+		if err != nil && hadZero {
+			// The zero loaded is still the one on disk; flush its folder
+			// while the save keeps failing.
+			return errors.Join(err, syncDir(path))
+		}
+		return err
+	}
+	if hadZero {
+		return syncDir(path)
 	}
 	return nil
 }
@@ -1590,6 +1701,12 @@ func runEvidence(engineDir, marker string) string {
 	}
 	return ""
 }
+
+// stateNotFlushed is added to the account's alerts and the state-at-start page a
+// firing delivers after the folder of a present-zero start time could not be
+// flushed (withStateNotSaved; server.md, "After a clock step"); the firing's
+// other pages are not marked. Its first sentence is general.
+const stateNotFlushed = "The reporter's state could not be saved. Its folder could not be flushed to disk, so after a power cut a channel's earlier start time can return and hide later alerts. Check the reporter's output and the state folder's free space and permissions."
 
 // historyStateNotSaved is added to a history-unavailable alert whose forget
 // of the earlier kinds at its link could not be saved (ADR 0019, "Alerting":
