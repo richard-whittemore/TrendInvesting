@@ -12,10 +12,12 @@ envelope is sent; every other field goes as written. Synthetic figures
 only; nothing here reaches IBKR.
 """
 import contextlib
+import functools
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,7 +49,7 @@ from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, 
 from loop import UNCHECKED, BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, ResolveRefused, read_engine_log
 from reports import FILL_TYPE, UnreportableOrder
-from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
+from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from sender import SESSION_ZONE
 import delivery
 import relay
@@ -1867,7 +1869,7 @@ class DeliveryTests(unittest.TestCase):
         envelope["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
         return item
 
-    def folded_bar_left_at(self, where, damage=None):
+    def folded_bar_left_at(self, where, damage=None, kind=BAR, chunk=4):
         """A crashed run's batch, sent in parts of four, with one of its saved bars damaged where given: in the
         pending input, in the outbox, or in the staged file (its record's digest made again to match).
 
@@ -1877,7 +1879,7 @@ class DeliveryTests(unittest.TestCase):
             def damage(item):
                 return json.dumps(self.fold_close(item), separators=(",", ":"))
         write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
-        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", chunk):
             # Pending: the first bar is awaiting its reply. Otherwise the
             # reconciliation committed and the first bar waits in the outbox.
             loop = self.loop(engine=self.stopping(4, commits=False) if where == "pending" else self.stopping(3, True))
@@ -1893,7 +1895,7 @@ class DeliveryTests(unittest.TestCase):
         elif where == "outbox":
             path = Path(self.pending + ".outbox")
             entries = json.loads(path.read_text())
-            n = next(n for n, e in enumerate(entries) if e["event_type"] == BAR)
+            n = next(n for n, e in enumerate(entries) if e["event_type"] == kind)
             texts = [json.dumps(e, separators=(",", ":")) for e in entries]
             texts[n] = damage(entries[n])
             path.write_text("[" + ",".join(texts) + "]")
@@ -1904,7 +1906,7 @@ class DeliveryTests(unittest.TestCase):
             record = json.loads(record_path.read_text())
             staged = record["batches"][-1]["staged"]
             self.assertLess(staged["queued"], staged["entries"], "a part is still to be put in the outbox")
-            n = next(n for n, e in enumerate(lines) if n >= staged["queued"] and e["event_type"] == BAR)
+            n = next(n for n, e in enumerate(lines) if n >= staged["queued"] and e["event_type"] == kind)
             texts = [json.dumps(e, separators=(",", ":")) for e in lines]
             texts[n] = damage(lines[n])
             text = "".join(t + "\n" for t in texts)
@@ -1912,11 +1914,12 @@ class DeliveryTests(unittest.TestCase):
             staged["sha256"] = hashlib.sha256(text.encode()).hexdigest()
             record_path.write_text(json.dumps(record, separators=(",", ":")))
 
-    def assert_restart_refused(self, where, pattern, damage=None, refusal=OutboxInvalid):
-        """A restart after folded_bar_left_at(where, damage) raises OutboxInvalid matching pattern, with the Gateway
-        unused, nothing replayed or sent and every file as it was."""
+    def assert_restart_refused(self, where, pattern, damage=None, refusal=OutboxInvalid, kind=BAR, left=True):
+        """A restart after folded_bar_left_at(where, damage, kind) raises OutboxInvalid matching pattern, with the
+        Gateway unused, nothing replayed or sent and every file as it was. left False: the files are already left."""
         import delivery
-        self.folded_bar_left_at(where, damage)
+        if left:
+            self.folded_bar_left_at(where, damage, kind)
         files = [Path(self.pending), Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
                  Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
         before = [f.read_bytes() if f.exists() else None for f in files]
@@ -2002,16 +2005,308 @@ class DeliveryTests(unittest.TestCase):
                 if damage is renamed:
                     self.assertRegex(self.saved_keys_refusal(), 'pending [^\n]*states "CLOSE" more than once')
 
-    def saved_keys_refusal(self, pending=None, outbox=()):
-        """check_saved_keys' refusal for a pending text (none when None) and outbox entry texts, with no delivery."""
+    def saved_keys_refusal(self, pending=None, outbox=(), refused=True):
+        """check_saved_keys' refusal for a pending text (none when None) and outbox entry texts, with no delivery;
+        None when refused is False and nothing is refused. Neither file is rewritten either way."""
         import delivery
         if pending is not None:
             Path(self.pending).write_text(pending)
         if outbox:
             Path(self.pending + ".outbox").write_text("[" + ",".join(outbox) + "]")
+        files = [Path(self.pending), Path(self.pending + ".outbox")]
+        before = [f.read_bytes() if f.exists() else None for f in files]
+        check = functools.partial(delivery.check_saved_keys, PendingInput(self.pending),
+                                  Outbox(self.pending + ".outbox"), None)
+        if not refused:
+            check()
+            self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before)
+            return None
         with self.assertRaises(OutboxInvalid) as caught:
-            delivery.check_saved_keys(PendingInput(self.pending), Outbox(self.pending + ".outbox"), None)
-        return str(caught.exception)
+            check()
+        self.assertEqual([f.read_bytes() if f.exists() else None for f in files], before, "nothing rewritten")
+        message = str(caught.exception)
+        self.assertTrue(message.startswith("Saved inputs refused at start: "), message)
+        self.assertTrue(message.split("\n")[-1].startswith("Nothing is resumed or sent: "), message)
+        return message
+
+    # -- a saved session close is held to the stream reader's close rule at the restart --
+    # read_stream takes a close only at its session's NYSE close, with that
+    # instant as its event_time and exactly its period_end and instrument_ids
+    # (ADR 0021; docs/manual/market-data.md, "What happens to the file"). A
+    # close an earlier build saved in the pending input, the outbox or the
+    # staged file is held to the same rule before anything is resumed or
+    # sent (ADR 0015, fail closed).
+    CLOSE_ID = "close-a"
+
+    @staticmethod
+    def saved_close(where, end="2027-01-14T21:00:00Z", at=None, payload=None, version=1, plain=False):
+        """A saved close's JSON text: a pending envelope, or an outbox entry with its envelope (plain: without)."""
+        payload = {"period_end": end, "instrument_ids": ["SPY"]} if payload is None else payload
+        envelope = {"id": DeliveryTests.CLOSE_ID, "type": CLOSED, "schema_version": version,
+                    "event_time": end if at is None else at, "payload": payload}
+        if where == "pending":
+            return json.dumps(envelope, separators=(",", ":"))
+        entry = {"id": DeliveryTests.CLOSE_ID, "event_type": CLOSED, "schema_version": version,
+                 "event_time": envelope["event_time"], "payload": payload}
+        if not plain:
+            entry["envelope"] = envelope
+        return json.dumps(entry, separators=(",", ":"))
+
+    def saved_close_refusal(self, where, **close):
+        """check_saved_keys' refusal for one saved close, pending or in the outbox."""
+        text = self.saved_close(where, **close)
+        return self.saved_keys_refusal(pending=text) if where == "pending" else self.saved_keys_refusal(
+            outbox=(text,))
+
+    @staticmethod
+    def staged_close(end=None, at=None, payload=None):
+        """A damage for folded_bar_left_at: the saved close with its period_end end, event time at or payload
+        replaced in its entry and its envelope alike, its payload hash made again."""
+        def damage(item):
+            envelope = item.get("envelope", item)
+            body = dict(envelope["payload"]) if payload is None else payload
+            if end is not None:
+                body["period_end"] = end
+            for target in (item, envelope) if "envelope" in item else (item,):
+                target["payload"] = body
+                if at is not None or end is not None:
+                    target["event_time"] = at if at is not None else end
+            raw = json.dumps(body, separators=(",", ":"), allow_nan=False)
+            envelope["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
+            return json.dumps(item, separators=(",", ":"))
+        return damage
+
+    def test_a_queued_close_not_at_its_nyse_close_is_refused_at_start_naming_the_outbox_element(self):
+        for end, why in (("2027-01-14T20:00:00Z", "closes session 2027-01-14 at 2027-01-14T20:00:00Z, which is not "
+                                                  "that session's NYSE close 2027-01-14T21:00:00Z"),
+                         ("2027-11-26T21:00:00Z", "closes session 2027-11-26 at 2027-11-26T21:00:00Z, which is not "
+                                                  "that session's NYSE close 2027-11-26T18:00:00Z"),
+                         ("2027-01-16T21:00:00Z", "closes session 2027-01-16, which is not an NYSE trading day"),
+                         ("2031-01-15T21:00:00Z", "closes session 2031-01-15, in a year the NYSE calendar does not "
+                                                  "cover")):
+            with self.subTest(end=end):
+                self.setUp()
+                message = self.saved_close_refusal("outbox", end=end)
+                self.assertIn('\noutbox {}.outbox element 1: "{}" {}'.format(self.pending, self.CLOSE_ID, why),
+                              message)
+
+    def test_a_staged_close_not_at_its_nyse_close_is_refused_at_start_naming_the_staged_line(self):
+        self.assert_restart_refused(
+            "staged", '\nstaged [^\n]* line 5: "[^"]*" closes session 2027-01-12 at 2027-01-12T20:00:00Z, which is '
+                      'not that session\'s NYSE close 2027-01-12T21:00:00Z',
+            self.staged_close(end="2027-01-12T20:00:00Z"), kind=CLOSED)
+
+    def test_a_pending_close_not_at_its_nyse_close_is_refused_at_start_before_it_is_asked_again(self):
+        message = self.saved_close_refusal("pending", end="2027-01-14T20:00:00Z")
+        self.assertIn('\npending {}: "{}" closes session 2027-01-14 at 2027-01-14T20:00:00Z, which is not that '
+                      'session\'s NYSE close 2027-01-14T21:00:00Z'.format(self.pending, self.CLOSE_ID), message)
+        self.assertIn("a pending input was waiting and may already have released orders", message.split("\n")[-1])
+
+    def test_a_pending_close_with_a_nested_envelope_field_is_judged_on_its_own_type_and_payload(self):
+        # A pending input is the envelope itself (PendingInput.load checks no
+        # field set), so a nested envelope field, in any spelling, cannot hide
+        # its own close from the rule (ADR 0015, fail closed).
+        for nested in ({"envelope": {}}, {"Envelope": {"type": "x"}}):
+            with self.subTest(nested=nested):
+                self.setUp()
+                item = json.loads(self.saved_close("pending", end="2027-01-14T20:00:00Z"))
+                item.update(nested)
+                message = self.saved_keys_refusal(pending=json.dumps(item, separators=(",", ":")))
+                self.assertIn('\npending {}: "{}" closes session 2027-01-14 at 2027-01-14T20:00:00Z, which is not '
+                              'that session\'s NYSE close 2027-01-14T21:00:00Z'.format(self.pending, self.CLOSE_ID),
+                              message)
+
+    EVENT_TIME = ("closes session 2027-01-14 with event time 2027-01-14T13:30:00Z, which is not its period_end "
+                  "2027-01-14T21:00:00Z (ADR 0021)")
+
+    def test_a_queued_close_whose_event_time_is_not_its_period_end_is_refused_at_start(self):
+        message = self.saved_close_refusal("outbox", at="2027-01-14T13:30:00Z")
+        self.assertIn('\noutbox {}.outbox element 1: "{}" {}'.format(self.pending, self.CLOSE_ID, self.EVENT_TIME),
+                      message)
+
+    def test_a_staged_close_whose_event_time_is_not_its_period_end_is_refused_at_start(self):
+        self.assert_restart_refused(
+            "staged", '\nstaged [^\n]* line 5: "[^"]*" {}'.format(re.escape(self.EVENT_TIME.replace("-14", "-12"))),
+            self.staged_close(at="2027-01-12T13:30:00Z"), kind=CLOSED)
+
+    def test_a_pending_close_whose_event_time_is_not_its_period_end_is_refused_at_start(self):
+        message = self.saved_close_refusal("pending", at="2027-01-14T13:30:00Z")
+        self.assertIn('\npending {}: "{}" {}'.format(self.pending, self.CLOSE_ID, self.EVENT_TIME), message)
+
+    def test_a_saved_close_missing_or_adding_a_payload_field_is_refused_at_start_wherever_it_is_saved(self):
+        end = "2027-01-14T21:00:00Z"
+        fields = "closes a session with a payload that does not carry exactly the fields instrument_ids, period_end"
+        version = "is market.session.closed version 2, which the data job does not write"
+        cases = (("missing period_end", {"payload": {"instrument_ids": ["SPY"]}}, fields),
+                 ("missing instrument_ids", {"payload": {"period_end": end}}, fields),
+                 ("extra field", {"payload": {"period_end": end, "instrument_ids": ["SPY"], "note": 1}}, fields),
+                 ("Period_End", {"payload": {"Period_End": end, "instrument_ids": ["SPY"]}}, fields),
+                 ("version true", {"version": True}, "has no schema version"),
+                 ("version 1.0", {"version": 1.0}, "has no schema version"),
+                 ("version missing", {"version": None}, "has no schema version"),
+                 ("version 2", {"version": 2}, version))
+        for where in ("pending", "outbox", "plain outbox"):
+            for name, close, why in cases:
+                with self.subTest(where=where, case=name):
+                    self.setUp()
+                    plain = where == "plain outbox"
+                    text = self.saved_close(where.split()[-1], plain=plain, **close)
+                    if name == "version missing" and where != "pending":
+                        # The outbox loader already refuses an entry with no schema_version (check_at_start).
+                        continue
+                    if name == "version missing":
+                        item = json.loads(text)
+                        for target in (item, item.get("envelope", {})):
+                            target.pop("schema_version", None)
+                        text = json.dumps(item, separators=(",", ":"))
+                    message = (self.saved_keys_refusal(pending=text) if where == "pending"
+                               else self.saved_keys_refusal(outbox=(text,)))
+                    self.assertRegex(message, '\n{} [^\n]*: "{}" {}'.format(
+                        where.split()[-1], self.CLOSE_ID, re.escape(why)))
+        for name, payload in (("missing period_end", {"instrument_ids": ["SPY"]}),
+                              ("Period_End", {"Period_End": end, "instrument_ids": ["SPY"]})):
+            with self.subTest(where="staged", case=name):
+                self.setUp()
+                self.assert_restart_refused("staged", '\nstaged [^\n]* line 5: "[^"]*" {}'.format(
+                    re.escape(fields)), self.staged_close(payload=payload), kind=CLOSED)
+
+    def test_a_saved_close_that_cannot_be_parsed_is_refused_at_start_wherever_it_is_saved(self):
+        end = "2027-01-14T21:00:00Z"
+        events = "has an event time that is not an RFC 3339 time with its zone"
+        unread = "closes a session with no period_end that can be read"
+        cases = (("period_end no zone", {"end": "2027-01-14T21:00:00", "at": end}, unread),
+                 ("period_end impossible", {"end": "2027-02-30T21:00:00Z", "at": end}, unread),
+                 ("period_end out of range", {"end": "9999-12-31T23:00:00-05:00", "at": end}, unread),
+                 ("event_time a number", {"at": 1800000000}, events),
+                 ("event_time text", {"at": "yesterday"}, events),
+                 ("event_time impossible", {"at": "2027-02-30T21:00:00Z"}, events),
+                 ("event_time missing", {"at": None}, events),
+                 ("payload not an object", {"payload": ["SPY"]}, "has a payload that is not a JSON object"),
+                 ("ids empty", {"payload": {"period_end": end, "instrument_ids": []}},
+                  "closes a session whose instrument_ids is not a non-empty list"),
+                 ("ids unsorted", {"payload": {"period_end": end, "instrument_ids": ["SPY", "QQQ"]}},
+                  'closes a session whose instrument ids are not strictly ascending: "QQQ" follows "SPY"'),
+                 ("ids not UTF-8", {"payload": {"period_end": end, "instrument_ids": ["\ud800"]}},
+                  "closes a session whose instrument id 1 is not valid UTF-8 text"))
+        for where in ("pending", "outbox"):
+            for name, close, why in cases:
+                with self.subTest(where=where, case=name):
+                    self.setUp()
+                    if where == "outbox" and name in ("event_time missing", "payload not an object"):
+                        # The outbox loader already refuses these entries (check_at_start).
+                        continue
+                    text = self.saved_close(where, **{k: v for k, v in close.items() if v is not None})
+                    if name == "event_time missing":
+                        item = json.loads(text)
+                        for target in (item, item.get("envelope", {})):
+                            target.pop("event_time", None)
+                        text = json.dumps(item, separators=(",", ":"))
+                    message = (self.saved_keys_refusal(pending=text) if where == "pending"
+                               else self.saved_keys_refusal(outbox=(text,)))
+                    self.assertRegex(message, '\n{} [^\n]*: "{}" {}'.format(where, self.CLOSE_ID, re.escape(why)))
+        for name, damage, why in (
+                ("period_end impossible", self.staged_close(end="2027-02-30T21:00:00Z", at="2027-01-12T21:00:00Z"),
+                 unread),
+                ("ids unsorted", self.staged_close(payload={"period_end": "2027-01-12T21:00:00Z",
+                                                           "instrument_ids": ["SPY", "QQQ"]}),
+                 "closes a session whose instrument ids are not strictly ascending")):
+            with self.subTest(where="staged", case=name):
+                self.setUp()
+                self.assert_restart_refused("staged", '\nstaged [^\n]* line 5: "[^"]*" {}'.format(
+                    re.escape(why)), damage, kind=CLOSED)
+
+    def test_an_upgrade_with_one_bad_close_queued_and_another_staged_stops_before_anything_is_resumed_or_sent(self):
+        # An earlier build queued a part holding a close at the wrong hour (its
+        # staged copy alike) and staged a rest holding a close whose event time
+        # is not its period_end; the valid close between them is not named.
+        # Every bad close is named in one refusal, before anything is resumed.
+        import delivery
+        self.folded_bar_left_at("outbox", self.staged_close(end="2027-01-12T20:00:00Z"), CLOSED, chunk=6)
+        staged_path = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+        record_path = Path(self.pending + DELIVERED_SUFFIX)
+        lines = [json.loads(line) for line in staged_path.read_text().splitlines()]
+        closes = [n for n, e in enumerate(lines) if e["event_type"] == CLOSED]
+        self.assertEqual(len(closes), 3)
+        record = json.loads(record_path.read_text())
+        queued = record["batches"][-1]["staged"]["queued"]
+        self.assertLess(closes[0], queued, "the first close is in the queued part")
+        self.assertGreaterEqual(closes[1], queued, "the second and third are still staged")
+        texts = [json.dumps(e, separators=(",", ":")) for e in lines]
+        texts[closes[0]] = self.staged_close(end="2027-01-12T20:00:00Z")(lines[closes[0]])
+        texts[closes[2]] = self.staged_close(at="2027-01-14T13:30:00Z")(lines[closes[2]])
+        text = "".join(t + "\n" for t in texts)
+        staged_path.write_text(text)
+        record["batches"][-1]["staged"]["sha256"] = hashlib.sha256(text.encode()).hexdigest()
+        record_path.write_text(json.dumps(record, separators=(",", ":")))
+        outbox = json.loads(Path(self.pending + ".outbox").read_text())
+        element = next(n for n, e in enumerate(outbox, 1) if e["event_type"] == CLOSED)
+        message = str(self.assert_restart_refused(
+            "staged", "\noutbox [^\n]* element {}: [^\n]*closes session 2027-01-12 at 2027-01-12T20:00:00Z".format(
+                element), left=False))
+        self.assertRegex(message, "\nstaged [^\n]* line {}: [^\n]*closes session 2027-01-12 at".format(closes[0] + 1))
+        self.assertRegex(message, "\nstaged [^\n]* line {}: [^\n]*{}".format(closes[2] + 1, re.escape(self.EVENT_TIME)))
+        self.assertNotIn("2027-01-13", message, "the valid close is not named")
+        self.assertEqual(json.loads(record_path.read_text())["batches"][-1]["staged"]["queued"], queued)
+
+    def test_todays_valid_closes_pass_the_start_check_in_every_saved_place(self):
+        for end, at in (("2027-01-14T21:00:00Z", None), ("2027-01-14T16:00:00-05:00", "2027-01-14T21:00:00Z"),
+                        ("2027-11-26T18:00:00Z", "2027-11-26T13:00:00-05:00"),
+                        ("2027-07-15T20:00:00.000Z", "2027-07-15T16:00:00-04:00")):
+            for where in ("pending", "outbox", "plain outbox"):
+                with self.subTest(end=end, where=where):
+                    self.setUp()
+                    text = self.saved_close(where.split()[-1], end=end, at=at, plain=where == "plain outbox")
+                    if where == "pending":
+                        self.assertIsNone(self.saved_keys_refusal(pending=text, refused=False))
+                    else:
+                        self.assertIsNone(self.saved_keys_refusal(outbox=(text,), refused=False))
+        with self.subTest(where="staged"):
+            # An early close spelled with its New York offset, left staged,
+            # is read through the start scan and the restart goes on.
+            self.setUp()
+            self.folded_bar_left_at("staged", self.staged_close(end="2027-11-26T13:00:00-05:00"), CLOSED)
+            self.assert_restart_passes_the_saved_input_check()
+
+    def assert_restart_passes_the_saved_input_check(self):
+        """A restart gets past check_saved_keys: the next start step, the book basis check, is reached."""
+        import delivery
+
+        class Reached(Exception):
+            pass
+
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4), \
+                mock.patch.object(AdapterLoop, "_check_book_basis", side_effect=Reached):
+            restarted = self.loop()
+            with self.assertRaises(Reached):
+                restarted.start()
+            restarted.close()
+
+    def test_an_earlier_runs_staged_close_is_not_held_to_the_close_rule_at_start(self):
+        # Only a batch of the run now running can be resumed; an earlier
+        # run's batch is dropped, never sent (Deliverer.scan_staged_at_start;
+        # ADR 0027), so its bad close does not stop the start.
+        self.folded_bar_left_at("staged", self.staged_close(end="2027-01-12T20:00:00Z"), CLOSED)
+        record_path = Path(self.pending + DELIVERED_SUFFIX)
+        record = json.loads(record_path.read_text())
+        record["batches"][-1]["run"] = "run-earlier"
+        record_path.write_text(json.dumps(record, separators=(",", ":")))
+        self.assert_restart_passes_the_saved_input_check()
+
+    def test_saved_inputs_that_are_not_closes_are_not_held_to_the_close_rule(self):
+        # Only an input typed market.session.closed is a close; a bar, a
+        # retraction, the adapter's own snapshot, reconciliation and marks have
+        # no period_end rule here.
+        for kind in (BAR, "market.session.retracted", ACCOUNT_SNAPSHOT_TYPE, RECONCILIATION_TYPE, MARK,
+                     BROKER_SNAPSHOT_TYPE):
+            for where in ("pending", "outbox"):
+                with self.subTest(kind=kind, where=where):
+                    self.setUp()
+                    text = self.saved_close(where, payload={"note": 1}, at="yesterday").replace(
+                        '"' + CLOSED + '"', '"' + kind + '"')
+                    if where == "pending":
+                        self.assertIsNone(self.saved_keys_refusal(pending=text, refused=False))
+                    else:
+                        self.assertIsNone(self.saved_keys_refusal(outbox=(text,), refused=False))
 
     def test_a_saved_input_refusal_shows_each_field_name_masked_escaped_and_cut(self):
         # A damaged name is shown as the margin stops show an ID (relay's
@@ -2030,6 +2325,23 @@ class DeliveryTests(unittest.TestCase):
                 shown = lines[1].split(" states ", 1)[1].rsplit(" more than once", 1)[0]
                 self.assertLessEqual(len(shown), 64)
 
+    def test_a_saved_close_refusal_shows_its_instrument_ids_masked_and_cut(self):
+        # The out-of-order instrument IDs a close refusal quotes are shown as
+        # the margin stops show an ID (relay's _shown_name; ADR 0028).
+        for first, second in (("zDU1234567", "aDU7654321"), ("z" * 200, "y" + "x" * 200)):
+            with self.subTest(first=first[:12]):
+                self.setUp()
+                message = self.saved_close_refusal("pending", payload={"period_end": "2027-01-14T21:00:00Z",
+                                                                       "instrument_ids": [first, second]})
+                self.assertNotIn("1234567", message)
+                self.assertNotIn("7654321", message)
+                line = next(x for x in message.split("\n") if "strictly ascending" in x)
+                shown = line.split("strictly ascending: ", 1)[1]
+                later, earlier = shown.split(" follows ")
+                for name in (later, earlier):
+                    self.assertTrue(name.startswith('"'), name)
+                    self.assertLessEqual(len(name), 64, name)
+
     def test_a_saved_input_refusal_is_headed_for_saved_inputs_not_only_market_data(self):
         # The own and envelope field names of any saved input are held to the
         # rule (ADR 0015, fail closed), so a pending reconciliation with a
@@ -2045,6 +2357,9 @@ class DeliveryTests(unittest.TestCase):
                 self.assertTrue(message.startswith("Saved inputs refused at start: "), message)
                 self.assertNotIn("Saved market-data", message)
                 self.assertRegex(message, 'pending [^\n]*"(rec|bar)-1" states "[^"]*" more than once')
+                # Each line gives the rule it breaks; the heading names none.
+                self.assertRegex(message, 'more than once[^\n]*, so the engine could read a field other than the '
+                                          'adapter marks\n')
 
     def test_a_saved_input_refusal_with_a_pending_input_waiting_says_to_check_ibkr_before_the_file_list(self):
         # The last line, the one a failed-unit page shows, carries the

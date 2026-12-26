@@ -817,9 +817,10 @@ class AdapterLoop:
         # entry, cleanup can drop it or the relay can retry it (ADR 0019,
         # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
         check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
-        # A saved data-job input is held to its stream line's field-name rule
-        # before anything is resumed or sent (docs/manual/market-data.md,
-        # "What happens to the file"; ADR 0015, fail closed).
+        # A saved data-job input is held to its stream line's field-name rule,
+        # and a saved session close to its close rule (ADR 0021), before
+        # anything is resumed or sent (docs/manual/market-data.md, "What
+        # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
