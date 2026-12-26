@@ -31,8 +31,9 @@ const KindSellEnded Kind = "sell-ended"
 // retirement notice is routine (ADR 0026, amendments of 2026-10-22, "an
 // order the adapter can never send is retired", and 2026-12-05, "a Momentum
 // sell that ends unfilled pages once"). An ended sell is current only until
-// a decided momentum record of the sell's own account, under a rebalance ID
-// other than the sell's own, is recorded after it ended: the page says "the
+// a decided momentum record of the sell's own account and of a decision
+// session later than its own rebalance's is recorded after it ended: the page
+// says "the
 // next month-end decides afresh from IBKR's holdings"
 // (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026, point
 // 5, amended 2026-10-22). After that its alert is still returned, marked
@@ -41,8 +42,10 @@ const KindSellEnded Kind = "sell-ended"
 // so a sell that ends and is superseded between two deliveries is paged all
 // the same; a reporter whose state is new holds it back by its channel
 // baseline (ADR 0019, "Alerting"). A withheld decision, the owner's
-// clearance, the sell's own decision recorded again and a record that
-// cannot be read supersede nothing: the shares may still be held. With a
+// clearance, the sell's own decision recorded again (its withheld-picks copy
+// included), a record that cannot be read, and any record when either
+// session is unread or was recorded twice with different sessions supersede
+// nothing: the shares may still be held. With a
 // refusal mark the placement check refuses (placementProblem) it returns
 // none: the log keeps no verdict, and IncompleteSellAlerts cards each sell
 // released for sending instead (docs/manual/alerts-and-dashboard.md, "What
