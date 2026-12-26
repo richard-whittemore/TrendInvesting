@@ -267,11 +267,20 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// An open incident whose saved state refuses the hand restart (a guarded
 	// page: login status unknown, or IBKR's servers unreachable) and that IBC's
 	// own logout evidence now shows logged out is paged again under the same
-	// key: each channel's delivery time goes before the save below, so a failed
-	// send, a failed save or a stop repeats the page rather than missing it
-	// (docs/manual/server.md, "The Gateway is logged out"; ADR 0019,
-	// "Alerting").
-	repage := ev.ibcOut && h.Since != nil && (h.IBKRUnreachable || h.RestartOnly)
+	// key: each channel's delivery time goes here, before the firing's first
+	// save and before the guarded flag is cleared, so every saved state that
+	// has dropped the flag has dropped the delivery times too, and a failed
+	// send, a failed save or a stop repeats the page rather than missing it.
+	// The incident's observed and escalation clocks and its receipts stay:
+	// only the reminder clock restarts (docs/manual/server.md, "The Gateway is
+	// logged out"; ADR 0019, "Alerting").
+	if ev.ibcOut && h.Since != nil && (h.IBKRUnreachable || h.RestartOnly) {
+		for k := range sent {
+			if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && ch != "observed" && ch != "escalation" && !strings.Contains(ch, ":") {
+				delete(sent, k)
+			}
+		}
+	}
 	if ev.ibcOut && h.RestartOnly {
 		h.RestartOnly = false
 		if !h.StartFailing && h.Since != nil {
@@ -434,15 +443,6 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// an open incident (docs/manual/server.md, "Gateway healer").
 	if ev.ibcOut {
 		h.IBKRUnreachable = false
-		if repage {
-			// The incident's observed and escalation clocks and its receipts
-			// stay: only the reminder clock restarts.
-			for k := range sent {
-				if ch, alert, _ := strings.Cut(k, "|"); alert == key && ch != "observed" && ch != "escalation" && !strings.Contains(ch, ":") {
-					delete(sent, k)
-				}
-			}
-		}
 	} else if ev.ibkrUnreachable {
 		h.IBKRUnreachable = true
 	}
