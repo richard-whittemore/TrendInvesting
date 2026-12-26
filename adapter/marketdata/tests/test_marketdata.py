@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1012,6 +1013,17 @@ class RecordTest(unittest.TestCase):
         bad["bars"] = [bar("A"), object()]
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(TypeError):
+                record.write(os.path.join(d, "a", "b"), bad)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_record_nested_past_the_recursion_limit_creates_nothing(self):
+        bad = self.rec()
+        deep = []
+        for _ in range(sys.getrecursionlimit() + 100):
+            deep = [deep]
+        bad["bars"] = [bar("A"), deep]
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RecursionError):
                 record.write(os.path.join(d, "a", "b"), bad)
             self.assertEqual(os.listdir(d), [])
 

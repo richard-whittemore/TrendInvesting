@@ -107,9 +107,12 @@ def write(directory, record):
     could not be removed either), and a failure to remove the temporary
     file, with every sync done, raises NotCleanedUp.
     """
-    # The digest is taken over the canonical text chunk by chunk, so neither
-    # it nor its bytes is ever held whole; encoding the whole record here
-    # fails before any file or directory exists.
+    # The digest is taken over the canonical text chunk by chunk, so that
+    # text is never held whole, as a string or as bytes. Encoding the whole
+    # record here fails before any file or directory exists, and so does a
+    # record nested deeper than the interpreter's recursion limit (about
+    # 1,000 levels; recordings are a few levels deep), which raises
+    # RecursionError.
     digest = hashlib.sha256()
     for chunk in _CANONICAL.iterencode(record):
         digest.update(chunk.encode())
