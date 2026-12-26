@@ -506,7 +506,10 @@ grep -Fq 'could NOT be put back' "$work/out" || fail 'a lost snapshot engine doe
 # list the engine it holds: each is damaged, says why, keeps the mark, and
 # leaves the installed engine and BUILD as they are, even when the snapshot
 # holds no BUILD (docs/manual/server.md, "Release state").
-for damage in no-list linked-list unlisted-engine; do
+# A snapshot with no engine whose list is not empty, or that holds an operator,
+# is damaged too: keep_engine keeps an operator, and lists anything, only beside
+# an engine.
+for damage in no-list linked-list unlisted-engine listed-operator stray-operator; do
   fresh_server
   run v1.0.0 >/dev/null
   saved_engine=$TI_PREFIX/releases/.engine-before
@@ -517,6 +520,16 @@ for damage in no-list linked-list unlisted-engine; do
     no-list) why='has no readable checksums.txt' ;;
     linked-list) ln -s "$work/engine-list" "$saved_engine/initial/checksums.txt"; why='has no readable checksums.txt' ;;
     unlisted-engine) : >"$saved_engine/initial/checksums.txt"; why='holds a ti-engine its checksums.txt does not list' ;;
+    listed-operator | stray-operator)
+      rm "$saved_engine/initial/ti-engine"
+      cp "$TI_PREFIX/bin/operator" "$saved_engine/initial/"
+      if test "$damage" = listed-operator; then
+        printf '%s  operator\n' "$(sha "$saved_engine/initial/operator")" >"$saved_engine/initial/checksums.txt"
+      else
+        : >"$saved_engine/initial/checksums.txt"
+      fi
+      why='has no ti-engine but its checksums.txt is not empty or it holds an operator'
+      ;;
   esac
   : >"$saved_engine/pending"
   expect "retry with a $damage snapshot fails" nonzero "$(nonzero "$(run --engine v1.2.0)")"
@@ -2047,6 +2060,30 @@ says "the rollback to a lone kept checksum" 'nothing changed'
 says "the rollback to a lone kept checksum" '.ti-gateway-heal-installed is missing'
 all_are "a rollback refused for a lone kept checksum installs nothing" v1.1.0
 expect "current is still v1.1.0 after a rollback refused for a lone kept checksum" v1.1.0 "$(state current)"
+# A run killed between recording a kept copy's checksum and renaming the copy
+# into place leaves a checksum with no copy though nothing was replaced: the
+# next run is still refused (fail closed), and the refusal says that if the
+# installed program has the recorded checksum no copy was lost, and exactly
+# what to remove by hand; once that is removed the install goes on
+# (docs/manual/server.md, "If a release fails part way").
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
+heal_kept=$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed
+expect "an upgrade killed as it keeps a copy" 137 "$(FAKE_MV_KILL=$heal_kept run --engine v1.1.0 2>/dev/null)"
+rm -rf "$TI_PREFIX/releases/.lock"
+test -f "$heal_kept.sha256" && test ! -e "$heal_kept" || fail "the kill did not leave a checksum with no copy"
+expect "the run after a kill as it keeps a copy is refused" nonzero "$(nonzero "$(run --engine v1.1.0)")"
+says "the run after a kill as it keeps a copy" 'nothing installed'
+says "the run after a kill as it keeps a copy" 'no copy was lost'
+says "the run after a kill as it keeps a copy" "remove $heal_kept.sha256, and $heal_kept.tmp if it is there, by hand"
+expect "a run refused after a kill as it keeps a copy leaves the heal" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+rm -f "$heal_kept.sha256" "$heal_kept.tmp"
+expect "the run after the checksum is removed by hand succeeds" 0 "$(run --engine v1.1.0)"
+all_are "the run after the checksum is removed by hand installs every program" v1.1.0
+expect "the run after the checksum is removed by hand keeps the heal again" "$(sha "$heal_kept")" "$(head -n 1 "$heal_kept.sha256")"
 
 fresh_server
 run --engine v1.0.0 >/dev/null
@@ -3371,12 +3408,13 @@ expect "a failed install after it" 1 "$(run v1.2.0)"
 on "a failed install after it" v1.1.0 own
 state_is "a failed install after it" v1.1.0 v1.3.0
 # The same kill, but a program those copies were put back as is not that copy
-# now (lost, removed or replaced), or its copy has no recorded checksum: the
+# now (lost, removed or replaced), or its copy has no recorded checksum, or
+# its recorded checksum has no copy: the
 # next run keeps the copies, their checksums, the records and the mark, says
 # which and why, and stops for a person (docs/manual/server.md, "After an
 # install or rollback that died").
 kept_v110() { (cd "$TI_PREFIX/releases/v1.1.0" && for f in .*-installed .*-installed.sha256; do printf '%s %s\n' "$f" "$(sha "$f")"; done); }
-for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-start missing" "ti-gateway-start unsummed"; do
+for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-start missing" "ti-gateway-start unsummed" "ti-gateway-start copyless"; do
   lost=${case%% *} how=${case#* }
   what="a run after the rollback killed, with $lost $how"
   fresh_server
@@ -3389,6 +3427,7 @@ for case in "ti-gateway-start differs" "ti-gateway-heal differs" "ti-gateway-sta
     differs) fake_program "$TI_PREFIX/bin/$lost" "echo $lost lost" && why="its bytes differ from that copy" ;;
     missing) rm "$TI_PREFIX/bin/$lost" && why="it is not in $TI_PREFIX/bin" ;;
     unsummed) rm "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256" && why="no checksum was recorded for that copy" ;;
+    copyless) rm "$TI_PREFIX/releases/v1.1.0/.starter-installed" && why="its copy is missing, though its checksum was recorded" ;;
   esac
   kept_v110 >"$work/kept-before"
   expect "$what" 1 "$(run v1.3.0)"
