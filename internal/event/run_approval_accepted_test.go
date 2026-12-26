@@ -76,7 +76,7 @@ func TestTheAcceptanceStatesEveryKeyOnceAndExactly(t *testing.T) {
 	working := `{"decision_id":"d","decision_time":"2025-01-31T21:00:00Z","phase":"sells-working","client_order_ids":["o"]}`
 	for name, c := range map[string]struct{ raw, want string }{
 		"a repeated key": {`{` + base + `,"rebalance_in_progress":` + working + `,"rebalance_in_progress":null}`,
-			"the approval acceptance states rebalance_in_progress twice"},
+			"decode the run approval accepted record: the approval acceptance states rebalance_in_progress twice"},
 		"a case alias": {`{` + base + `,"rebalance_in_progress":null,"Rebalance_In_Progress":` + working + `}`,
 			"the approval acceptance states Rebalance_In_Progress, not rebalance_in_progress as its schema names it"},
 		"a nested repeat": {`{` + base + `,"rebalance_in_progress":{"decision_id":"d","decision_time":"2025-01-31T21:00:00Z","phase":"sells-working","phase":"buys-pending","client_order_ids":["o"]}}`,
@@ -85,7 +85,7 @@ func TestTheAcceptanceStatesEveryKeyOnceAndExactly(t *testing.T) {
 			"rebalance_in_progress.Client_Order_IDs, not rebalance_in_progress.client_order_ids"},
 		"a lone alias": {`{"Account_ID":"DUIRA","approval_id":"a","approval_sequence":2,"rebalance_in_progress":null}`,
 			"the approval acceptance states Account_ID, not account_id"},
-		"malformed JSON past the keys": {`{` + base + `,"rebalance_in_progress":null`, "decode the run approval accepted record"},
+		"malformed JSON: the existing syntax refusal, before the key walk": {`{` + base + `,"rebalance_in_progress":null`, "decode the run approval accepted record"},
 	} {
 		_, err := event.DecodeRunApprovalAccepted([]byte(c.raw), event.RunApprovalAcceptedSchemaVersion)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

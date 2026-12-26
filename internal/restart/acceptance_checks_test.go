@@ -1,8 +1,11 @@
 package restart_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,6 +119,69 @@ func TestAnAcceptanceStatingAKeyTwiceOrInAnotherCaseIsRefused(t *testing.T) {
 			checkAcceptanceRefused(t, entries, entries[2].Envelope.ID, c.want)
 		})
 	}
+}
+
+// writeAndRecover writes entries as a durable log on disk, one group per
+// input, under the configuration input's hash and strategy version, and
+// reads it back with journal.RecoverLog, as every production reader does.
+func writeAndRecover(t *testing.T, entries []journal.Entry) (journal.Recovery, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "run-1.log")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	log, err := journal.CreateLog(file, journal.NewLogHeader(entries[0].Envelope.ConfigurationHash, entries[0].Envelope.StrategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group []journal.Entry
+	for i, entry := range entries {
+		group = append(group, entry)
+		if i+1 == len(entries) || entries[i+1].Kind == journal.KindInput {
+			if err := log.Append(group); err != nil {
+				t.Fatalf("setup: append the group ending at entry %d: %v", i, err)
+			}
+			group = nil
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return journal.RecoverLog(bytes.NewReader(raw))
+}
+
+// TestAnAcceptanceStatingAKeyTwiceOrInAnotherCaseIsRefusedOnDisk pins which
+// layer refuses each case for a log read from disk: a repeated key refuses
+// the whole log in the journal's repeated-key walk (ADR 0027, "How it is
+// read"), before any restart reader sees it, while a lone case alias, which
+// the journal reads, is refused by the restart readers' shared decoder
+// (docs/manual/restart.md, "The IRA records which approval it accepted").
+// Both are fail closed: neither ever reads as "accepted none".
+func TestAnAcceptanceStatingAKeyTwiceOrInAnotherCaseIsRefusedOnDisk(t *testing.T) {
+	cases := acceptanceKeyCases("approval:ira")
+	t.Run("a repeated key", func(t *testing.T) {
+		entries := acceptedRun(t)
+		entries[2].Envelope.Payload = json.RawMessage(cases["a repeated key"].raw)
+		entries[2].Envelope.PayloadHash = event.HashPayload(entries[2].Envelope.Payload)
+		recovery, err := writeAndRecover(t, entries)
+		var repeated *journal.RepeatedKeyError
+		if !errors.As(err, &repeated) || len(recovery.Entries) != 0 {
+			t.Fatalf("RecoverLog = %d entries, %v; want the whole log refused with a *journal.RepeatedKeyError", len(recovery.Entries), err)
+		}
+	})
+	t.Run("a lone alias", func(t *testing.T) {
+		entries := acceptedRun(t)
+		entries[2].Envelope.Payload = json.RawMessage(cases["a lone alias"].raw)
+		entries[2].Envelope.PayloadHash = event.HashPayload(entries[2].Envelope.Payload)
+		recovery, err := writeAndRecover(t, entries)
+		if err != nil {
+			t.Fatalf("RecoverLog = %v; want the log read, its acceptance left to the restart readers", err)
+		}
+		checkAcceptanceRefused(t, recovery.Entries, entries[2].Envelope.ID, "the approval acceptance states Account_ID, not account_id")
+	})
 }
 
 // TestFollowChainRefusesAnEarlierIRALogsUnreadableAcceptance: the chain of

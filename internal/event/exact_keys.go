@@ -34,7 +34,7 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path, noun string) err
 	}
 	// A value no struct field walks into (a scalar, a time, or one under a
 	// key that names no field) is skipped whole, so the walk, and the path
-	// it builds, is bounded by the approval's type depth, not the input's.
+	// it builds, is bounded by the record's type depth, not the input's.
 	if (t.Kind() != reflect.Struct && t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || t == reflect.TypeFor[time.Time]() {
 		var skipped json.RawMessage
 		return decoder.Decode(&skipped)
@@ -95,8 +95,8 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path, noun string) err
 
 // jsonFields names each exported field of struct t by its json tag, or by
 // its Go name when it has none, as encoding/json names it. A field tagged
-// "-" is left out. Embedded structs are not followed: no approval type has
-// one.
+// "-" is left out. Embedded structs are not followed: no type walked here
+// has one.
 func jsonFields(t reflect.Type) map[string]reflect.Type {
 	fields := map[string]reflect.Type{}
 	for i := range t.NumField() {
