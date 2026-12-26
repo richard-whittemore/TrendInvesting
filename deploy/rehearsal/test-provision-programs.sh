@@ -179,6 +179,15 @@ cat >"$work/scenario.sh" <<'SCENARIO'
     printf '999999\n' >"$lock/pid"
     find "$bin" -print0 | xargs -0 ls -di | sort >"$work/takeover-tree"
   }
+  # With FAIL_STAMP_SORT=1 the second sort -u (the operator's stamp check, after
+  # the engine's) fails without printing anything.
+  sort() {
+    if test "${FAIL_STAMP_SORT:-0}" = 1 && test "$*" = -u; then
+      echo x >>"$work/sort-calls"
+      if test "$(wc -l <"$work/sort-calls")" -eq 2; then return 1; fi
+    fi
+    command sort "$@"
+  }
   date() { echo 20261115T120000Z; }
   mv() {
     record mv "$@"; guard "$@"
@@ -1017,6 +1026,28 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+# f2. The skip log names why the stamp was refused, not only that it was.
+reset_operator
+stage_operator 'bad/stamp'
+run_services
+operator_kept 'operator with a malformed build stamp'
+grep -Fq 'operator in '"$work/dist"' is a malformed build stamp, but' "$work/out" || fail "missing malformed-stamp diagnostic: $(cat "$work/out")"
+reset_operator
+stage_operator 'one-build'
+printf '\000buildinfo.Version=two-build\000' >>"$work/dist/operator"
+run_services
+operator_kept 'operator with two distinct build stamps'
+grep -Fq 'operator in '"$work/dist"' is more than one distinct build stamp, but' "$work/out" || fail "missing two-stamp diagnostic: $(cat "$work/out")"
+# f3. A stamp check that fails without a reason is not reported as no stamp:
+# the engine's check passes, the operator's sort step fails silently.
+reset_operator
+export FAIL_STAMP_SORT=1
+rm -f "$work/sort-calls"
+run_services
+unset FAIL_STAMP_SORT
+operator_kept 'operator whose build stamp could not be checked'
+grep -Fq 'operator in '"$work/dist"' is a build stamp that could not be checked, but' "$work/out" || fail "missing unchecked-stamp diagnostic: $(cat "$work/out")"
+if grep -Fq 'is no build stamp' "$work/out"; then fail "a failed stamp check was reported as no build stamp: $(cat "$work/out")"; fi
 # g. If BUILD is only a stamp prefix, services must leave both programs alone
 # (docs/manual/server.md, "Installing a build").
 mv "$work/dist/ti-engine" "$work/staged-engine"

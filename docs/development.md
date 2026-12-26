@@ -630,8 +630,10 @@ The `Makefile` names the exceptions:
 
 Interrupted by a TERM, HUP or INT, the runner ends only the processes it
 started ("Ending processes", below), even while it is blocked writing to a
-full pipe, except that a child ignoring TERM then gets no KILL until the
-reader drains. `make parallel-tests-test` runs its tests.
+full pipe: a child ignoring TERM is sent KILL by a one-shot timer `GRACE`
+seconds (10) after the first interrupting signal. The runner itself stays
+blocked until the reader drains or closes, and its temporary folders linger
+until then. `make parallel-tests-test` runs its tests.
 
 ## The uncovered-branch audit
 
@@ -735,7 +737,8 @@ session):
   group). It also refuses any pid above the largest 32-bit `pid_t`: kill(2)
   narrows a wider Go `int`, so pid 2^32 + 1 (target -(2^32 + 1)) would reach
   the kernel as -1, and pid 2^32 as 0. `procgroup.Kill` and `procgroup.WaitGone` are the only kill(2) callers in Go
-  (run.py's handler, below, is the one Python exception).
+  (run.py's `send`, below, is the one Python exception: TERM from its
+  interrupt handler, a timed KILL from its SIGALRM handler).
   `WaitGone` uses the same pid guard and only probes with signal 0; its
   polling is bounded and never sends a terminating signal. It treats EPERM
   from the probe as the group being gone: every service runs as one
@@ -760,20 +763,36 @@ session):
   whether that `sleep` still runs, and KILL to stand for a crash, where the
   command left running ends on a go-ahead file, never on a signal.
 - `scripts/parallel-tests/run.py` signals only the test processes it started
-  and still holds, and only when it is itself interrupted. Its signal handler
-  makes the one direct `os.kill` call outside a `Popen` handle in this
-  repository's non-test Python (a test driver may record or forward it), and a
-  source test pins it as run.py's only kill call site: no other use of the
-  `kill` name (the one `os.kill` mention must be the module-level
-  `kill = os.kill`, and the name is never otherwise bound by a def, argument,
-  import, `global` or store), `getattr` of a signalling name, `terminate` or
+  and still holds, and only when it is itself interrupted. Its `send`
+  function makes the one direct `os.kill` call outside a `Popen` handle in
+  this repository's non-test Python (a test driver may record or forward it),
+  and a source test pins it as run.py's only kill call site: `send` is
+  defined once at module level and called only as `send(signal.SIGTERM)` from
+  the interrupt handler and `send(signal.SIGKILL)` from the SIGALRM handler;
+  no other use of the `kill` or `send` name (the one `os.kill` mention must be
+  the module-level `kill = os.kill`, and neither name is otherwise bound by a
+  def, argument, import, `global` or store, or used as a value),
+  `getattr` of a signalling name, `terminate` or
   `kill` on any object but the two `Popen` handles of its ending, `killpg`,
   `send_signal`, `pidfd_send_signal`, `pidfd_open`, `os.wait`, `os.waitpid`,
-  and any string that runs `kill`, `pkill` or `killall`. It
-  records the first signal, then sends TERM, by its exact pid, to each child
+  and any string that runs `kill`, `pkill` or `killall`. The interrupt
+  handler records the first signal and the clock's reading then, then sends
+  TERM, by its exact pid, to each child
   it started whose "may be reaped" flag is clear, and only when the pid is an
   exact `int` with 1 < pid <= 2^31 - 1, so never -1, 0, 1 or a pid kill(2)
-  would narrow to one; it swallows any error and raises nothing. The flag is
+  would narrow to one; it swallows any error and raises nothing. On the first
+  signal only, after that TERM round, it arms a one-shot `setitimer` of
+  `GRACE` seconds (10); a later signal sends TERM again but neither re-arms the
+  timer nor moves the deadline, and a failing clock or timer stops no TERM.
+  The SIGALRM handler does nothing unless the run was interrupted; then it
+  sends KILL through `send`, with the same guards, so a child ignoring TERM
+  dies even while the run is blocked writing to a pipe nobody reads. SIGALRM's
+  handler is installed before the interrupt handlers and is never ignored
+  (later children would inherit that across exec) or set back to its default
+  (a pending timer would then end the run). The timer is cancelled
+  unconditionally at the end of each run of children, in `main`'s `finally`
+  before anything else, and again just after `main` puts the default actions
+  back, after which nothing can arm it. The flag is
   set just before every `Popen` call that can reap the child (poll, wait,
   terminate, kill) and cleared only when a poll says the child still runs, so
   a pid the run may have reaped is never a target. The handler avoids `Popen`
@@ -793,26 +812,30 @@ session):
   loop's check, up to that check, launches no child; and before its summary,
   so a signal recorded as the last child is read prints no success summary.
   Its ending ignores the signals, sends TERM to every child through its
-  `Popen` handle, waits for each and sends KILL after ten seconds, and only
-  then prints each one's output, so no KILL waits behind a print that blocks.
+  `Popen` handle, waits for them to one shared deadline, `GRACE` after the
+  first signal (or after the ending began, when no signal was recorded), sends
+  KILL to any still running, and only then prints each one's output, so no
+  KILL waits behind a print that blocks.
   Before its last check it flushes its output and puts back each signal's
   default action, so a signal after that check ends the run as that signal
-  rather than letting it return success. Its tests send TERM to one run or
-  driver process they started, by that process's own handle, or raise it
-  inside a driver process they started: at exactly that point, during the
-  start loop, as a start line is printed, inside a poll, between a reap and
-  its status, as the last child is read, after the last child ends and just
-  after the last check. Some leave the run's stdout pipe unread until it is
-  full, so the run is blocked writing when the TERM arrives. In a driver,
-  run.py's kill is a recorder that forwards a TERM only to a child that run
-  started and has neither reaped nor is reaping; one in-process test of the
-  pid bounds replaces `os.kill` itself and run.py's kill with recorders that
-  send nothing; and one driver ignores SIGCHLD and sends no signal at all.
-  Known limits: a child that ignores TERM while the run is blocked writing to
-  a stdout pipe whose reader has stopped draining but not closed gets no KILL
-  until the reader drains (KILL from the handler would need a timer), and
-  the run itself, blocked in a write, ends only once the reader drains or
-  closes, or by KILL while blocked in its ending's print, where the other
+  rather than letting it return success. Its tests send TERM, or once
+  SIGALRM, to one run or driver process they started, by that process's own
+  handle, or raise TERM inside a driver process they started: at exactly that
+  point, during the start loop, as a start line is printed, inside a poll,
+  between a reap and its status, as the last child is read, after the last
+  child ends, during the "discovered but not run" print, during the summary
+  print, as the default actions are put back and just after the last check.
+  Some leave the run's stdout pipe unread until it is full, so the run is
+  blocked writing when the TERM arrives. In a driver, run.py's kill is a
+  recorder that records `[name, signal]` and forwards a TERM or KILL only to a
+  child that run started and has neither reaped nor is reaping; the
+  in-process tests replace run.py's kill, its timer (`arm`) and, where time
+  matters, its clock with recorders and fakes, so no real timer is set in the
+  test process, and one of them, of the pid bounds, also replaces `os.kill`
+  itself; and one driver ignores SIGCHLD and sends no signal at all.
+  Known limits: the run itself, blocked in a write, ends only once the
+  reader drains or closes (its temporary folders linger until then), or by
+  KILL while blocked in its ending's print, where the other
   signals are ignored (every reader here drains: `make`, CI and the factory's
   `mc.sh` logs; a closed reader fails the write and the run ends its
   children). A signal that arrives while the summary itself is being printed
