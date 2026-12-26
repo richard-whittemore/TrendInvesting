@@ -39,7 +39,8 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // amended 2026-10-21). envelopes carry no journal kind, so a caller must
 // first pass the same entries through JournalAlerts, which refuses a
 // reconciliation result recorded as an input: only an engine decision
-// settles a pending cash read (ADR 0019). A kill-switch record that does
+// settles a pending cash read (ADR 0019). It also refuses an approval
+// acceptance outside its approval's input group (acceptancePlaced). A kill-switch record that does
 // not read is named as possibly engaged: the gate refuses every order while
 // it is (ADR 0026, point 3). ok is false when nothing is in force, since a
 // page means an incident: the alert then carries only its key and account.
