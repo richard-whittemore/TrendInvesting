@@ -379,3 +379,38 @@ func TestARefusalAfterAHandRestartsStartPagesTheLogoutAgain(t *testing.T) {
 		t.Fatalf("want the logged-out page again at once after the refusal, got %d pages", len(p.alerts))
 	}
 }
+
+// After a backward clock step whose correction cannot be saved, a delivery
+// time ahead of the clock still proves the grace had passed, so IBC's logout
+// pages at once rather than waiting the grace again by the stepped clock, and
+// the firing says the clock stepped back (docs/manual/server.md, "After a
+// clock step").
+func TestALogoutAfterABackwardClockStepIsPagedAtOnce(t *testing.T) {
+	g := newStandInGateway(t)
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	p := &policyRecorder{channel: "ntfy"}
+	pageUnknown(t, g, path, p)
+	if len(p.alerts) != 1 || !isUnknownPage(p.alerts[0]) {
+		t.Fatalf("setup: want one login-status-unknown page, got %+v", p.alerts)
+	}
+	g.ibc(append(append([]string{}, unknownLines...), stamp(tuesday(12, 4), ibcStopped))...)
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	writeErr := errors.New("disk full")
+	failStateWrites(t, writeErr)
+	err = gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) {
+		return gatewayUnitSample{active: true}, nil
+	}, "synthetic", sched, func() time.Time { return time.Time{} }, "", func(s string) { notes = append(notes, s) }, []sender{p}, nil, func() time.Time { return tuesday(12, 5) }, nil)
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("got %v, want the failed save", err)
+	}
+	if len(p.alerts) != 2 || !isLoggedOutPage(p.alerts[1]) {
+		t.Fatalf("IBC's logout after a backward clock step waited the grace again: %d pages", len(p.alerts))
+	}
+	if len(notes) == 0 || !strings.Contains(strings.Join(notes, "\n"), "stepped back by at least 5m") {
+		t.Errorf("the firing did not say the clock stepped back: %q", notes)
+	}
+}

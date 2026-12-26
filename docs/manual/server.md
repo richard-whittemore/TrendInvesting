@@ -2214,9 +2214,9 @@ restart window or a reset night, the quiet routing of a scheduled IBKR window
 the re-page does not restart. This happens once per change: a further firing
 with no change sends nothing until the reminder, and a change the other way
 (logged out, then a start that leaves the login status unknown) is not paged
-again but takes the new title at the next reminder. That start line still
-counts as a title that refuses a hand restart, so after a hand restart's start
-line a later refused login pages “IB Gateway is logged out” again at once; a
+again but takes the new title at the next reminder. That start line puts
+the incident back in the saved state that refuses a hand restart, so after a
+hand restart's start line a later refused login pages “IB Gateway is logged out” again at once; a
 repeated page is accepted where a missed one is not, and the start program's
 refusal limit bounds the repeats. A failed send, a failed state save or a stop
 at that firing repeats the page at the next firing rather than losing it.
