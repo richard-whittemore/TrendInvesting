@@ -1257,11 +1257,26 @@ class ProbeEvidenceTests(ProbeTests):
         path.write_text("\n".join(lines) + "\n")
         return path
 
-    def test_a_resumed_batch_this_start_delivered_that_drew_no_decision_says_so(self):
+    def test_a_resumed_batch_is_not_said_to_have_drawn_no_decision(self):
+        # Its earlier part went before the stop: a decision may be in the record this start did not read.
         rule = "the first is made at the close of a month's last session, from the morning delivery after it"
         status, lines = self.probe_unchained(self.resumed_journal(self.restamped("momentum/1.48.0+abc")))
         self.assertEqual(status, 0, lines)
-        self.assertIn("probe: no decision yet: this start's batch drew no decision; " + rule, lines)
+        self.assertIn("probe: no decision yet: " + rule, lines)
+        self.assertFalse(any("drew no decision" in l for l in lines), lines)
+
+    def test_a_batch_with_inputs_struck_off_is_not_said_to_have_drawn_no_decision(self):
+        # Struck-off inputs were already committed: their decision may be in the record this start did not read.
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+
+        def struck(line):
+            m = re.search(r" answered=(\d+) struck=0", line)
+            return line.replace(m.group(0), " answered={} struck=1".format(int(m.group(1)) - 1)) if m else line
+        lines = [struck(l) if OUTCOME in l else l for l in self.restamped("momentum/1.48.0+abc").read_text().splitlines()]
+        status, out = self.probe_unchained(self.written(lines))
+        self.assertEqual(status, 0, out)
+        self.assertIn("probe: no decision yet: " + rule, out)
+        self.assertFalse(any("drew no decision" in l for l in out), out)
 
     def test_a_batch_that_never_reached_the_engine_whole_is_not_said_to_have_drawn_no_decision(self):
         rule = "the first is made at the close of a month's last session, from the morning delivery after it"

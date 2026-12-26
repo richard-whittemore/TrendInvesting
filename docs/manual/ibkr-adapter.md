@@ -1003,14 +1003,17 @@ the month-end wording above for Momentum ([momentum](momentum.md), "1. When"),
 for Boost ([Boost](boost.md), "The rule in plain words"; "Before the first
 decision: the warm-up", where sessions before the first decision session only
 feed the readings), and `no decision yet: this start recorded no target
-decision` for a log of any other strategy. When this start's latest batch was delivered whole (fresh, or resumed after a
-stop with its remaining inputs delivered) and no decision came back, the note
-says so first and then gives the
+decision` for a log of any other strategy. When this start's latest batch was delivered whole, every input of it answered
+by this start (none struck off as already committed, and not a batch resumed
+after a stop), and no decision came back, the note says so first and then gives the
 strategy's wording: `no decision yet: this start's batch drew no decision; <the
 wording above>` (for a log of any other strategy, only `no decision yet: this
 start's batch drew no decision`). A batch that was queued but did not reach the engine whole (waiting, dropped or without an
 outcome) gets the strategy's plain wording, never "drew no decision": the batch
-check names it as a failure. The note is never a failure itself. No decision is
+check names it as a failure. So does a batch with inputs struck off as already
+committed, or one resumed after a stop: the probe reads decisions only for inputs
+this start answered, so the decision may be in the record already, and the
+schedule wording is all the note can say. The note is never a failure itself. No decision is
 the normal result for a Momentum batch whose sessions hold no month's last
 session ([Momentum](momentum.md), "1. When") and for Boost's warm-up sessions
 before the first decision session ([Boost](boost.md), "Before the first
