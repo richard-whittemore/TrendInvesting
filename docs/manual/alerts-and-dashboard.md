@@ -3363,6 +3363,10 @@ information only and pages nothing.
   reading stood on: when an earlier run's last reading failed and was stamped
   at read time, say the next morning, a later run's valid reading of the
   close before it still gives that close's point and counts in the average.
+  An earlier run's reading whose paired broker snapshot is unreadable
+  likewise holds no close across runs, so a later run's valid reading of that
+  close counts in the costs' average although that close's point stays
+  unknown.
   When paired closes bracket a session with no account point, every deposit
   or withdrawal inside that gap is counted at the **end of the gap for the
   account's time-weighted return**, because there is no account point inside

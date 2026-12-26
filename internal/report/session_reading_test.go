@@ -517,6 +517,49 @@ func TestASharedCloseKeepsTheEarlierRunsReadingAcrossRestart(t *testing.T) {
 	}
 }
 
+// A run whose first reading repeats an earlier run's close still holds that
+// reading's cash form for its own run, so a later snapshot of the run that
+// states cash differently is refused whether the run is current or earlier:
+// the close counts once, the refused snapshot never (manual, "Reading the
+// figures").
+func TestASharedCloseKeepsItsRunsCashFormAcrossRestart(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.snapshot(2, 17000, 0)
+	next.bar(2, "SPY", 100)
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				var nets []float64
+				for _, p := range got.Equity.Points {
+					nets = append(nets, p.Net)
+				}
+				if !reflect.DeepEqual(nets, []float64{10000, 10001}) || got.Costs.AverageNetLiquidation != 10000.5 {
+					t.Errorf("%s: points %v, average %v; want [10000 10001] and 10000.5", path, nets, got.Costs.AverageNetLiquidation)
+				}
+			}
+		})
+	}
+}
+
 // An earlier run's failed reading, stamped at its read time after a close,
 // does not hide a later run's valid reading of that close: only a reading
 // that stood holds a close for its run, so the point and the costs' average

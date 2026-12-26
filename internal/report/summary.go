@@ -641,13 +641,19 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				// whether or not an earlier run already read this close.
 				unreadablePairs[p.AsOf.UTC()] = true
 			}
-			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && (!p.AsOf.After(runLast) || cash != runCash)) {
+			if err != nil || p.AccountID != account || (runTaken && (!p.AsOf.After(runLast) || cash != runCash)) {
 				if err != nil {
 					unknown[accountPointDate(e)] = true
 				}
 				continue
 			}
+			// The run's own order is kept before the cross-run skip, as the
+			// current run's is, so a close an earlier run already read still
+			// fixes this run's cash form.
 			runTaken, runLast, runCash = true, p.AsOf, cash
+			if taken && !p.AsOf.After(last) {
+				continue
+			}
 			if failed[i] == noReadingFailure {
 				taken, last = true, p.AsOf
 			}
