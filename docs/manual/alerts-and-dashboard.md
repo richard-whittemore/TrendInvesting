@@ -121,7 +121,11 @@ restart still waiting for its login, the title is “IB Gateway: IBKR's servers
 treated as unreachable (login status unknown)”, with the same no-hand-restart
 remedy: only IBC's own logout or refused-login lines select “IB Gateway is logged
 out”, and that page dates the outage from when it was first observed, since
-the logout itself may be newer.
+the logout itself may be newer. When that logout evidence arrives after the
+incident was paged under either title that refuses a hand restart, the
+logged-out page goes at the next firing, once, under the same incident key,
+rather than waiting for the reminder; the change the other way waits for the
+reminder ([The Gateway is logged out](server.md#the-gateway-is-logged-out)).
 The host Gateway incident key, detection grace, routing, reminders and
 resolution are unchanged; the host's Gateway state keeps the notice selected
 (`ibkr_unreachable`) until the incident closes or IBC shows a logout. Inside a scheduled window or
