@@ -838,7 +838,10 @@ it does not know and stops, where it would pass over a type it does not know
   left of one that filled in part; the log has no session after the stop, so
   there may be no such alert at all. If the report ended a sale with shares
   unsold, its "sell ended" alert says the engine stopped and plans no more
-  buys. **Check the sale at IBKR before you sell anything.**
+  buys, and so does any other sale's "sell ended" alert from that log, its
+  history and cannot-be-told wordings included: each says to start no run
+  from the log until the cause is found. **Check the sale at IBKR before you
+  sell anything.**
 - **The adapter does not start on the log**, for either strategy, refuses the buys
   of a Momentum rebalance (`adapter-limit:sell-fills`), and
   `relay.py acknowledge-late-fill` refuses to read it.
