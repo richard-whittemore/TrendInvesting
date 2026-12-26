@@ -465,7 +465,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// (ev.out). The saved remedy alone establishes neither a current loss nor
 	// which adapters are affected, so it says only that the incident is open.
 	if h.IBKRUnreachable {
-		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and this check shows no IBC logout."
+		known := "The Gateway incident is still open. IBKR's servers were reported unreachable, or treated as unreachable while the Gateway was starting, earlier in it, and this check shows no IBC logout."
 		if restartOut && !ev.ibkrUnreachable && !ev.out {
 			known += " The Gateway keeps failing to start."
 		}

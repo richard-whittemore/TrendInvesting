@@ -84,7 +84,9 @@ type gatewayEvidence struct {
 	// (docs/manual/server.md, "The Gateway is logged out").
 	ibkrUnreachable bool
 	// starting selects wording only: IBC's newest login event is a start
-	// line, or a restart's login screen, with no completed login since; it
+	// line (`starting IBC` or `cannot start IBC`), a restart's login screen,
+	// a `Login has completed` line that is not a login, or the start script's
+	// `reset wait: interrupted by stop`, with no completed login since; it
 	// is not IBC logout evidence (docs/manual/server.md, "The Gateway is
 	// logged out").
 	starting bool
