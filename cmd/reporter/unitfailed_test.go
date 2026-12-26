@@ -53,7 +53,9 @@ func newStandInSystemd(t *testing.T) standInSystemd {
 		"case $1 in show) ;; *) exit 2 ;; esac\n" +
 		"if grep -qx \"$unit\" " + d + "/broken 2>/dev/null; then exit 1; fi\n" +
 		"if grep -qx \"$unit\" " + d + "/failed; then echo ActiveState=failed; elif grep -q \"^$unit=\" " + d + "/states; then grep \"^$unit=\" " + d + "/states | sed 's/^[^=]*=/ActiveState=/'; else echo ActiveState=active; fi\n" +
-		"echo ExecMainStartTimestamp=@946684800\necho NRestarts=0\necho SubState=running\necho InvocationID=$(cat " + d + "/invocation)\n"
+		"echo ExecMainStartTimestamp=@946684800\necho NRestarts=0\n" +
+		"if grep -q \"^$unit=\" " + d + "/substates 2>/dev/null; then grep \"^$unit=\" " + d + "/substates | sed 's/^[^=]*=/SubState=/'; else echo SubState=running; fi\n" +
+		"echo InvocationID=$(cat " + d + "/invocation)\n"
 	journalctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
 		"for a; do case $a in -q) q=1 ;; _SYSTEMD_INVOCATION_ID=*) f=own-${a#*=} ;; INVOCATION_ID=*) f=systemd-${a#*=} ;; esac; done\n" +
 		"if test -e " + d + "/$f; then cat " + d + "/$f\nelif test -z \"$q\" || test -e " + d + "/noisy; then echo '-- No entries --'; fi\nexit 0\n"
@@ -103,6 +105,12 @@ func (s standInSystemd) fail(units ...string) {
 // state sets unit's ActiveState when it is not failed (activating while a run is in flight, inactive once it ended well).
 func (s standInSystemd) state(unit, state string) {
 	_ = os.WriteFile(filepath.Join(s.dir, "states"), []byte(unit+"="+state+"\n"), 0o600)
+}
+
+// subState sets unit's SubState (running when unset), such as exited for a
+// oneshot that loaded and remains after exit.
+func (s standInSystemd) subState(unit, sub string) {
+	_ = os.WriteFile(filepath.Join(s.dir, "substates"), []byte(unit+"="+sub+"\n"), 0o600)
 }
 
 // breaks makes `systemctl show` fail for unit, as a timeout would.
@@ -1508,7 +1516,7 @@ func TestADataJobSampleThatCannotBeTakenNeitherFailsTheFiringNorSkipsTheEnginesS
 	if n := pagesFor(r, ntfyHost, "ti-adapter-boost.service"); n != 1 {
 		t.Errorf("the adapter's backup page went %d times, want 1", n)
 	}
-	for _, want := range []string{dataJob, "trading units were checked", "data job's resolve and backup page are skipped"} {
+	for _, want := range []string{dataJob, "trading units were checked", "resolve-only unit's resolve and backup page are skipped"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the log line lacks %q: %q", want, out.String())
 		}
@@ -1552,6 +1560,93 @@ func TestADataJobPageThatCannotBeDeliveredIsLoggedRetriedAndNeverFailsTheFiringO
 	}
 	if n := pagesFor(flaky.relay, pdHost, dataJob); n != 1 {
 		t.Errorf("the incidents channel took %d pages, want 1", n)
+	}
+}
+
+// A resolve-only unit that is not a data job (the Gateway port guard) is
+// named, with what could not be done, in the soft-failure log line, and the
+// line never calls it a data job (docs/manual/server.md, "A failed unit").
+func TestAResolveOnlyGuardSoftFailureIsLoggedByItsUnitAndOperationNotAsADataJob(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	t.Run("sample", func(t *testing.T) {
+		r := &relay{sent: map[string][]string{}}
+		systemd := newStandInSystemd(t)
+		systemd.breaks(guard)
+		dir := t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+			"-units", "ti-adapter-boost.service", "-resolve-units", guard, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
+			t.Fatalf("a guard sample that failed failed the firing: %v", err)
+		}
+		if !strings.Contains(out.String(), guard) || !strings.Contains(out.String(), "resolve-only unit") {
+			t.Errorf("the log line does not name the guard as a resolve-only unit: %q", out.String())
+		}
+		if strings.Contains(out.String(), "data job") {
+			t.Errorf("the log line calls the guard a data job: %q", out.String())
+		}
+	})
+	t.Run("page", func(t *testing.T) {
+		flaky := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: ntfyHost, failBody: guard}
+		systemd := newStandInSystemd(t)
+		systemd.fail(guard)
+		dir := t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+			"-units", "ti-adapter-boost.service", "-resolve-units", guard, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args = withPassingClock(t, args)
+		if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: flaky}); err != nil {
+			t.Fatalf("an undeliverable guard page failed the firing: %v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), guard+": page:") {
+			t.Errorf("the log line does not name the guard and the page that failed: %q", out.String())
+		}
+		if strings.Contains(out.String(), "data job") {
+			t.Errorf("the log line calls the guard a data job: %q", out.String())
+		}
+	})
+}
+
+// The Gateway port guard's incident ends only on evidence that it loaded:
+// active with SubState=exited, the normal state of its oneshot with
+// RemainAfterExit=yes. Inactive (stopped, or never loaded) keeps the incident
+// open, failing closed (docs/manual/server.md, "A failed unit").
+func TestTheGatewayGuardsIncidentIsResolvedOnlyOnceItIsActiveAndExited(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(guard)
+	dir := t.TempDir()
+	fire := func(at time.Time) {
+		t.Helper()
+		var out bytes.Buffer
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
+			"-units", "ti-adapter-boost.service", "-resolve-units", guard, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args = withPassingClock(t, args)
+		if err := run(args, twoChannels(), func() time.Time { return at }, &out, &http.Client{Transport: r}); err != nil {
+			t.Fatalf("firing at %s: %v\n%s", at, err, out.String())
+		}
+	}
+	fire(t0.Add(time.Hour))
+	if n := pagesFor(r, ntfyHost, guard); n != 1 {
+		t.Fatalf("the guard's failure paged %d times, want 1", n)
+	}
+	resolves := func() int { return count(r.to(pdHost), `"event_action":"resolve"`) }
+	for i, sub := range []string{"dead", "running"} {
+		state := map[string]string{"dead": "inactive", "running": "active"}[sub]
+		systemd.fail()
+		systemd.state(guard, state)
+		systemd.subState(guard, sub)
+		fire(t0.Add(time.Duration(2+i) * time.Hour))
+		if n := resolves(); n != 0 {
+			t.Errorf("a guard seen %s (%s) resolved its incident %d times, want it kept open", state, sub, n)
+		}
+	}
+	systemd.state(guard, "active")
+	systemd.subState(guard, "exited")
+	fire(t0.Add(4 * time.Hour))
+	if n := resolves(); n != 1 {
+		t.Errorf("a guard seen active (exited) resolved its incident %d times, want 1", n)
 	}
 }
 

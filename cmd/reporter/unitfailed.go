@@ -815,11 +815,12 @@ func secretValues(getenv func(string) string, secretsFile string) []string {
 type unitSample struct {
 	failed     bool
 	state      string // systemd's ActiveState
+	subState   string // systemd's SubState
 	invocation string
 }
 
 // sampleUnits asks systemd for the state and invocation of each unit
-// (`systemctl show -p ActiveState -p InvocationID`). A systemctl that cannot
+// (`systemctl show -p ActiveState -p SubState -p InvocationID`). A systemctl that cannot
 // be run, does not answer, or answers an ActiveState systemd does not define
 // (knownActiveStates) is an error, never "none failed": an unchecked unit is
 // not a healthy one. Each such unit is left out of the samples and named in
@@ -852,15 +853,27 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered ActiveState=%q, which is not a state systemd defines: %s", unit, state, consequence))
 			continue
 		}
-		samples[unit] = unitSample{failed: state == "failed", state: state, invocation: props["InvocationID"]}
+		samples[unit] = unitSample{failed: state == "failed", state: state, subState: props["SubState"], invocation: props["InvocationID"]}
 	}
 	return samples, errors.Join(failures...)
 }
 
-// showUnit is `systemctl show -p ActiveState -p InvocationID <unit>`, read
-// into its properties, with no judgement of what they say.
+// gatewayGuardUnit is the Gateway port guard, a oneshot with
+// RemainAfterExit=yes (deploy/systemd/ti-gateway-guard.service).
+const gatewayGuardUnit = "ti-gateway-guard.service"
+
+// guardLoaded is whether a sample shows the guard's rules loaded: active with
+// SubState=exited, its oneshot's state after a successful load. Inactive
+// (stopped or never loaded) is not that evidence (docs/manual/server.md,
+// "A failed unit").
+func guardLoaded(sample unitSample) bool {
+	return sample.state == "active" && sample.subState == "exited"
+}
+
+// showUnit is `systemctl show -p ActiveState -p SubState -p InvocationID
+// <unit>`, read into its properties, with no judgement of what they say.
 func showUnit(systemctl, unit string) (map[string]string, error) {
-	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "InvocationID", unit)
+	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", unit)
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
@@ -937,7 +950,8 @@ func splitUnits(list string) []string {
 // once (failedRun), and not again while it is among the newest resolved runs
 // (the bounded handled record, written in the same save as the removal), and an inactive or active
 // unit under any run resolves its episode (ADR 0019, "Alerting": each
-// incident once). The returned errors split by cause: a failure to deliver or
+// incident once), except the Gateway port guard, which resolves only when
+// active with SubState=exited (guardLoaded). The returned errors split by cause: a failure to deliver or
 // sample for a resolve-only unit is soft (logged by the caller and retried at
 // the next firing), and every other error, including any failure to persist
 // the record, is hard and fails the firing (ADR 0019: delivery state is
@@ -961,7 +975,10 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		for _, unit := range append(append([]string{}, units...), resolveOnly...) {
 			sample := samples[unit]
 			resolves := slices.Contains(resolveOnly, unit)
-			fail := func(err error) {
+			// A resolve-only unit's soft error names the unit and what could
+			// not be done (op, a page or a resolve), since several kinds of
+			// unit are only resolved (checkResolveUnits).
+			fail := func(op string, err error) {
 				if err == nil {
 					return
 				}
@@ -974,7 +991,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					hardErrs = append(hardErrs, persist)
 				}
 				if other != nil {
-					softErrs = append(softErrs, other)
+					softErrs = append(softErrs, fmt.Errorf("%s: %s: %w", unit, op, other))
 				}
 			}
 			if resolves {
@@ -986,6 +1003,12 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				sample = now
 				if !sample.failed && sample.state != "inactive" && sample.state != "active" {
 					// A retry in flight (activating): the failure is not over.
+					continue
+				}
+				if !sample.failed && unit == gatewayGuardUnit && !guardLoaded(sample) {
+					// The guard's incident ends only once its rules are known
+					// loaded; stopped or never loaded keeps it open, failing
+					// closed (docs/manual/server.md, "A failed unit").
 					continue
 				}
 			}
@@ -1024,9 +1047,9 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				case resolves:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, routed))
 				default:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, routed))
 				}
 				continue
 			}
@@ -1056,7 +1079,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					continue
 				}
 				handleRuns(u, unit, key, invocation, at)
-				fail(resolveKey(u, key, senders, setAside, at))
+				fail("resolve", resolveKey(u, key, senders, setAside, at))
 			}
 		}
 		if changed {

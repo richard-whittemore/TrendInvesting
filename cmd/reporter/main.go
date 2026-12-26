@@ -589,12 +589,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if unitsErr == nil && len(tradingUnits)+len(resolveOnly) > 0 {
 		recordAtUnitStep = recordThere()
 		soft, hard := unitStep(unitStatePath, tradingUnits, resolveOnly, unitSamples, sampledAt, *journalctl, secretValues(getenv, *secretsFile), senders, setAside, now(), now, near, *repeat, windowNow, func(unit string) (unitSample, error) {
-			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only the data job's resolve and backup page are skipped at this firing")
+			samples, err := sampleUnitsFor(*systemctl, []string{unit}, "the trading units were checked; only this resolve-only unit's resolve and backup page are skipped at this firing")
 			return samples[unit], err
 		}, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, policy)
 		recordAtUnitStep = recordAtUnitStep || recordThere()
 		if soft != nil {
-			_, _ = fmt.Fprintln(out, "reporter: the data job's page or resolve could not be completed and is retried at the next firing: "+soft.Error())
+			_, _ = fmt.Fprintln(out, "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: "+soft.Error())
 		}
 		if hard != nil {
 			failures = append(failures, hard)
