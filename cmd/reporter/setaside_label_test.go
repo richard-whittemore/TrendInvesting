@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,8 @@ type labelBench struct {
 	through http.RoundTripper
 	// noCancel makes every Pushover cancel go unanswered.
 	noCancel bool
+	// onCancel, when set, is called as each Pushover cancel is sent.
+	onCancel func()
 }
 
 func newLabelBench(t *testing.T, channels string) *labelBench {
@@ -59,8 +62,11 @@ func (lb *labelBench) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Host == "api.pushover.net" {
 		lb.mu.Lock()
 		lb.paths = append(lb.paths, req.URL.Path)
-		noCancel := lb.noCancel
+		noCancel, onCancel := lb.noCancel, lb.onCancel
 		lb.mu.Unlock()
+		if onCancel != nil && strings.HasSuffix(req.URL.Path, "/cancel.json") {
+			onCancel()
+		}
 		if noCancel && strings.HasSuffix(req.URL.Path, "/cancel.json") {
 			return nil, errors.New("synthetic: the cancel got no answer")
 		}
@@ -106,6 +112,17 @@ func (lb *labelBench) setCount(count int) {
 	if err := os.WriteFile(lb.path, raw, 0o600); err != nil {
 		lb.t.Fatal(err)
 	}
+}
+
+// pushoverPages counts the set-aside pages sent on Pushover.
+func (lb *labelBench) pushoverPages() int {
+	n := 0
+	for _, m := range lb.b.relay.to("api.pushover.net") {
+		if strings.Contains(m, url.QueryEscape("the reporter cannot deliver to "+issuesChannel)) {
+			n++
+		}
+	}
+	return n
 }
 
 func (lb *labelBench) pages() int {
@@ -239,10 +256,11 @@ func (lb *labelBench) asideReceipt(pending bool) bool {
 	return slices.ContainsFunc(lb.state().Keys, func(k string) bool {
 		ch, key, _ := strings.Cut(k, "|")
 		if pending {
-			ch, pending = strings.CutPrefix(ch, "cancel:")
-			if !pending {
+			receipt, isCancel := strings.CutPrefix(ch, "cancel:")
+			if !isCancel {
 				return false
 			}
+			ch = receipt
 		}
 		return strings.HasPrefix(ch, "receipt:pushover:") && strings.HasPrefix(key, "channel-refused:")
 	})
@@ -380,5 +398,92 @@ func TestAnUnansweredSetAsideCancelDoesNotStopALaterStepsPage(t *testing.T) {
 	}
 	if !lb.asideReceipt(true) {
 		t.Fatal("the unanswered cancel dropped its cancel request")
+	}
+}
+
+// A pending cancel of the ended incident's emergency holds back no channel's
+// page of the next incident: the count refused again while the cancel is
+// still unanswered pages on Pushover as on ntfy (ADR 0019, "Alerting": once
+// per incident, a page is never withheld; alerts-and-dashboard.md, "Paging
+// invariant").
+func TestAnUnansweredSetAsideCancelDoesNotWithholdTheNextIncidentsPushoverPage(t *testing.T) {
+	lb := newLabelBench(t, "ntfy,pushover,"+issuesChannel)
+	lb.withPushover()
+	posted := lb.warmUp()
+	lb.setCount(-1)
+	if err := lb.fire(3); err == nil {
+		t.Fatal("want the firing under the refused count to fail")
+	}
+	if got := lb.pushoverPages(); got != 1 {
+		t.Fatalf("first refused count: %d set-aside pages on Pushover, want 1", got)
+	}
+	lb.setCount(posted)
+	lb.noCancel = true
+	if err := lb.fireAfter(3, time.Minute); err == nil {
+		t.Fatal("want the firing with the cancel unanswered to fail")
+	}
+	if !lb.asideReceipt(true) {
+		t.Fatal("the unanswered cancel dropped its cancel request")
+	}
+	lb.setCount(-1)
+	if err := lb.fireAfter(3, 2*time.Minute); err == nil {
+		t.Fatal("want the firing under the second refused count to fail")
+	}
+	if got := lb.pages(); got != 2 {
+		t.Fatalf("second refused count: %d set-aside pages on ntfy, want 2", got)
+	}
+	if got := lb.pushoverPages(); got != 2 {
+		t.Fatalf("second refused count: %d set-aside pages on Pushover, want 2: the pending cancel withheld the page", got)
+	}
+}
+
+// The end of the set-aside incident is saved before the firing's later
+// steps, so a firing stopped before its end (systemd stops one at its
+// TimeoutStartSec, or the host restarts) still lets the next refused count
+// page; only the emergency's cancel waits for the end of the firing (ADR
+// 0019, "Alerting": once per incident, a page is never withheld;
+// alerts-and-dashboard.md, "Paging invariant").
+func TestAFiringStoppedBeforeTheSetAsideCancelStillEndsTheIncident(t *testing.T) {
+	lb := newLabelBench(t, "ntfy,pushover,"+issuesChannel)
+	lb.withPushover()
+	posted := lb.warmUp()
+	lb.setCount(-1)
+	if err := lb.fire(3); err == nil {
+		t.Fatal("want the firing under the refused count to fail")
+	}
+	lb.setCount(posted)
+	// The state on disk when the cancel is sent is what a firing stopped
+	// there leaves behind.
+	var stopped []byte
+	lb.onCancel = func() {
+		raw, err := os.ReadFile(lb.path)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		stopped = raw
+	}
+	if err := lb.fireAfter(3, time.Minute); err != nil {
+		t.Fatalf("firing after the count was corrected: %v", err)
+	}
+	lb.onCancel = nil
+	if stopped == nil {
+		t.Fatal("the corrected count sent no cancel of the set-aside emergency")
+	}
+	if err := os.WriteFile(lb.path, stopped, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !lb.asideReceipt(true) {
+		t.Fatal("the firing stopped before its cancel kept no cancel request for the set-aside emergency")
+	}
+	lb.setCount(-1)
+	if err := lb.fireAfter(3, 2*time.Minute); err == nil {
+		t.Fatal("want the firing under the second refused count to fail")
+	}
+	if got := lb.pages(); got != 2 {
+		t.Fatalf("second refused count after a stopped firing: %d set-aside pages on ntfy, want 2: the end of the incident was not saved", got)
+	}
+	if got := lb.pushoverPages(); got != 2 {
+		t.Fatalf("second refused count after a stopped firing: %d set-aside pages on Pushover, want 2", got)
 	}
 }
