@@ -827,11 +827,12 @@ class Outbox:
         with is never recorded.
         """
         with self._locked():
-            merged = self.load() + list(entries)
+            new = list(entries)
+            merged = self.load() + new
             if not all(_is_outbox_entry(e) for e in merged):
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
-            for entry in entries:
+            for entry in new:
                 fault = _envelope_fault(entry)
                 if fault is not None:
                     raise OutboxInvalid("an input for {} has an envelope that {}; nothing was recorded".format(

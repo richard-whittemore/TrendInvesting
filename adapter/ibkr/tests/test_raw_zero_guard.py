@@ -149,6 +149,17 @@ class EnvelopeNames(unittest.TestCase):
         self.assertNotIn("element", message)
         self.assertEqual(Path(self.path).read_bytes(), before)
 
+    def test_extend_checks_a_folded_entry_given_as_a_one_shot_iterator(self):
+        outbox = Outbox(self.path)
+        Path(self.path).write_text("[" + json.dumps(entry("e-0"), separators=(",", ":")) + "]")
+        before = Path(self.path).read_bytes()
+        bad = entry(envelope=True, run="r-1")
+        bad["envelope"]["Type"] = "broker.snapshot"
+        with self.assertRaises(OutboxInvalid) as ctx:
+            outbox.extend(e for e in [entry("e-2"), bad])
+        self.assertIn("states \"type\" more than once", str(ctx.exception).lower())
+        self.assertEqual(Path(self.path).read_bytes(), before)
+
 
 class StagedScan(unittest.TestCase):
     def setUp(self):
