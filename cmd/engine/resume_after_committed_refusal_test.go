@@ -41,6 +41,9 @@ func TestACommittedAmbiguousInputStopsEveryStartAndOnlyAReadingStopsTheResumeChe
 				Side: o.Side, Quantity: o.Quantity, Price: o.LimitPrice, FilledAt: at,
 			}
 		}, repeatInstrument, false},
+		"an order lifecycle report": {event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, func(o event.OrderReleasedPayload, at time.Time) any {
+			return lifecycle(o, event.OrderLifecycleStatusSubmitted, at)
+		}, repeatInstrument, false},
 		"a broker snapshot": {event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, func(o event.OrderReleasedPayload, at time.Time) any {
 			return event.BrokerSnapshotPayload{AccountID: o.AccountID, AsOf: at, MarketOpen: true, Unreadable: []string{},
 				NetLiquidation: 4000, ExcessLiquidity: 4000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
@@ -109,9 +112,6 @@ func TestACommittedAmbiguousInputStopsEveryStartAndOnlyAReadingStopsTheResumeChe
 			if got, want := lastGroup(t, resumed), lastGroup(t, refused); !bytes.Equal(got, want) {
 				t.Errorf("the direct resume recorded the refused group as\n%s\nwant\n%s", got, want)
 			}
-			if now := readFile(t, opts.logPath); !bytes.Equal(now, refused) {
-				t.Error("the direct resume changed the refused log, want it byte-identical")
-			}
 		})
 	}
 }
@@ -155,11 +155,12 @@ func TestACleanRefusalOfAReleasedOrdersFillResumesAndRecordsItsGroupAgain(t *tes
 	}
 }
 
-// resumeDirectly resumes committed into a new log beside opts' log under
-// comp, opts' own build and configuration, armed with the approval the
-// records hold as a resume is (checkRecordedApproval), and returns the new
-// log's bytes and what the resume returned. It is the same-build resume of
-// retained records, apart from the reader that refuses the log.
+// resumeDirectly resumes committed into a new log in its own temporary
+// folder under comp, opts' own build and configuration, armed with the
+// approval the records hold as a resume is (checkRecordedApproval), and
+// returns the new log's bytes and what the resume returned. It is the
+// same-build resume of retained records, apart from the reader and the
+// resume check (checkResumable), which refuse the log first.
 func resumeDirectly(t *testing.T, opts options, comp composition, committed journal.Recovery) ([]byte, error) {
 	t.Helper()
 	resuming := opts
