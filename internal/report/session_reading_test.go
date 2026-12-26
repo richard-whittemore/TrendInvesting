@@ -469,6 +469,54 @@ func TestEarlierRunsKeepSnapshotOrder(t *testing.T) {
 	}
 }
 
+// A close two runs both read validly keeps the earlier run's reading, in the
+// equity point and the costs' average alike, whether the later run is current
+// or earlier: the current run is read by the same order across runs, so a
+// restart changes no past figure (manual, "Reading the figures").
+func TestASharedCloseKeepsTheEarlierRunsReadingAcrossRestart(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := summary(t, inputs(first), next.out)
+			after := summary(t, append(inputs(first), inputs(next)...), current.out)
+			if !reflect.DeepEqual(before.Equity, after.Equity) {
+				t.Errorf("equity with the later run current %+v, once it is earlier %+v; want the same", before.Equity.Points, after.Equity.Points)
+			}
+			if before.Costs.AverageNetLiquidation != after.Costs.AverageNetLiquidation {
+				t.Errorf("average with the later run current %v, once it is earlier %v; want the same", before.Costs.AverageNetLiquidation, after.Costs.AverageNetLiquidation)
+			}
+			for path, got := range map[string]report.Summary{"current": before, "earlier": after} {
+				for _, p := range got.Equity.Points {
+					if p.Net == 16001 {
+						t.Errorf("%s: the later run's reading replaced the earlier run's at %s", path, p.Date)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestUnreadableBrokerSnapshotFailsOnlyItsOwnBatch(t *testing.T) {
 	s := newStream(t)
 	s.accountSnapshot("broker:1:account.snapshot", day(0))

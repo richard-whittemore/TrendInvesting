@@ -383,7 +383,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	unreadablePairs := map[time.Time]bool{}
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
-	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unreadablePairs, unknown)
+	earlierLast, earlierTaken := pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unreadablePairs, unknown)
 	reading := s.cashCheckOf(envelopes, date)
 	failed := failedReadings(envelopes, account, strategy)
 	for i, e := range envelopes {
@@ -416,6 +416,12 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			s.HaveCash, s.SettledCash, s.TotalCash = cash, p.SettledCash, p.TotalCash
 			if later {
 				continue // the session's own reading, shown at its time
+			}
+			if earlierTaken && !p.AsOf.After(earlierLast) {
+				// The earlier run's reading of this close stands, as it does
+				// once this run is earlier too (pairEarlier), so a restart
+				// changes neither the point nor the costs' average.
+				continue
 			}
 			failed[i].recordNet(p.AsOf, p.NetLiquidation, netBy, closeNet, unreadablePairs)
 		case event.BrokerSnapshotEventType:
@@ -605,10 +611,12 @@ func (failure readingFailure) recordNet(asOf time.Time, net float64, netBy map[s
 // names this account, is later than the last taken and states cash as its
 // own run's first did (a run begins at its configuration). Unreadable
 // account snapshots or decisions, and an unreadable broker pair, leave the
-// point unknown (ADR 0015, manual, "Reading the figures"). The current run
-// can replace a shared date. Both paths pair by close timestamp and check
-// for stale decisions (ADR 0026 point 1, Boost lessons L11).
-func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld, unreadablePairs map[time.Time]bool, unknown map[string]bool) {
+// point unknown (ADR 0015, manual, "Reading the figures"). It returns the
+// last snapshot taken, if any: the current run's snapshots must be later
+// too, so a close an earlier run already read keeps that reading whichever
+// run is current. Both paths pair by close timestamp and check for stale
+// decisions (ADR 0026 point 1, Boost lessons L11).
+func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld, unreadablePairs map[time.Time]bool, unknown map[string]bool) (time.Time, bool) {
 	var last time.Time
 	taken := false
 	runTaken, runCash := false, false
@@ -652,6 +660,7 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 			}
 		}
 	}
+	return last, taken
 }
 
 // accountPointDate selects an unreadable record's account point for exclusion
