@@ -3136,8 +3136,8 @@ printed. The line says one of:
   ([server](server.md)).
 - `Data job (<unit>): last run unknown (<why>); not shown as success`:
   systemctl could not be run, or answered something that is not evidence (an
-  undefined state, a missing result or exit status, a time it could not
-  read). The run is never shown as a success then.
+  undefined state, no load state, a missing result or exit status, a time it
+  could not read). The run is never shown as a success then.
 
 The line is for information only. Reading it never fails the firing, sends
 no page and never holds back the heartbeat; the data job's failure pages

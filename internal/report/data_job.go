@@ -28,8 +28,9 @@ const systemdTime = "Mon 2006-01-02 15:04:05 MST"
 // whether it succeeded, and from that run's own journal lines the newest
 // session in the stream file it printed (docs/manual/market-data.md, "The
 // daily data job"). A unit systemd has not loaded (not installed, masked) is
-// named as such, never taken for one with no run. A run succeeded only when systemd says inactive, result
-// success and exit status 0. An answer that cannot be read makes the run
+// named as such, never taken for one with no run; no load state answered is
+// unknown. A run succeeded only when systemd says inactive, result success
+// and exit status 0. An answer that cannot be read makes the run
 // unknown, never a success; a journal that cannot be read or holds no line
 // from the run, or a stream file not named for a valid date, leaves only the
 // sessions unknown (AGENTS.md: fail closed). The line is information only.
@@ -39,7 +40,11 @@ func DataJobLine(unit string, props map[string]string, propsErr error, lines []s
 	if propsErr != nil {
 		return unknown("systemctl show could not be run")
 	}
-	if load := props["LoadState"]; load != "loaded" {
+	load := props["LoadState"]
+	if load == "" {
+		return unknown("systemd's load state for the unit is unknown")
+	}
+	if load != "loaded" {
 		return fmt.Sprintf("%sthe unit is not loaded (systemd LoadState %q); not shown as success", head, load)
 	}
 	state := props["ActiveState"]

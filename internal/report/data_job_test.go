@@ -146,7 +146,7 @@ func TestDataJobLineForASuccessWithAnEmptyJournalLeavesTheSessionsUnknown(t *tes
 }
 
 func TestDataJobLineForAUnitNotLoadedNeverSaysNoRunOrSuccess(t *testing.T) {
-	for _, load := range []string{"not-found", "masked", "error", ""} {
+	for _, load := range []string{"not-found", "masked", "error"} {
 		props := map[string]string{"LoadState": load, "ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0", "InvocationID": "", "ExecMainStartTimestamp": "", "ExecMainExitTimestamp": ""}
 		got := report.DataJobLine(dataUnit, props, nil, nil, nil)
 		want := "Data job (ti-data.service): the unit is not loaded (systemd LoadState \"" + load + "\"); not shown as success"
@@ -154,10 +154,16 @@ func TestDataJobLineForAUnitNotLoadedNeverSaysNoRunOrSuccess(t *testing.T) {
 			t.Errorf("LoadState %q: line\n got %q\nwant %q", load, got, want)
 		}
 	}
-	props := finished("inactive", "success", "0")
-	delete(props, "LoadState")
-	if got := report.DataJobLine(dataUnit, props, nil, []string{"/s/boost-2026-12-23.jsonl"}, nil); !strings.Contains(got, "not loaded") {
-		t.Errorf("no LoadState answered: line %q", got)
+	// No load state answered is unknown, not "not loaded".
+	empty := finished("inactive", "success", "0")
+	empty["LoadState"] = ""
+	missing := finished("inactive", "success", "0")
+	delete(missing, "LoadState")
+	for name, props := range map[string]map[string]string{"empty": empty, "missing": missing} {
+		got := report.DataJobLine(dataUnit, props, nil, []string{"/s/boost-2026-12-23.jsonl"}, nil)
+		if want := "Data job (ti-data.service): last run unknown (systemd's load state for the unit is unknown); not shown as success"; got != want {
+			t.Errorf("%s LoadState: line\n got %q\nwant %q", name, got, want)
+		}
 	}
 }
 
