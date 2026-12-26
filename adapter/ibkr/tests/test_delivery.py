@@ -2800,12 +2800,16 @@ class StreamFolderRuleTests(unittest.TestCase):
             self.assertIn("the engine's log folder {}".format(self.root), text)
         for refusal in (str(adapter.exception), str(data.exception)):
             self.assertTrue(refusal.startswith("nothing is "), refusal)
-        self.assertIn("once its run has ended, move the folder out of", str(adapter.exception))
-        # The data reader stops for the owner and never names a backup restore
+        # Both readers stop for the owner and never name a backup restore
         # (docs/manual/market-data.md, "A crash resume").
-        self.assertIn("only if a log is an old run's and its run has ended does the owner move the folder out of",
-                      str(data.exception))
-        self.assertNotIn("from the backup", str(data.exception))
+        for text in (logs.output[0], warnings[0], str(adapter.exception), str(data.exception)):
+            self.assertIn("keep the logs and folders as they are and bring it to the owner, who decides what is "
+                          "done with them", text)
+            self.assertIn("only if a log is an old run's and its run has ended does the owner move the folder "
+                          "out of", text)
+            self.assertIn("never restore a server snapshot for it", text)
+            self.assertNotIn("from the backup", text)
+            self.assertNotIn("Once its run has ended", text)
 
 
 class LogChainTests(unittest.TestCase):

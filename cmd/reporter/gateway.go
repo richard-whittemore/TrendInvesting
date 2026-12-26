@@ -612,12 +612,15 @@ func holdGateway(path, host string, until, at time.Time) error {
 
 // gatewayHeld reports whether the shared record holds the Gateway's outage. It
 // reads the record without its lock (writes replace the file whole), so a
-// Gateway that was never held waits on nothing.
+// Gateway that was never held waits on nothing, and reads it as
+// loadUnitRecord does, so a FIFO in its place is refused rather than waited
+// on. A record it cannot read is an error the caller reports with the
+// firing's errors; the outage page still goes.
 func gatewayHeld(path, host string) (bool, error) {
 	if path == "" {
 		return false, nil
 	}
-	_, sent, _, _, err := loadState(path)
+	_, sent, _, _, err := loadUnitRecord(path)
 	if err != nil {
 		return false, err
 	}

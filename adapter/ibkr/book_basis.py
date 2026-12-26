@@ -51,7 +51,8 @@ previous_log_final_hash. The current log is always walked first. A kept file
 that does not read, or names another approval, is rebuilt from the earlier
 logs when both historical bases are sought (previous_close); a file reads
 only when every field is as the adapter writes it (each fill as the engine
-reads one, a finite cash), and one that does not is logged, naming it.
+reads one, a finite cash that is not IBKR's unset marker), and one that does
+not is logged, naming it.
 
 A basis's fills are those committed after it and stamped, to the second,
 at or after its as-of time (an account snapshot's or reconciliation's as_of,
@@ -92,14 +93,17 @@ from reports import FILL_TYPE
 from wire import kinds
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, CASH, POSITIONS, RECONCILIATION_TYPE
+from values import is_unset_figure
 
 RECONCILIATION_RESULT_TYPE = "risk.reconciliation.result"
 # The classifications whose cash the engine accounted for exactly
 # (internal/event ReconciliationMatched, ReconciliationExplained).
 EXPLAINED = ("matched", "explained")
 CENT = Decimal("0.01")
-# The kept bases' file format (see the module).
-CACHE_VERSION = 6
+# The kept bases' file format (see the module). Version 7: a file of an
+# earlier version may hold a basis whose reading is not in USD, kept before
+# each basis needed USD cash, so it is walked again.
+CACHE_VERSION = 7
 # The account.snapshot versions that state no cash (internal/event
 # AccountPositionsSnapshotVersions).
 CASHLESS_SNAPSHOTS = (kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS[1])
@@ -222,45 +226,74 @@ def _currency_fault(reading, starting_book):
     return ""
 
 
+# The reasons a fresh run may be approved for: the cash was not stated, so the
+# owner checks IBKR and states it. Every other reason is malformed evidence or
+# cash in another currency, kept for the developer (docs/manual/restart.md,
+# "Starting a fresh run"); a reason not listed here is never approvable.
+APPROVABLE = ("missing", "null", "listed unreadable", "unpaired")
+APPROVE_ADVICE = "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md)."
+ESCALATE_ADVICE = ("This evidence is malformed or not in USD: keep every log and file exactly as it is, approve "
+                   "nothing and ask the developer (docs/manual/restart.md, \"Starting a fresh run\").")
+
+
+def _refuse(slot, name, ident, reason):
+    """Refuse a basis whose cash does not read, advising by reason (APPROVABLE)."""
+    advice = APPROVE_ADVICE if reason in APPROVABLE else ESCALATE_ADVICE
+    raise ResolveRefused(f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). {advice}")
+
+
 def _cash(reading, slot, name, ident, *, starting_book=False):
-    """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
-    if reading is None:
-        reason = "unpaired"
-    elif not isinstance(reading, dict):
-        reason = "not an object"
-    elif "total_cash" not in reading:
-        reason = "missing"
-    elif reading["total_cash"] is None:
-        reason = "null"
-    elif any(k != "total_cash" and k.casefold() == "total_cash" for k in reading):
+    """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis").
+
+    The malformed and currency checks come first, so cash that was not
+    stated is approvable only in a reading that is otherwise well formed:
+    cash listed unreadable only with no value and, but in a starting book,
+    an empty currency. A reading that is not an object, JSON null included,
+    is malformed; the caller refuses a snapshot with no reconciliation as
+    unpaired.
+    """
+    if not isinstance(reading, dict):
+        _refuse(slot, name, ident, "not an object")
+    # Go matches keys without regard to case. Only a starting book may omit
+    # the explicit list (internal/event ReconciliationPayload, ADR 0019, "An
+    # unavailable balance is not zero").
+    unreadable = reading.get("unreadable", [] if starting_book else None)
+    if any(k != "total_cash" and k.casefold() == "total_cash" for k in reading):
         reason = "ambiguous total_cash"
+    elif (any(k != "unreadable" and k.casefold() == "unreadable" for k in reading)
+            or unreadable not in ([], [POSITIONS], [CASH], [POSITIONS, CASH])):
+        reason = "invalid unreadable list"
+    elif CASH in unreadable:
+        # The adapter journals cash listed unreadable with no value and no
+        # currency (snapshot.reconciliation_record), as the engine requires
+        # (internal/event ReconciliationPayload: "an unreadable total cash
+        # carries no value"); another currency is refused as such.
+        stated = reading.get("currency") != ""
+        value = reading.get("total_cash")
+        reason = _currency_fault(reading, starting_book or not stated)
+        if not reason and ((stated and not starting_book)
+                           or not (value is None or type(value) in (int, float) and value == 0)):
+            reason = "listed unreadable with a value"
+        reason = reason or "listed unreadable"
+    elif "total_cash" not in reading:
+        reason = _currency_fault(reading, starting_book) or "missing"
+    elif reading["total_cash"] is None:
+        reason = _currency_fault(reading, starting_book) or "null"
     else:
-        # Go matches keys without regard to case. Only a starting book
-        # may omit the explicit list (internal/event ReconciliationPayload,
-        # ADR 0019, "An unavailable balance is not zero").
-        unreadable = reading.get("unreadable", [] if starting_book else None)
-        if (any(k != "unreadable" and k.casefold() == "unreadable" for k in reading)
-                or unreadable not in ([], [POSITIONS], [CASH], [POSITIONS, CASH])):
-            reason = "invalid unreadable list"
-        elif CASH in unreadable:
-            reason = "listed unreadable"
+        # The same amount check as a saved figure's: a stated JSON
+        # number, finite, not IBKR's unset marker and sendable exactly;
+        # numeric text is not a number (ADR 0019, "An unavailable
+        # balance is not zero"; outbox_guard._amount; AGENTS.md: fail
+        # closed). The Decimal is the decoded value's own.
+        try:
+            _amount(reading, "total_cash")
+        except CannotJudge:
+            reason = "not a number"
         else:
-            # The same amount check as a saved figure's: a stated JSON
-            # number, finite, not IBKR's unset marker and sendable exactly;
-            # numeric text is not a number (ADR 0019, "An unavailable
-            # balance is not zero"; outbox_guard._amount; AGENTS.md: fail
-            # closed). The Decimal is the decoded value's own.
-            try:
-                _amount(reading, "total_cash")
-            except CannotJudge:
-                reason = "not a number"
-            else:
-                reason = _currency_fault(reading, starting_book)
-                if not reason:
-                    return Decimal(str(reading["total_cash"]))
-    raise ResolveRefused(
-        f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
-        "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
+            reason = _currency_fault(reading, starting_book)
+            if not reason:
+                return Decimal(str(reading["total_cash"]))
+    _refuse(slot, name, ident, reason)
 
 
 def _book(payload, name, ident=RUN_APPROVED, slot="daily"):
@@ -382,8 +415,13 @@ def _walk(stream, account_id, daily=None, unexplained=None):
             paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
                       if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
             mate = by_id.get(paired)
-            reading = mate["payload"] if mate and mate["type"] == RECONCILIATION_TYPE else None
-            cash = _cash(reading, "daily", name, paired if reading is not None else envelope["id"])
+            if paired is None or (mate is not None and mate["type"] != RECONCILIATION_TYPE):
+                # Evidence the adapter never writes: it derives a snapshot's
+                # ID from its reconciliation's, of that type.
+                _refuse("daily", name, envelope["id"], "malformed pairing")
+            if mate is None:
+                _refuse("daily", name, envelope["id"], "unpaired")
+            cash = _cash(mate["payload"], "daily", name, paired)
             as_of = _time(payload["as_of"])
             daily = Basis({p["instrument_id"]: shares(p["quantity"], payload.get("quantity_scale", 0))
                            for p in payload["positions"]}, cash,
@@ -483,7 +521,11 @@ def _from_json(raw):
     if not isinstance(cash, str):
         raise ValueError("cash")
     cash = Decimal(cash)
-    if not cash.is_finite():  # Decimal reads "NaN" and "Infinity"; a book's cash is neither
+    # Decimal reads "NaN" and "Infinity"; a book's cash is neither, nor a
+    # figure the walk's _cash refuses as IBKR's unset marker or one that
+    # cannot be sent exactly (values.is_unset_figure; ADR 0019, "An
+    # unavailable balance is not zero").
+    if not cash.is_finite() or is_unset_figure(cash):
         raise ValueError("cash")
     if not isinstance(raw["as_of"], str):
         raise ValueError("as_of")
@@ -500,8 +542,9 @@ def _kept(cache_path, key, account_id):
 
     A file that is missing, or kept for another approval, is simply walked
     again; one that is there but malformed is logged, naming it, before it
-    is walked again and replaced (see the module), so a person reading the
-    adapter's log learns the file was discarded.
+    is walked again (see the module), so a person reading the adapter's log
+    learns the file was discarded. It is rewritten only when the current log
+    holds neither basis (previous_close); otherwise it is left as it is.
     """
     try:
         with open(cache_path, "rb") as f:
@@ -530,8 +573,8 @@ def _kept(cache_path, key, account_id):
             raise ValueError("a booked fill of another account")
         return daily, unexplained, later, set(complete)
     except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as err:
-        log.warning("the kept bases file %s does not read (%s): walking the runs before this one again and "
-                    "replacing it", cache_path, err)
+        log.warning("the kept bases file %s does not read (%s): walking the runs before this one again; it is "
+                    "rewritten only when this run's log holds neither basis", cache_path, err)
         return None
 
 
