@@ -47,8 +47,16 @@ applies no later input.
 From rules 1.47.0 the Traditional IRA's engine also refuses a broker
 snapshot that lists an order it already retired as never sent: the listing
 shows the retirement was wrong ([momentum](momentum.md), "IBKR lists an
-order, and its retirement"). It stops the same way. Check and cancel that
-order at IBKR before anything else.
+order, and its retirement"), and from Boost rules 1.53.0 (built, not yet
+installed) the joint account's engine does too, by the same exact match
+([boost](boost.md), "IBKR lists a retired order"). It stops the same way.
+Check and cancel that order at IBKR before anything else. Stated limit: a
+restart's read-back does not apply Boost's rule to a Boost log written
+before 1.53.0. Such a log holding an approval is refused anyway by the
+rules-version check; the one left is an account's first-run log with no
+approval, which the install hold's check that IBKR shows no open order
+covers. No Boost rules version below 1.53.0 may be listed as recoverable
+until read-back refuses such a listing (ADR 0026, note of 2026-12-26).
 
 From Momentum 1.48.0 this also applies when an open-order row repeats a
 field or the IRA snapshot lists a `tw-` ID without an earlier release in

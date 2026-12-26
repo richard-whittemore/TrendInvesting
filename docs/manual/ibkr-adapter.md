@@ -1752,10 +1752,11 @@ Stated limits:
 - In each case the engine's refusal of a later venue report on a retired
   order is the backstop, and it holds only once IBKR reports on the order.
 - A quiet open Boost order after a delivered retirement sends no venue
-  report. Momentum also refuses a broker listing that shows a retired
-  order; **Boost has no such listing rule yet**, so that order has no
-  engine backstop and is not caught, pending the owner's decision on
-  issue #1975.
+  report. Momentum refuses a broker listing that shows a retired order,
+  and from Boost rules 1.53.0 (built, not yet installed) Boost refuses
+  such a listing too ([boost](boost.md), "IBKR lists a retired order").
+  Until 1.53.0 is installed, a quiet open Boost order has no engine
+  backstop.
 
 Built, not yet installed.
 

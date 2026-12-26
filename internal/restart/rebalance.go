@@ -342,10 +342,12 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		// Check even unmarked historical snapshots before learning any
 		// row. In a Momentum log only preceding releases in this log can
 		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24),
-		// and so in any log not read as Boost's; a Boost log keeps the
-		// listing rule of 1.47.0
-		// (event.OrderReports' CheckListings), as its rules version is
-		// unchanged (ADR 0016; keep strategies separate, AGENTS.md).
+		// and so in any log not read as Boost's; a Boost log read here
+		// keeps the listing rule of 1.47.0 (event.OrderReports'
+		// CheckListings). The engine's own Boost rule of 1.53.0 is not
+		// applied on this read-back, a stated limit: no Boost version below
+		// 1.53.0 is listed as recoverable until it is (ADR 0016; ADR 0026,
+		// note of 2026-12-26; keep strategies separate, AGENTS.md).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {

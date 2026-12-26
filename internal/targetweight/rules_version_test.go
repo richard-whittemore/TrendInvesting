@@ -647,3 +647,15 @@ func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 		t.Fatal("want 1.47.0 or later once an IRA listing stops a momentum retirement")
 	}
 }
+
+// A Boost broker snapshot that lists an order already retired as never sent
+// is now refused, where 1.50.0 read it and named the order, so a journal
+// holding a retirement and a later listing of that order need not replay
+// under the earlier rules (ADR 0016; ADR 0026, note of 2026-12-26).
+func TestRulesVersionDeclaresBoostListingRefusal(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.50.0" {
+		t.Fatal("want 1.53.0 or later once a joint listing of a retired order stops a Boost run")
+	}
+}

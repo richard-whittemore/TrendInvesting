@@ -388,15 +388,15 @@ What the committed logs cover, by log:
 
 | Covered | Log |
 |---|---|
-| A risk-gate refusal for the price band (`risk.order.refused`, `price-band`) | `boost-1.50.0-refused.log` (SPY), `momentum-1.52.0-refused.log` (AAA) |
-| A safety-state change: Normal to Degraded (`strategy.engine.state`, `risk-limit-breached`, the refused instrument as its scope) | `boost-1.50.0-refused.log`, `momentum-1.52.0-refused.log` |
+| A risk-gate refusal for the price band (`risk.order.refused`, `price-band`) | `boost-1.53.0-refused.log` (SPY), `momentum-1.52.0-refused.log` (AAA) |
+| A safety-state change: Normal to Degraded (`strategy.engine.state`, `risk-limit-breached`, the refused instrument as its scope) | `boost-1.53.0-refused.log`, `momentum-1.52.0-refused.log` |
 | A buy refused because the account is Degraded (`engine-degraded`) | `momentum-1.52.0-refused.log` (CCC) |
-| No re-plan of a buy refused while the account is not Normal | `boost-1.50.0-refused.log` (sessions 2 and 3) |
-| A sale from a held book | `boost-1.50.0-held.log`, `momentum-1.52.0-held.log` |
-| A fill, partial and full, counted once (`execution.fill`) and its position compared with the broker's by a reconciliation (`explained`; no cash compared) | `boost-1.50.0-filled.log` |
-| A fill delivered twice under one fill ID, counted once (recorded across a crash and resume; the replay itself never resumes) | `boost-1.50.0-filled.log` |
-| A safety-state change: Normal to Halted (`strategy.engine.state`, `reconciliation-unverifiable`, no scope) | `boost-1.50.0-halted.log` |
-| A buy refused because the account is Halted (`engine-halted`) | `boost-1.50.0-halted.log` (SPY) |
+| No re-plan of a buy refused while the account is not Normal | `boost-1.53.0-refused.log` (sessions 2 and 3) |
+| A sale from a held book | `boost-1.53.0-held.log`, `momentum-1.52.0-held.log` |
+| A fill, partial and full, counted once (`execution.fill`) and its position compared with the broker's by a reconciliation (`explained`; no cash compared) | `boost-1.53.0-filled.log` |
+| A fill delivered twice under one fill ID, counted once (recorded across a crash and resume; the replay itself never resumes) | `boost-1.53.0-filled.log` |
+| A safety-state change: Normal to Halted (`strategy.engine.state`, `reconciliation-unverifiable`, no scope) | `boost-1.53.0-halted.log` |
+| A buy refused because the account is Halted (`engine-halted`) | `boost-1.53.0-halted.log` (SPY) |
 
 All but the filled log are dry runs, so no order is sent and none fills.
 A dry run refuses any venue report, so a log with fills has to be a paper
@@ -813,6 +813,14 @@ record's type, kind, session and ID only, never its reason, so check by hand
 that each record it declares gives the reason `... which a venue record
 names, so it was sent or may have been`; one with any other reason is a
 change to look at, not this one.
+
+1.53.0 (Boost) has no file. It changes a decision only where a joint-account
+broker snapshot lists an order the run retired earlier as never sent: 1.50.0
+read it, or refused it for another reason, where 1.53.0 refuses it and stops
+([boost](boost.md#ibkr-lists-a-retired-order)). A dry run retires nothing,
+so no dry-run log changes. A copied log in which a joint snapshot lists an
+order retired earlier stops at that snapshot, and no declaration makes it
+pass: it fails until you have looked at it.
 
 1.49.0 (Boost) has no file. It changes a decision only where an incident's or
 kill-switch engagement's sale back to 98% was decided from a broker snapshot

@@ -445,11 +445,25 @@ import (
 //     cannot be encoded into a log line, so the run stops on the recording
 //     failure instead (ADR 0027, "How it is read"; docs/manual/engine.md,
 //     "An input that repeats a key").
+//   - 1.53.0 refuses a broker snapshot of the account that lists, by its
+//     account, client order ID and instrument exactly, an order already
+//     retired as never sent, with a stopping strategy.input.refused version
+//     1 record, before the risk gate or any book reads it, where 1.50.0
+//     accepted it and named the order, or refused it for another reason
+//     (scale, shared venue ID, account, as-of order) with that reason
+//     recorded instead. Where the snapshot would also have withheld an
+//     incident's sale back to 98% as unknown-working-sell, the refusal
+//     replaces that withhold. A journal holding a retirement and a later
+//     listing of that order stops here (ADR 0026, note of 2026-12-26;
+//     docs/manual/boost.md, "IBKR lists a retired order"). Every other
+//     record is decided as 1.50.0 did. Momentum is unchanged; 1.51.0 and
+//     1.52.0 are skipped because they are Momentum's. 1.50.0 is not listed
+//     in BoostRecoverableRules.
 //
 // A Boost rules bump also states whether recovery may read the previous
 // version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
 // note of 2026-12-25).
-const RulesVersion = "1.50.0"
+const RulesVersion = "1.53.0"
 
 // BoostRecoverableRules lists the earlier Boost rules versions whose recorded
 // latch, incident and sale attempt a restart may read as if recorded under
@@ -460,8 +474,11 @@ const RulesVersion = "1.50.0"
 // rules, and only once the note's listing prerequisites are met. That
 // statement must also cover CheckPendingCash and ReadEndState's pending
 // cash, whether the latest snapshot is missing cash and the kill switch, which the same check gates. Unknown,
-// newer and unlisted versions refuse. It is a function so that only a source
-// edit can list a version.
+// newer and unlisted versions refuse. No version below 1.53.0 may be listed
+// until a restart's read-back refuses an unmarked listing of a retired order
+// in a Boost log, as the engine has from 1.53.0 (ADR 0026, note of
+// 2026-12-26). It is a function so that only a source edit can list a
+// version.
 func BoostRecoverableRules() []string { return nil }
 
 // MomentumRulesVersion declares the replay boundary for Momentum (ADR 0016).
@@ -577,7 +594,9 @@ type Options struct {
 // orders are valued at the previous close (ADR 0026, point 2). But the latch still advances, as
 // the research's sig does on every bar (template.py:89-94); the target in
 // force changes only on a decided outcome, so a change withheld one session
-// is ordered the next.
+// is ordered the next. A broker snapshot of the account that lists an order
+// already retired as never sent is refused and stops the run for a person
+// (ADR 0026, note of 2026-12-26).
 type Handler struct {
 	strategyVersion string
 	hash            string
@@ -640,8 +659,8 @@ type Handler struct {
 	// retired are the orders the adapter or the owner retired as never sent
 	// (applyRetired), in the order retired, each with its release and when
 	// (BoostFigures.RetiredOrders): ended with nothing filled, so a venue
-	// report on one is refused, and a decision records them for a restart to
-	// restore.
+	// report on one, or a broker snapshot listing one, is refused, and a
+	// decision records them for a restart to restore.
 	retired []event.BoostRetiredOrder
 	// named are the orders a venue has named, by client order ID: a lifecycle
 	// report, an execution or a broker snapshot's open-order listing, which
@@ -758,7 +777,7 @@ func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 	case event.KillSwitchEventType:
 		return nil, h.applyKillSwitch(in)
 	case event.BrokerSnapshotEventType:
-		return h.applyBrokerSnapshot(in)
+		return h.applyBoostBrokerSnapshot(in)
 	case event.MarginReadingEventType:
 		return h.applyMarginReading(in)
 	case event.CompletedBarEventType:
@@ -1618,6 +1637,48 @@ func (h *Handler) applyAcknowledgement(in event.Envelope) error {
 	return nil
 }
 
+// applyBoostBrokerSnapshot reads a Boost broker snapshot: one of the run's
+// account that lists an order already retired as never sent is refused
+// whole before the risk gate or any book reads it (refuseRetiredListing),
+// and any other goes to applyBrokerSnapshot unchanged. Momentum's path never
+// reaches it: the rule is Boost's own (AGENTS.md rule 4; ADR 0026, note of
+// 2026-12-26).
+func (h *Handler) applyBoostBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
+	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
+	if err != nil {
+		return nil, err
+	}
+	if p.AccountID == h.cfg.AccountID {
+		if err := h.refuseRetiredListing(in, p); err != nil {
+			return nil, err
+		}
+	}
+	return h.applyBrokerSnapshot(in)
+}
+
+// refuseRetiredListing refuses snapshot p at its first row that has the
+// account, client order ID and instrument of an order this run released and
+// then retired as never sent. A retired order never left the adapter, so
+// IBKR cannot list it; a listing proves the retirement wrong, and a quiet
+// order may be working at IBKR that the engine counts as ended with nothing
+// filled. The row's status, side and quantities are not read. The refusal
+// comes before the snapshot is counted, so it is marked and stops the run
+// for a person (ADR 0026, note of 2026-12-26; ADR 0027; fail closed,
+// AGENTS.md).
+func (h *Handler) refuseRetiredListing(in event.Envelope, p event.BrokerSnapshotPayload) error {
+	for _, row := range p.OpenOrders {
+		if row.ClientOrderID == "" {
+			continue
+		}
+		o, ok := h.released[row.ClientOrderID]
+		if !ok || o.AccountID != p.AccountID || o.InstrumentID != row.InstrumentID || !h.isRetired(row.ClientOrderID) {
+			continue
+		}
+		return fmt.Errorf("targetweight: account.broker.snapshot %s lists order %s, which was retired as never sent: IBKR holds it, so the retirement was wrong. Keep the run stopped, check the order at IBKR and cancel it there (docs/manual/boost.md, \"IBKR lists a retired order\")", in.ID, row.ClientOrderID)
+	}
+	return nil
+}
+
 // applyBrokerSnapshot records the latest broker observation and journals the
 // margin alarm when its level changes; an alarm turning urgent fires the sale
 // back to 98%. Its emissions are timed at the snapshot.
@@ -1733,6 +1794,8 @@ func (h *Handler) refuseUnstatedSale(in event.Envelope, fires func() (urgent, re
 // lifecycle report naming it would show, so its broker order ID is its
 // venue order ID (learnVenueID), and the owner's clearance of it as never
 // sent is refused (applyClearance).
+// A listing of an order already retired never reaches it: Boost refuses
+// that snapshot first (refuseRetiredListing).
 func (h *Handler) learnListings(listed []event.BrokerOrder) {
 	for _, l := range listed {
 		o, ok := h.released[l.ClientOrderID]
