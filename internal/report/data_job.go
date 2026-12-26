@@ -1,0 +1,95 @@
+package report
+
+import (
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// systemdStates are the ActiveState values systemd defines; any other answer,
+// the empty one included, is not evidence of the data job's run.
+var systemdStates = map[string]bool{"active": true, "activating": true, "inactive": true, "failed": true, "deactivating": true, "reloading": true, "maintenance": true, "refreshing": true}
+
+// streamFile is the path line the data job prints for the stream file it
+// wrote or found, named for the newest session it holds
+// (docs/manual/market-data.md, "The daily data job").
+var streamFile = regexp.MustCompile(`^/\S*-(\d{4}-\d{2}-\d{2})\.jsonl$`)
+
+// systemdTime is systemd's timestamp under `systemctl show --timestamp=utc`.
+const systemdTime = "Mon 2006-01-02 15:04:05 MST"
+
+// DataJobLine is the daily summary's line for the data job's last run: from
+// systemd's answer for the unit (`systemctl show --timestamp=utc -p
+// ActiveState -p Result -p ExecMainStatus -p InvocationID -p
+// ExecMainStartTimestamp -p ExecMainExitTimestamp`), when it ended and
+// whether it succeeded, and from that run's own journal lines the newest
+// session in the stream file it printed (docs/manual/market-data.md, "The
+// daily data job"). A run succeeded only when systemd says inactive, result
+// success and exit status 0. An answer that cannot be read makes the run
+// unknown, never a success; a journal that cannot be read leaves only the
+// sessions unknown (AGENTS.md: fail closed). The line is information only.
+func DataJobLine(unit string, props map[string]string, propsErr error, lines []string, linesErr error) string {
+	head := "Data job (" + unit + "): "
+	unknown := func(why string) string { return head + "last run unknown (" + why + "); not shown as success" }
+	if propsErr != nil {
+		return unknown("systemctl show could not be run")
+	}
+	state := props["ActiveState"]
+	if !systemdStates[state] {
+		return unknown(fmt.Sprintf("systemd answered ActiveState %q", state))
+	}
+	if state == "inactive" && props["InvocationID"] == "" && props["ExecMainStartTimestamp"] == "" {
+		return head + "no run recorded since the server last started (systemd keeps no earlier runs)"
+	}
+	if state == "activating" {
+		started, err := parseSystemdTime(props["ExecMainStartTimestamp"])
+		if err != nil {
+			return unknown(err.Error())
+		}
+		if started == "" {
+			return head + "a run is in progress"
+		}
+		return head + "a run is in progress, started " + started
+	}
+	if state != "inactive" && state != "failed" {
+		return unknown("systemd says the unit is " + state)
+	}
+	result, haveResult := props["Result"]
+	status, haveStatus := props["ExecMainStatus"]
+	if !haveResult || !haveStatus {
+		return unknown("systemd did not answer Result and ExecMainStatus")
+	}
+	ended, err := parseSystemdTime(props["ExecMainExitTimestamp"])
+	if err != nil {
+		return unknown(err.Error())
+	}
+	when := "last run ended " + ended
+	if ended == "" {
+		when = "last run (time not recorded by systemd)"
+	}
+	if state == "failed" || result != "success" || status != "0" {
+		return fmt.Sprintf("%s%s, FAILED (systemd: result %s, exit status %s); journalctl -u %s gives the reason", head, when, result, status, unit)
+	}
+	if linesErr != nil {
+		return head + when + ", succeeded; the sessions it recorded are unknown (its journal lines could not be read)"
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if m := streamFile.FindStringSubmatch(lines[i]); m != nil {
+			return head + when + ", succeeded; its stream file holds sessions through " + m[1]
+		}
+	}
+	return head + when + ", succeeded; it wrote or found no stream file (it waits for a session not yet served, or for the account's first run)"
+}
+
+// parseSystemdTime is systemd's timestamp as the summary shows times, or ""
+// for the empty answer systemd gives a time it has not recorded.
+func parseSystemdTime(stamp string) (string, error) {
+	if stamp == "" {
+		return "", nil
+	}
+	at, err := time.Parse(systemdTime, stamp)
+	if err != nil {
+		return "", fmt.Errorf("systemd's time %q could not be read", stamp)
+	}
+	return at.UTC().Format("2006-01-02 15:04Z"), nil
+}
