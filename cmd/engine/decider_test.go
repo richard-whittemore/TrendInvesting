@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -508,21 +509,25 @@ func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
 	}
 }
 
-// TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision checks that
-// when a repeated key stops the run while an abandoned decision still runs,
-// and that decision then fails to record, the run's final error names both:
-// the refusal stays first and still sends the operator to a fresh run they
-// approve, and the recording failure follows it (ADR 0027;
-// docs/manual/engine.md, "What can go wrong, and what the program does
-// then").
-func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
+// refusedDuringDecision runs one decision whose deadline passes while it is
+// still running, has the wire refuse a repeated key during it, and then lets
+// the decision end as finish says. It checks that the refusal is the stop
+// cause, that the cause is kept and that only it arms the stop, and returns
+// that cause and the run's final error (runFailure).
+func refusedDuringDecision(t *testing.T, newRecorder func(replay.Handler) *journal.Recorder, finish func() ([]event.Envelope, error)) (first, run error) {
+	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
-	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+	gate := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 		close(entered)
 		<-release
-		// More decisions than one input may journal: recording fails.
-		return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
-	}))
+		return finish()
+	})
+	recorder := newRecorder(gate)
+	engine, err := replay.New(recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &wireGuard{}
 	serving, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
 	guard.stop, guard.stopGrace = stop, time.Hour
@@ -538,8 +543,8 @@ func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
 	cancel()
 	refusal := errors.New("duplicate top-level JSON key")
 	guard.beforeRefusal(refusal)
-	first := guard.failure()
-	if !errors.Is(first, errRefusedDuringDecision) {
+	first = guard.failure()
+	if !errors.Is(first, errRefusedDuringDecision) || !errors.Is(first, refusal) {
 		t.Fatalf("first cause = %v, want the refusal naming the decision still running", first)
 	}
 	close(release)
@@ -547,21 +552,146 @@ func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
 		t.Fatal("the abandoned decision succeeded; want its error")
 	}
 	guard.close()
-	if !recorder.Failed() {
-		t.Fatal("the abandoned decision recorded; want its recording to fail")
-	}
-	if got := guard.failure(); got == nil || got.Error() != first.Error() {
+	if got := guard.failure(); !errors.Is(got, first) || got.Error() != first.Error() {
 		t.Fatalf("stop cause = %v, want it kept as %v", got, first)
-	}
-	err := guard.runFailure()
-	if !errors.Is(err, errRefusedDuringDecision) || !errors.Is(err, refusal) || !strings.HasPrefix(err.Error(), first.Error()) {
-		t.Fatalf("run = %v, want it to start with the first cause %v", err, first)
-	}
-	if !errors.As(err, new(*journal.EmissionLimitError)) {
-		t.Fatalf("run = %v, want it to name the abandoned decision's recording failure", err)
 	}
 	if serving.Err() != nil {
 		t.Fatalf("serving cancelled with %v before the grace; only the first cause arms the stop", context.Cause(serving))
+	}
+	run = guard.runFailure()
+	if !strings.HasPrefix(run.Error(), first.Error()) || !errors.Is(run, errRefusedDuringDecision) {
+		t.Fatalf("run = %v, want it to start with the first cause %v", run, first)
+	}
+	return first, run
+}
+
+// TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision checks that
+// when a repeated key stops the run while an abandoned decision still runs,
+// and that decision then fails to record, the run's final error names both:
+// the refusal stays first and still sends the operator to a fresh run they
+// approve, and the recording failure follows it in the words the manual
+// quotes (ADR 0027; docs/manual/engine.md, "What can go wrong, and what the
+// program does then").
+func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
+	_, err := refusedDuringDecision(t, journal.NewRecorder, func() ([]event.Envelope, error) {
+		// More decisions than one input may journal: recording fails.
+		return make([]event.Envelope, journal.MaxEmissionsPerInput+1), nil
+	})
+	if !errors.As(err, new(*journal.EmissionLimitError)) || !strings.Contains(err.Error(), "the decision still running then failed to record: ") {
+		t.Fatalf("run = %v, want it to name the abandoned decision's recording failure", err)
+	}
+}
+
+// TestTheRunNamesAnyLaterFailureOfTheAbandonedDecision checks that a later
+// failure of the abandoned decision other than a recording failure, here a
+// handler that counted a report and then failed, is named after the refusal
+// too, without the recording failure's words, and changes neither the stop
+// cause nor when the run stops (docs/manual/engine.md, "What can go wrong,
+// and what the program does then").
+func TestTheRunNamesAnyLaterFailureOfTheAbandonedDecision(t *testing.T) {
+	_, err := refusedDuringDecision(t, journal.NewRecorder, func() ([]event.Envelope, error) {
+		return nil, &event.ProcessingFailedError{InputID: "first", InputType: "stub.input", Err: errors.New("counted, then failed")}
+	})
+	if !errors.As(err, new(*event.ProcessingFailedError)) || !strings.Contains(err.Error(), "the decision still running then failed: ") {
+		t.Fatalf("run = %v, want it to name the abandoned decision's failure", err)
+	}
+}
+
+// TestTheRunNamesALaterDurabilityFailureAsARecordingFailure checks that when
+// the abandoned decision's records cannot be made durable, the run's final
+// error states that failure as the ordinary path does: recording failed, the
+// run stops and the log is to be recovered, with no sequence named (ADR
+// 0027, sections 4 and 5; docs/manual/engine.md, "What can go wrong, and
+// what the program does then").
+func TestTheRunNamesALaterDurabilityFailureAsARecordingFailure(t *testing.T) {
+	disk := &failingRecordingLog{}
+	log, err := journal.CreateLog(disk, journal.NewLogHeader(flexHash, "test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable := func(h replay.Handler) *journal.Recorder {
+		return journal.NewDurableRecorder(h, log, journal.DefaultMaxRecords)
+	}
+	_, err = refusedDuringDecision(t, durable, func() ([]event.Envelope, error) {
+		disk.fail = true
+		return []event.Envelope{stubEnvelope("decided")}, nil
+	})
+	if !errors.As(err, new(*journal.DurabilityError)) {
+		t.Fatalf("run = %v, want it to name the abandoned decision's durability failure", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "the decision still running then failed to record: engine: recording failed, so the run stops; recover the log to see where it ends") || strings.Contains(text, "at sequence") {
+		t.Fatalf("run = %v, want the recording failure in the manual's words, naming no sequence", err)
+	}
+}
+
+// TestTheRunNamesALaterFailureWhenTheRefusalMetThePoisonedGuard checks the
+// window after the abandoned decision's engine.Apply has returned and
+// poisoned the guard, and before the decision lets go of the guard: a
+// refusal then takes the poisoned cause as its own, and the decision's
+// failure, which carries more than that cause, is still named after it.
+// The guard is held here as that decision holds it.
+func TestTheRunNamesALaterFailureWhenTheRefusalMetThePoisonedGuard(t *testing.T) {
+	guard := &wireGuard{}
+	guard.mu.Lock()
+	guard.poisoned = errors.New("engine: this decision's deadline passed while it was still running against the reducer")
+	guard.beforeRefusal(errors.New("duplicate top-level JSON key"))
+	if got := guard.failure(); !errors.Is(got, guard.poisoned) || got.Error() != guard.poisoned.Error() {
+		t.Fatalf("stop cause = %v, want the poisoned cause", guard.failure())
+	}
+	ceiling := &journal.EmissionLimitError{Input: "first", Emitted: journal.MaxEmissionsPerInput + 1, Limit: journal.MaxEmissionsPerInput}
+	guard.noteLateFailure(guard.poisoned, true)
+	guard.noteLateFailure(fmt.Errorf("%w; applying it returned: %w", guard.poisoned, ceiling), true)
+	guard.mu.Unlock()
+	err := guard.runFailure()
+	if !strings.HasPrefix(err.Error(), guard.poisoned.Error()) || !errors.As(err, new(*journal.EmissionLimitError)) || !strings.Contains(err.Error(), "the decision still running then failed to record: ") {
+		t.Fatalf("run = %v, want the poisoned cause first and the recording failure after it", err)
+	}
+}
+
+// TestTheRunNamesNoLaterFailureWithoutARefusalDuringADecision checks that
+// the run's final error is its stop cause alone when that cause is not the
+// wire's refusal during a decision, and that a failure that is the stop
+// cause itself is never joined to it.
+func TestTheRunNamesNoLaterFailureWithoutARefusalDuringADecision(t *testing.T) {
+	refusal := errors.New("duplicate top-level JSON key")
+	later := errors.New("a later failure")
+	for name, arm := range map[string]func(g *wireGuard) error{
+		"a stop of the decision's own": func(g *wireGuard) error {
+			g.mu.Lock()
+			cause := g.stopWith(errors.New("delivery failed"))
+			g.noteLateFailure(later, true)
+			g.mu.Unlock()
+			return cause
+		},
+		"a refusal with no decision running": func(g *wireGuard) error {
+			g.beforeRefusal(refusal)
+			g.mu.Lock()
+			g.noteLateFailure(later, true)
+			g.mu.Unlock()
+			return g.failure()
+		},
+		"the stop cause itself": func(g *wireGuard) error {
+			g.mu.Lock()
+			g.beforeRefusal(refusal)
+			g.noteLateFailure(g.failure(), true)
+			g.mu.Unlock()
+			return g.failure()
+		},
+		"no failure": func(g *wireGuard) error {
+			g.mu.Lock()
+			g.beforeRefusal(refusal)
+			g.noteLateFailure(nil, false)
+			g.mu.Unlock()
+			return g.failure()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			guard := &wireGuard{}
+			cause := arm(guard)
+			if got := guard.runFailure(); !errors.Is(got, cause) || got.Error() != cause.Error() {
+				t.Fatalf("run = %v, want the stop cause %v alone", got, cause)
+			}
+		})
 	}
 }
 

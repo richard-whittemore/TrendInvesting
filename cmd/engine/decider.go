@@ -126,8 +126,8 @@ type wireGuard struct {
 	stop    context.CancelCauseFunc
 	stopMu  sync.Mutex
 	stopped error
-	// late, under stopMu, is a recording failure of the decision still
-	// running when errRefusedDuringDecision became the stop cause; the run's
+	// late, under stopMu, is a failure of the decision still running when
+	// the wire's refusal became the stop cause (noteLateFailure); the run's
 	// final error names it after that cause (runFailure).
 	late error
 	// stopGrace bounds how long a recorded cause waits for its reply; zero
@@ -177,6 +177,11 @@ type wireGuard struct {
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Whichever way this call returns, a failure of it after the wire
+	// refused a frame during it is kept for the run's final error
+	// (noteLateFailure); deferred functions run last first, so this runs
+	// while g is still held.
+	defer func() { g.noteLateFailure(err, recorder.Failed()) }()
 	if cause := g.failure(); cause != nil {
 		return journal.Committed{}, false, false, cause
 	}
@@ -202,9 +207,6 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 		// this decision is still running (ADR 0014).
 		if err == nil {
 			err = cause
-		}
-		if recorder.Failed() {
-			g.noteLateFailure(err)
 		}
 		return journal.Committed{}, false, false, err
 	}
@@ -532,22 +534,47 @@ func (g *wireGuard) failure() error {
 	return g.stopped
 }
 
-// noteLateFailure keeps the first recording failure of a decision that was
-// still running when the wire refused a frame (errRefusedDuringDecision), so
-// the run's final error reports it too. It never replaces the stop cause or
-// arms a stop: the first cause alone decides both, and the recovery it
-// directs, a fresh run the operator approves (ADR 0027).
-func (g *wireGuard) noteLateFailure(err error) {
+// noteLateFailure keeps the first failure of a decision that was still
+// running when the wire refused a frame, so the run's final error reports it
+// too. That refusal's cause is errRefusedDuringDecision, or the poisoned
+// cause when the decision's engine.Apply had already returned past its
+// deadline (beforeRefusal). err is kept unless its text is that cause's or
+// the poisoned cause's alone, which would only repeat it; text, not
+// identity, since a stop of the decision's own can wrap the poisoned cause
+// in words of its own. A recording failure (recording) is worded as one, and
+// one whose records could not be made durable takes the ordinary path's form
+// (unconfirmed), naming no sequence (ADR 0027 §§4-5). It never replaces the
+// stop cause or arms a stop: the first cause alone decides both, and the
+// recovery it directs, a fresh run the operator approves (ADR 0027). Call it
+// holding mu: every other stop is armed holding mu, so a stop cause set
+// during this decision can only be the wire's refusal.
+func (g *wireGuard) noteLateFailure(err error, recording bool) {
 	g.stopMu.Lock()
 	defer g.stopMu.Unlock()
-	if g.late == nil && !errors.Is(err, g.stopped) && errors.Is(g.stopped, errRefusedDuringDecision) {
+	if g.late != nil || err == nil || g.stopped == nil {
+		return
+	}
+	poisoned := ""
+	if g.poisoned != nil {
+		poisoned = g.poisoned.Error()
+	}
+	refused := errors.Is(g.stopped, errRefusedDuringDecision) || g.stopped.Error() == poisoned
+	if !refused || err.Error() == g.stopped.Error() || err.Error() == poisoned {
+		return
+	}
+	switch durable := unconfirmed(err); {
+	case durable != nil:
+		g.late = fmt.Errorf("engine: the decision still running then failed to record: %w", durable)
+	case recording:
 		g.late = fmt.Errorf("engine: the decision still running then failed to record: %w", err)
+	default:
+		g.late = fmt.Errorf("engine: the decision still running then failed: %w", err)
 	}
 }
 
 // runFailure is the error the run ends with once close has returned: the
-// stop cause (failure), first, joined by a recording failure of the
-// decision that was still running when that cause was the wire's refusal
+// stop cause (failure), first, joined by a failure of the decision that
+// was still running when that cause was the wire's refusal
 // (noteLateFailure; docs/manual/engine.md, "What can go wrong, and what the
 // program does then").
 func (g *wireGuard) runFailure() error {
