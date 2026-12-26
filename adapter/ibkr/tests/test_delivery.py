@@ -123,7 +123,9 @@ def commit_bar(engine, ident):
 
 
 def approve(engine, previous_log):
-    """The run's Run approval committed first, naming previous_log, as cmd/engine records a fresh run's."""
+    """The run's Run approval committed second, straight after its configuration, naming previous_log, as cmd/engine
+    records a fresh run's (ADR 0027, amended 2026-10-17)."""
+    assert engine.next_sequence == 2, "setup: the approval is the run's second record"
     lines = Path(previous_log).read_text(encoding="utf-8").splitlines()
     final = [json.loads(line)["commit"]["record_hash"] for line in lines if line.startswith('{"commit"')][-1]
     commit(engine, "operator-run-approved:" + final, kind="operator.run.approved", payload={

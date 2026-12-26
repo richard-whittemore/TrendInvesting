@@ -1453,3 +1453,178 @@ func TestTheReportBlocksExactlyWhereTheToolRefuses(t *testing.T) {
 		}
 	}
 }
+
+// alertOn is the one alert keyed with prefix.
+func alertOn(t *testing.T, alerts []report.Alert, prefix string) report.Alert {
+	t.Helper()
+	var out []report.Alert
+	for _, a := range alerts {
+		if strings.HasPrefix(a.Key, prefix) {
+			out = append(out, a)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("%d alerts keyed %s, want one", len(out), prefix)
+	}
+	return out[0]
+}
+
+// handSaleTitlePages are the pages whose title says "sell by hand" when the
+// history is not blocked.
+var handSaleTitlePages = []string{"refused", "withheld, values unreadable", "withheld, unknown working sell", "withheld, not positive"}
+
+// TestABlockedSalePagesTitleLeadsWithTheOrderRefCheck: on a blocked history
+// the refused and withheld pages' titles send the owner to the orderRef
+// check, not to a sale by hand, since Pushover shows the title and one line
+// (ADR 0019, amended 2026-10-17, reading 4; docs/manual/alerts-and-dashboard.md,
+// "Pushover details").
+func TestABlockedSalePagesTitleLeadsWithTheOrderRefCheck(t *testing.T) {
+	for _, name := range handSaleTitlePages {
+		c := salePages[name]
+		s := blockedHistory(t)
+		c.add(s)
+		for path, alerts := range readers(t, s, "boost", c.paths...) {
+			title := alertOn(t, alerts, c.key).Title
+			if !strings.Contains(title, "check IBKR by orderRef first") || strings.Contains(title, "sell by hand") {
+				t.Errorf("%s/%s: title %q", name, path, title)
+			}
+		}
+	}
+}
+
+// TestAnUnblockedSalePageKeepsItsSellByHandTitle: on every history that
+// blocks nothing the titles stay main's, byte for byte.
+func TestAnUnblockedSalePageKeepsItsSellByHandTitle(t *testing.T) {
+	want := map[string]string{
+		"refused":                        "joint: sale back to 98% refused, sell by hand (SPY)",
+		"withheld, values unreadable":    "joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+		"withheld, unknown working sell": "joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"withheld, not positive":         "joint: sale of SPY withheld, sell by hand (non-positive-broker-values)",
+	}
+	for history, build := range controlHistories {
+		for _, name := range handSaleTitlePages {
+			c := salePages[name]
+			s := newStream(t)
+			build(s, true)
+			c.add(s)
+			for path, alerts := range readers(t, s, "boost", c.paths...) {
+				if got := alertOn(t, alerts, c.key).Title; got != want[name] {
+					t.Errorf("%s/%s/%s: title %q, want %q", history, name, path, got, want[name])
+				}
+			}
+		}
+	}
+}
+
+// The phone texts of a blocked history, restated (docs/manual/states-and-kill-switch.md,
+// "Selling by hand safely").
+const (
+	phoneOpener          = "Read the full alert first: if it or any later alert says approval from this history is blocked, or you cannot read it, place no order, start no fresh run, never resume a stopped run, and once you can, check IBKR by orderRef as it says, then raise it"
+	phoneBlockedRefused  = "Approval from this history is blocked: stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), keep both stopped, place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+	phoneBlockedWithheld = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+)
+
+// blockedPageFormats are the title formats a blocked page carries: those of
+// the builders TestEverySaleAdviceBuilderIsSwept sweeps, and the orders
+// unreadable page, so a new blocked builder fails until it is listed here.
+var blockedPageFormats = []string{
+	"%s: margin cushion %s",
+	"%s: order %s rejected, two orders in a row; Boost buys stopped",
+	"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
+	"%s: sale back to 98%% failed (%s, %s)",
+	"%s: sale back to 98%% refused, check IBKR by orderRef first (%s)",
+	"%s: sale of %s withheld (%s)",
+	"%s: sale of %s withheld, check IBKR by orderRef first (%s)",
+	"%s: the orders in the journal cannot be read",
+	"%s: venue report %s not read",
+}
+
+// TestEveryBlockedPagesPhoneLineReadsTheFullAlertFirst: every page a blocked
+// history can raise sends Pushover a line that is a blocked line or opens
+// with the Opener (after "Urgent: " on the urgent level), and neither its
+// title nor a blocked line invites a sale, cancel, approval or fresh run
+// (ADR 0019, amended 2026-10-17, reading 4; fail closed, AGENTS.md).
+func TestEveryBlockedPagesPhoneLineReadsTheFullAlertFirst(t *testing.T) {
+	urgentOpener := "Urgent: " + strings.ToLower(phoneOpener[:1]) + phoneOpener[1:]
+	for name, text := range map[string]string{"opener": phoneOpener, "refused": phoneBlockedRefused, "withheld": phoneBlockedWithheld} {
+		if names := invited(strings.ReplaceAll(text, `"Selling by hand safely"`, "")); len(names) > 0 {
+			t.Errorf("the %s line invites a step (%v)", name, names)
+		}
+	}
+	check := func(where string, a report.Alert, seen map[string]bool) {
+		line := report.WhatToDoAbout(a)
+		seen[report.MatchFormat(a.Title)] = true
+		if strings.Contains(a.Title, "sell by hand") {
+			t.Errorf("%s: blocked title %q", where, a.Title)
+		}
+		if names := invited(a.Title); len(names) > 0 {
+			t.Errorf("%s: title %q invites a step (%v)", where, a.Title, names)
+		}
+		switch {
+		case line == phoneBlockedRefused:
+			if names := invited(strings.ReplaceAll(line, `"Selling by hand safely"`, "")); len(names) > 0 {
+				t.Errorf("%s: the line sent invites a step (%v): %q", where, names, line)
+			}
+		case strings.HasPrefix(line, phoneBlockedWithheld+" "):
+			reason := a.Title[strings.LastIndex(a.Title, "(")+1 : len(a.Title)-1]
+			if want, ok := blockedWithheldClauses[reason]; !ok || line != phoneBlockedWithheld+" "+want {
+				t.Errorf("%s: reason %q takes %q, want the blocked sentence and %q", where, reason, line, want)
+			}
+			if names := invited(strings.ReplaceAll(line, `"Selling by hand safely"`, "")); len(names) > 0 {
+				t.Errorf("%s: the line sent invites a step (%v): %q", where, names, line)
+			}
+		case strings.HasPrefix(line, phoneOpener+"; otherwise "), strings.HasPrefix(line, urgentOpener+"; otherwise "):
+		default:
+			t.Errorf("%s: title %q takes %q, which reads neither a blocked line nor the full alert first", where, a.Title, line)
+		}
+	}
+	seen := map[string]bool{}
+	for name, c := range salePages {
+		s := blockedHistory(t)
+		c.add(s)
+		for path, alerts := range readers(t, s, "boost", c.paths...) {
+			check(name+"/"+path, alertOn(t, alerts, c.key), seen)
+		}
+	}
+	check("orders unreadable", report.Alert{Title: "joint: the orders in the journal cannot be read"}, seen)
+	var got []string
+	for f := range seen {
+		got = append(got, f)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, blockedPageFormats) {
+		t.Errorf("blocked pages take the formats\n%q\nwant\n%q", got, blockedPageFormats)
+	}
+}
+
+// blockedWithheldClauses are each reason's clause after the blocked withheld
+// sentence: the stop where the program will not make the sale, and none
+// where its own sale may still go (ADR 0019, amended 2026-10-17, reading 4).
+var blockedWithheldClauses = map[string]string{
+	"broker-values-unreadable":   "broker-values-unreadable: first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and keep both stopped.",
+	"unknown-working-sell":       "unknown-working-sell: first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and keep both stopped.",
+	"non-positive-broker-values": "non-positive-broker-values: do not stop the program and place no order: it may still act on the next positive IBKR snapshot.",
+}
+
+// TestAnUnblockedHandSalePhoneLineStopsOnlyBeforeAHandSale: on a history
+// that blocks nothing, the line Pushover sends for a refused or withheld
+// sale stops the adapter and the engine only before a hand sale, as the
+// body does, so the not-positive page, whose program sale may still go,
+// is not told to stop unconditionally (states-and-kill-switch.md, "Selling
+// by hand safely", step 1).
+func TestAnUnblockedHandSalePhoneLineStopsOnlyBeforeAHandSale(t *testing.T) {
+	const conditional = phoneOpener + "; otherwise, before any hand sale, stop the adapter, then the engine"
+	for history, build := range controlHistories {
+		for _, name := range handSaleTitlePages {
+			c := salePages[name]
+			s := newStream(t)
+			build(s, true)
+			c.add(s)
+			for path, alerts := range readers(t, s, "boost", c.paths...) {
+				if line := report.WhatToDoAbout(alertOn(t, alerts, c.key)); !strings.HasPrefix(line, conditional) {
+					t.Errorf("%s/%s/%s: the stop is not conditional on a hand sale: %q", history, name, path, line)
+				}
+			}
+		}
+	}
+}

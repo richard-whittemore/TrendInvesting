@@ -1201,7 +1201,7 @@ func directInbox(t *testing.T, recorder *journal.Recorder, hash string) *operato
 
 // adapterInput is an adapter's input under id at sequence, for tests that
 // drive the decider directly.
-func adapterInput(t *testing.T, id string, sequence uint64, hash string) event.Envelope {
+func adapterInput(t testing.TB, id string, sequence uint64, hash string) event.Envelope {
 	t.Helper()
 	r, err := operator.KillSwitch(event.KillSwitchPayload{AccountID: "joint", AsOf: time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC), Engaged: true, Operator: "owner", Detail: id})
 	if err != nil {
@@ -1682,7 +1682,7 @@ func TestAnInputSentAgainIsCheckedAgainstTheSequenceItWasSentWith(t *testing.T) 
 
 // durableWiring is an engine over a durable recorder logging to a new file
 // at path, resumed from recovered when it is not nil.
-func durableWiring(t *testing.T, path, hash string, handler replay.Handler, recovered *journal.Recovery) (*replay.Engine, *journal.Recorder, error) {
+func durableWiring(t testing.TB, path, hash string, handler replay.Handler, recovered *journal.Recovery) (*replay.Engine, *journal.Recorder, error) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

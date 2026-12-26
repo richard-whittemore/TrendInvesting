@@ -389,7 +389,9 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 // incident, engagement or alarm and the owner sells by hand, following the
 // hand-sale steps. A refusal of an ordinary order, or of a sale for another
 // reason, is the refusal alert alone. On a blocked history the page leads
-// with the orderRef check and gives the refusal, not a sale by hand.
+// with the orderRef check and gives the refusal, not a sale by hand, and so
+// does its title, which Pushover sends with one line
+// (docs/manual/alerts-and-dashboard.md, "Pushover details").
 func (s sales) refused(account, instance string, e event.Envelope, p event.OrderRefusedPayload, attempt attemptAdvice) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.failed || p.Reason != event.RefusedBrokerHolding {
@@ -400,12 +402,16 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 	if attempt.blocked() {
 		hand = blockedLeadIn
 	}
-	return Alert{
+	a := Alert{
 		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% refused, sell by hand (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The risk gate refused the %s sale back to 98%% of net liquidation (%s, order %s, sell %s %s) as %s: it is larger than IBKR's holding net of working sells. %s. The refusal spends this incident's one attempt, so the program will not try again: %s. %s",
 			sl.planned.Sale.Kind, sl.planned.Sale.Trigger, p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Reason, p.Detail, hand, handSaleSteps(account, instance, attempt)),
-	}, true
+	}
+	if attempt.blocked() {
+		a.Title = fmt.Sprintf("%s: sale back to 98%% refused, check IBKR by orderRef first (%s)", account, p.InstrumentID)
+	}
+	return a, true
 }
 
 // byHandAlert states a sale back to 98% withheld for a reason that counts as
@@ -421,19 +427,26 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 // history the not-positive page gives the sale-pending tail and no stop, as
 // its sale may still go out; the attempted pages lead with the orderRef check
 // and give the refusal, and an unknown working sell is not to be cancelled or
-// settled before that check, since it may be the earlier sale itself.
+// settled before that check, since it may be the earlier sale itself. On a
+// blocked history the title leads with the orderRef check too, since Pushover
+// sends the title and one line (docs/manual/alerts-and-dashboard.md,
+// "Pushover details").
 func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithheldPayload, attempt attemptAdvice) (Alert, bool) {
 	if p.Reason == event.SaleWithheldNotPositive {
 		hand := "; if you must sell by hand now: " + handSaleSteps(account, instance, attempt)
 		if attempt.blocked() {
 			hand = ". " + salePendingTail(attempt.checkRefs)
 		}
-		return Alert{
+		a := Alert{
 			Key: "sale-by-hand:" + p.Reason + ":" + p.Tag + ":" + p.InstrumentID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
 			Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 			Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: IBKR reported a net liquidation or mark of zero or less, so the shares to keep cannot be worked out. %s. It is not an attempt: the sale is decided again from the next positive IBKR snapshot while what fired it is in force, and until one comes nothing sells. Check the account at IBKR%s",
 				p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Detail, hand),
-		}, true
+		}
+		if attempt.blocked() {
+			a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR by orderRef first (%s)", account, p.InstrumentID, p.Reason)
+		}
+		return a, true
 	}
 	if !p.Attempted() {
 		return Alert{}, false
@@ -449,12 +462,16 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 	if attempt.blocked() {
 		hand = blockedLeadIn
 	}
-	return Alert{
+	a := Alert{
 		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, hand, handSaleSteps(account, instance, attempt)),
-	}, true
+	}
+	if attempt.blocked() {
+		a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR by orderRef first (%s)", account, p.InstrumentID, p.Reason)
+	}
+	return a, true
 }
 
 // attemptAdvice is what a page's hand-sale steps say of operator approve's

@@ -40,7 +40,11 @@ approve.
    hand. The reporter tells you so with the urgent alert
    `<account>: sale of <instrument> withheld, sell by hand (<reason>)`
    ([states and kill switch](../manual/states-and-kill-switch.md), "The sale
-   back to 98%"); sell as "Selling by hand safely" in that chapter says.
+   back to 98%"); sell as "Selling by hand safely" in that chapter says. If
+   approval from this history is blocked, the alert is
+   `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)`
+   instead: sell nothing, check IBKR by orderRef as its full text says, and
+   raise it.
 
 ## Find the cause
 
