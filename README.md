@@ -315,6 +315,16 @@ window" and fail, so `ti-release` says the window could not be closed instead
 of reporting success. No marker, or no marker folder, still means nothing to
 close ([server](docs/manual/server.md), "Installing a release").
 
+**A failed release prints its final line last (built, not yet installed on
+the server).** When a release fails and the build is put back, `ti-release`
+first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25)
+and removes its lock, then prints one final line that names a close that
+failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
+(`ALERT: the release lock could not be removed`). It exits 1 even when its
+output is closed or has no reader. `ti-release` now needs `timeout`, which the
+server has; without it nothing is installed ([server](docs/manual/server.md),
+"If a release fails part way").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under
