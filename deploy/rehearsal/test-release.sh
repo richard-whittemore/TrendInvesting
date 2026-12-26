@@ -2396,6 +2396,53 @@ out_at=$(grep -n -Fx -m1 "$out_line" "$work/out" | cut -d: -f1)
 if test -z "$end_at" || test -z "$out_at" || test "$end_at" -ge "$out_at"; then fail "the outcome came before the window close: $(cat "$work/out")"; fi
 expect "put-back outcome follows the window close: the lock" removed "$(lockd)"
 no_owner_alert "$work/out" "a plain put-back"
+# after_close WHAT: the window's close is logged before the last line.
+after_close() {
+  local end_at last_at
+  end_at=$(grep -n -m1 '^MAINT end' "$work/out" | cut -d: -f1)
+  last_at=$(wc -l <"$work/out" | tr -d ' ')
+  if test -z "$end_at" || test "$end_at" -ge "$last_at"; then fail "$1: the outcome came before the window close: $(cat "$work/out")"; fi
+}
+# An unfinished recovery and a failed one also end on the outcome, after the
+# close and the lock's removal.
+fresh_server
+fake_program "$TI_PREFIX/bin/ti-dashboard" "echo BAD"
+expect "put-back outcome (unfinished) follows cleanup" 1 "$(FAKE_MAINT_TRACE=1 run v1.2.0)"
+last_is "put-back outcome (unfinished) follows cleanup" "ti-release: release v1.2.0 not installed; the previous build (initial) was not fully put back: recovery is unfinished: the dashboard could not be confirmed active; the programs in $TI_PREFIX/bin may not all be the previous build's. See the WARNING or ALERT above" "$work/out"
+after_close "put-back outcome (unfinished) follows cleanup"
+expect "put-back outcome (unfinished) follows cleanup: the lock" removed "$(lockd)"
+# lose_setup: a six-program build whose kept healer copy is lost during the
+# run, so the put-back fails (docs/manual/server.md, "Upgrading from the
+# six-program ti-release").
+lose_setup() {
+  fresh_server
+  run --engine v1.0.0 >/dev/null
+  make_six v1.0.0
+  fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+  cat >"$work/stub/systemctl-lose" <<STUB
+#!/bin/bash
+if test "\$1" = restart; then rm -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed"; fi
+exec "$work/stub/systemctl" "\$@"
+STUB
+  chmod +x "$work/stub/systemctl-lose"
+}
+lose_line="ti-release: release v1.2.0 not installed; the previous build (v1.0.0) could NOT be put back"
+lose_setup
+expect "put-back outcome (could NOT) follows cleanup" 1 "$(FAKE_MAINT_TRACE=1 TI_SYSTEMCTL=$work/stub/systemctl-lose run v1.2.0)"
+case $(tail -1 "$work/out") in
+  "$lose_line; the programs in $TI_PREFIX/bin may be a mix of builds. See the ALERT above and run sudo ti-release"*"<a good tag>") ;;
+  *) fail "put-back outcome (could NOT) follows cleanup: the last line is not the outcome: $(cat "$work/out")" ;;
+esac
+after_close "put-back outcome (could NOT) follows cleanup"
+expect "put-back outcome (could NOT) follows cleanup: the lock" removed "$(lockd)"
+lose_setup
+expect "could NOT with stalled close and stuck lock: both named" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid TI_SYSTEMCTL=$work/stub/systemctl-lose run v1.2.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 15; then fail "could NOT with a stalled close: not stopped within 15 seconds"; fi
+case $(tail -1 "$work/out") in
+  "$lose_line; "*"<a good tag>$w_alert$k_alert") ;;
+  *) fail "could NOT with stalled close and stuck lock: both are not named last: $(cat "$work/out")" ;;
+esac
+expect "could NOT with stalled close and stuck lock: the lock" kept "$(lockd)"
 # The kept-build note comes before the window ALERT.
 fresh_server
 expect "note: v1.0.0 installs" 0 "$(run --engine v1.0.0)"
