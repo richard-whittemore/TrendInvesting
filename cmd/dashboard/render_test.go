@@ -36,11 +36,11 @@ func TestDashboardSaysWhetherAReleasedOrderWasSent(t *testing.T) {
 // docs/manual/alerts-and-dashboard.md, "Reading the figures").
 const boostRetired = "retired, may have reached IBKR: check IBKR open orders and executions by orderRef before acting"
 
-// TestDashboardSaysARetiredOrderWasNeverSent: the Orders card reads the
+// TestDashboardListsABoostRetirementWithTheIBKRCheck: the Orders card reads the
 // retirement from the log, as the daily summary does, so a Boost order the
 // log retires is listed as retired, with the orderRef check, and never as
 // not sent; only Momentum's says "retired without being sent".
-func TestDashboardSaysARetiredOrderWasNeverSent(t *testing.T) {
+func TestDashboardListsABoostRetirementWithTheIBKRCheck(t *testing.T) {
 	released := event.OrderReleasedPayload{AccountID: "joint <b>", PlanID: "plan", Tag: "targets:0", ClientOrderID: "tw-b", InstrumentID: "SPY",
 		Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101, Mode: event.TradingModePaper, Send: true,
 		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, ExposureBefore: 0.5, ExposureAfter: 0.98, OrderFraction: 0.48, OrdersInDecision: 1}}

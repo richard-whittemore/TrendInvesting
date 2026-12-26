@@ -40,11 +40,13 @@ func summaryText(t *testing.T, s *stream, date string) (summary report.Summary, 
 	return got, report.RenderText(got)
 }
 
-// TestTheSummarySaysARetiredOrderWasNeverSent: an order retired as never
-// sent (execution.order.retired) reached no venue, so the summary does not
-// call it "send requested": it says it was retired, and the recorded reason
-// (ADR 0026, point 2, "Boost", amended 2026-10-22). It is not a refusal.
-func TestTheSummarySaysARetiredOrderWasNeverSent(t *testing.T) {
+// TestTheSummaryListsABoostRetirementWithTheIBKRCheck: a Boost order the log
+// retires (execution.order.retired) is not called "send requested": it is
+// listed as retired, with the recorded reason and the orderRef check, and
+// never as not sent, as a broker listing the summary does not read may have
+// named it (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed,
+// AGENTS.md). It is not a refusal.
+func TestTheSummaryListsABoostRetirementWithTheIBKRCheck(t *testing.T) {
 	for reason, by := range map[string]string{event.OrderRetiredSessionOver: event.OrderRetiredByAdapter, event.OrderRetiredByOwnerReason: "owner"} {
 		t.Run(reason, func(t *testing.T) {
 			s := newStream(t)
@@ -361,4 +363,78 @@ func TestARetiredSaleDatedBeforeAnAmbiguousListingKeepsTheCheck(t *testing.T) {
 	if got, text := summaryText(t, s, "2024-01-04"); len(got.Orders) != 0 || saysRetired(text) {
 		t.Errorf("U's day lists the sale:\n%s", text)
 	}
+}
+
+// momentumStream is newStream with a Momentum configuration for the joint
+// account, so Summarize reads the log's own strategy as Momentum's.
+func momentumStream(t *testing.T) *stream {
+	t.Helper()
+	s := newStream(t)
+	cfg := momentumConfiguration()
+	cfg.AccountID = s.accountID()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.out[0].SchemaVersion, s.out[0].Payload = cfg.SchemaVersion(), raw
+	return s
+}
+
+// TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport: through
+// Summarize on a Momentum log, a retirement the engine applied says the order
+// was retired without being sent. A venue report the same day that names the
+// order, or one that names no order readably and so may be about it, or a
+// report the venue made before the retirement, never leaves that wording: the
+// lifecycle reading the same log says the order may have reached the venue
+// (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport(t *testing.T) {
+	at := day(0).Add(time.Minute)
+	acknowledge := func(s *stream, o event.OrderReleasedPayload, at time.Time) {
+		s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+			event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "7", InstrumentID: o.InstrumentID,
+				Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+	}
+	for name, after := range map[string]func(*stream, event.OrderReleasedPayload){
+		"a named report after it": func(s *stream, o event.OrderReleasedPayload) { acknowledge(s, o, at.Add(time.Minute)) },
+		"an unnamed report after it": func(s *stream, _ event.OrderReleasedPayload) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "unnamed", at.Add(time.Minute), json.RawMessage(`{"account_id":"joint","client_order_id":7}`))
+		},
+		"an undecodable fill after it": func(s *stream, _ event.OrderReleasedPayload) {
+			s.add(event.FillEventType, event.FillTargetWeightVersion, "unnamed", at.Add(time.Minute), json.RawMessage(`"not an object"`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := momentumStream(t)
+			o := s.toSend(0, "tw-a")
+			s.retired(sessionOver(o, at))
+			after(s, o)
+			got, text := summaryText(t, s, "2024-01-02")
+			if got.StrategyID != event.TargetWeightStrategyMomentum {
+				t.Fatalf("strategy %q, want Momentum's", got.StrategyID)
+			}
+			if contains(text, "without being sent") || contains(text, "never sent") || !contains(text, "check IBKR") {
+				t.Errorf("a Momentum order a venue may have reported on is called unsent:\n%s", text)
+			}
+		})
+	}
+	t.Run("acknowledged before its retirement", func(t *testing.T) {
+		s := momentumStream(t)
+		o := s.toSend(0, "tw-a")
+		acknowledge(s, o, at.Add(-30*time.Second))
+		s.retired(sessionOver(o, at))
+		if _, text := summaryText(t, s, "2024-01-02"); contains(text, "without being sent") || contains(text, "never sent") {
+			t.Errorf("an order IBKR acknowledged is called unsent:\n%s", text)
+		}
+	})
+	t.Run("no venue report", func(t *testing.T) {
+		s := momentumStream(t)
+		s.retired(sessionOver(s.toSend(0, "tw-a"), at))
+		got, text := summaryText(t, s, "2024-01-02")
+		if got.StrategyID != event.TargetWeightStrategyMomentum {
+			t.Fatalf("strategy %q, want Momentum's", got.StrategyID)
+		}
+		if want := "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n"; !contains(text, want) {
+			t.Errorf("summary lacks %q:\n%s", want, text)
+		}
+	})
 }

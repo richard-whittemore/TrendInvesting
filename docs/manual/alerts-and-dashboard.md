@@ -3039,8 +3039,9 @@ account or does not follow the last accepted snapshot replaces none of them.
   possibly sent; the summary does not yet say a broker confirmed it. A dry-run
   releases orders without sending them.
 - An order whose retirement the engine applied is listed as retired, with the
-  recorded reason: `session over` (its day ended before the adapter could
-  send it) or `owner retired` (you retired it). For the Traditional IRA
+  recorded reason: `session over` (the adapter recorded that the order's day
+  ended; for Boost this does not show the order stayed off IBKR) or `owner
+  retired` (you retired it). For the Traditional IRA
   (Momentum) the line says "retired without being sent". For Boost, or for a
   run whose strategy the summary does not know, it says "retired, may have
   reached IBKR: check IBKR open orders and executions by orderRef before
@@ -3051,9 +3052,12 @@ account or does not follow the last accepted snapshot replaces none of them.
   heed any page saying approval from this history is blocked. The dashboard's
   Orders card says the same. The dashboard shows the log's latest day, so a
   retirement recorded on an earlier day, say before a listing that could name
-  the order, is only in that day's own daily summary. If IBKR also reported on that order by the end of that day, the
-  retirement was wrong: the line then says "released (send requested)" and
-  "retired as session over, but IBKR reported on it: check IBKR". The urgent
+  the order, is only in that day's own daily summary.
+- If IBKR also reported on a retired order by the end of the day its
+  retirement was recorded, or sent that day a report that names no order
+  readably and so may be about it, the retirement was wrong or may have been:
+  the line then says "released (send requested)" and "retired as session
+  over, but IBKR reported on it: check IBKR", for Momentum too. The urgent
   "venue report ... not read" page comes with it, whether or not the report
   matches the order as released.
   A retirement the engine
@@ -3609,10 +3613,11 @@ nor that nothing was analysed ("Its log", above).
   `TestAFillTheEngineRefusesCountsNothingTowardTheSale`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
   `TestTheSummaryListsTheDaysSkippedTrades`; for a session's own reading,
-  `TestASessionsSummaryShowsItsOwnReading`; for an order never sent,
-  `TestTheSummarySaysARetiredOrderWasNeverSent`,
+  `TestASessionsSummaryShowsItsOwnReading`; for a retired order,
+  `TestTheSummaryListsABoostRetirementWithTheIBKRCheck`,
   `TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded`,
-  `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent` and
+  `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent`,
+  `TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport` and
   `TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent`; for the SPY comparison,
   `TestADepositMidSeriesIsNotOutperformance`,
   `TestAWithdrawalMidSeriesIsNotUnderperformance`,
@@ -3651,7 +3656,7 @@ nor that nothing was analysed ("Its log", above).
   `TestAnUnreadableDecisionDoesNotSilenceTheStandingAndIsNamedAsPossiblyStopping`.
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
   `TestDashboardShowsTheDaysSkippedTrades`,
-  `TestDashboardSaysARetiredOrderWasNeverSent`,
+  `TestDashboardListsABoostRetirementWithTheIBKRCheck`,
   `TestTheDashboardShowsUnreadVenueReportsAndUnacknowledgedOrders`,
   `TestOrderRecordsThatDoNotReadAreSaidAndHideNothing`,
   `TestTheCardShowsAnOpenIncompleteReadEpisode`,
