@@ -2635,28 +2635,38 @@ test -e "$work/nopipe.closed" || fail "stdout with no reader before the put-back
 last_is "stdout with no reader before the put-back" "$out_line" "$work/out.2"
 expect "stdout with no reader before the put-back: the build put back" "$before" "$(installed ti-reporter)"
 expect "stdout with no reader before the put-back: the lock" removed "$(lockd)"
-# A log that cannot be written before the swap has begun stops the run with
-# nothing installed: only the put-back path tolerates a lost stdout.
+# A stdout that cannot be written is refused at the start, before the lock,
+# the engine's mark or a window, in every mode that replaces programs: only
+# the put-back path tolerates a lost stdout. --rollback's usual path logs
+# nothing before the swap when the clock is in the quiet range (here 120 s
+# past a mark), so the refusal cannot rest on a later line.
+closed_stdout_refused() { # NAME ARGS...: run with stdout closed and check nothing changed
+  local name=$1 s=0 before
+  shift
+  before=$(installed ti-reporter)
+  : >"$work/ctl.log"
+  TI_RELEASE_NOW=$((1000 * 300 + 120)) "$script" "$@" >&- 2>"$work/out.2" || s=$?
+  expect "$name: the run stops" nonzero "$(nonzero "$s")"
+  expect "$name: the refusal" "ti-release: could not write to stdout; nothing replaced" "$(tail -n 1 "$work/out.2")"
+  expect "$name: nothing replaced" "$before" "$(installed ti-reporter)"
+  test ! -e "$TI_PREFIX/releases/installing" || fail "$name: installing was written"
+  test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$name: the engine install was marked unfinished"
+  expect "$name: the lock" removed "$(lockd)"
+  if grep -q '^MAINT start' "$work/ctl.log"; then fail "$name: a maintenance window was opened"; fi
+}
 fresh_server
-s=0
-"$script" --engine v1.0.0 >&- 2>"$work/out.2" || s=$?
-expect "closed stdout before the swap: the run stops" nonzero "$(nonzero "$s")"
-expect "closed stdout before the swap: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
-test ! -e "$TI_PREFIX/releases/installing" || fail "closed stdout before the swap: installing was written"
-expect "closed stdout before the swap: the lock" removed "$(lockd)"
-# The same holds for --rollback, whose usual path logs nothing before the swap
-# when the clock is in the quiet range (here 120 s past a mark): the line the
-# swap writes first stops it with nothing replaced.
+closed_stdout_refused "closed stdout before an install" v1.0.0
+expect "closed stdout before an install: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
+fresh_server
+closed_stdout_refused "closed stdout before an engine install" --engine v1.0.0
+expect "closed stdout before an engine install: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
 fresh_server
 expect "closed stdout before a rollback: a release to roll back" 0 "$(run --engine v1.0.0)"
 expect "closed stdout before a rollback: a second release" 0 "$(run --engine v1.1.0)"
-s=0
-TI_RELEASE_NOW=$((1000 * 300 + 120)) "$script" --rollback >&- 2>"$work/out.2" || s=$?
-expect "closed stdout before a rollback: the run stops" nonzero "$(nonzero "$s")"
-expect "closed stdout before a rollback: nothing replaced" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+closed_stdout_refused "closed stdout before a rollback" --rollback
 expect "closed stdout before a rollback: the current build" v1.1.0 "$(state current)"
-test ! -e "$TI_PREFIX/releases/installing" || fail "closed stdout before a rollback: installing was written"
-expect "closed stdout before a rollback: the lock" removed "$(lockd)"
+closed_stdout_refused "closed stdout before an engine rollback" --engine --rollback
+expect "closed stdout before an engine rollback: the current build" v1.1.0 "$(state current)"
 # A stalled close that honours TERM is stopped at TI_RELEASE_CLOSE_WAIT, not
 # 5 seconds later by KILL, although the put-back path ignores TERM: timeout
 # gives the close it runs its own TERM back.

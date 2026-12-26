@@ -163,8 +163,9 @@ lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
 lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
-# Before the swap has begun (begin_moves), a log that cannot be written fails,
-# which stops the run with nothing replaced. From begin_moves on, SIGPIPE is
+# A closed stdout is refused when the run starts, before the lock (see the
+# check after the arguments). Before the swap has begun (begin_moves), a log
+# that cannot be written still fails and stops the run. From begin_moves on, SIGPIPE is
 # ignored and a log that cannot be written (stdout closed, or a pipe with no
 # reader) returns 0, so it neither stops the swap, the put-back or the cleanup
 # nor turns a step's result into a failure (docs/manual/server.md, "If a
@@ -386,6 +387,14 @@ case ${1:-} in
       die "'$tag' is not a release tag (a version such as v1.2.3)"
     fi
     ;;
+esac
+
+# An install or rollback whose stdout is closed is refused here, before the
+# release lock, the engine's mark or a maintenance window, so nothing is
+# replaced; only the put-back path tolerates a stdout lost later
+# (docs/manual/server.md, "If a release fails part way").
+case $mode in
+  release | rollback) { : 3>&1; } 2>/dev/null || die "could not write to stdout; nothing replaced" ;;
 esac
 
 
@@ -1406,9 +1415,6 @@ with os.fdopen(fd, "wb") as f:
 # programs replaced and the put-back or the records.
 unfinished_before=0
 begin_moves() {
-  # One line is always written before the swap begins, so a stdout that cannot
-  # be written stops every mode here with nothing replaced (see log).
-  if test "$swapping" = 0; then log "replacing ${3% }" || die "could not write to stdout; nothing replaced"; fi
   trap '' PIPE
   swapping=1
   # The first guarded release record after the waits for a window and an answer,
