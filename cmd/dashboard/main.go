@@ -72,6 +72,9 @@ func run(args []string, log io.Writer) error {
 	flags.Var(&skippedDividends, "skipped-dividends", "the data job's skip file for an IRA (/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl), which lists dividends skipped for want of an exchange rate; the card shows them only when it lists some: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; repeat for each IRA")
 	var incompleteReads stringList
 	flags.Var(&incompleteReads, "incomplete-read", "an account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: the card says the adapter waits for a complete IBKR reading while the record is there, and that its state is unknown when the record or its folder cannot be read: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; accepted only from the account's own adapters/<instance> folder; repeat for each account")
+	var dataJobFlags stringList
+	flags.Var(&dataJobFlags, "data-job", "the account's daily data job unit (ti-data.service for Boost, ti-data@<instance>.service for an IRA), whose last run, its time and result, the card shows from systemctl show alone (the sessions it recorded are not shown: the dashboard reads no journal), unknown when systemd cannot be read: the unit alone when one -engine-dir is given, else SOURCE=UNIT naming its -journal or -engine-dir; repeat for each account")
+	systemctl := flags.String("systemctl", "systemctl", "the systemctl that answers -data-job")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -90,11 +93,15 @@ func run(args []string, log io.Writer) error {
 	if err != nil {
 		return err
 	}
+	dataJobs, err := dataJobsOf(dataJobFlags, journals, engineDirs)
+	if err != nil {
+		return err
+	}
 	if err := checkListenAddr(*addr, hostInterfaces); err != nil {
 		return err
 	}
 	server := &http.Server{
-		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, readings: readings, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
+		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, readings: readings, dataJobs: dataJobs, units: unitReader{systemctl: *systemctl, run: runUnitCommand}, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	_, _ = fmt.Fprintf(log, "dashboard: read-only, listening on %s\n", *addr)
@@ -191,6 +198,10 @@ type account struct {
 	// that its state is unknown (adapterReading); empty when no episode is
 	// open, and then not shown. A message card carries it too.
 	AdapterReading string `json:",omitempty"`
+	// DataJob is the account's data job last run (dataJobLine); empty when
+	// no -data-job names it, and then not shown. A message card carries it
+	// too.
+	DataJob string `json:",omitempty"`
 	// Name and Message, set for an engine directory that cannot be shown, are
 	// the whole card: the directory's name, and "<name>: <why>", in place of
 	// the account's figures. Every other account still renders in full.
@@ -211,7 +222,8 @@ func (a account) MarshalJSON() ([]byte, error) {
 		return json.Marshal(struct {
 			Name, Message  string
 			AdapterReading string `json:",omitempty"`
-		}{a.Name, a.Message, a.AdapterReading})
+			DataJob        string `json:",omitempty"`
+		}{a.Name, a.Message, a.AdapterReading, a.DataJob})
 	}
 	type plain account
 	return json.Marshal(plain(a))
@@ -373,7 +385,11 @@ type source struct {
 	skips map[string]string
 	// readings maps an account's source to its adapter's incomplete-read
 	// episode record, if given.
-	readings    map[string]string
+	readings map[string]string
+	// dataJobs maps an account's source to its data job's unit, if given,
+	// which units asks systemd about (dataJobLine).
+	dataJobs    map[string]string
+	units       unitReader
 	enginesRoot string
 	// maintenance is the host's maintenance marker (maintenanceFileFor).
 	maintenance string
@@ -440,19 +456,19 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 	// Ledger folders, and adapters' record folders (adapterReading), retain
 	// their account check by ledgerInstance (report.LoadCashLedgerFor);
 	// alert commands require a provisioned deployment (ADR 0019, "Alerting").
-	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips, reading string }
+	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips, reading, dataJob string }
 	var paths []current
 	for _, path := range src.journals {
-		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot), skips: src.skips[path], reading: src.readings[path]})
+		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot), skips: src.skips[path], reading: src.readings[path], dataJob: src.dataJobs[path]})
 	}
 	for _, dir := range src.dirs {
 		path, warning, err := currentLogIn(dir, logs)
 		if err != nil {
 			// One directory's trouble is that account's card only.
-			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err), ledgerInstance: filepath.Base(filepath.Clean(dir)), reading: src.readings[dir]})
+			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err), ledgerInstance: filepath.Base(filepath.Clean(dir)), reading: src.readings[dir], dataJob: src.dataJobs[dir]})
 			continue
 		}
-		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir], reading: src.readings[dir]})
+		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir], reading: src.readings[dir], dataJob: src.dataJobs[dir]})
 	}
 	var out []account
 	for i, c := range paths {
@@ -463,7 +479,7 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 			c.message = c.name + ": " + reason(err)
 		}
 		if c.message != "" {
-			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i), AdapterReading: adapterReading(c.reading, c.ledgerInstance, logs)})
+			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i), AdapterReading: adapterReading(c.reading, c.ledgerInstance, logs), DataJob: dataJobLine(c.dataJob, c.ledgerInstance, src.units)})
 			continue
 		}
 		if err != nil {
@@ -471,6 +487,7 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 		}
 		a.SkippedDividends, a.SkipNote = report.LoadSkippedDividends(c.skips, logs.readFile)
 		a.AdapterReading = adapterReading(c.reading, c.ledgerInstance, logs)
+		a.DataJob = dataJobLine(c.dataJob, c.ledgerInstance, src.units)
 		out = append(out, a)
 	}
 	return out, nil

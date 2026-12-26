@@ -147,3 +147,36 @@ func TestTheServiceFileReadsEveryEnginesFolderAndLedger(t *testing.T) {
 		t.Errorf("the dashboard refuses the unit's ledgers: %v", err)
 	}
 }
+
+// TestTheServiceFileShowsEachAccountsDataJob: the unit names each account's
+// own data job and is in no journal group: the dashboard reads systemd's
+// state only, so a service that listens on the network gains no privilege
+// (docs/manual/alerts-and-dashboard.md, "The data job's line").
+func TestTheServiceFileShowsEachAccountsDataJob(t *testing.T) {
+	_, execStart := serviceSettings(t, dashboardUnitPath)
+	words := strings.Fields(execStart)
+	var dirs, jobs []string
+	for i, w := range words {
+		switch {
+		case w == "-engine-dir" && i+1 < len(words):
+			dirs = append(dirs, words[i+1])
+		case w == "-data-job" && i+1 < len(words):
+			jobs = append(jobs, words[i+1])
+		}
+	}
+	for a, unit := range map[string]string{"boost": "ti-data.service", "trad-ira": "ti-data@trad-ira.service", "roth-ira": "ti-data@roth-ira.service"} {
+		if want := "/var/lib/trend-investing/engines/" + a + "=" + unit; !slices.Contains(jobs, want) {
+			t.Errorf("-data-job does not name %s", want)
+		}
+	}
+	if _, err := dataJobsOf(jobs, nil, dirs); err != nil {
+		t.Errorf("the dashboard refuses the unit's data jobs: %v", err)
+	}
+	raw, err := os.ReadFile(dashboardUnitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`(?m)^SupplementaryGroups=`).Match(raw) {
+		t.Error("the unit is in a supplementary group; the dashboard reads no journal")
+	}
+}
