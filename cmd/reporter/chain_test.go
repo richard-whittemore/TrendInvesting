@@ -31,6 +31,9 @@ func writeAccountChainedLog(t *testing.T, path, account string, approval event.O
 	}
 	approval.AccountID = account
 	approved := journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approved:"+filepath.Base(path), t0, approval)}
+	// The engine records its own configuration and approval; no adapter
+	// input carries its source (ADR 0025, point 3).
+	entries[0].Envelope.Source, approved.Envelope.Source = "engine", "engine"
 	entries = append(entries[:1], append([]journal.Entry{approved}, entries[1:]...)...)
 	var buf syncBuffer
 	log, err := journal.CreateLog(&buf, journal.NewLogHeader("h", "v"))

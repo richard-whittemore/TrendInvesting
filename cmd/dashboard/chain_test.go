@@ -21,12 +21,18 @@ func at(n int) time.Time { return sessions.AddDate(0, 0, n) }
 
 func input(t *testing.T, seq uint64, when time.Time, eventType string, version uint32, id string, payload any) journal.Entry {
 	t.Helper()
+	// The engine records its own configuration and approval; no adapter
+	// input carries its source (ADR 0025, point 3).
+	source := "test"
+	if eventType == event.TargetWeightConfigurationEventType || eventType == event.OperatorRunApprovedEventType {
+		source = "engine"
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion,
-		SchemaVersion: version, EventTime: when, RecordedAt: when, Sequence: seq, Source: "test", StrategyVersion: "v",
+		SchemaVersion: version, EventTime: when, RecordedAt: when, Sequence: seq, Source: source, StrategyVersion: "v",
 		ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw}}
 }
 

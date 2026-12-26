@@ -172,10 +172,16 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, *event
 		accepted = input
 	}
 	if accepted < 0 && offered != "" {
-		return -1, nil, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and accepted none", offered))
+		return -1, nil, cannotReadBack(logName, fmt.Errorf("its run refused its approval %s and %w", offered, errAcceptedNone))
 	}
 	return accepted, approval, nil
 }
+
+// errAcceptedNone marks a log whose run was given an approval and accepted
+// none, so FollowChain can give restart.md's remedy for that refusal
+// (docs/manual/restart.md, "the rebalance in progress of ... cannot be read
+// back").
+var errAcceptedNone = errors.New("accepted none")
 
 // cannotReadBack is RebalanceAtEnd's refusal of a log it cannot read: fail
 // closed, never no rebalance in progress (AGENTS.md).

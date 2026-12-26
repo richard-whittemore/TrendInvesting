@@ -218,15 +218,35 @@ func TestRecoveryDecodesTheBoostApprovalBeforeReadingLaterState(t *testing.T) {
 	}
 }
 
-// A configuration's decisions do not consume input sequence numbers
-// (ADR 0027, amended 2026-10-17).
-func TestConfigurationDecisionsDoNotMoveTheApproval(t *testing.T) {
+// TestADecisionBeforeTheApprovalMovesItOutOfPlace: the engine applies an
+// approval only as the log's second record, straight after its
+// configuration, and its resume refuses one at any other index of the
+// log's records (ADR 0027, amended 2026-10-17). A decision before the
+// approval leaves it the second input but the third record, so every Boost
+// reader refuses it, naming its place, rather than counting inputs (fail
+// closed, AGENTS.md). The engine never writes such a log.
+func TestADecisionBeforeTheApprovalMovesItOutOfPlace(t *testing.T) {
 	entries := started(decidedEntry(t, false), boostApproval(t, "operator-run-approved:start", true, true))
-	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
-	if err != nil || !end.Latched || !end.SaleAttempted {
-		t.Errorf("ReadEndState = %+v, %v, want the second input's latch and sale attempt", end, err)
+	const want = "operator-run-approved:start at input sequence 2 as its record 3, not its second record"
+	refuses := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ADR 0027") {
+			t.Errorf("%s = %v, want a refusal saying %q and citing ADR 0027", what, err, want)
+		}
 	}
-	checkCashOutcomes(t, entries, boostApprovalPayload(true, true))
+	_, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	refuses("ReadEndState", err)
+	stated := boostApprovalPayload(true, true)
+	refuses("CheckApprovedLatch", restart.CheckApprovedLatch(entries, stated, "run-1.log"))
+	refuses("CheckIncidentInForce", restart.CheckIncidentInForce(entries, stated, "run-1.log"))
+	refuses("CheckSaleAttempt", restart.CheckSaleAttempt(entries, stated, "run-1.log"))
+	checkCashOutcomes(t, entries, stated, want, "ADR 0027")
+
+	// In its place, straight after the configuration, it is still read.
+	placed := started(boostApproval(t, "operator-run-approved:start", true, true), decidedEntry(t, false))
+	if err := restart.CheckApprovedLatch(placed, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err != nil {
+		t.Errorf("an approval in its place: %v", err)
+	}
 }
 
 // An approval after another input cannot establish Boost's inherited state
