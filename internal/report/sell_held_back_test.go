@@ -158,14 +158,19 @@ func TestAnUnreadableSkippedTradeRefusesTheAlerts(t *testing.T) {
 }
 
 // approveHeldBack journals a fresh run's approval carrying in in force, or
-// none when in is nil: the owner cleared the incident, or there was none;
-// the run records its acceptance after it (acceptApproval).
+// none when in is nil: the owner cleared the incident, or there was none.
+// The run records its acceptance after it (acceptApproval) only when it is
+// the log's second record: the engine refuses an approval anywhere else and
+// records no acceptance of it (ADR 0027, amended 2026-10-17, note of
+// 2026-10-28).
 func approveHeldBack(s *stream, n int, in *event.IncidentInForce) {
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(n), event.OperatorRunApprovedPayload{
 		AccountID: iraInstance, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Momentum: &event.MomentumStateInForce{}, IncidentInForce: in,
 	})
-	s.acceptApproval(day(n))
+	if len(s.out) == 2 {
+		s.acceptApproval(day(n))
+	}
 }
 
 // TestASellHeldBackNamesTheIncidentInForce: the gate refuses every order

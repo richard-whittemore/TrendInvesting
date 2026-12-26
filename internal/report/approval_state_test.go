@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -94,7 +95,7 @@ func TestAMomentumApprovalWithNoAcceptanceThatFitsItRefusesTheJournal(t *testing
 	refused := map[string]func(*stream){
 		"no acceptance": func(s *stream) { s.out = s.out[:2] },
 		"another approval accepted": func(s *stream) {
-			accepting(s, s.accountID(), "operator-run-approved:other", 9)
+			accepting(s, s.accountID(), "operator-run-approved:other", s.out[1].Sequence)
 		},
 		"another account's acceptance": func(s *stream) {
 			accepting(s, "joint", s.out[1].ID, s.out[1].Sequence)
@@ -534,5 +535,171 @@ func TestAnUnreadableMisplacedApprovalStillRefusesTheJournal(t *testing.T) {
 				t.Errorf("%s: OrderLifecycles read the journal as %s", name, strategy)
 			}
 		}
+	}
+}
+
+// acceptanceRefused is whether err refuses the journal for an approval
+// acceptance, naming its type.
+func acceptanceRefused(err error) bool {
+	return err != nil && strings.Contains(err.Error(), event.RunApprovalAcceptedEventType)
+}
+
+// TestAMomentumAcceptanceOutsideItsApprovalsGroupRefusesTheJournal: the
+// engine counts strategy.run.approval-accepted only as a decision in its
+// approval's own input group, and refuses a log holding one anywhere else
+// as one it cannot read back (ADR 0027, note of 2026-10-28). So the reporter
+// and the dashboard, which read the journal's kinds (JournalAlerts), refuse
+// it too, rather than read a refused approval carrying Halted as applied
+// (fail closed, AGENTS.md).
+func TestAMomentumAcceptanceOutsideItsApprovalsGroupRefusesTheJournal(t *testing.T) {
+	misplaced := map[string]func(t *testing.T) (*stream, []journal.Entry){
+		"an input of that type": func(t *testing.T) (*stream, []journal.Entry) {
+			s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+			entries := entriesOf(s)
+			entries[2].Kind = journal.KindInput
+			return s, entries
+		},
+		"a decision in a later group": func(t *testing.T) (*stream, []journal.Entry) {
+			s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+			s.out = s.out[:2]
+			s.bar(0, "SPY", 100)
+			s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:late", day(0), map[string]any{
+				"account_id": s.accountID(), "approval_id": s.out[1].ID, "approval_sequence": s.out[1].Sequence, "rebalance_in_progress": nil,
+			})
+			entries := entriesOf(s)
+			entries[2].Kind = journal.KindInput // the bar opens a later group
+			return s, entries
+		},
+	}
+	for name, build := range misplaced {
+		s, entries := build(t)
+		if _, _, err := report.JournalAlerts(s.out, entries, "ira"); !acceptanceRefused(err) {
+			t.Errorf("%s: reporter alerts: %v; want the journal refused for the acceptance", name, err)
+		}
+		if _, err := report.JournalAlertsForDashboard(s.out, entries, "ira"); !acceptanceRefused(err) {
+			t.Errorf("%s: dashboard alerts: %v; want the journal refused for the acceptance", name, err)
+		}
+	}
+	// The control: the acceptance as the engine records it, a decision in
+	// its approval's group, is read.
+	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+	if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "ira"); err != nil {
+		t.Errorf("an acceptance in its approval's group: reporter alerts %v; want read", err)
+	}
+	if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "ira"); err != nil {
+		t.Errorf("an acceptance in its approval's group: dashboard alerts %v; want read", err)
+	}
+}
+
+// TestASecondMomentumAcceptanceRefusesTheJournal: the engine refuses a log
+// holding a second approval acceptance as one it cannot read back (ADR 0027,
+// note of 2026-10-28), even when both fit the approval, so every reader
+// refuses the journal too.
+func TestASecondMomentumAcceptanceRefusesTheJournal(t *testing.T) {
+	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+	s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:again", day(0), map[string]any{
+		"account_id": s.accountID(), "approval_id": s.out[1].ID, "approval_sequence": s.out[1].Sequence, "rebalance_in_progress": nil,
+	})
+	assertAcceptanceRefused(t, "a second acceptance", s)
+}
+
+// TestAMomentumAcceptanceDisagreeingOnTheRebalanceRefusesTheJournal: the
+// engine refuses an acceptance whose rebalance in progress differs from the
+// one its approval states (ADR 0027, note of 2026-10-28; sameRebalance in
+// the restart reader), so every reader refuses the journal too; an
+// acceptance stating the approval's rebalance is read.
+func TestAMomentumAcceptanceDisagreeingOnTheRebalanceRefusesTheJournal(t *testing.T) {
+	rebalance := &event.RebalanceInProgress{DecisionID: "targets:1", DecisionTime: day(0).Add(-time.Hour),
+		Phase: event.RebalancePhaseSellsWorking, ClientOrderIDs: []string{"tw-1", "tw-2"}}
+	other := *rebalance
+	other.Phase = event.RebalancePhaseBuysWorking
+	fewer := *rebalance
+	fewer.ClientOrderIDs = []string{"tw-1"}
+	build := func(approved, accepted *event.RebalanceInProgress) *stream {
+		s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		p := approvalCarrying(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		p.Momentum.RebalanceInProgress = approved
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.out[1].Payload, s.out[1].PayloadHash = raw, event.HashPayload(raw)
+		s.out = s.out[:2]
+		s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", day(0), map[string]any{
+			"account_id": s.accountID(), "approval_id": s.out[1].ID, "approval_sequence": s.out[1].Sequence, "rebalance_in_progress": accepted,
+		})
+		return s
+	}
+	for name, c := range map[string][2]*event.RebalanceInProgress{
+		"the approval states none, the acceptance one": {nil, rebalance},
+		"the approval states one, the acceptance none": {rebalance, nil},
+		"another phase": {rebalance, &other},
+		"other orders":  {rebalance, &fewer},
+	} {
+		assertAcceptanceRefused(t, name, build(c[0], c[1]))
+	}
+	// The control: the same rebalance on both is read.
+	if got, err := report.Summarize(build(rebalance, rebalance).out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+		t.Errorf("the same rebalance on both: summary %q, %v; want Halted", got.EngineState, err)
+	}
+}
+
+// assertAcceptanceRefused checks that every reader of s refuses the journal
+// for its approval acceptance.
+func assertAcceptanceRefused(t *testing.T, name string, s *stream) {
+	t.Helper()
+	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); !acceptanceRefused(err) {
+		t.Errorf("%s: summary %q, %v; want the journal refused for the acceptance", name, got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(s.out, nil); !acceptanceRefused(err) {
+		t.Errorf("%s: standing %q, %v, %v; want the journal refused for the acceptance", name, a.Title, ok, err)
+	}
+	if _, err := report.Alerts(s.out, "ira"); !acceptanceRefused(err) {
+		t.Errorf("%s: alerts: %v; want the journal refused for the acceptance", name, err)
+	}
+	if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "ira"); !acceptanceRefused(err) {
+		t.Errorf("%s: reporter alerts: %v; want the journal refused for the acceptance", name, err)
+	}
+	if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "ira"); !acceptanceRefused(err) {
+		t.Errorf("%s: dashboard alerts: %v; want the journal refused for the acceptance", name, err)
+	}
+	if _, _, err := report.OrderLifecycles(entriesOf(s), event.TargetWeightStrategyMomentum); !acceptanceRefused(err) {
+		t.Errorf("%s: orders: %v; want the journal refused for the acceptance", name, err)
+	}
+}
+
+// TestABoostAcceptanceRefusesTheJournal: only a Momentum run records
+// strategy.run.approval-accepted, and the engine refuses any log holding one
+// whose configuration is not Momentum's as one it cannot read back (ADR 0027,
+// note of 2026-10-28), even where an IRA's would be read. So every reader
+// refuses a Boost log holding one, rather than take its approval as applied;
+// a Boost log with none is read (fail closed, AGENTS.md).
+func TestABoostAcceptanceRefusesTheJournal(t *testing.T) {
+	s := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+	s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:boost", day(0), map[string]any{
+		"account_id": s.accountID(), "approval_id": s.out[1].ID, "approval_sequence": s.out[1].Sequence, "rebalance_in_progress": nil,
+	})
+	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); !acceptanceRefused(err) {
+		t.Errorf("summary %q, %v; want the journal refused for the acceptance", got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(s.out, nil); !acceptanceRefused(err) {
+		t.Errorf("standing %q, %v, %v; want the journal refused for the acceptance", a.Title, ok, err)
+	}
+	if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); !acceptanceRefused(err) {
+		t.Errorf("reporter alerts: %v; want the journal refused for the acceptance", err)
+	}
+	if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost"); !acceptanceRefused(err) {
+		t.Errorf("dashboard alerts: %v; want the journal refused for the acceptance", err)
+	}
+	// The control: a Boost log with no acceptance is read.
+	c := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+	if got, err := report.Summarize(c.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+		t.Errorf("no acceptance: summary %q, %v; want Halted", got.EngineState, err)
+	}
+	if _, _, err := report.JournalAlerts(c.out, entriesOf(c), "boost"); err != nil {
+		t.Errorf("no acceptance: reporter alerts %v; want read", err)
+	}
+	if _, err := report.JournalAlertsForDashboard(c.out, entriesOf(c), "boost"); err != nil {
+		t.Errorf("no acceptance: dashboard alerts %v; want read", err)
 	}
 }

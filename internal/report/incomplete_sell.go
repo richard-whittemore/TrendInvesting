@@ -53,8 +53,9 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 	// close it can read, it is still given, saying so and timed by the log's
 	// latest record, never dated by the zero time. A release recorded in
 	// dry-run mode never pages (ADR 0026, point 3); one recorded in paper or
-	// live mode is carded even if its send flag reads false, since the engine
-	// sends by its mode and the flag alone proves nothing was sent.
+	// live mode is carded even if its send flag reads false, since a false
+	// flag on such a release is no proof the order was not sent, and an order
+	// the venue may hold is never left without a card (fail closed, AGENTS.md).
 	if log.unplaced != nil {
 		at := log.sessionEvent
 		if log.lastSession.IsZero() && len(entries) > 0 {
