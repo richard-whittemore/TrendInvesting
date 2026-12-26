@@ -281,8 +281,9 @@ class Main(unittest.TestCase):
                 mock.patch.object(run, "run_py", return_value=py), mock.patch("builtins.print"), \
                 mock.patch.object(run, "BASELINE", Path(tmp) / "baseline.txt"):
             run.BASELINE.write_text("g | untriaged\np | untriaged\n")
-            self.assertEqual(run.main(["--out", tmp]), 0)
-            text = (Path(tmp) / "report.md").read_text()
+            out = Path(tmp) / "out"
+            self.assertEqual(run.main(["--out", str(out)]), 0)
+            text = (out / "report.md").read_text()
         removals = text.split("remove them from the baseline)")[1].split("## ")[0]
         for key in ("g", "p"):
             self.assertNotIn("`{}`".format(key), removals)
@@ -559,6 +560,68 @@ class MutmutInstall(unittest.TestCase):
         # No stamp: the next run rebuilds the environment instead of trusting
         # a half-finished install.
         self.assertFalse(stamped)
+
+
+class WorkspaceOwnership(unittest.TestCase):
+    """The run deletes and rebuilds out/venv and out/py, so it does so only in a
+    directory it created (it writes run.WORKSPACE_MARKER there)."""
+
+    def test_a_new_workspace_is_marked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            run.claim_workspace(out)
+            self.assertTrue((out / run.WORKSPACE_MARKER).is_file())
+
+    def test_a_marked_workspace_is_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            run.claim_workspace(out)
+            (out / "venv").mkdir()
+            run.claim_workspace(out)
+            self.assertTrue((out / "venv").is_dir())
+
+    def test_an_unmarked_directory_holding_venv_or_py_is_refused_and_left_alone(self):
+        for name in ("venv", "py"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                (out / name).mkdir()
+                (out / name / "precious.txt").write_text("keep")
+                with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                    run.claim_workspace(out)
+                self.assertEqual((out / name / "precious.txt").read_text(), "keep")
+                self.assertFalse((out / run.WORKSPACE_MARKER).exists())
+
+    def test_an_empty_existing_directory_is_claimed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run.claim_workspace(Path(tmp))
+            self.assertTrue((Path(tmp) / run.WORKSPACE_MARKER).is_file())
+
+    def test_a_non_empty_unmarked_directory_is_not_claimed_and_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "report.md").write_text("old")
+            with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                run.claim_workspace(out)
+            self.assertFalse((out / run.WORKSPACE_MARKER).exists())
+            # Something of someone else's appears afterwards: still not deleted.
+            (out / "venv").mkdir()
+            (out / "venv" / "precious.txt").write_text("keep")
+            with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                run.refuse_unowned(out)
+            self.assertEqual((out / "venv" / "precious.txt").read_text(), "keep")
+
+    def test_the_environment_and_work_copy_are_not_deleted_without_the_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "venv").mkdir()
+            (out / "py").mkdir()
+            with mock.patch.object(run.subprocess, "run") as sub:
+                with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                    run.venv_python(out, "python3", lambda m: None)
+                with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                    run.run_py(out, 1, "python3", lambda m: None)
+            sub.assert_not_called()
+            self.assertTrue((out / "venv").is_dir() and (out / "py").is_dir())
 
 
 if __name__ == "__main__":
