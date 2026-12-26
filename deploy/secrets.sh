@@ -166,7 +166,8 @@ fi
 # Folders made in the tmpfs for one run (the staging of decrypted files, gpg's
 # home, an edit), and temporary encrypted files beside the real ones: all
 # removed when the script ends, unless it is killed (then the next command
-# removes the encrypted ones: sweep_stale_temps).
+# removes the encrypted ones and the plain-text files stage_file and
+# stage_views make: sweep_stale_temps).
 # A passphrase change that stops before its first rename has changed no
 # file, so its journal goes too (drop_journal=1); from the first rename on,
 # the journal stays for --resume.
@@ -244,9 +245,20 @@ stale_temps() {
   done
 }
 
-# sweep_stale_temps: every encrypted temporary file left by a command killed
-# before its cleanup removed, and named. Run under the lock, so none is
-# another running command's.
+# stale_stagings: the plain-text files staged in the tmpfs before publish, by
+# their fixed names (stage_file beside the unlocked copy, stage_views in
+# units/), one per line. With no tmpfs, none.
+stale_stagings() {
+  local f
+  for f in "$run"/.*.new.* "$run"/accounts/.*.new.* "$run"/units/.*.env.new.*; do
+    if test -e "$f" || test -L "$f"; then printf '%s\n' "$f"; fi
+  done
+}
+
+# sweep_stale_temps: every encrypted temporary file, and every plain-text
+# staged file, left by a command killed before its cleanup removed, and
+# named (never its contents). Each path is removed itself, a link never
+# followed. Run under the lock, so none is another running command's.
 sweep_stale_temps() {
   local f
   while IFS= read -r f; do
@@ -256,6 +268,13 @@ sweep_stale_temps() {
       warn "could not remove $f, an encrypted temporary file left by a ti-secrets command that was cut short: remove it (sudo rm -r $f)"
     fi
   done < <(stale_temps)
+  while IFS= read -r f; do
+    if rm -f -- "$f" 2>/dev/null && ! test -e "$f" && ! test -L "$f"; then
+      warn "removed $f, a plain-text file staged by a ti-secrets command that was cut short"
+    else
+      warn "could not remove $f, a plain-text file staged by a ti-secrets command that was cut short: remove it (sudo rm -r $f)"
+    fi
+  done < <(stale_stagings)
 }
 
 # refuse_stale_temps: a passphrase change refuses while any remains, since

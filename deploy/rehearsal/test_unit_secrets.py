@@ -342,6 +342,45 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.ok(self.command("cmd_migrate"))
         self.assertEqual(list(self.run.iterdir()), [])
 
+    # The plain-text files a command stages in the tmpfs before publishing
+    # them, under the fixed names stage_file and stage_views give them, as a
+    # command killed outright (SIGKILL, OOM) before its cleanup leaves them.
+    staged_leftovers = (".secrets.env.new.KILLED", "accounts/.boost.env.new.KILLED",
+                        "units/.data.env.new.KILLED")
+
+    def test_the_sweep_removes_plain_text_staging_left_by_a_killed_command(self):
+        # Every command sweeps, under the lock, what one cut short left in
+        # the tmpfs (docs/manual/server.md, "Where the secrets live"),
+        # naming each file and never printing what it held.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        (self.run / "accounts").mkdir()
+        for name in self.staged_leftovers:
+            (self.run / name).write_text("SYNTHETIC_LEFTOVER=synthetic-value\n")
+        result = self.ok(self.command("sweep_stale_temps"))
+        for name in self.staged_leftovers:
+            self.assertFalse((self.run / name).exists(), name)
+            self.assertIn(str(self.run / name), result.stderr)
+        self.assertNotIn("synthetic-value", result.stderr + result.stdout)
+        # A passphrase change refuses on encrypted leftovers only.
+        (self.run / self.staged_leftovers[0]).write_text("x\n")
+        self.ok(self.command("refuse_stale_temps"))
+
+    def test_the_sweep_keeps_every_other_file_in_the_tmpfs(self):
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        outside = self.folder / "outside"
+        outside.write_text("kept\n")
+        others = (".secrets.env.keep", "units/.data.new.KEEP", "units/data.env.new.KEEP",
+                  "secrets.env.new.KEEP")
+        for name in others:
+            (self.run / name).write_text("kept\n")
+        before = self.unlocked_state()
+        (self.run / ".secrets.env.new.LINK").symlink_to(outside)
+        self.ok(self.command("sweep_stale_temps"))
+        # The link is removed itself, never followed out of the tmpfs.
+        self.assertFalse((self.run / ".secrets.env.new.LINK").is_symlink())
+        self.assertEqual(outside.read_text(), "kept\n")
+        self.assertEqual(self.unlocked_state(), before)
+
     def test_views_name_every_key_their_programs_read(self):
         keys = {}
         for view in ("data", "flex", "reporter"):
