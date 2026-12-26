@@ -292,9 +292,11 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
                    '  if test -e "$run/secrets.env" || compgen -G "$run/units/*.env" >/dev/null; then\n'
                    '    echo "OLD-COPY-AT-COMMIT" >&2; return 1\n'
                    '  fi\n'
+                   '  echo "COMMIT-STAND-IN-RAN" >&2\n'
                    '  real_commit "$@"\n'
                    '}\n')
         result = self.command(looking + "cmd_edit secrets.env", phrases=(self.phrase,))
+        self.assertIn("COMMIT-STAND-IN-RAN", result.stderr)
         self.assertNotIn("OLD-COPY-AT-COMMIT", result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.views()["data"], [])
