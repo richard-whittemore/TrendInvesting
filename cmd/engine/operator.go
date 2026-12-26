@@ -92,13 +92,18 @@ const operatorClockSkew = 5 * time.Minute
 // §§4-5), so the log is recovered to see where it ends; otherwise the next
 // start delivers it.
 //
-// A settled record is never decoded again, but it is hashed again at every
-// scan, before anything is delivered, and must still hold the bytes it was
-// settled with; one that does not stops the run for a person (checkSettled;
-// ADR 0026, note of 2026-12-26). A record not yet settled is read and
-// decoded afresh at every scan, so what is delivered is what the file holds
-// then. Every note and marker is written in the notes folder under the name of the
-// file the record was read from, whatever that name.
+// A settled record is never decoded again. Each record this run settled is
+// hashed again at every scan of this run, before anything is delivered, and
+// must still hold the bytes it was settled with; one that does not stops
+// the run for a person (checkSettled; ADR 0026, note of 2026-12-26). Those
+// hashes are held in memory, so the check covers only the records this run
+// settled, until the engine stops: a record settled by an earlier run, or
+// edited while the engine was stopped, is not checked at the next start.
+// That check comes when each note records the hash (docs/manual/operator.md,
+// "When a settled record fails its check"). A record not yet settled is
+// read and decoded afresh at every scan, so what is delivered is what the
+// file holds then. Every note and marker is written in the notes folder
+// under the name of the file the record was read from, whatever that name.
 type operatorInbox struct {
 	dir string
 	// notes is the engine's own folder beside the inbox, where it writes
@@ -107,7 +112,7 @@ type operatorInbox struct {
 	// delivered includes every readable log in the directory of -log.
 	delivered deliveredInputs
 	logName   string
-	// settled holds the file names never to read again: noted, marked
+	// settled holds the file names never to decode again: noted, marked
 	// delivered, or delivered by this run.
 	settled map[string]bool
 	// hashes holds, for each file this run settled, the SHA-256 of the
@@ -236,7 +241,7 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 	return records, nil
 }
 
-// hashOf names raw by its SHA-256, as a note records it.
+// hashOf names raw by its SHA-256, as the stop message prints it.
 func hashOf(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -244,10 +249,12 @@ func hashOf(raw []byte) string {
 
 // checkSettled hashes again every record this run settled, without
 // decoding it, and returns one error naming each that no longer holds the
-// bytes it was settled with, followed by the recovery; nothing in the scan
-// is then delivered (ADR 0026, note of 2026-12-26; docs/manual/operator.md,
-// "When a settled record fails its check"). A record that cannot be hashed
-// again cannot be compared, so it stops the run too (fail closed, ADR 0019).
+// bytes it was settled with; nothing in the scan is then delivered (ADR
+// 0026, note of 2026-12-26; docs/manual/operator.md, "When a settled record
+// fails its check"). A record that is missing or cannot be read cannot be
+// compared, so it stops the run too (fail closed, ADR 0019). Each failure
+// names its own first step; a changed or unreadable record is then followed
+// by the recovery, which moves the record before its notes.
 func (b *operatorInbox) checkSettled() error {
 	names := make([]string, 0, len(b.hashes))
 	for name := range b.hashes {
@@ -255,33 +262,64 @@ func (b *operatorInbox) checkSettled() error {
 	}
 	sort.Strings(names)
 	var failures []string
+	moveFirst := false
 	for _, name := range names {
 		recorded := b.hashes[name]
 		raw, err := os.ReadFile(filepath.Join(b.dir, name)) // #nosec G304 -- a record in the inbox the operator named with -operator.
 		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			failures = append(failures, b.missing(name, recorded))
 		case err != nil:
-			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s cannot be hashed again to check it (%v) (recorded %s, now: not hashed)", name, err, recorded))
+			moveFirst = true
+			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s cannot be re-read to check it (%v) (recorded %s, now: unreadable). "+
+				"First, as root, give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440); if the next check still fails, follow the recovery below for it", name, err, recorded))
 		case hashOf(raw) != recorded:
-			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s changed since it settled (recorded %s, now %s). The change is never applied: if you meant it as an instruction, record it again with operator, and check which switch is in force (docs/manual/operator.md, \"Checking the switch\")", name, recorded, hashOf(raw)))
+			moveFirst = true
+			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s changed since it settled (recorded %s, now %s). The change is never applied: if you meant it as an instruction, record it again with operator", name, recorded, hashOf(raw)))
 		}
 	}
 	if len(failures) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(failures, "\n") + "\n" + b.recovery())
+	if moveFirst {
+		failures = append(failures, b.recovery())
+	} else {
+		failures = append(failures, b.notesRule())
+	}
+	return errors.New(strings.Join(failures, "\n"))
 }
 
-// recovery is the procedure every refusal from checkSettled ends with: the
-// record leaves the inbox before its notes, so an interruption between the
-// two moves leaves a note whose record is missing, which stops again.
+// missing is the refusal for a settled record no longer in the inbox. The
+// record is already out, which is also the state a recovery interrupted
+// between its two moves leaves, so what remains is a copy renamed within
+// the inbox, if any, and then the notes.
+func (b *operatorInbox) missing(name, recorded string) string {
+	old := filepath.Clean(b.dir) + "-old"
+	return fmt.Sprintf("engine: the settled operator record %s is missing (recorded %s, now: missing). "+
+		"The record is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. "+
+		"Here, the record is already out of the inbox: if it was renamed within the inbox, move that file into %s first (as root, with mv -n, overwriting nothing, and confirm it left the inbox); "+
+		"then move its notes, %s/%s%s and/or %s, into %s",
+		name, recorded, old, b.notes, name, deliveredSuffix, refusedSuffix, old)
+}
+
+// notesRule is what every refusal from checkSettled ends with: which notes
+// may never be touched, and where the procedure is written.
+func (b *operatorInbox) notesRule() string {
+	return "Check which switch is in force (docs/manual/operator.md, \"Checking the switch\"). Never delete or edit a note. " +
+		"Never move a note alone while its record is in the inbox, since the record would then be read again, and one refused for a time ahead would be delivered once that time passed. " +
+		"Do not move the notes folder aside to clear this (docs/manual/operator.md, \"When a settled record fails its check\")"
+}
+
+// recovery is the procedure a refusal from checkSettled for a changed
+// record ends with: the record leaves the inbox before its notes, so a note
+// never stands alone beside its record, which would then be read again as
+// not settled.
 func (b *operatorInbox) recovery() string {
 	old := filepath.Clean(b.dir) + "-old"
-	return fmt.Sprintf("The record is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. As root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
+	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed, or that still fails its check, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
 		"Confirm the record is no longer in the inbox before you move its notes; if mv -n left it there because %s already holds that name, move nothing else and ask. "+
-		"Only then move its notes, %s/<file>%s and/or %s, into %s. Never delete or edit a note. "+
-		"Never move a note alone while its record is in the inbox, since the record would then be read again, and one refused for a time ahead would be delivered once that time passed. "+
-		"Do not move the notes folder aside to clear this (docs/manual/operator.md, \"When a settled record fails its check\")",
-		filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old)
+		"Only then move its notes, %s/<file>%s and/or %s, into %s. ",
+		filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old) + b.notesRule()
 }
 
 // settle records that the file named name is never decoded again, and
@@ -413,7 +451,7 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 }
 
 // markDelivered writes and flushes the marker, in the notes folder, for the
-// record named name saying it was delivered and where, after its input is
+// record r saying it was delivered and where, after its input is
 // flushed to the durable log, so it is never delivered again even if that log is moved. A
 // marker that cannot be written is reported; the log still holds the
 // input.
@@ -447,7 +485,7 @@ func writeFlushed(path string, raw []byte) error {
 	return file.Close()
 }
 
-// refuse notes, in the notes folder, why the record named name was refused.
+// refuse notes, in the notes folder, why the record r was refused.
 func (b *operatorInbox) refuse(r inboxRecord, why error) {
 	name := r.name
 	b.settle(name, r.hash)
@@ -496,7 +534,7 @@ var (
 // refuses an inbox it could write to itself: one its group or others may
 // write, one owned by root or by the engine's own user, or any inbox when
 // it runs as root. It reads the inbox only through its group, since the tool
-// writes each record 0640 in that group: the engine's user must be in the
+// writes each record 0440 in that group: the engine's user must be in the
 // inbox's group, the mode must be 0750 (no access for others), and a record
 // there must open. A marker (refusedSuffix, deliveredSuffix) in the inbox is
 // refused too: the engine no longer reads one, so the state is ambiguous
@@ -526,7 +564,7 @@ func checkInboxIdentity(dir string, info os.FileInfo) error {
 		return fmt.Errorf("engine: the engine's groups, to check it can read the operator inbox %s: %w", dir, err)
 	}
 	if perm&0o007 != 0 {
-		return fmt.Errorf("engine: the operator inbox %s is mode %o, readable by others; the records are written 0640 in its group, so the engine reads them only through that group: chmod 0750 %s", dir, perm, dir)
+		return fmt.Errorf("engine: the operator inbox %s is mode %o, readable by others; the records are written 0440 in its group, so the engine reads them only through that group: chmod 0750 %s", dir, perm, dir)
 	}
 	if !slices.Contains(groups, gid) || perm&0o050 != 0o050 {
 		return fmt.Errorf("engine: the engine's user cannot list and read the operator inbox %s (mode %o, group %d): its group must be one the engine's user is in, with read and list (chgrp ti-trader and chmod 0750; docs/manual/server.md)", dir, perm, gid)
@@ -544,7 +582,7 @@ func checkInboxIdentity(dir string, info os.FileInfo) error {
 		if name := entry.Name(); entry.Type().IsRegular() && strings.HasSuffix(name, ".json") {
 			file, err := os.Open(filepath.Join(dir, name)) // #nosec G304 -- the probe reads a record in the inbox the operator named with -operator.
 			if err != nil {
-				return fmt.Errorf("engine: the engine cannot read the operator record %s in %s, so a kill switch could wait unread: records are written 0640 in the inbox's group, which the engine's user must be in: %w", name, dir, err)
+				return fmt.Errorf("engine: the engine cannot read the operator record %s in %s, so a kill switch could wait unread: records are written 0440 in the inbox's group, which the engine's user must be in: %w", name, dir, err)
 			}
 			_ = file.Close()
 			break

@@ -445,9 +445,10 @@ func TestTheOperatorInboxBelongsToAUserTheEngineDoesNotRunAs(t *testing.T) {
 
 // TestTheOperatorInboxIsRefusedWhenItsRecordsCannotBeRead: the start-up check
 // reads a record, not only the listing, because the operator tool writes each
-// record 0640 in the inbox's group; an inbox the engine lists but whose
+// record 0440 in the inbox's group; an inbox the engine lists but whose
 // records it cannot open would leave a kill switch unread while it decides
-// (fail closed, ADR 0019).
+// (fail closed, ADR 0019). A record an earlier tool wrote 0640 is still read
+// through the group.
 func TestTheOperatorInboxIsRefusedWhenItsRecordsCannotBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any file")
