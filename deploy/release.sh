@@ -1740,12 +1740,21 @@ keep_uncarried() {
 }
 
 # kept_ok NAME PROGRAM: the copy of PROGRAM kept with NAME matches the sha256
-# recorded when it was kept; says which copy failed and why. A copy with no
+# recorded when it was kept; says which copy failed and why. A missing copy
+# fails, and a copy with no
 # recorded checksum cannot be told from a damaged one and fails too (fail
 # closed, docs/manual/server.md, "Upgrading from the six-program ti-release").
+# A run cut short between keep_uncarried's two renames, or between drop_kept's
+# two removals, leaves a checksum with no copy though no copy was lost; that is
+# refused too, and the refusal says how a person tells the two apart and what
+# to remove by hand (docs/manual/server.md, "If a release fails part way").
 kept_ok() {
   local k want
   k=$releases/$1/$(kept_name "$2")
+  if test ! -f "$k"; then
+    echo "the kept copy $k is missing, though its checksum $k.sha256 was recorded when it was kept. If the installed $bin/$2 has the sha256 in $k.sha256, no copy was lost (a run was cut short as it kept or removed that copy): remove $k.sha256, and $k.tmp if it is there, by hand, then run again. If it does not, the copy is lost: stop and ask the owner which $2 should be installed" >&2
+    return 1
+  fi
   if test ! -f "$k.sha256"; then
     echo "the kept copy $k has no recorded checksum, so it cannot be checked" >&2
     return 1
@@ -1774,12 +1783,26 @@ drop_legacy_starter() {
   fi
 }
 
+# has_kept NAME PROGRAM: NAME's folder holds a copy of PROGRAM, or the
+# checksum recorded for one, and NAME does not carry PROGRAM. keep_uncarried
+# records a copy's checksum before the copy and the swap, so a checksum whose
+# copy is gone may stand for a copy recovery needs and cannot have; it may
+# also be left by a run cut short as it kept or removed that copy, which only
+# a person can tell apart, so kept_ok fails it either way (fail closed,
+# docs/manual/server.md, "Upgrading from the six-program ti-release").
+has_kept() {
+  local k
+  k=$releases/$1/$(kept_name "$2")
+  { test -f "$k" || test -e "$k.sha256" || test -L "$k.sha256"; } && ! lists "$releases/$1" "$2"
+}
+
 # check_kept NAME: every copy kept with NAME that restore_kept would install
-# matches its recorded checksum.
+# matches its recorded checksum, so a missing or damaged one refuses the run
+# before anything is installed.
 check_kept() {
   local p
   for p in $programs; do
-    if test -f "$releases/$1/$(kept_name "$p")" && ! lists "$releases/$1" "$p"; then
+    if has_kept "$1" "$p"; then
       kept_ok "$1" "$p" || return 1
     fi
   done
@@ -1787,23 +1810,35 @@ check_kept() {
 
 # restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
 # for the programs NAME does not carry, each only once it matches its recorded
-# checksum (kept_ok); says which one failed. An engine-class copy, which an
+# checksum (kept_ok). Every copy is checked before any is installed, so a
+# missing or damaged one leaves all of them uninstalled rather than half the
+# kept set put back; each that failed is named, and put_back keeps the mark
+# and the checksums (fail closed, docs/manual/server.md, "Upgrading from the
+# six-program ti-release"). An engine-class copy, which an
 # older ti-release could keep, is never installed this way.
 restore_kept() {
-  local p k
+  local p k failed=0 todo=''
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     ! is_untouched "$p" || continue
-    k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
-      if ! kept_ok "$1" "$p"; then
+    if has_kept "$1" "$p"; then
+      if kept_ok "$1" "$p"; then
+        todo+=" $p"
+      else
         log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
-        return 1
+        failed=1
       fi
-      if ! require_publish "$p" || ! install -m 0755 "$k" "$bin/.$p.new" || ! require_publish "$p" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
-        log "ALERT: the previous $p could not be put back"
-        return 1
-      fi
+    fi
+  done
+  if test "$failed" = 1; then
+    log "ALERT: no copy kept with $1 was put back, because one failed its check"
+    return 1
+  fi
+  for p in $todo; do
+    k=$releases/$1/$(kept_name "$p")
+    if ! require_publish "$p" || ! install -m 0755 "$k" "$bin/.$p.new" || ! require_publish "$p" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+      log "ALERT: the previous $p could not be put back"
+      return 1
     fi
   done
 }
@@ -1817,12 +1852,13 @@ restore_kept() {
 # put-back installs it, and check_kept refuses the next install until it is
 # removed by hand. The one exception is the starter's copy: drop_legacy_starter
 # removes one with no checksum that is byte-identical to the installed starter,
-# since it stands for nothing the installed one does not. A copy or checksum
-# that is left with its pair, or a checksum left alone, is refused by
-# left_kept at the next install, but only when that install finds no
-# unfinished-run mark (fail closed, docs/manual/server.md, "If a release fails
-# part way"). Only put_back raises an ALERT naming each copy left with its
-# checksum while the mark stays too; the settle step keeps the mark and tries
+# since it stands for nothing the installed one does not. A copy left with its
+# checksum is refused by left_kept at the next install, but only when that
+# install finds no unfinished-run mark; a checksum left alone is refused by
+# check_kept at the next install or rollback in every case, mark or no mark
+# (fail closed, docs/manual/server.md, "If a release fails part way"). Only
+# put_back raises an ALERT naming each copy left with its checksum while the
+# mark stays too; the settle step keeps the mark and tries
 # drop_kept again at the next run, and --rollback says only that a copy was
 # left, as do the WARNING and ALERT here.
 # Engine-class copies, which an older ti-release could keep, are never put
@@ -1845,7 +1881,7 @@ drop_kept() {
     fi
     if test -e "$k.sha256" && ! rm -f "$k.sha256"; then
       left=1
-      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; remove it by hand before the next install, which is refused while it is there only if the unfinished-run mark is gone"
+      log "WARNING: removed the kept copy $k but not its checksum $k.sha256; remove it by hand before the next install, which is refused while it is there, with or without the unfinished-run mark"
     fi
   done
   test "$left" = 0
@@ -1875,8 +1911,9 @@ left_kept() {
 
 # paired_kept NAME: prints every copy kept with NAME that is there with its
 # checksum, comma-separated on one line, and fails if there is none. Only such
-# a copy passes check_kept, so only these could be put back while the
-# unfinished-run mark skips left_kept, and each must be removed by hand.
+# a copy can pass check_kept (a copy or a checksum left alone fails it), so
+# only these could be put back while the unfinished-run mark skips left_kept,
+# and each must be removed by hand.
 paired_kept() {
   local p k found=''
   for p in $programs; do
@@ -1891,20 +1928,31 @@ paired_kept() {
 }
 
 # restored_kept NAME: every program the unfinished run's mark names that NAME
-# does not carry and that has a copy kept with NAME (one restore_kept installs)
-# is installed with the bytes that copy was recorded with. Prints the first
-# program that is not, then why (its copy has no recorded checksum, it is not
-# installed, or its bytes differ), and fails. Engine-class copies are never
-# installed that way, so are not checked.
+# does not carry and that has a copy, or a recorded checksum, kept with NAME
+# (has_kept, as restore_kept) is installed with the bytes that copy was
+# recorded with. Prints the first program that is not, then "recorded" when
+# its copy is gone but it has the bytes the checksum left records, else
+# "lost", then why (its copy is missing, its copy has no recorded checksum, it
+# is not installed, or its bytes differ), and fails: a checksum whose copy is
+# gone is not passed over, or drop_kept would delete it, even when the
+# installed program matches it (fail closed, docs/manual/server.md, "After an
+# install or rollback that died"). Engine-class copies are never installed that
+# way, so are not checked.
 restored_kept() {
-  local p k had why
+  local p k had why kind
   had=$(moved_list "$releases/installing") || had=$programs
   for p in $had; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
-      why=
-      if test ! -f "$k.sha256"; then
+    if has_kept "$1" "$p"; then
+      why='' kind=lost
+      if test ! -f "$k"; then
+        why="its copy is missing, though its checksum was recorded"
+        if test -f "$k.sha256" && test ! -L "$k.sha256" && test -f "$bin/$p" && test ! -L "$bin/$p" \
+          && test "$(sha "$bin/$p")" = "$(head -n 1 "$k.sha256")"; then
+          kind=recorded
+        fi
+      elif test ! -f "$k.sha256"; then
         why="no checksum was recorded for that copy"
       elif test ! -f "$bin/$p"; then
         why="it is not in $bin"
@@ -1912,7 +1960,7 @@ restored_kept() {
         why="its bytes differ from that copy"
       fi
       if test -n "$why"; then
-        printf '%s %s\n' "$p" "$why"
+        printf '%s %s %s\n' "$p" "$kind" "$why"
         return 1
       fi
     fi
@@ -1926,15 +1974,42 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 keep_pending=0 remedy=$2 d=$releases/.engine-before/initial
+  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line
   if test "$engine" = 1; then
-    if test ! -f "$d/ti-engine"; then
-      log "there was no engine before this install"
-      install_from "$d" initial 1 || engine_restored=0
-    elif ! check_dir "$d" || ! install_from "$d" initial 1; then
+    # keep_engine lists ti-engine in checksums.txt exactly when it copied one,
+    # and keeps and lists an operator only beside it, so only a readable, empty
+    # list with no engine and no operator records that there was no engine
+    # (BUILD is kept either way); a listed engine that is gone, a list that
+    # cannot be read, an engine the list does not name, or a list or operator
+    # with no engine, is a damaged snapshot:
+    # recovery fails with pending kept and touches nothing it holds, BUILD
+    # included (docs/manual/server.md, "Release state").
+    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
+      log "ALERT: the engine snapshot $d has no readable checksums.txt, so it cannot say which engine was there before this install"
       engine_restored=0
+    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine" \
+      && { test -s "$d/checksums.txt" || test -e "$d/operator" || test -L "$d/operator"; }; then
+      log "ALERT: the engine snapshot $d has no ti-engine but its checksums.txt is not empty or it holds an operator (each is kept only beside an engine), so it is damaged and cannot be trusted"
+      engine_restored=0
+    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
+      log "there was no engine before this install"
+      trusted=1
+      install_from "$d" initial 1 || engine_restored=0
+    elif test -z "$engine_line"; then
+      log "ALERT: the engine snapshot $d holds a ti-engine its checksums.txt does not list, so it cannot be checked"
+      engine_restored=0
+    elif test -L "$d/ti-engine" || test -L "$d/operator"; then
+      # keep_engine copies only regular files, so a link is damage, not a copy.
+      if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
+      log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
+      engine_restored=0
+    elif ! check_dir "$d"; then
+      engine_restored=0
+    else
+      trusted=1
+      install_from "$d" initial 1 || engine_restored=0
     fi
-    if test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
+    if test "$trusted" = 1 && test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
     # No operator was installed, or an older ti-release made the copy.
     if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
       if operator_source >/dev/null; then
@@ -2003,9 +2078,9 @@ put_back() {
     fi
     # The next install skips left_kept while the mark is there, so no copy
     # left with its checksum is refused then, and the ALERT names every one.
-    # A copy left without one is still refused by check_kept, and a checksum
-    # left alone has nothing to put back (docs/manual/server.md, "If a
-    # release fails part way").
+    # A copy left without one, or a checksum left without its copy, is still
+    # refused by check_kept (docs/manual/server.md, "If a release fails part
+    # way").
     local paired
     if test "$dropped" = 0 && test "$marked" = 1 && paired=$(paired_kept "$1"); then
       log "ALERT: these copies kept with $1 could not be removed, nor their checksums: $paired; $releases/installing is kept, so the next install is NOT refused for them and a later failed install could put them back: once the programs installed now are known good, remove each of these copies and its .sha256 by hand before running $remedy"
@@ -2147,7 +2222,13 @@ before=$(hashes)
 settled=$(current_build)
 if test "$settled" != "$state_current"; then
   if ! lost=$(restored_kept "$settled"); then
-    die "ALERT: the last run died as it recorded $settled, and the installed ${lost%% *} is not the copy kept with $settled ($releases/$settled/$(kept_name "${lost%% *}")): ${lost#* } (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which ${lost%% *} should be installed (docs/manual/server.md, After an install or rollback that died)"
+    lost_program=${lost%% *} lost=${lost#* }
+    lost_kind=${lost%% *} lost_why=${lost#* }
+    lost_copy=$releases/$settled/$(kept_name "$lost_program")
+    if test "$lost_kind" = recorded; then
+      die "ALERT: the last run died as it recorded $settled, and for $lost_program $lost_why, but the installed $lost_program has the bytes recorded for the copy kept with $settled ($lost_copy), so it is the recorded copy. The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Once the installed $lost_program is known good, remove $lost_copy.sha256, and $lost_copy.tmp if it is there, by hand, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
+    fi
+    die "ALERT: the last run died as it recorded $settled, and the installed $lost_program is not the copy kept with $settled ($lost_copy): $lost_why (it may have been lost, removed or replaced since). The copies, their checksums, the records and $releases/installing were left as they are; nothing changed. Stop and ask the owner to decide which $lost_program should be installed (docs/manual/server.md, After an install or rollback that died)"
   fi
   flush_finished "$settled" || die "the last run died as it recorded $settled, and its programs could not be forced to disk, so the copies kept with $settled were left, the records still name $state_current and $releases/installing is kept; nothing changed. Check the disk, then run ti-release again"
   # A copy or checksum left is not recorded over: the run after this one
