@@ -2872,7 +2872,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   failure held by a maintenance window is paged at the first firing after the
   window closes unless the guard is `active (exited)` by then; a guard stopped
   meanwhile does not silence it, and a channel that missed that page is sent
-  it again at each later firing until it takes it. Fix the rules and load the guard as described under
+  it again at each later firing until it takes it. A held failure the guard
+  recovered from (`active (exited)`) inside the window is over even if the
+  guard is stopped afterwards: the firing after the window logs `held during
+  maintenance and recovered: ti-gateway-guard.service (<window end>)`, pages
+  nothing and keeps no incident open, and a later failure pages as its own. Fix the rules and load the guard as described under
   "The server's own guard on the Gateway's ports".
 - The reason is the failed run's own last journal line. A run that wrote
   nothing (a start systemd refused, such as a missing `run.env`) is explained

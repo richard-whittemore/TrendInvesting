@@ -1877,6 +1877,65 @@ func TestAHeldGuardFailureEveryChannelMissedIsPagedAtTheNextFiring(t *testing.T)
 	}
 }
 
+// A held guard failure seen recovered (active (exited)) inside the window and
+// stopped after it is over: the firing after the close pages nothing, says it
+// recovered rather than that an incident is kept open, and a later failure of
+// the guard pages under its own run (ADR 0019, "Alerting": each incident once,
+// keyed by the run that began it; alerts-and-dashboard.md, "Maintenance
+// windows"; docs/manual/server.md, "A failed unit").
+func TestAHeldGuardFailureRecoveredInsideTheWindowLeavesNoOpenEpisode(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	const laterRun = "abcdefabcdefabcdefabcdefabcdef12"
+	for _, monitored := range []bool{false, true} {
+		r := &relay{sent: map[string][]string{}}
+		systemd := newStandInSystemd(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "unit-failures.json")
+		senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := tuesday(20, 0)
+		open := func() time.Time { return at.Add(30 * time.Minute) }
+		step := func(sample unitSample, when time.Time, window func() time.Time) []string {
+			t.Helper()
+			units, resolveOnly := []string(nil), []string{guard}
+			if monitored {
+				units, resolveOnly = []string{guard}, nil
+			}
+			var lines []string
+			note := func(line string) { lines = append(lines, line) }
+			if _, hard := unitStep(path, units, resolveOnly, map[string]unitSample{guard: sample}, when, systemd.journalctl(), nil, senders, setAside, when, nil, sessionNear(when), time.Hour, window, currentIs(sample), note, nil); hard != nil {
+				t.Fatal(hard)
+			}
+			return lines
+		}
+		step(unitSample{failed: true, state: "failed", invocation: firstRun}, at, open)
+		step(unitSample{state: "active", subState: "exited", invocation: firstRun}, at.Add(5*time.Minute), open)
+		inactive := unitSample{state: "inactive", subState: "dead", invocation: firstRun}
+		lines := strings.Join(step(inactive, at.Add(40*time.Minute), nil), "\n")
+		if n := pagesFor(r, ntfyHost, guard); n != 0 {
+			t.Errorf("monitored=%v: a held guard failure that recovered inside the window paged %d times, want 0", monitored, n)
+		}
+		if strings.Contains(lines, "kept open") {
+			t.Errorf("monitored=%v: the firing says an incident is kept open though none exists: %q", monitored, lines)
+		}
+		if !strings.Contains(lines, "held during maintenance and recovered: "+guard) {
+			t.Errorf("monitored=%v: the firing does not say the held guard failure recovered: %q", monitored, lines)
+		}
+		if strings.Contains(recordText(t, dir, "unit-failures.json"), "observed|"+report.UnitFailedKey(guard, firstRun)) {
+			t.Errorf("monitored=%v: the recovered held run is recorded as an open episode", monitored)
+		}
+		step(unitSample{failed: true, state: "failed", invocation: laterRun}, at.Add(50*time.Minute), nil)
+		if n := pagesFor(r, ntfyHost, guard); n != 1 {
+			t.Errorf("monitored=%v: a later guard failure paged %d times, want 1", monitored, n)
+		}
+		if pages := strings.Join(r.to(pdHost), "\n"); !strings.Contains(pages, `"dedup_key":"`+report.UnitFailedKey(guard, laterRun)+`"`) {
+			t.Errorf("monitored=%v: the later failure was not paged under its own run: %q", monitored, pages)
+		}
+	}
+}
+
 // A guard episode resolved while one channel's close failed is over: if the
 // guard then goes inactive, that close is still retried, and the firing does
 // not say the incident is kept open (docs/manual/server.md, "A failed unit").

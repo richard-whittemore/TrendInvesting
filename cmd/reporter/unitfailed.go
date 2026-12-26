@@ -1031,7 +1031,9 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// alerts-and-dashboard.md, "Maintenance windows"). Every
 				// firing after the window pages each open episode again, so a
 				// channel that missed its page gets it; one that took it is
-				// sent nothing (pageRun). A released run is recorded observed
+				// sent nothing (pageRun). A released run already seen recovered
+				// is over and only said in the recovered line; any other
+				// released run is recorded observed
 				// before its held record is dropped, as the hook does, so a
 				// page every channel missed stays an open episode; with no
 				// channel at all the held records are kept. The guard rule
@@ -1046,6 +1048,15 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
 						changed = true
 						run := strings.TrimPrefix(h.alertKey, prefix)
+						if handledRun(u, unit, run) {
+							// Seen recovered inside the window: over, as at
+							// any close (alerts-and-dashboard.md,
+							// "Maintenance windows").
+							if note != nil {
+								note(recoveredLine(unit, h.until))
+							}
+							continue
+						}
 						if !episodeOpen(u, unit) {
 							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 						}
