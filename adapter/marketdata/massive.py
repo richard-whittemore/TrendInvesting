@@ -67,20 +67,28 @@ def load_key(env=None, secrets_file=None, keychain=keychain_key):
     return key
 
 
+_PADDING = " \t"
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 def key_from_file(path):
     """The key in ``path``, in one of two layouts (manual, Market data,
     "Running it"): the key alone on one line, or NAME=VALUE lines, as the
     server's secrets.env (deploy/etc/secrets.env.example), of which only the
-    one ``MASSIVE_API_KEY=`` line is read. Blank lines and ``#`` comment lines
-    are ignored, a UTF-8 byte-order mark is dropped, and "" is returned for a
-    file with nothing else in it. Anything else is refused, fail closed: more
-    than one bare line, a NAME=VALUE file with a line that is not NAME=VALUE
-    or without exactly one nonblank ``MASSIVE_API_KEY=`` line, or a key that
-    is not one printable ASCII token. A refusal names the file, never
+    one ``MASSIVE_API_KEY=`` line is read. Lines end at "\n" with an optional
+    "\r" before it, and only ASCII spaces and tabs are trimmed; Python's
+    wider line breaks and whitespace (form feed, U+2028, no-break space and
+    the like) are not, so a key holding one is refused, never cut short and
+    accepted. Blank lines and ``#`` comment lines are ignored, a UTF-8
+    byte-order mark is dropped, and "" is returned for a file with nothing
+    else in it. Anything else is refused, fail closed: more than one bare
+    line, a NAME=VALUE file with a line whose NAME is not a shell variable
+    name or without exactly one nonblank ``MASSIVE_API_KEY=`` line, or a key
+    that is not one printable ASCII token. A refusal names the file, never
     anything in it."""
     try:
-        with open(path, encoding="utf-8-sig") as f:
-            lines = [line.strip() for line in f.read().splitlines()]
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            lines = [line.removesuffix("\r").strip(_PADDING) for line in f.read().split("\n")]
     except OSError as e:
         raise MarketDataError("cannot read secrets file {}: {}".format(path, e.strerror)) from None
     except UnicodeDecodeError:
@@ -93,14 +101,15 @@ def key_from_file(path):
             raise MarketDataError("secrets file {} has more than one line and no MASSIVE_API_KEY= line".format(path))
         key = entries[0]
     else:
-        if not all("=" in line for line in entries):
+        pairs = [line.partition("=") for line in entries]
+        if not all(sep and _NAME.fullmatch(name.strip(_PADDING)) for name, sep, _ in pairs):
             raise MarketDataError("secrets file {} has a line that is not NAME=VALUE".format(path))
-        values = [value.strip() for name, _, value in (line.partition("=") for line in entries)
-                  if name.strip() == "MASSIVE_API_KEY"]
+        values = [value.strip(_PADDING) for name, _, value in pairs
+                  if name.strip(_PADDING) == "MASSIVE_API_KEY"]
         if len(values) != 1 or not values[0]:
             raise MarketDataError("secrets file {} needs exactly one nonblank MASSIVE_API_KEY= line".format(path))
         key = values[0]
-    if (not key.isascii() or not key.isprintable() or any(c in key for c in " \"'#")
+    if (not all("!" <= c <= "~" for c in key) or any(c in key for c in "\"'#")
             or key == "MASSIVE_API_KEY"):
         raise MarketDataError("secrets file {} holds a key that is not one printable token".format(path))
     return key

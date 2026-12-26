@@ -68,13 +68,17 @@ The secrets file may be laid out one of two ways. It may hold the key alone,
 on one line. Or it may hold `NAME=VALUE` lines, like the server's
 `secrets.env`: then only the one `MASSIVE_API_KEY=` line is read, and every
 other entry is ignored. Blank lines and `#` comment lines are ignored in both
-layouts, spaces around a line and Windows line endings are dropped, and so is
-a UTF-8 byte-order mark. Anything else is refused, and nothing is fetched: a
-file that is not UTF-8 text; a file of more than one line with no `=` in it; a
-`NAME=VALUE` file with a line that has no `=` (a value wrapped onto a second
-line, say), or with no `MASSIVE_API_KEY=` line, an empty one, or two of them;
-or a key that is not one run of printable ASCII characters with no space,
-quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
+layouts, spaces and tabs around a line and Windows line endings are dropped,
+and so is a UTF-8 byte-order mark. Only a newline ends a line: a form feed,
+a Unicode line or paragraph separator or a no-break space inside the key is
+not a line end or padding, so the key is refused, never cut short. Anything
+else is refused, and nothing is fetched: a file that is not UTF-8 text; a
+file of more than one line with no `=` in it; a `NAME=VALUE` file with a line
+whose part before the first `=` is not a variable name (letters, digits and
+`_`, not starting with a digit: a value wrapped onto a second line, say, or
+`=value` or `two words=1`), or with no `MASSIVE_API_KEY=` line, an empty one,
+or two of them; or a key that is not one run of printable ASCII characters
+with no space, quote or `#` (or is the bare name `MASSIVE_API_KEY`). A key that itself
 contains `=` must be given in the `MASSIVE_API_KEY=` form, which keeps
 everything after the first `=`. The refusal names the file but never shows
 anything in it. A file with nothing but blank and comment lines counts as no

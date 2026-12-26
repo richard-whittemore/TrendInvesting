@@ -355,13 +355,21 @@ class KeyTest(unittest.TestCase):
             f.write(text)
         return p
 
+    def secrets_bytes(self, d, text):
+        p = os.path.join(d, "secrets")
+        with open(p, "wb") as f:
+            f.write(text.encode("utf-8"))
+        return p
+
     def assert_refused_naming_only_the_file(self, p, text):
         with self.assertRaises(massive.MarketDataError) as caught:
             massive.load_key(env={}, secrets_file=p, keychain=lambda: "keychain-key")
         message = str(caught.exception)
         self.assertIn(p, message)
+        # The random temporary path may itself hold a short fragment of the text.
+        rest = message.replace(p, "")
         for part in set(text.replace("=", "\n").split()) - {"MASSIVE_API_KEY"}:
-            self.assertNotIn(part, message)
+            self.assertNotIn(part, rest)
 
     def test_a_bare_key_file_of_more_than_one_line_is_refused_without_its_contents(self):
         with tempfile.TemporaryDirectory() as d:
@@ -410,6 +418,24 @@ class KeyTest(unittest.TestCase):
                      "MASSIVE_API_KEY='quoted-key'\n", "MASSIVE_API_KEY=key#comment\n",
                      "MASSIVE_API_KEY=k\u00e9y-not-ascii\n", "MASSIVE_API_KEY=kq\tzx\n",
                      "MASSIVE_API_KEY\n", "MASSIVE_API_KEY=MASSIVE_API_KEY\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_a_key_holding_a_unicode_line_break_or_space_is_refused_not_truncated(self):
+        # str.splitlines and str.strip treat these as line ends or padding; a
+        # key holding one must be refused, never cut short and accepted.
+        for sep in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029",
+                    "\u00a0", "\u3000", "\r"):
+            texts = ["MASSIVE_API_KEY=abc" + sep + "def=ghi\n", "abc" + sep + "#tail\n"]
+            if sep != "\r":   # "\r\n" is a CRLF line end, which is accepted
+                texts += ["abc" + sep + "\n", "MASSIVE_API_KEY=abc" + sep + "\n"]
+            for text in texts:
+                with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                    self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
+    def test_a_line_whose_name_is_not_a_variable_name_is_refused(self):
+        for text in ("MASSIVE_API_KEY=" + KEY + "\n=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\ntwo words=1\n",
+                     "MASSIVE_API_KEY=" + KEY + "\n1NAME=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\nNA-ME=stray-value\n"):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
                 self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
 
