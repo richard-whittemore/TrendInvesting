@@ -366,7 +366,8 @@ func momentumCashAccountDryRunLog(t *testing.T) string {
 // cash-account log under the current rules holds a selling month, whose
 // every planned buy is skipped as cash-account-sold and none released, and
 // a following buy-only month, whose buys are planned and released with no
-// skip; every release is of an order planned under its own tag, so a change to the cash-account rule's skip decides a committed log
+// skip; every release is of an order planned under its own tag, so a
+// change to the cash-account rule's skip decides a committed log
 // differently (ADR 0026, amendment of 2026-12-25; ADR 0016).
 func TestTheCommittedLogsReachMomentumsCashAccountRule(t *testing.T) {
 	id := event.TargetWeightStrategyMomentum
