@@ -37,9 +37,13 @@ approve.
    planned and released (an order with sale figures in `journal-query
    orders`), or withheld (`sale-withheld` in `journal-query refusals`). A
    withhold with reason `broker-values-unreadable` or `unknown-working-sell`
-   counts as the attempt: the program will not try again, so you act by
-   hand. The reporter tells you so with the urgent alert
-   `<account>: sale of <instrument> withheld, sell by hand (<reason>)`
+   counts as the attempt: the program will not try again, so the next step
+   is yours. For `unknown-working-sell` that is to cancel every listed sell
+   and recalculate from IBKR's executions and holding before any sale by
+   hand, selling nothing at or below 98%. The reporter tells you so with the urgent alert
+   `<account>: sale of <instrument> withheld, sell by hand (<reason>)`, or
+   for `unknown-working-sell`
+   `<account>: sale of <instrument> withheld, check IBKR before any sale (<reason>)`
    ([states and kill switch](../manual/states-and-kill-switch.md), "The sale
    back to 98%"); sell as "Selling by hand safely" in that chapter says. If
    approval from this history is blocked, the alert is

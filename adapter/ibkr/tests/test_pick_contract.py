@@ -23,7 +23,7 @@ class PickContractTests(unittest.TestCase):
         self.order = dict(client_order_id='pick-1', account_id='DU0000000', instrument_id='XYZ',
                           side='buy', quantity=12345, quantity_scale=10000, limit_price=12,
                           mode='paper', send=True)
-        self.engine = LoggedEngine(self.path, {'release': [dict(type=relay.RELEASED, payload=self.order)]})
+        self.engine = LoggedEngine(self.path, {'release': [dict(type=relay.RELEASED, schema_version=4, payload=self.order)]})
 
     def append(self, ident, event_type='market.mark.recorded', version=3, as_of=None, no_contract=False, **changes):
         contract = dict(con_id=101, exchange='SMART', primary_exchange='NASDAQ', currency='USD')

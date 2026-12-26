@@ -318,6 +318,7 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: sale back to 98% complete after IBKR reported <detail> (<detail>)` | Class: capital-safety |
 | `<account>: sale back to 98% refused, sell by hand (<detail>)` | Class: capital-safety |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety |
+| `<account>: sale of <instrument> withheld, check IBKR before any sale (<reason>)` | Class: capital-safety |
 | `<account>: sale back to 98% refused, check IBKR by orderRef first (<instrument>)` | Class: capital-safety |
 | `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)` | Class: capital-safety |
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
@@ -407,7 +408,7 @@ account.
 | An order was refused | urgent | refused order, except: a kill-switch refusal once per engagement (turning the switch off and on again is a new one), a refusal for a too-old IBKR snapshot once per stale episode, and a `pending-cash-decrease` refusal once per pending cash difference ([states-and-kill-switch](states-and-kill-switch.md)); a log written before the engine marked those first refusals alerts for every one. A `missing-mark` refusal sends a second urgent page beside it, `<account>: no recorded mark for <instrument>`; for a momentum pick the withheld-pick page (below) replaces both |
 | IBKR rejected two of the account's Boost orders in a row, whatever their targets (the page names the order whose rejection made it two, even an older order rejected late, and the rejection before it), or rejected an order after that (paged as another rejection while buys are stopped, with which one since the stop it is and the two rejections that stopped buys). If approval from this history is blocked, the page gives no stop or sale step while the program can still make its sale: if the sale is withheld, do not sell by hand; check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. Otherwise: the program sends no more buys for the account until you approve a fresh run (`operator approve`, adding `-clear-incident` if the run also ended in an incident). Its sells still go: Boost's exit, tried again at each decided session while due, and the margin alarm's sale back to 98%. So before any sale by hand, stop the adapter, then the engine (the kill switch is not enough: it does not stop the sale back to 98%), cancel any working program sale in IBKR's app, confirm none remains, and only then sell; start again only once your sale has filled, as a fresh run whose approval states the book as it is after your sale (`-positions ... -cash ... -currency USD`, typed right after reading the book in IBKR), or the fresh run halts on its first reading as unverifiable ([states](states-and-kill-switch.md#selling-by-hand-safely)). Find the reason in IBKR's order log first ([boost](boost.md#a-refused-or-unfilled-order-is-planned-again-re-plan)). The rule was confirmed by the owner on 2026-10-18 | urgent | each rejected order |
 | A sale back to 98% was not placed because the IBKR snapshot was too old, and it opened the stale episode. If approval from this history is blocked, the page gives no stop or sale step while the program can still make its sale: if the sale is withheld, do not sell by hand; check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. Otherwise: the program can still sell from the next good snapshot, so the page carries the same hand-sale steps as the row below: stop the adapter, then the engine, before any sale by hand | urgent | stale episode; the episode's later too-old refusals send nothing more |
-| A sale back to 98% was not placed because IBKR's values could not be read (`broker-values-unreadable`) or a sell this program did not release is working at IBKR (`unknown-working-sell`, CONTAINMENT REQUIRED). Its title is `sale of <instrument> withheld, sell by hand (<reason>)`, or `sale of <instrument> withheld, check IBKR by orderRef first (<reason>)` where approval from this history is blocked. If approval from this history is blocked, the page says only: stop the adapter, then the engine, keep both stopped, check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. For `unknown-working-sell` it then drops "cancel or settle it first". Otherwise: the program will not try again: sell by hand. The page carries the steps of [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely): stop the adapter, then the engine, cancel every open order on the instrument, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | urgent | withheld sale |
+| A sale back to 98% was not placed because IBKR's values could not be read (`broker-values-unreadable`) or IBKR lists a sell of the instrument, which may be this program's own released sale (`unknown-working-sell`, CONTAINMENT REQUIRED; from Boost rules 1.49.0 any listed sell withholds, with the account flat or short too). Its title is `sale of <instrument> withheld, sell by hand (<reason>)` for `broker-values-unreadable` and `sale of <instrument> withheld, check IBKR before any sale (<reason>)` for `unknown-working-sell`, whose holding may be flat, short or already covered, or `sale of <instrument> withheld, check IBKR by orderRef first (<reason>)` for either where approval from this history is blocked. If approval from this history is blocked, the page says only: stop the adapter, then the engine, keep both stopped, check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. For `unknown-working-sell` it then drops the advice to cancel the listed sells. Otherwise the program will not try again. For `broker-values-unreadable` the page says to act by hand at IBKR now and sell back to 98%. For `unknown-working-sell` it says to sell nothing by hand yet: after the stops, cancel every listed sell (never leave one to fill) and confirm none is open, then check IBKR's open orders, executions and the current holding, recalculate, sell nothing at or below 98% of net liquidation, flat or short included, and otherwise sell by hand only the part over 98%. The page carries the steps of [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely): stop the adapter, then the engine, cancel every open order on the instrument, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | urgent | withheld sale |
 | A sale back to 98% was not placed because IBKR reported a net liquidation or mark of zero or less (`non-positive-broker-values`). Its title names the reason as the row above says, by hand or orderRef first. If approval from this history is blocked, the page gives no stop or sale step while the program can still make its sale: if the sale is withheld, do not sell by hand; check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. Otherwise: it is decided again from the next positive snapshot, but until one comes nothing sells; the page carries the same hand-sale steps, so a sale you make cannot go out beside the program's | urgent | sale (the same sale withheld again at the next snapshot sends nothing more) |
 | The risk gate refused the sale back to 98% itself as larger than IBKR's holding (`broker-holding`), beside the refused-order alert. Its title is `sale back to 98% refused, sell by hand (<instrument>)`, or `sale back to 98% refused, check IBKR by orderRef first (<instrument>)` where approval from this history is blocked. If approval from this history is blocked, the page says only: stop the adapter, then the engine, keep both stopped, check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. Otherwise: the refusal spends the attempt, so the program will not try again: sell by hand, with the same hand-sale steps | urgent | sale |
 | The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)). At the urgent level, if approval from this history is blocked, the page gives no stop or sale step while the program can still make its sale: if the sale is withheld, do not sell by hand; check IBKR open orders and executions by orderRef for the earlier sales it names, and raise it. Otherwise: warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open). An alarm raised for want of a reading says that a full IBKR snapshot taken with the market open could not read Excess Liquidity or net liquidation, stamped at least the stale period after the latest reading's stamp (or after the run's first full snapshot when there was none), and that this time counts closed-market hours, so the gap can be far longer than the stale period. The state-at-start page names such an alarm the same way | urgent for the urgent level; routine for warning and clear | change of level |
@@ -767,7 +768,12 @@ healthy holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
-the failed unit is paged anyway: on every channel, routed as
+the failed unit is paged anyway (the wait tries the lock every 50
+milliseconds, cuts its last pause to the time left and makes exactly one
+final try after it, at the end of the 10 seconds give or take the system's
+scheduling delay; if that try fails it gives up, with no further pause or
+try, so a holder that lets go later is not waited for): on every channel,
+routed as
 if a session were near, never held (with no record there is nowhere to keep a
 hold), and its full text says the page could not be recorded, so it may repeat
 and no all-clear may follow. The record file is left as it was, and nothing
@@ -781,7 +787,9 @@ such unit once, even one listed twice, and names a run systemd gave no ID for
 by the time of the page, so two such failures are separate incidents. It
 neither resolves anything nor pages the data jobs until a later firing gets
 the lock. A `unit-failures.json` that cannot be read under the lock (damaged,
-or not the record's format) is treated the same way: the hook and the
+not the record's format, or not a regular file: a FIFO or device in its
+place is opened without blocking and refused, so it cannot hold the page) is
+treated the same way: the hook and the
 periodic check page the failed unit unrecorded, the page says the record
 could not be read, the file is left as it is (moved aside by you if it is
 damaged, or left in place while you fix access; see the troubleshooting row "the state file is unreadable"), and the hook or the
@@ -953,15 +961,20 @@ dropped, or another writer) and fix the cause. A page is never withheld or skipp
 after every delivery of the firing. The look's hold of the lock is one
 stat, open and read of at most 64 KiB, and one more stat when the record is
 missing; a failure hook, or a sibling reporter's unit check, all-clear or
-Gateway bookkeeping, that tries the lock during it meets it once and retries
-after its usual 50-millisecond step, within its 10-second lock wait, so it is
-delayed by at most that step. A stalled disk would stall the hook's own read of the same record
-anyway. The one exception is a hook whose last try, at or after the end of
-its 10-second wait (another holder kept the lock that long), lands on the
-look's hold: it gives up instead of retrying, so its page still goes on time
-but unrecorded, and may repeat later. A sibling reporter's unit check,
-all-clear or Gateway bookkeeping that meets the hold on its last try the same
-way fails its firing, and that firing's own failure hook pages. The tries
+Gateway hold bookkeeping (recording that a maintenance window held the
+Gateway's outage, and closing that hold), that tries the lock during it
+meets it once and retries after its usual 50-millisecond step, within its
+10-second lock wait, so it is delayed by at most that step. A stalled disk would stall the hook's own read of the same record
+anyway. The one exception is a hook whose last try lands on the look's hold.
+That happens only when another holder has kept the lock for the whole
+10-second wait. The wait cuts its last pause to the time left and makes
+exactly one final try after it, at the end of the 10 seconds give or take
+the system's scheduling delay. When that final try meets the hold, the hook
+gives up instead of retrying, with no further pause or
+try, so its page still goes on time but unrecorded, and may repeat
+later. A sibling reporter's unit check, all-clear or Gateway hold
+bookkeeping that meets the hold on its last try the same way fails its
+firing, and that firing's own failure hook pages. The tries
 make such a landing slightly more likely when the lock is busy, since the
 one hold can come right after a long holder lets go; neither case withholds
 a page. A lock busy at all 10 tries withholds only that firing's ping; the next
@@ -3239,6 +3252,7 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: sale back to 98% complete after IBKR reported <status> (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
+| `<account>: sale of <instrument> withheld, check IBKR before any sale (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)` | urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale back to 98% refused, check IBKR by orderRef first (<instrument>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
 | `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)` | Class: capital-safety. urgent | [states and kill switch](states-and-kill-switch.md) |
@@ -3294,11 +3308,12 @@ and whether the alert is urgent:
 **Reasons that come in other titles, or in no alert:**
 
 - A sale back to 98% withheld: `stale-broker-snapshot` (in `sale of
-  <instrument> withheld (<reason>)`), `broker-values-unreadable`,
-  `unknown-working-sell` and `non-positive-broker-values` (in `sale of
-  <instrument> withheld, sell by hand (<reason>)`, or `sale of <instrument>
-  withheld, check IBKR by orderRef first (<reason>)` when approval from this
-  history is blocked); `nothing-to-sell` and
+  <instrument> withheld (<reason>)`), `broker-values-unreadable` and
+  `non-positive-broker-values` (in `sale of <instrument> withheld, sell by
+  hand (<reason>)`), `unknown-working-sell` (in `sale of <instrument>
+  withheld, check IBKR before any sale (<reason>)`), or, for any of
+  these three, `sale of <instrument> withheld, check IBKR by orderRef first
+  (<reason>)` when approval from this history is blocked; `nothing-to-sell` and
   `lapsed` send no alert (a lapse is in the daily summary). All in
   [states and kill switch](states-and-kill-switch.md).
 - An engine state's reason: `risk-limit-breached` in
