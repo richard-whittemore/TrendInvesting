@@ -2586,19 +2586,23 @@ fresh_server
 expect "a close that honours TERM is stopped at the wait" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=term run --engine v1.2.0)"
 if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close that honours TERM ran past TI_RELEASE_CLOSE_WAIT=1 to the KILL"; fi
 last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
-# A TERM during a stalled close does not cut the cleanup or the final line;
-# the test signals only the pid of the run it started.
-fresh_server
-TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
-pid=$!
-for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
-test -e "$work/ctl.log.hang" || fail "TERM during a stalled close: the close never stalled"
-kill -TERM "$pid" 2>/dev/null || true
-s=0
-wait "$pid" || s=$?
-expect "TERM during a stalled close: exit 1" 1 "$s"
-last_is "TERM during a stalled close" "$out_line$w_alert" "$work/out"
-expect "TERM during a stalled close: the lock" removed "$(lockd)"
+# A TERM or HUP during a stalled close does not cut the cleanup or the final
+# line; the test signals only the pid of the run it started. INT is not sent:
+# a background job of a non-interactive shell starts with INT ignored, so the
+# case would pass whatever release.sh does.
+for sig in TERM HUP; do
+  fresh_server
+  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
+  pid=$!
+  for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
+  test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
+  kill -"$sig" "$pid" 2>/dev/null || true
+  s=0
+  wait "$pid" || s=$?
+  expect "$sig during a stalled close: exit 1" 1 "$s"
+  last_is "$sig during a stalled close" "$out_line$w_alert" "$work/out"
+  expect "$sig during a stalled close: the lock" removed "$(lockd)"
+done
 # The normal exit trap: a failed or stalled close still removes the lock.
 fresh_server
 expect "success with a failed close still removes the lock" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"

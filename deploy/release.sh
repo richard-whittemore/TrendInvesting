@@ -1219,8 +1219,10 @@ sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {
 }
 
 if test "$asks" = 2; then check_confirm; fi
-# The close's deadline must leave the install's 120 seconds of window; reject
-# anything but plain decimal before timeout(1) reads it.
+# The close's deadline is capped at 25 seconds (plus timeout's 5-second KILL)
+# so a stalled close cannot hold the run's exit or its final line
+# (docs/manual/server.md, "If a release fails part way"); reject anything but
+# plain decimal before timeout(1) reads it.
 if ! [[ $close_wait =~ ^[1-9][0-9]?$ ]] || test "$close_wait" -gt 25; then
   die "TI_RELEASE_CLOSE_WAIT must be 1 to 25 seconds in decimal without leading zeros; nothing installed"
 fi

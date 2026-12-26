@@ -339,8 +339,8 @@ close ([server](docs/manual/server.md), "Installing a release").
 
 **A failed release prints its final line last (built, not yet installed on
 the server).** When a release fails and the build is put back, `ti-release`
-first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25)
-and removes its lock, then prints one final line that names a close that
+first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25,
+or 5 seconds more if the close ignores the stop) and removes its lock, then prints one final line that names a close that
 failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
 (`ALERT: the release lock could not be removed`). Output that is closed or
 has no reader during that close and removal does not cut them short, and a
