@@ -102,8 +102,9 @@ func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error) Alert {
 // the components p is the first to miss. A page that has ended is History
 // and never stands again. Any snapshot that reads ends a run of records that
 // do not, so the next of those is a new page; the run's own page ends only
-// with one for the account later than the last. A snapshot the log marks
-// (refused) ends no page: the engine stopped on it.
+// with one for the account later than the last. A snapshot the log marks,
+// or one whose mark cannot be ruled out because a mark in the log does not
+// read (refused), ends no page (fail toward paging).
 func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	u.inUnread = false
 	if p.AccountID != u.account {

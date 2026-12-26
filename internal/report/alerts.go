@@ -428,10 +428,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
 			// A snapshot the log marks (refused, failed in processing or
-			// damaged) is one the engine stopped on, so it ends no page
-			// (ADR 0027; docs/manual/alerts-and-dashboard.md, "What triggers an
-			// alert"). The marks are read as for a retirement below; a log
-			// written before target-weight rules 1.46.0 marks none.
+			// damaged), or one whose mark cannot be ruled out because a mark
+			// in the log does not read, ends no page (fail toward paging;
+			// ADR 0027; docs/manual/alerts-and-dashboard.md, "What triggers
+			// an alert"). The marks are read as for a retirement below. On the
+			// journal path one mark anywhere in the log whose input ID does
+			// not read (unreadableID) counts every broker snapshot as marked,
+			// on purpose: no snapshot's refusal can then be ruled out, so no
+			// snapshot or close-reading page ends on that log and it repeats
+			// rather than withholds. A log written before target-weight
+			// rules 1.46.0 marks none.
 			refused := marks.names(e.ID)
 			if reports.accepted != nil {
 				_, refused = reports.refusals[i]

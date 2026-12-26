@@ -374,3 +374,71 @@ func TestARefusedLaterSnapshotEndsNoSnapshotPage(t *testing.T) {
 		}
 	}
 }
+
+// markOutside journals the engine's refusal mark after the latest record, a
+// broker snapshot recorded after the snapshot named, so the mark sits in a
+// following input's group. With no name, its input_id does not read.
+func (s *stream) markOutside(named string) {
+	s.t.Helper()
+	in := s.out[len(s.out)-1]
+	var payload any = event.InputRefusedPayload{InputID: named, InputType: event.BrokerSnapshotEventType, Reason: "synthetic refusal"}
+	if named == "" {
+		payload = map[string]any{"input_id": 7, "input_type": event.BrokerSnapshotEventType, "reason": "synthetic refusal"}
+	}
+	s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:outside:"+in.ID, in.EventTime, payload)
+}
+
+// TestAMarkOutsideItsGroupEndsNoSnapshotPage: on every path, a later broker
+// snapshot ends neither a snapshot page nor a failed close-reading page when
+// the log marks it from outside its own group, or when a mark in the log has
+// an input ID that does not read: then no snapshot's refusal can be ruled
+// out, so the page repeats rather than ends (ADR 0015, fail closed;
+// docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+func TestAMarkOutsideItsGroupEndsNoSnapshotPage(t *testing.T) {
+	for _, page := range []struct {
+		name string
+		kind report.Kind
+		run  func(t *testing.T, unreadableID bool) *stream
+	}{
+		{"component page", kindSnapshotUnreadable, func(t *testing.T, unreadableID bool) *stream {
+			s := newStream(t)
+			s.fullSnapshot("joint", 0)
+			s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
+			s.fullSnapshot("joint", 2)
+			later := s.out[len(s.out)-1].ID
+			s.fullSnapshot("joint", 0)
+			if unreadableID {
+				later = ""
+			}
+			s.markOutside(later)
+			return s
+		}},
+		{"close reading", kindCloseReadingFailed, func(t *testing.T, unreadableID bool) *stream {
+			s := newIRAStream(t)
+			s.batch(1, openOrder, "")
+			s.reading("broker:next", "", day(2))
+			s.reading("broker:old", "", day(0))
+			later := "broker:next"
+			if unreadableID {
+				later = ""
+			}
+			s.markOutside(later)
+			return s
+		}},
+	} {
+		for name, unreadableID := range map[string]bool{"named later snapshot": false, "unreadable input ID": true} {
+			t.Run(page.name+"/"+name, func(t *testing.T) {
+				s := page.run(t, unreadableID)
+				got := pagesOnEveryPath(t, s, page.kind)
+				if _, ok := got["dashboard"]; !ok {
+					t.Fatal("no dashboard path")
+				}
+				for path, pages := range got {
+					if len(pages) != 1 || pages[0].History || pages[0].Ended || !pages[0].Standing || strings.Contains(pages[0].Body, "This has ended") {
+						t.Errorf("%s: pages = %+v, want one still standing", path, pages)
+					}
+				}
+			})
+		}
+	}
+}

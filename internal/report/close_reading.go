@@ -82,8 +82,9 @@ func (c *closeReadings) raise(out []Alert) []Alert {
 }
 
 // observe applies broker snapshot p, recorded as e: it begins a failure,
-// ends the run, or is no reading after the close. One the log marks
-// (refused) ends no run: the engine stopped on it.
+// ends the run, or is no reading after the close. A snapshot the log marks,
+// or one whose mark cannot be ruled out because a mark in the log does not
+// read (refused), ends no run (fail toward paging).
 func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	if !c.momentum || p.AccountID != c.account {
 		return out
