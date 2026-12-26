@@ -306,6 +306,7 @@ class ShowsOnTheRelaysRead(FakeTWS):
                                      SimpleNamespace(status=status))]
         super().req_all_open_orders()
 
+
 class LoopTests(unittest.TestCase):
     def setUp(self):
         fail_on_thread_exceptions(self)
@@ -3118,14 +3119,18 @@ class LoopTests(unittest.TestCase):
         return [d for d in PendingInput(self.pending).decisions()
                 if d.get("client_order_id") == "tw-paper-1" and d.get("decision") == "at-broker"]
 
-    def assert_stops_at_it(self, fake, outbox, input_id):
+    def assert_stops_at_it(self, fake, outbox, input_id, seen):
+        """seen: "read" when the check's own read found the tag, "record" when the record alone stops it, unread."""
         loop = self.loop(fake=fake)
         try:
-            with self.assertRaises(relay_module.NeverSentAtBroker):
+            with self.assertRaises(relay_module.NeverSentAtBroker) as stopped:
                 loop.start()
                 self.settle(loop, steps=5)
         finally:
             loop.close()
+        wordings = {"read": "but IBKR shows", "record": "the adapter's record says"}
+        self.assertIn(wordings[seen], str(stopped.exception))
+        self.assertNotIn(wordings["record" if seen == "read" else "read"], str(stopped.exception))
         self.assertEqual(self.delivered_retirements(), [])
         self.assertEqual(fake.placed, [])
         self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), outbox, "the retirement is kept, unsent")
@@ -3147,7 +3152,7 @@ class LoopTests(unittest.TestCase):
                 outbox = self.queue_cleared_retirement(input_id, form)
                 fake = ShowsOnTheRelaysRead("tw-paper-1", show)
                 fake.summary = list(SUMMARY)
-                loop = self.assert_stops_at_it(fake, outbox, input_id)
+                loop = self.assert_stops_at_it(fake, outbox, input_id, "read")
                 self.assertNotIn("tw-paper-1", {r.client_order_id for r in loop._last_broker.open_orders}
                                  | {r.client_order_id for r in loop._last_broker.executions},
                                  "the reconcile's read showed nothing: the stop came from the check's own read")
@@ -3421,7 +3426,7 @@ class LoopTests(unittest.TestCase):
                     # wins, and the check writes the mark --sent then reads.
                     self.assertEqual(PendingInput(self.pending).handovers(),
                                      {} if write == "after_decision" else {"tw-paper-1": "at-broker"})
-                    self.assert_stops_at_it(self.gateway(), outbox, "session:0")
+                    self.assert_stops_at_it(self.gateway(), outbox, "session:0", "record")
                     self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
                                                  "IBKR shows it working"]), 0)
                     self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "sent"})
@@ -3431,7 +3436,7 @@ class LoopTests(unittest.TestCase):
         outbox = self.queue_cleared_retirement()
         fake = ShowsOnTheRelaysRead("tw-paper-1")
         fake.summary = list(SUMMARY)
-        self.assert_stops_at_it(fake, outbox, "session:0")
+        self.assert_stops_at_it(fake, outbox, "session:0", "read")
         # Restarted by anyone, with IBKR showing it or not: the record wins,
         # with no read and no new write.
         for shows in (True, False):
@@ -3440,7 +3445,7 @@ class LoopTests(unittest.TestCase):
                 fake.open_orders = [(7, contract(), order(order_ref="tw-paper-1", action="BUY", total_quantity="9",
                                                           order_type="LMT", lmt_price=401.5),
                                      SimpleNamespace(status="Submitted"))]
-            self.assert_stops_at_it(fake, outbox, "session:0")
+            self.assert_stops_at_it(fake, outbox, "session:0", "record")
         # A report on the order recorded behind the kept retirement waits
         # behind it too: the start reaches the retirement first and stops,
         # with neither delivered (docs/manual/ibkr-adapter.md).
@@ -3449,7 +3454,7 @@ class LoopTests(unittest.TestCase):
             "event_time": "2026-10-16T20:31:00Z",
             "payload": {"client_order_id": "tw-paper-1", "status": "canceled", "occurred_at": "2026-10-16T20:31:00Z"}})
         behind = Path(self.pending + OUTBOX_SUFFIX).read_bytes()
-        self.assert_stops_at_it(self.gateway(), behind, "session:0")
+        self.assert_stops_at_it(self.gateway(), behind, "session:0", "record")
         self.assertEqual([e["type"] for e in self.engine.received if e["type"] == LIFECYCLE_TYPE], [],
                          "the report behind the kept retirement is not delivered")
 
@@ -3457,7 +3462,7 @@ class LoopTests(unittest.TestCase):
         outbox = self.queue_cleared_retirement()
         fake = ShowsOnTheRelaysRead("tw-paper-1")
         fake.summary = list(SUMMARY)
-        self.assert_stops_at_it(fake, outbox, "session:0")
+        self.assert_stops_at_it(fake, outbox, "session:0", "read")
         self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
                                      "IBKR shows it working"]), 0)
         self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "sent"})
@@ -3475,7 +3480,7 @@ class LoopTests(unittest.TestCase):
         outbox = self.queue_cleared_retirement()
         fake = ShowsOnTheRelaysRead("tw-paper-1")
         fake.summary = list(SUMMARY)
-        self.assert_stops_at_it(fake, outbox, "session:0")
+        self.assert_stops_at_it(fake, outbox, "session:0", "read")
         with mock.patch.object(Outbox, "strike_all", side_effect=OSError("stopped before the strike")):
             with self.assertRaises(OSError):
                 relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason", "IBKR shows it working"])
@@ -3483,7 +3488,7 @@ class LoopTests(unittest.TestCase):
         decisions = [d["decision"] for d in PendingInput(self.pending).decisions()
                      if d.get("client_order_id") == "tw-paper-1"]
         self.assertEqual(decisions[-2:], ["at-broker", "sent"])
-        self.assert_stops_at_it(self.gateway(), outbox, "session:0")
+        self.assert_stops_at_it(self.gateway(), outbox, "session:0", "record")
         self.assertEqual([d["decision"] for d in PendingInput(self.pending).decisions()
                           if d.get("client_order_id") == "tw-paper-1"], decisions, "nothing written over it")
         self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
@@ -3559,10 +3564,10 @@ class LoopTests(unittest.TestCase):
         with self.subTest(case="shown"):
             self.setUp()
             outbox = self.queue_cleared_retirement(input_id, "input_named")
-            for _ in range(2):
+            for seen in ("read", "record"):
                 fake = ShowsOnTheRelaysRead("tw-paper-1")
                 fake.summary = list(SUMMARY)
-                self.assert_stops_at_it(fake, outbox, input_id)
+                self.assert_stops_at_it(fake, outbox, input_id, seen)
             self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
                                          "IBKR shows it working"]), 0)
             self.assertEqual(self.queued_retirements(), [])
