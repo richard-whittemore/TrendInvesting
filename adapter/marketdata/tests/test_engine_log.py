@@ -388,6 +388,91 @@ class ReadStreamCloseInstantTests(ReadStreamOrderTests):
             self.assertIn(b"\\ud83d\\ude00", f.read())
 
 
+class CloseFaultTests(unittest.TestCase):
+    """close_fault is the per-close rule read_stream holds each close to, for a close saved outside a stream file:
+    it gives the reason read_stream gives, without the line number, and a reason, never another error, for any
+    decoded JSON value (docs/manual/market-data.md, "What happens to the file"; ADR 0015, fail closed)."""
+
+    RUN, HASH, VERSION = ReadStreamOrderTests.RUN, ReadStreamOrderTests.HASH, ReadStreamOrderTests.VERSION
+    stream, setUp, read = ReadStreamOrderTests.stream, ReadStreamOrderTests.setUp, ReadStreamOrderTests.read
+    refused = ReadStreamCloseInstantTests.refused
+
+    @staticmethod
+    def close(end="2027-01-14T21:00:00Z", at=None, payload=None, version=1):
+        envelope = {"type": kinds.SESSION_CLOSED[0], "schema_version": version, "event_time": end if at is None else at,
+                    "payload": {"period_end": end, "instrument_ids": ["SPY"]} if payload is None else payload}
+        return envelope
+
+    def test_close_fault_is_the_rule_read_stream_holds_each_close_to(self):
+        end = "2027-01-14T21:00:00Z"
+        for at, payload, name in (
+                ("2027-01-14T01:00:00Z", {"period_end": "2027-01-14T01:00:00Z", "instrument_ids": ["SPY"]}, None),
+                ("2027-01-14T13:30:00Z", None, None),
+                ("2027-01-14T21:00:00.5Z", None, None),
+                ("2027-01-16T21:00:00Z", {"period_end": "2027-01-16T21:00:00Z", "instrument_ids": ["SPY"]},
+                 "momentum-2027-01-16.jsonl"),
+                ("2031-01-15T21:00:00Z", {"period_end": "2031-01-15T21:00:00Z", "instrument_ids": ["SPY"]},
+                 "momentum-2031-01-15.jsonl"),
+                ("2027-11-26T21:00:00Z", {"period_end": "2027-11-26T21:00:00Z", "instrument_ids": ["SPY"]},
+                 "momentum-2027-11-26.jsonl"),
+                (end, {"period_end": end, "instrument_ids": ["SPY"], "Period_End": end}, None),
+                (end, {"period_end": end}, None),
+                (end, {"instrument_ids": ["SPY"], "period_end": "2027-01-14"}, None),
+                (end, {"instrument_ids": [], "period_end": end}, None),
+                (end, {"instrument_ids": ["SPY", "QQQ"], "period_end": end}, None),
+                (end, {"instrument_ids": ["\ud800"], "period_end": end}, None)):
+            with self.subTest(at=at, payload=payload):
+                body = payload or {"period_end": end, "instrument_ids": ["SPY"]}
+                said = self.refused([(body["period_end"] if "period_end" in body else end, at, body)],
+                                    name or "momentum-2027-01-14.jsonl")
+                self.assertTrue(said.startswith("line 1 "), said)
+                self.assertEqual(engine_log.close_fault(self.close(end, at, body), kinds, nyse_calendar), said[7:])
+        self.assertIsNone(engine_log.close_fault(self.close(), kinds, nyse_calendar))
+        self.assertIsNone(engine_log.close_fault(self.close("2027-11-26T13:00:00-05:00",
+                                                            "2027-11-26T18:00:00.000Z"), kinds, nyse_calendar))
+
+    def test_close_fault_gives_a_reason_for_any_saved_value_never_another_error(self):
+        events = "has an event time that is not an RFC 3339 time with its zone"
+        for close, want in (
+                ([], "is not a JSON object"),
+                ({"type": kinds.SESSION_CLOSED[0], "schema_version": 1, "payload": {}}, events),
+                (self.close(at=1800000000), events),
+                (self.close(at="yesterday"), events),
+                (self.close(at="2027-02-30T21:00:00Z"), events),
+                (self.close(payload=["SPY"]), "has a payload that is not a JSON object"),
+                (self.close(payload="x"), "has a payload that is not a JSON object"),
+                (self.close(version=True), "has no schema version"),
+                (self.close(version=1.0), "has no schema version"),
+                (self.close(version=None), "has no schema version"),
+                (self.close(version=2), "is market.session.closed version 2, which the data job does not write"),
+                (self.close(payload={"period_end": "2027-02-30T21:00:00Z", "instrument_ids": ["SPY"]}),
+                 "closes a session with no period_end that can be read"),
+                (self.close(payload={"period_end": 5, "instrument_ids": ["SPY"]}),
+                 "closes a session with no period_end that can be read")):
+            with self.subTest(close=close):
+                self.assertEqual(engine_log.close_fault(close, kinds, nyse_calendar), want)
+        missing = self.close()
+        del missing["schema_version"]
+        self.assertEqual(engine_log.close_fault(missing, kinds, nyse_calendar), "has no schema version")
+
+    def test_read_stream_reports_a_close_payload_fields_fault_before_its_hash_or_run(self):
+        # The payload fields are checked with the envelope's shape, before the
+        # payload hash and the run identity, as before the rule was shared.
+        payload = {"period_end": "2027-01-14T21:00:00Z", "instrument_ids": ["SPY"], "extra": 1}
+        path, name = self.stream([("2027-01-14T21:00:00Z", "2027-01-14T21:00:00Z", payload)],
+                                 "momentum-2027-01-14.jsonl")
+        with open(path, encoding="utf-8") as f:
+            line = json.loads(f.read())
+        line["payload_hash"], line["correlation_id"] = "0" * 64, "another-run"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+        with self.assertRaises(engine_log.StreamFault) as caught:
+            engine_log.read_stream(path, name, self.RUN, self.HASH, self.VERSION, kinds, nyse_calendar,
+                                   lambda envelope: None)
+        self.assertEqual(str(caught.exception), "line 1 closes a session with a payload that does not carry exactly "
+                                                "the fields instrument_ids, period_end")
+
+
 class ReadStreamKeyTests(unittest.TestCase):
     """Every payload object must give the engine and adapter the same fields (ADR 0015, fail closed)."""
 

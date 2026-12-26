@@ -107,7 +107,11 @@ covers into every file: that one is recorded once. Any of these refusals:
 nothing of that batch is recorded or sent, and the adapter stops for a
 person, naming the file and how to settle it. A run whose stream folder
 does not exist yet stops the start: its warm-up has not been written; so do
-two folders of one run (stream_run).
+two folders of one run (stream_run). At start, every saved copy the run
+could send (the pending input, every outbox entry, every staged line it
+could resume) is held to the stream reader's field-name rule and, for a
+session close, its close rule (ADR 0021), before anything is resumed or
+sent (check_saved_keys).
 """
 import hashlib
 import json
@@ -552,6 +556,32 @@ def _saved_key_fault(item):
     return None
 
 
+def _saved_close_fault(item):
+    """Why a saved input that is a session close breaks the close rule read_stream holds its lines to, else None.
+
+    item is a pending envelope or an outbox or staged entry, decoded, with no
+    field-name fault (_saved_key_fault), so each field the engine matches
+    case-insensitively is stated once. An entry is judged on its envelope
+    when it has one; without one, on its own fields, its kind named by
+    event_type, as the loop sends it. It is a close when its type, read as
+    the engine reads it, is market.session.closed, whatever its version, so a
+    version other than the integer 1 is refused too (engine_log.close_fault;
+    ADR 0021; docs/manual/market-data.md, "What happens to the file").
+    """
+    def folded(value):
+        return {k.casefold(): v for k, v in value.items()} if isinstance(value, dict) else None
+
+    item = folded(item)
+    if item is None:
+        return None
+    head = folded(item.get("envelope"))
+    if head is None:
+        head = item if "type" in item else dict(item, type=item.get("event_type"))
+    if head.get("type") != kinds.SESSION_CLOSED[0]:
+        return None
+    return engine_log.close_fault(head, kinds, nyse_calendar)
+
+
 def _pending_text(pending):
     """The pending file's text, or None when there is none; check_at_start has already refused one not UTF-8."""
     try:
@@ -563,7 +593,8 @@ def _pending_text(pending):
 
 def check_saved_keys(pending, outbox, delivery):
     """At start, before anything is resumed or sent: OutboxInvalid when a saved input breaks the field-name
-    rule the stream reader holds its lines to (_saved_key_fault).
+    rule the stream reader holds its lines to (_saved_key_fault), or is a session close that breaks its close
+    rule (_saved_close_fault). Each refusal line names the rule it breaks.
 
     Reads the pending input, every outbox entry and, through the start scan
     (Deliverer.scan_staged_at_start), every staged line the run could
@@ -590,6 +621,11 @@ def check_saved_keys(pending, outbox, delivery):
         if isinstance(item, engine_log._Pairs):
             fault = _saved_key_fault(item)
             if fault is not None:
+                refusals.append("{}: {} {}, so the engine could read a field other than the adapter marks".format(
+                    where, _shown_id(dict(item).get("id")), fault))
+                return
+            fault = _saved_close_fault(json.loads(text))
+            if fault is not None:
                 refusals.append("{}: {} {}".format(where, _shown_id(dict(item).get("id")), fault))
 
     text = _pending_text(pending)
@@ -603,8 +639,8 @@ def check_saved_keys(pending, outbox, delivery):
     if refusals:
         check = outbox_guard._CHECK_PENDING + " " if outbox_guard._pending_there(pending) else ""
         raise OutboxInvalid("\n".join(
-            ["Saved inputs refused at start: the engine could read a field other than the adapter "
-             "marks (docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
+            ["Saved inputs refused at start: each breaks a rule the stream reader holds its lines to "
+             "(docs/manual/market-data.md, \"What happens to the file\"):", *refusals,
              "Nothing is resumed or sent: " + check + outbox_guard._do_not_edit(pending, outbox, delivery)]))
 
 
