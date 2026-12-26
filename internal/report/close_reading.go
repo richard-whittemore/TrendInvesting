@@ -30,9 +30,19 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 // if the next reading fails too, naming the first failure; if the next
 // stands for the close, the run opens and ends at once and is no page.
 //
-// A reading no later than the last can page but never end a run: the engine
-// refuses such a snapshot (risklimit.Gate.ObserveBroker), though the log
-// keeps it, and decides nothing from it. The adapter writes none: after a
+// A reading no later than the last can page but never end a run. One the log
+// marks (refused, failed in processing or damaged, event.RecordsRefusal) can
+// page but never end a run whose close-reading page stands: the engine
+// refuses or stops on such a snapshot (risklimit.Gate.ObserveBroker), though
+// the log keeps it, and decides nothing from it. A marked reading that stands
+// for the close does end a run whose page was a withheld rebalance, which
+// leaves no close-reading page standing: kept open, that run would let no
+// later failed reading page (fail toward paging, ADR 0019 "Alerting"). A log
+// written before target-weight rules 1.46.0 marks none, so there a refused,
+// later reading that stands for the close ends a run early
+// (docs/manual/alerts-and-dashboard.md, "What triggers an alert").
+//
+// The adapter writes no reading that is no later than the last: after a
 // failed reading stamped later than the next session's close, that close's
 // reading fails too, since the engine already holds a later snapshot
 // (adapter/ibkr/loop.py, _not_as_of_close). A fresh run's log starts afresh:
@@ -76,8 +86,11 @@ func (c *closeReadings) raise(out []Alert) []Alert {
 }
 
 // observe applies broker snapshot p, recorded as e: it begins a failure,
-// ends the run, or is no reading after the close.
-func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
+// ends the run, or is no reading after the close. A snapshot the log marks,
+// or one whose mark cannot be ruled out because a mark in the log does not
+// read (refused), ends no run whose close-reading page stands, but does end
+// one whose page was a withheld rebalance (fail toward paging).
+func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	if !c.momentum || p.AccountID != c.account {
 		return out
 	}
@@ -88,6 +101,7 @@ func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSna
 	if c.failed != nil {
 		out = c.raise(out)
 	}
+	follows = follows && (!refused || c.page < 0)
 	switch {
 	case !p.AsOfClose && !c.open:
 		c.failed = &failedReading{envelope: e, readAt: p.ReadAt, reason: p.NotAsOfClose}
