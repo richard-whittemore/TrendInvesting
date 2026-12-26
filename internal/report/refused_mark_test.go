@@ -694,6 +694,57 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 	}
 }
 
+// TestAProcessingFailureMarkOnASessionCloseFailsClosed: a processing
+// failure's mark is valid only beside an input whose outcome is recorded
+// (event.RecordsRefusal), so one beside a session close is damaged, not read
+// as the engine having counted the close and failed. The log still keeps no
+// verdict: its orders do not read, the reporter refuses it, the dashboard
+// warns urgently that they cannot be read, and a fresh run's approval cannot
+// read it back
+// (journal.Refusals' invariant; ADR 0027, note of 2026-12-17; fail closed,
+// AGENTS.md).
+func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
+	log, _ := twoSellLog(t)
+	closed := february.Add(6 * time.Hour)
+	id := "session:" + closed.Format(time.DateOnly)
+	// Control: the same close unmarked reads, so each refusal below is the mark's.
+	control := &logRun{t: t, out: slices.Clone(log.out)}
+	control.closeAt(closed)
+	if _, _, err := report.OrderLifecycles(control.out, event.TargetWeightStrategyMomentum); err != nil {
+		t.Fatalf("setup: the unmarked log's orders do not read: %v", err)
+	}
+	if _, _, err := report.JournalAlerts(envelopesOf(control.out), control.out, iraInstance); err != nil {
+		t.Fatalf("setup: the reporter refuses the unmarked log: %v", err)
+	}
+	if _, err := restart.RebalanceAtEnd(control.out, "run-1.log"); err != nil {
+		t.Fatalf("setup: the unmarked log's rebalance does not read back: %v", err)
+	}
+	log.failedOn(id, event.SessionClosedEventType, event.SessionClosedSchemaVersion, closed, event.SessionClosedPayload{PeriodEnd: closed, InstrumentIDs: []string{"SPY"}})
+
+	marks := journal.Refusals(log.out)
+	mark, ok := marks[len(log.out)-2]
+	if !ok || mark.Damaged == nil || errors.Is(mark.Damaged, journal.ErrProcessingFailed) || mark.Reason != "" {
+		t.Fatalf("mark = %+v (found %v), want it damaged and not read as a processing failure", mark, ok)
+	}
+	for _, strategy := range []string{event.TargetWeightStrategyMomentum, event.TargetWeightStrategyBoost} {
+		if orders, unread, err := report.OrderLifecycles(log.out, strategy); err == nil {
+			t.Errorf("%s: read %+v, unread %+v; want the orders refused", strategy, orders, unread)
+		}
+	}
+	if got, orders, err := report.JournalAlerts(envelopesOf(log.out), log.out, iraInstance); err == nil || len(got) != 0 || len(orders) != 0 {
+		t.Errorf("the reporter read the log: %d alerts, %d orders, %v; want it refused", len(got), len(orders), err)
+	}
+	dashboard, err := report.JournalAlertsForDashboard(envelopesOf(log.out), log.out, iraInstance)
+	if err != nil || !slices.ContainsFunc(dashboard, func(a report.Alert) bool {
+		return a.Key == "orders-unreadable@"+paperIRA && a.Severity == report.Urgent
+	}) {
+		t.Errorf("dashboard alerts %+v, %v; want the urgent warning that the orders cannot be read", dashboard, err)
+	}
+	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil {
+		t.Error("a fresh run's approval read the rebalance back from a log with a damaged mark")
+	}
+}
+
 // TestASellEndedByACountedReportPagesThatTheEngineStopped: the engine counted
 // the cancellation or retirement that ended a sell and then failed, so the
 // sell-ended page goes out and says no buys are planned and no run starts
