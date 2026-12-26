@@ -62,7 +62,10 @@ var durableRecordLimit = journal.DefaultMaxRecords
 // a *refusedDamagedLogError, so the refusal's stop for a person, never
 // advice to set the log aside, answers whichever start reads it, the run it
 // resumes or approves or an older one (ADR 0027, note of 2026-12-25,
-// second).
+// second). That error comes beside the records committed before the
+// damage, so an older log that cannot be read is told apart from the
+// latest run (restart.ClassifyReadFault); a caller still stops on the
+// error and never replays them.
 func recoverLogFile(path string) (journal.Recovery, error) {
 	file, err := openDurableLog(path)
 	if err != nil {
@@ -98,7 +101,7 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 		// (ADR 0027, note of 2026-12-25, second; docs/manual/restart.md;
 		// fail closed, AGENTS.md).
 		if stop := refusalStop(recovery.Entries); stop != nil {
-			return journal.Recovery{}, &refusedDamagedLogError{path: path, stop: stop, damage: err}
+			return recovery, &refusedDamagedLogError{path: path, stop: stop, damage: err}
 		}
 	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}

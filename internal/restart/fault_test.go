@@ -45,6 +45,10 @@ func TestAReadFaultIsToldApartFromTheLatestRun(t *testing.T) {
 			{Name: "c.log", Modified: at(3), Recovery: held},
 			{Name: "d.log", Modified: at(4), Recovery: logOf(header)},
 		}, restart.SupersededFault, "c.log"},
+		{"disk, superseded by a log whose committed records were read beside damage after them", []restart.ReadLog{
+			{Name: "a.log", Modified: at(1), Err: disk},
+			{Name: "b.log", Modified: at(2), Recovery: held, Err: errors.New("committed refusal, then damage")},
+		}, restart.SupersededFault, "b.log"},
 	} {
 		i := 0
 		for j, log := range c.logs {

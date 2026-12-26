@@ -800,8 +800,9 @@ func committedFromRawLines(t *testing.T, path string) (journal.Recovery, rawComm
 
 // overlongFragments are the final fragments longer than any line the writer
 // writes that a log may end in after its committed groups: plain bytes, and
-// the exact mark of a clean stop followed by a zero-filled region, the shape
-// a power loss can leave (ADR 0027 §5).
+// the exact mark of a clean stop followed by a zero-filled region. The
+// writer never leaves that second shape, since the mark is its last write;
+// it stands for a hostile or foreign writer's bytes (ADR 0027 §5).
 var overlongFragments = map[string]func(recovery journal.Recovery) []byte{
 	"plain bytes": func(journal.Recovery) []byte { return bytes.Repeat([]byte("x"), 8<<20+1) },
 	"after the stop mark": func(recovery journal.Recovery) []byte {
@@ -963,5 +964,37 @@ func TestAnOverlongFragmentWithNoRefusalIsUnrecoverable(t *testing.T) {
 	var unrecoverable *unrecoverableLogError
 	if _, err := recoverLogFile(path); !errors.As(err, &unrecoverable) {
 		t.Fatalf("recoverLogFile() error = %v, want an unrecoverable log", err)
+	}
+}
+
+// An older log that cannot be read, modified before a log whose committed
+// refusal sits behind an overlong fragment, is superseded by it: that log
+// holds committed records, so the read fault is never described as the
+// latest run (restart.ClassifyReadFault; ADR 0027, note of 2026-12-25,
+// second; docs/runbooks/durable-log.md, "A log that cannot be read").
+func TestAnOlderReadFaultBeforeARefusedDamagedLogIsSuperseded(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	newer := rewriteLog(t, "second.log", log, log.Header, nil, nil)
+	appendFragment(t, newer, overlongFragments["plain bytes"](recoverFile(t, newer)))
+	dir := filepath.Dir(newer)
+	older := filepath.Join(dir, "first.log")
+	if err := os.WriteFile(older, []byte("synthetic older log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now()
+	if err := os.Chtimes(older, then.Add(-time.Hour), then.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newer, then, then); err != nil {
+		t.Fatal(err)
+	}
+	faultLogRead(t, older, -1, errDiskFault)
+	_, _, err := readLogs(options{logPath: filepath.Join(dir, "next.log")})
+	if err == nil {
+		t.Fatal("readLogs went on past a read fault and a committed refusal")
+	}
+	if !errors.Is(err, errDiskFault) || strings.Contains(err.Error(), "is or may be the latest run") || !strings.Contains(err.Error(), "second.log, a log holding a record, was modified after it") {
+		t.Errorf("readLogs = %v, want the older log described as superseded by second.log", err)
 	}
 }

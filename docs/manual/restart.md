@@ -136,8 +136,9 @@ A repeat found there stops for a person in the same way, ahead of a torn
 tail, a clean stop and damage, so a partial line shaped like the mark that
 repeats a key is never resumed as a crash. The check stops at the first
 bytes that are not JSON; bytes past that point, or past the prefix the reader
-keeps of an oversized line (its first 8 MiB, and one byte more for a partial
-line at the end of a log), keep their outcome below. A line with anything else after
+keeps of an oversized line (its first 8 MiB and one byte more, newline
+excluded, for a complete line as for a partial line at the end of a log),
+keep their outcome below. A line with anything else after
 its object is refused as damage.
 A partial line at the end longer than 8 MiB is damage too, even one that
 begins with a clean stop's mark, but when the log's committed records hold a refusal that stops both starts, that refusal
@@ -1076,12 +1077,18 @@ run.
 
 If anything is added after the mark, the engine treats the log as damaged and
 refuses every start until you set it aside (durable log runbook, "An
-unrecoverable log"), rather than take it for a crash. The one exception: when
-what follows the mark repeats a key or states one outside ASCII, the message
-says the log "repeats a key" (or "states a key outside ASCII"), and that
-instruction wins: stop for a person, keep the log unchanged where it is, and
-do not set it aside (durable log runbook, "A log that repeats a key"). Set a
-log aside only when the message itself says to move it.
+unrecoverable log"), rather than take it for a crash. There are two
+exceptions. When what follows the mark repeats a key or states one outside
+ASCII, the message says the log "repeats a key" (or "states a key outside
+ASCII"), and that instruction wins: stop for a person, keep the log unchanged
+where it is, and do not set it aside (durable log runbook, "A log that
+repeats a key"). And when the log's committed records hold a refusal that
+stops both starts for a person, such as a refused broker snapshot or
+reconciliation, damage after it (bytes after the mark, or a final fragment
+longer than any line the engine writes) never changes that stop: the message
+gives the refusal's stop for a person, and the log stays where it is (ADR
+0027, note of 2026-12-25, second). Set a log aside only when the message
+itself says to move it.
 
 The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:

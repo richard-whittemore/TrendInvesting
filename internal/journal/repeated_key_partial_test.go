@@ -237,3 +237,41 @@ func TestAMarkThenAnOverlongRegionKeepsTheCommittedRecords(t *testing.T) {
 		t.Errorf("recovery = Stopped %t, Torn %+v, %d entries; want the 3 committed records and a torn tail", recovery.Stopped, recovery.Torn, len(recovery.Entries))
 	}
 }
+
+// A complete line ended by a newline is kept to the same prefix as a final
+// fragment, the line bound and one byte more, newline excluded, and that
+// prefix is walked: a repeated key whose closing quote is byte bound or byte
+// bound+1 of the line is refused as a repeat; one closed on byte bound+2,
+// past the kept prefix, is not inspected, and the line is damage (ADR 0027,
+// note of 2026-12-25, second; docs/runbooks/durable-log.md, "A log that
+// repeats a key").
+func TestACompleteLineIsWalkedToTheBoundAndOneByteMore(t *testing.T) {
+	committed, lines := firstGroup(t)
+	tail := []byte(`"k":1,"k"`)
+	for _, c := range []struct {
+		closedOn int
+		repeat   bool
+	}{
+		{lineBound, true},
+		{lineBound + 1, true},
+		{lineBound + 2, false},
+	} {
+		pad := bytes.Repeat([]byte(" "), c.closedOn-1-len(tail))
+		line := append(append([]byte("{"), pad...), tail...)
+		if len(line) != c.closedOn {
+			t.Fatalf("line is %d bytes, want %d", len(line), c.closedOn)
+		}
+		data := append(append(bytes.Clone(committed), line...), '\n')
+		recovery, err := journal.RecoverLog(bytes.NewReader(data))
+		var repeated *journal.RepeatedKeyError
+		var damage *journal.LogDamageError
+		switch {
+		case c.repeat && (!errors.As(err, &repeated) || repeated.Line != lines+1 || repeated.Offset != int64(len(committed))):
+			t.Errorf("closed on byte %d: err = %v, want a repeat at line %d", c.closedOn, err, lines+1)
+		case !c.repeat && (!errors.As(err, &damage) || errors.As(err, &repeated)):
+			t.Errorf("closed on byte %d: err = %v, want damage, not a repeat", c.closedOn, err)
+		case len(recovery.Entries) != 0:
+			t.Errorf("closed on byte %d: recovery = %+v, want nothing recovered", c.closedOn, recovery)
+		}
+	}
+}

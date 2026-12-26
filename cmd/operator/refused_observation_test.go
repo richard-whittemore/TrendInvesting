@@ -318,3 +318,34 @@ func TestAnOverlongFragmentKeepsTheRefusedObservationStop(t *testing.T) {
 		})
 	}
 }
+
+// TestAForeignLogBehindAnOverlongFragmentIsRefusedForItsIdentityFirst:
+// another account's log whose committed refusal sits behind an overlong
+// fragment is refused for its identity, never for that refusal, so another
+// account's stop never answers in place of the identity refusal, and no
+// approval is written (docs/manual/restart.md, "A previous run of another
+// account"; fail closed, AGENTS.md).
+func TestAForeignLogBehindAnOverlongFragmentIsRefusedForItsIdentityFirst(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	kind := event.BrokerSnapshotEventType
+	observed := event.Envelope{ID: "a:" + kind, Type: kind, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})}
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{observed.ID: refusalMark(t, observed, event.InputRefusedSchemaVersion)}, observed)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(strings.Repeat("x", 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = invoke(t, "approve", "-log", path, "-account", "other", "-by", "owner", "-out", out, "-at", at)
+	if err == nil || !strings.Contains(err.Error(), "run-1.log is refused as the previous run") || strings.Contains(err.Error(), "Stop for a person") {
+		t.Errorf("approve = %v, want the identity refusal of run-1.log, not its own refusal", err)
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Errorf("an approval was written: %v", statErr)
+	}
+}
