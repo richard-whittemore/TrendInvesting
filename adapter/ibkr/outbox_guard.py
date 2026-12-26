@@ -11,6 +11,7 @@ from collections import defaultdict, namedtuple
 from decimal import Decimal
 
 import relay
+import urgent_snapshot
 from delivery import DeliveryRecordInvalid
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, margin_pair_problems
 from values import is_unset_figure
@@ -249,6 +250,16 @@ def _problem(item, where, zero_rule=True):
             return f"zero rule: {', '.join(zeros)} (excess_liquidity={excess}, {net_field}={nl})"
         if problems:
             return f"ratio rule: {', '.join(problems.values())} (excess_liquidity={excess}, {net_field}={nl})"
+    # After the margin checks, so a more specific refusal is kept: an extra
+    # snapshot's input is known by its type, ID and recorded identity
+    # together, by the one rule its clean-up strikes by (urgent_input), and
+    # an entry they disagree on is never struck or sent unjudged
+    # (docs/manual/ibkr-adapter.md, "The margin ratio").
+    if relay._is_text(item.get("id")):
+        try:
+            urgent_snapshot.urgent_input(item, where)
+        except urgent_snapshot.UrgentIdentityUnclear as err:
+            return f"cannot be judged: {err}"
     # Checked last, so a more specific refusal above is kept: cleanup matches
     # the pending input to its saved copies by ID, so every exit needs one
     # (docs/manual/ibkr-adapter.md, "The margin ratio").

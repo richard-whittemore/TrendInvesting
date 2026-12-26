@@ -455,6 +455,13 @@ class CloseFaultTests(unittest.TestCase):
         del missing["schema_version"]
         self.assertEqual(engine_log.close_fault(missing, kinds, nyse_calendar), "has no schema version")
 
+    def test_close_fault_bounds_a_huge_schema_version(self):
+        # A stop the owner reads is bounded (ADR 0028): the version is cut to
+        # 64 characters, as each name is (docs/manual/market-data.md).
+        said = engine_log.close_fault(self.close(version=10 ** 200), kinds, nyse_calendar)
+        self.assertEqual(said, "is market.session.closed version {}, which the data job does not write".format(
+            "1" + "0" * 63))
+
     def test_read_stream_reports_a_close_payload_fields_fault_before_its_hash_or_run(self):
         # The payload fields are checked with the envelope's shape, before the
         # payload hash and the run identity, as before the rule was shared.

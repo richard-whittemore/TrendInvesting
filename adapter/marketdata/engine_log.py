@@ -734,7 +734,9 @@ def close_fault(envelope, kinds, calendar, shown=repr):
     if not is_count(version):
         return "has no schema version"
     if (envelope.get("type"), version) != kinds.SESSION_CLOSED:
-        return "is {} version {}, which the data job does not write".format(envelope.get("type"), version)
+        # The version is cut to 64 characters, as each name is, so a stop the
+        # owner reads stays bounded (ADR 0028; docs/manual/market-data.md).
+        return "is {} version {!s:.64}, which the data job does not write".format(envelope.get("type"), version)
     if not is_time(envelope.get("event_time"), TIME):
         return "has an event time that is not an RFC 3339 time with its zone"
     if not isinstance(envelope.get("payload"), dict):
