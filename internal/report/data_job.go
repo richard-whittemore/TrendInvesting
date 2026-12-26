@@ -15,24 +15,32 @@ var systemdStates = map[string]bool{"active": true, "activating": true, "inactiv
 // (docs/manual/market-data.md, "The daily data job").
 var streamFile = regexp.MustCompile(`^/\S*-(\d{4}-\d{2}-\d{2})\.jsonl$`)
 
+// sessionDate is the stream file name's date, a session day.
+const sessionDate = "2006-01-02"
+
 // systemdTime is systemd's timestamp under `systemctl show --timestamp=utc`.
 const systemdTime = "Mon 2006-01-02 15:04:05 MST"
 
 // DataJobLine is the daily summary's line for the data job's last run: from
 // systemd's answer for the unit (`systemctl show --timestamp=utc -p
-// ActiveState -p Result -p ExecMainStatus -p InvocationID -p
+// LoadState -p ActiveState -p Result -p ExecMainStatus -p InvocationID -p
 // ExecMainStartTimestamp -p ExecMainExitTimestamp`), when it ended and
 // whether it succeeded, and from that run's own journal lines the newest
 // session in the stream file it printed (docs/manual/market-data.md, "The
-// daily data job"). A run succeeded only when systemd says inactive, result
+// daily data job"). A unit systemd has not loaded (not installed, masked) is
+// named as such, never taken for one with no run. A run succeeded only when systemd says inactive, result
 // success and exit status 0. An answer that cannot be read makes the run
-// unknown, never a success; a journal that cannot be read leaves only the
+// unknown, never a success; a journal that cannot be read or holds no line
+// from the run, or a stream file not named for a valid date, leaves only the
 // sessions unknown (AGENTS.md: fail closed). The line is information only.
 func DataJobLine(unit string, props map[string]string, propsErr error, lines []string, linesErr error) string {
 	head := "Data job (" + unit + "): "
 	unknown := func(why string) string { return head + "last run unknown (" + why + "); not shown as success" }
 	if propsErr != nil {
 		return unknown("systemctl show could not be run")
+	}
+	if load := props["LoadState"]; load != "loaded" {
+		return fmt.Sprintf("%sthe unit is not loaded (systemd LoadState %q); not shown as success", head, load)
 	}
 	state := props["ActiveState"]
 	if !systemdStates[state] {
@@ -73,8 +81,14 @@ func DataJobLine(unit string, props map[string]string, propsErr error, lines []s
 	if linesErr != nil {
 		return head + when + ", succeeded; the sessions it recorded are unknown (its journal lines could not be read)"
 	}
+	if len(lines) == 0 {
+		return head + when + ", succeeded; the sessions it recorded are unknown (its journal held no lines from this run)"
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		if m := streamFile.FindStringSubmatch(lines[i]); m != nil {
+			if _, err := time.Parse(sessionDate, m[1]); err != nil {
+				return head + when + ", succeeded; the sessions it recorded are unknown (its stream file " + lines[i] + " is not named for a valid date)"
+			}
 			return head + when + ", succeeded; its stream file holds sessions through " + m[1]
 		}
 	}

@@ -41,7 +41,7 @@ func (s dataJobSystemd) calls(tool string) string {
 const dataJobRun = "0123456789abcdef0123456789abcdef"
 
 func dataJobShow(state, result, status string) string {
-	return "ActiveState=" + state + "\nResult=" + result + "\nExecMainStatus=" + status + "\nInvocationID=" + dataJobRun +
+	return "LoadState=loaded\nActiveState=" + state + "\nResult=" + result + "\nExecMainStatus=" + status + "\nInvocationID=" + dataJobRun +
 		"\nExecMainStartTimestamp=Thu 2024-01-04 11:05:01 UTC\nExecMainExitTimestamp=Thu 2024-01-04 11:06:40 UTC\n"
 }
 
@@ -70,7 +70,7 @@ func TestTheDailySummaryShowsTheDataJobsSuccessfulRun(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Errorf("summary lacks %q:\n%s", want, out)
 	}
-	if calls := s.calls("systemctl"); !strings.Contains(calls, "show --timestamp=utc -p ActiveState -p Result -p ExecMainStatus -p InvocationID -p ExecMainStartTimestamp -p ExecMainExitTimestamp ti-data.service") {
+	if calls := s.calls("systemctl"); !strings.Contains(calls, "show --timestamp=utc -p LoadState -p ActiveState -p Result -p ExecMainStatus -p InvocationID -p ExecMainStartTimestamp -p ExecMainExitTimestamp ti-data.service") {
 		t.Errorf("systemctl was not asked for the data job's last run:\n%s", calls)
 	}
 	if calls := s.calls("journalctl"); !strings.Contains(calls, "_SYSTEMD_UNIT=ti-data.service _SYSTEMD_INVOCATION_ID="+dataJobRun) {
@@ -88,7 +88,7 @@ func TestTheDailySummaryShowsTheDataJobsFailedRun(t *testing.T) {
 }
 
 func TestTheDailySummaryShowsADataJobWithNoRunRecorded(t *testing.T) {
-	s := newDataJobSystemd(t, "ActiveState=inactive\nResult=success\nExecMainStatus=0\nInvocationID=\nExecMainStartTimestamp=\nExecMainExitTimestamp=\n", "")
+	s := newDataJobSystemd(t, "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainStatus=0\nInvocationID=\nExecMainStartTimestamp=\nExecMainExitTimestamp=\n", "")
 	out := summaryWithDataJob(t, s, "-account", "boost", "-resolve-units", "ti-data.service")
 	if want := "Data job (ti-data.service): no run recorded since the server last started"; !strings.Contains(out, want) {
 		t.Errorf("summary lacks %q:\n%s", want, out)

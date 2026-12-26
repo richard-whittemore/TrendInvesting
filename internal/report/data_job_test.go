@@ -19,6 +19,7 @@ const dataUnit = "ti-data.service"
 // finished is systemd's answer for a run of the oneshot data job that ended.
 func finished(state, result, status string) map[string]string {
 	return map[string]string{
+		"LoadState":              "loaded",
 		"ActiveState":            state,
 		"Result":                 result,
 		"ExecMainStatus":         status,
@@ -80,7 +81,7 @@ func TestDataJobLineForAStartSystemdRefusedHasNoExitTime(t *testing.T) {
 }
 
 func TestDataJobLineWithNoRunRecordedSaysSo(t *testing.T) {
-	props := map[string]string{"ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0", "InvocationID": "", "ExecMainStartTimestamp": "", "ExecMainExitTimestamp": ""}
+	props := map[string]string{"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0", "InvocationID": "", "ExecMainStartTimestamp": "", "ExecMainExitTimestamp": ""}
 	got := report.DataJobLine(dataUnit, props, nil, nil, nil)
 	want := "Data job (ti-data.service): no run recorded since the server last started (systemd keeps no earlier runs)"
 	if got != want {
@@ -131,5 +132,39 @@ func TestDataJobLineIsUnknownWhenSystemdsAnswerCannotBeRead(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: line\n got %q\nwant %q", name, got, want)
 		}
+	}
+}
+
+func TestDataJobLineForASuccessWithAnEmptyJournalLeavesTheSessionsUnknown(t *testing.T) {
+	// No lines from the run is no evidence that it only waited.
+	for _, lines := range [][]string{nil, {}} {
+		got := report.DataJobLine(dataUnit, finished("inactive", "success", "0"), nil, lines, nil)
+		if !strings.Contains(got, "succeeded; the sessions it recorded are unknown (its journal held no lines from this run)") {
+			t.Errorf("%v: line %q does not leave the sessions unknown", lines, got)
+		}
+	}
+}
+
+func TestDataJobLineForAUnitNotLoadedNeverSaysNoRunOrSuccess(t *testing.T) {
+	for _, load := range []string{"not-found", "masked", "error", ""} {
+		props := map[string]string{"LoadState": load, "ActiveState": "inactive", "Result": "success", "ExecMainStatus": "0", "InvocationID": "", "ExecMainStartTimestamp": "", "ExecMainExitTimestamp": ""}
+		got := report.DataJobLine(dataUnit, props, nil, nil, nil)
+		want := "Data job (ti-data.service): the unit is not loaded (systemd LoadState \"" + load + "\"); not shown as success"
+		if got != want {
+			t.Errorf("LoadState %q: line\n got %q\nwant %q", load, got, want)
+		}
+	}
+	props := finished("inactive", "success", "0")
+	delete(props, "LoadState")
+	if got := report.DataJobLine(dataUnit, props, nil, []string{"/s/boost-2026-12-23.jsonl"}, nil); !strings.Contains(got, "not loaded") {
+		t.Errorf("no LoadState answered: line %q", got)
+	}
+}
+
+func TestDataJobLineForAStreamFileWithAnInvalidDateLeavesTheSessionsUnknown(t *testing.T) {
+	got := report.DataJobLine(dataUnit, finished("inactive", "success", "0"), nil, []string{"/s/boost-2026-13-45.jsonl"}, nil)
+	want := "Data job (ti-data.service): last run ended 2026-12-24 11:06Z, succeeded; the sessions it recorded are unknown (its stream file /s/boost-2026-13-45.jsonl is not named for a valid date)"
+	if got != want {
+		t.Errorf("line\n got %q\nwant %q", got, want)
 	}
 }

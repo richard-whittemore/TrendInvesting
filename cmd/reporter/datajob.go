@@ -30,7 +30,7 @@ func dataJobUnitFor(account string, resolveOnly []string) string {
 // information only: nothing it reads fails the firing, pages or holds back
 // the heartbeat.
 func dataJobSummaryLine(systemctl, journalctl, unit string) string {
-	out, err := unitCommand(systemctl, "show", "--timestamp=utc", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
+	out, err := unitCommand(systemctl, "show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
 	props := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {

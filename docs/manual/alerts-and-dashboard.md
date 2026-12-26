@@ -3118,10 +3118,11 @@ printed. The line says one of:
   file it wrote (or found already written) is that date. A catch-up file
   holds every session it missed up to that date.
 - `... succeeded; it wrote or found no stream file ...`: the run ended well
-  without a file, which is what a quiet wait for a session not yet served,
-  or for the account's first run, looks like.
+  and its journal lines name no stream file, which is what a quiet wait for a
+  session not yet served, or for the account's first run, looks like.
 - `... succeeded; the sessions it recorded are unknown ...`: systemd says the
-  run ended well, but its journal lines could not be read.
+  run ended well, but its journal lines could not be read, held no line from
+  that run, or named a stream file whose date is not a real date.
 - `Data job (<unit>): last run ended <time>, FAILED (systemd: result <result>,
   exit status <n>); journalctl -u <unit> gives the reason`: the run failed.
   Its page was sent when it failed; this line only reminds you of it.
@@ -3129,6 +3130,10 @@ printed. The line says one of:
   keeps no runs from before a restart, so this appears after a reboot until
   the job's next firing.
 - `Data job (<unit>): a run is in progress, started <time>`.
+- `Data job (<unit>): the unit is not loaded (systemd LoadState "<state>");
+  not shown as success`: systemd does not have the unit loaded, for example
+  it is not installed (`not-found`) or is masked. Install or unmask it
+  ([server](server.md)).
 - `Data job (<unit>): last run unknown (<why>); not shown as success`:
   systemctl could not be run, or answered something that is not evidence (an
   undefined state, a missing result or exit status, a time it could not
