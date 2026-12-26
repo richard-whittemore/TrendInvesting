@@ -96,10 +96,9 @@ func crashFreshRun(t *testing.T, f options) options {
 	return opts
 }
 
-// Rows 17 and 18: after a -resume of A is refused beside a set-aside
-// continuation, the named recovery goes on for both strategies, since the
-// check is resume-only: every quarantine entry moved to an evidence
-// folder, a fresh run F approved from A, and a later -resume of a crashed F
+// After a -resume of A is refused beside a set-aside continuation, the named
+// recovery goes on for both strategies, since the check is resume-only:
+// every quarantine entry moved to an evidence folder, a fresh run F approved from A, and a later -resume of a crashed F
 // (ADR 0027, "An unrecoverable log is set aside", note of 2026-12-26).
 func TestTheRecoveryFreshRunAndItsResumeGoOnOnceQuarantineIsEmptied(t *testing.T) {
 	for _, strategy := range []string{"momentum", "boost"} {
@@ -114,7 +113,7 @@ func TestTheRecoveryFreshRunAndItsResumeGoOnOnceQuarantineIsEmptied(t *testing.T
 	}
 }
 
-// Row 17b: for an IRA the recovery's fresh run is not checked against the
+// For an IRA the recovery's fresh run is not checked against the
 // quarantine folder, so it goes on with B still there; the refusal of a
 // -resume of A never blocks it (docs/manual/restart.md, "Resuming after a
 // crash").
@@ -123,7 +122,7 @@ func TestAnIRARecoveryFreshRunGoesOnBesideTheSetAsideContinuation(t *testing.T) 
 	recoveryFreshRun(t, s)
 }
 
-// Row 18b: with B, A's set-aside continuation, left in quarantine/, a
+// With B, A's set-aside continuation, left in quarantine/, a
 // -resume of the IRA recovery's crashed fresh run F is refused: B is
 // another start than F's, so it is not shown to hold nothing beyond F, and
 // the refusal says to move every entry out before the resume (ADR 0027,
@@ -186,9 +185,9 @@ func modeSetAside(t *testing.T, strategy, mode string) (s *setAside, configPath 
 	return s, opts.configPath
 }
 
-// Row 23: dry-run and paper apply the same rule. A -resume of A beside a
-// set-aside continuation (row 1) is refused as one for both strategies, and
-// beside a set-aside fresh run that followed A (row 8a) an IRA resume is
+// Dry-run and paper apply the same rule. A -resume of A beside a set-aside
+// continuation is refused as one for both strategies, and beside a set-aside
+// fresh run that followed A an IRA resume is
 // refused as unproven while a Boost resume keeps its presence refusal
 // (ADR 0027, "An unrecoverable log is set aside", note of 2026-12-26).
 func TestTheSetAsideRefusalIsTheSameInDryRunAndPaper(t *testing.T) {
@@ -223,7 +222,7 @@ func TestTheSetAsideRefusalIsTheSameInDryRunAndPaper(t *testing.T) {
 	}
 }
 
-// Row 23: -mode live is refused by the sending gate before any log is
+// -mode live is refused by the sending gate before any log is
 // read, so the set-aside check has no mode branch of its own: beside a
 // set-aside continuation a live -resume says only the gate's refusal and
 // writes nothing (AGENTS.md rule 5).
