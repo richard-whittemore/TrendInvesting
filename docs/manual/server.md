@@ -2152,8 +2152,8 @@ notice: the body says an adapter reports a lost link that has not been
 restored and names the adapters, without the three-hour sentence, since
 nothing then shows a completed login. With no current loss evidence (a
 restoration, a rotated journal), it says only that the incident is still open,
-that IBKR's servers were reported unreachable earlier in it and that this check
-shows no IBC logout, plus any continuing failure to start; no adapter is named.
+that IBKR's servers were reported unreachable, or treated as unreachable while
+the Gateway was starting, earlier in it and that this check shows no IBC logout, plus any continuing failure to start; no adapter is named.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
@@ -2192,6 +2192,21 @@ state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
 `Login has completed`, `login retries stopped`, `gateway-start: starting IBC`,
 `gateway-start: cannot start IBC` and `gateway-start: reset wait:`.
 Unrelated `gateway-start:` diagnostics do not change the state.
+Only IBC's own lines are logout evidence: `Unrecognized Username or Password`,
+`login retries stopped`, a `gateway-start: reset wait: login refused at` record,
+and `LoginState is LOGGED_OUT` outside a start cycle (with no
+`gateway-start: starting IBC` since the last completed login or IBC's last
+refusal or stopped-retries line). When the newest
+login event is instead a start line, the login screen of a restart still
+waiting for its login, a `Login has completed` line that is not a login (below)
+or the start script's `gateway-start: reset wait: interrupted by stop`, the outage still opens and pages, titled “IB Gateway:
+IBKR's servers treated as unreachable (login status unknown)”, which refuses a
+hand restart: the journals do not establish whether the Gateway is logged in.
+An unreadable adapter journal does not suppress that page; the firing still
+fails. A failing start keeps paging through the
+unit-failure rule too. The logged-out page dates the outage from when it was
+first observed, and says the logout itself may be newer than that: a refusal that
+arrives inside an outage opened earlier is not dated from the outage's start.
 The reporter reads every line that holds `Login has completed`, but counts
 one as a completed login only by the healer's rule ("Gateway healer", above):
 after the journal's `<time> <host> <name>[<pid>]: ` prefix, the whole message
@@ -2199,8 +2214,9 @@ is `IBC: Login has completed`, with IBC's own date and time stamp allowed in
 front. Any other line holding the phrase, such as a quoted or negated
 mention, or a line with no `<name>[<pid>]: ` before its message, is an IBC
 login event that is not a completed login. As IBC's newest login event it
-raises the logged-out page or keeps it open, and it never resolves the page
-or supersedes a reset wait.
+opens or keeps open the outage, paged as starting (login status unknown, above)
+rather than logged out, and it never resolves the page or supersedes a reset
+wait.
 The reporter reads these lines in one go, in the order the journal wrote them,
 so a clock change cannot reorder them. A reset-wait record is superseded by
 any completed login written after it, whatever their dates say. It
@@ -2581,7 +2597,8 @@ even when the journal takes nothing; a single restart pages nothing. If
 failure is the firing's error.
 Each such start logs "cannot start IBC", as does every exit that leaves the
 unit down without contacting IBKR (the renderer's 64, 65 and 78); the health
-check reads that line as logged out when the journal works. The reporter also
+check reads that line as an outage when the journal works, paged as starting
+(login status unknown), not as logged out ("The Gateway is logged out"). The reporter also
 samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").

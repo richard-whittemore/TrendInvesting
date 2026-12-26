@@ -465,7 +465,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// (ev.out). The saved remedy alone establishes neither a current loss nor
 	// which adapters are affected, so it says only that the incident is open.
 	if h.IBKRUnreachable {
-		known := "The Gateway incident is still open. IBKR's servers were reported unreachable earlier in it, and this check shows no IBC logout."
+		known := "The Gateway incident is still open. IBKR's servers were reported unreachable, or treated as unreachable while the Gateway was starting, earlier in it, and this check shows no IBC logout."
 		if restartOut && !ev.ibkrUnreachable && !ev.out {
 			known += " The Gateway keeps failing to start."
 		}
@@ -478,7 +478,16 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			}
 			known += " The affected accounts' adapters are named in the check evidence below."
 		}
+		if ev.starting {
+			known = "The Gateway has not completed a login since its newest start, and IBC's journal shows no logout, so the journals do not establish whether it is logged in."
+		}
 		a.Title = fmt.Sprintf("%s: IB Gateway is logged in but IBKR's servers are unreachable", host)
+		if ev.starting {
+			// No completed login: the title must not claim one (Pushover
+			// shows the title alone; docs/manual/server.md, "The Gateway is
+			// logged out").
+			a.Title = fmt.Sprintf("%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)", host)
+		}
 		a.Body = fmt.Sprintf("%s Other accounts' trading status is not established by this check. The Gateway outage has been observed since about %s (checked at %s). "+
 			"Remedy: Do not restart the Gateway or start the affected adapters yourself. The healer may still be on its way to its own adapter start, and an adapter may be handing an order over. Read the healer journal (`journalctl -u ti-gateway-heal@ti-adapter-boost.service.service`) for diagnosis only; inside a scheduled IBKR window, wait for the healer: the adapter waits and the Gateway healer restarts the Gateway when the window ends. The Gateway healer acts only when an adapter stops at the end of a scheduled window, and only on exit 3 with the restart remedy, so no row for this outage means it may not have run. "+
 			"Otherwise stop and tell the developer, and give them the healer's row for this outage. The check said: %s",
