@@ -148,7 +148,7 @@ func TestPagingGatewayJournalNotices(t *testing.T) {
 	}{
 		{"reset_before_one", time.Date(2026, 10, 31, 0, 40, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 30, 23, 50, 0, 0, newYork), "gateway-start: reset wait: login refused at 23:50 ET inside IBKR's nightly reset hour; waiting")}, nil, "reset wait", false},
 		{"reset_grace_from_one", time.Date(2026, 10, 31, 1, 10, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 30, 23, 50, 0, 0, newYork), "gateway-start: reset wait: login refused at 23:50 ET inside IBKR's nightly reset hour; waiting")}, nil, "logged out", true},
-		{"later_start_overrides_reset", time.Date(2026, 10, 31, 0, 40, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 30, 23, 50, 0, 0, newYork), "gateway-start: reset wait: login refused at 00:39 ET; waiting"), stamp(time.Date(2026, 10, 31, 0, 10, 0, 0, newYork), ibcStarting)}, nil, "logged out", true},
+		{"later_start_overrides_reset", time.Date(2026, 10, 31, 0, 40, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 30, 23, 50, 0, 0, newYork), "gateway-start: reset wait: login refused at 00:39 ET; waiting"), stamp(time.Date(2026, 10, 31, 0, 10, 0, 0, newYork), ibcStarting)}, nil, "logged in but IBKR's servers are unreachable", true},
 		{"weekend_connectivity", time.Date(2026, 10, 31, 9, 0, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 31, 3, 35, 0, 0, newYork), ibcCompleted)}, []string{stamp(time.Date(2026, 10, 31, 5, 44, 0, 0, newYork), linkLost)}, "logged in but IBKR's servers are unreachable", false},
 		{"session_connectivity", time.Date(2026, 10, 30, 8, 0, 0, 0, newYork), []string{stamp(time.Date(2026, 10, 30, 3, 35, 0, 0, newYork), ibcCompleted)}, []string{stamp(time.Date(2026, 10, 30, 3, 59, 0, 0, newYork), linkLost)}, "logged in but IBKR's servers are unreachable", true},
 	} {
@@ -472,8 +472,10 @@ func TestPagingSupersededResetWaitStopsQuieting(t *testing.T) {
 	step(start)
 	g.ibc(stamp(start.Add(time.Minute), "gateway-start: cannot start IBC: synthetic failure"))
 	step(start.Add(10 * time.Minute))
-	if len(p.alerts) != 1 || !strings.Contains(p.alerts[0].Title, "logged out") {
-		t.Fatal("a superseded reset wait still quieted the genuine logout")
+	// A start line is not IBC logout evidence: it pages without the hand
+	// restart (docs/manual/server.md, "The Gateway is logged out").
+	if len(p.alerts) != 1 || strings.Contains(p.alerts[0].Title, "logged out") || strings.Contains(p.alerts[0].Body, "systemctl restart ti-gateway") {
+		t.Fatal("a superseded reset wait still quieted the failing start, or the start read as a logout")
 	}
 }
 

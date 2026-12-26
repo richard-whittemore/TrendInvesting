@@ -116,6 +116,11 @@ row). A loss strictly older than that Gateway's newest completed login no
 longer counts; a stopped adapter then keeps only its own failed-unit page
 ([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
 logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
+The same title, with no hand restart, is used when IBC's newest login event is
+a start-script line, or the login screen of a restart still waiting for its
+login: only IBC's own logout or refused-login lines select “IB Gateway is logged
+out”, and that page dates the outage from when it was first observed, since
+IBC's logout may be newer.
 The host Gateway incident key, detection grace, routing, reminders and
 resolution are unchanged; the host's Gateway state keeps the notice selected
 (`ibkr_unreachable`) until the incident closes or IBC shows a logout. Inside a scheduled window or

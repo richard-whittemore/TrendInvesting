@@ -51,6 +51,14 @@ const (
 	gatewayLineAllowance = 2 * time.Minute
 )
 
+// ibcLogout reports whether an IBC journal line is IBC's own logout or
+// refused-login evidence, including the start script's record of a refusal
+// inside the reset night, rather than a line about a start
+// (docs/manual/server.md, "The Gateway is logged out").
+func ibcLogout(line string) bool {
+	return strings.Contains(line, "Unrecognized Username or Password") || strings.Contains(line, "gateway-start: reset wait: login refused at") || strings.Contains(line, "LoginState is LOGGED_OUT") || strings.Contains(line, "login retries stopped")
+}
+
 // datedAhead reports whether a line's time is beyond the allowance ahead of now.
 func datedAhead(at, now time.Time) bool { return at.After(now.Add(gatewayLineAllowance)) }
 
@@ -75,6 +83,11 @@ type gatewayEvidence struct {
 	// evidence, so it never brings back the logged-out remedy's hand restart
 	// (docs/manual/server.md, "The Gateway is logged out").
 	ibkrUnreachable bool
+	// starting selects wording only: IBC's newest login event is a start
+	// line, or a restart's login screen, with no completed login since; it
+	// is not IBC logout evidence (docs/manual/server.md, "The Gateway is
+	// logged out").
+	starting bool
 	// recoveredAt is the time of the newest positive event the journals show:
 	// IBC's completed login when it is IBC's newest login event, or the
 	// adapter's restored link or reconciliation. An open outage is closed only
@@ -327,7 +340,26 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 				reasons = append(reasons, "IBC's newest login event: "+ibc[n-1])
 			}
 		}
-		ibcOut := len(reasons) > 0
+		// Only IBC's own logout lines are logout evidence: a refusal, the
+		// stopped retries, or a logged-out login screen outside a start cycle.
+		// The start script's lines, and the login screen of a restart still
+		// waiting for its login, keep the outage but not the logout's title
+		// or hand restart (docs/manual/server.md, "The Gateway is logged out").
+		ibcOut := false
+		if n := len(ibc); len(reasons) > 0 {
+			ibcOut = ibcLogout(ibc[n-1])
+			if strings.Contains(ibc[n-1], "LoginState is LOGGED_OUT") {
+				for i := n - 2; i >= 0; i-- {
+					if loginCompleted(ibc[i]) {
+						break
+					}
+					if strings.Contains(ibc[i], "gateway-start: starting IBC") {
+						ibcOut = false
+						break
+					}
+				}
+			}
+		}
 		// The login that can outdate an adapter's loss: IBC's newest login
 		// event only, and only with no line dated ahead of the clock. Zero
 		// outdates nothing.
@@ -374,10 +406,14 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 		case len(reasons) > 0:
 			ev.out, ev.resetWait = true, resetWait
 			ev.ibkrUnreachable = !ibcOut && len(ibc) > 0
+			ev.starting = ev.ibkrUnreachable && !loginCompleted(ibc[len(ibc)-1])
 			status := "logged out"
-			if ev.ibkrUnreachable {
+			switch {
+			case ev.starting:
+				status = "starting, with no completed login since and no IBC logout"
+			case ev.ibkrUnreachable:
 				status = "logged in but IBKR's servers are unreachable"
-			} else if !ibcOut {
+			case !ibcOut:
 				status = "no login evidence"
 			}
 			ev.said = "gateway: " + status + ": " + strings.Join(reasons, "; ")
