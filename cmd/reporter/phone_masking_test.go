@@ -281,9 +281,9 @@ func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
 // configured account (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
 	for _, tc := range []struct{ name, configured, delivery, want string }{
-		{"inside_live_match", "12345671", "xU0123456712345671y", "x[redacted]y"},
-		{"self_overlap", "1212121", "121212121", "[redacted]"},
-		{"adjacent", "12345671", "x1234567112345671y", "x[redacted][redacted]y"},
+		{"inside_live_match", "U0123456", "xU0123456712345671y", "x[redacted]y"},
+		{"self_overlap", "DU0DU0DU0", "DU0DU0DU0DU0DU0", "[redacted]"},
+		{"adjacent", "X1234567", "xX1234567X1234567y", "x[redacted][redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, tc.configured, tc.delivery, tc.want)
@@ -429,6 +429,29 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 	instance := report.IncompleteReadUnreadableAlert("boost2", "unreadable", t0)
 	if got := phoneCopy(instance, "DU0000001"); got.AccountID != "boost2" || got.Key != instance.Key || got.Title != instance.Title {
 		t.Errorf("want the instance and its key kept, got %q, %q, %q", got.AccountID, got.Key, got.Title)
+	}
+	// A dry-run alias with digits is not an IBKR account number, so it is not
+	// matched inside other words: a host, an instance or a figure holding the
+	// same digits stays readable.
+	alias := report.IncompleteReadUnreadableAlert("boost2", "unreadable on host-0000007 after 10000007 ms", t0)
+	got := phoneCopy(alias, "0000007")
+	if got.AccountID != "boost2" || got.Key != alias.Key || got.Body != alias.Body || got.Title != alias.Title {
+		t.Errorf("want text holding a digit-bearing alias kept, got %q, %q, %q", got.AccountID, got.Key, got.Body)
+	}
+}
+
+// A longer digit run after DU or U is replaced whole, with nothing left over
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksWholeDigitRunAfterAccountPrefix(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"xDU0000000123y", "x[redacted]y"},
+		{"xU0000000123y", "x[redacted]y"},
+		{"xDU0000000123", "x[redacted]"},
+	} {
+		a := report.Alert{Title: tc.text, Body: tc.text, PublicBody: tc.text}
+		if got := phoneCopy(a); got.Title != tc.want || got.Body != tc.want {
+			t.Errorf("%q: want %q, got %q", tc.text, tc.want, got.Body)
+		}
 	}
 }
 

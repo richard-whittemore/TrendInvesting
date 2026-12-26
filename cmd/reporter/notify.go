@@ -705,7 +705,11 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		accountPasses(bounded, record)
 	}
 	for _, id := range accounts {
-		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
+		// Only a real broker account number is matched inside words: a
+		// dry-run alias with digits would redact unrelated hosts, instances
+		// and figures holding the same digits
+		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+		if len(id) <= len(text) && accountid.Is(id) {
 			matchAccountLiteral(text, id, record)
 		}
 	}
