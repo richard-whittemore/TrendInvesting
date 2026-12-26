@@ -819,20 +819,43 @@ on a restatement is a reversal. While the ledger is refused, no further cost
 is delivered from it, so a difference an undelivered cost would have explained
 stays a difference; a cost the run had already journalled still counts. The adapter's cash check after the close subtracts the same
 costs, with the transfers, before it applies its 1% bound, so the
-`cash drift` and `unexplained cash` it records agree with the engine.
+`cash drift` and `unexplained cash` it records agree with the engine, with
+one exception after a fresh run, described below.
 For that check a commission posting is a fill's own, and so not a cost,
 when its transaction ID is the execution ID, or a correction of the
-execution, of a fill the engine holds: any fill this run logged, any still
-waiting in the adapter's queue, and any fill an earlier run of the chain
-logged after either book the check starts from (the previous close, and the
-book the cash was last explained at). It is one list for both comparisons,
-so a fill logged between those two books, whose commission is already in
-the previous close's cash and in the fills counted since the older book, is
-not charged a second time in either when IBKR posts its commission a day
-late (since 2026-12-26; ADR 0019, amended 2026-12-04). Before this, such a
-late posting showed as a difference of the commission in both figures. A
-commission posting that names no fill the engine holds is still counted as a
-cost.
+execution, of a fill the chain's logs hold: any fill this run logged, any
+still waiting in the adapter's queue, and any fill an earlier run of the
+chain logged that is stamped at or after either book the check starts from (the previous close,
+and the book the cash was last explained at). It is one list for both
+comparisons, so a fill stamped between those two books, whose commission is
+already in one book's cash and in the fills counted since the other, is not
+charged a second time in either when IBKR posts its commission a day late
+(since 2026-12-26; ADR 0019, amended 2026-12-04, and its note of
+2026-12-26). Before this, such a late posting showed as a difference of the
+commission in both figures. A commission posting that names no fill in that
+list is still counted as a cost.
+
+Two cases are not covered yet, and both fail closed: they show a difference
+of the commission, never hide one.
+
+- **An earlier run's fill stamped before both books.** It is in neither
+  window's fills, so it is not in the list, and a late posting of its
+  commission still counts as a cost: the check records a cash drift and
+  unexplained cash of the commission (beyond the 1% bound, or where the cash
+  must be explained to the cent, the reading is withheld). Explain it as any
+  cash difference: find the posting in the Flex costs ledger and the fill it
+  names.
+- **The engine after a fresh run.** A fresh run does not replay the earlier
+  run's log, so the engine matches a commission posting only against the
+  fills its own run has journalled. A late posting for a fill an earlier run
+  logged, dated after the book the engine compares with, is a cost to the
+  engine's reconciliation: on an account whose book
+  states cash it shows as a cash difference of the commission (pending a
+  reading, then unexplained and Degraded on cash once the Flex reader covers
+  the day), while the adapter's figures above show none. The same check
+  applies: if the posting's transaction ID is the earlier run's fill's
+  execution ID, or a correction of it, the difference is that fill's own
+  commission counted twice.
 
 **Interest and fees dated by day alone count after a book read that day.**
 IBKR dates interest and most fees by day only, with no time, so the reader

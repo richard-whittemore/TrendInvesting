@@ -60,7 +60,7 @@ import loop as loop_module
 from orders import AccountNotNamed
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from orders import BrokerOrdersIncomplete
-from relay import OUTBOX_SUFFIX, RELEASED, ResolveRefused
+from relay import OUTBOX_SUFFIX, RELEASED, ResolveRefused, read_engine_log
 from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
@@ -621,17 +621,46 @@ class PostCloseTests(unittest.TestCase):
             ACCOUNT, previous_log=Path(first).name, previous_log_final_hash=final_hash(first)))
         if own_daily:
             self.paired_close("book", 3, 99998, [], shares=148, at="2027-01-14T14:30:00Z")
-        loop = self.loop()
-        # Twice: before the earlier runs' bases are kept and after (book_basis.previous_close).
-        return [self.comparison(loop, 148, "99997.50") for _ in range(2)]
+        return self.comparison(self.loop(), 148, "99997.50")
 
     def test_a_delayed_commission_for_an_inherited_fill_is_its_own_in_both_windows(self):
         # The fill's own commission is in neither window's costs again; the
-        # unknown one is (ADR 0019, amended 2026-12-04, "Commissions").
-        self.assertEqual(self.delayed_commission(own_daily=False), [(0, 0, False, [])] * 2)
+        # unknown one is (ADR 0019, amended 2026-12-04, "Commissions", and its
+        # note of 2026-12-26).
+        self.assertEqual(self.delayed_commission(own_daily=False), (0, 0, False, []))
 
     def test_a_delayed_commission_for_an_inherited_fill_is_its_own_after_the_runs_own_book(self):
-        self.assertEqual(self.delayed_commission(own_daily=True), [(0, 0, False, [])] * 2)
+        self.assertEqual(self.delayed_commission(own_daily=True), (0, 0, False, []))
+
+    def test_a_delayed_commission_for_an_inherited_fill_in_the_daily_window_alone_is_its_own(self):
+        # The ended run's last close is WEDNESDAY's, its fill THURSDAY's, and
+        # a reconciliation at THURSDAY's reconnect, with no snapshot, the last
+        # cash the engine explained: the cumulative cutoff is after the fill,
+        # the daily one before it, so only the daily window's fills hold it.
+        # Its commission, posted on FRIDAY under the execution's own ID, is
+        # in the daily window's fills and in the explained cash, and a cost
+        # in neither window; the 0.50 naming no fill still counts (ADR 0019,
+        # amended 2026-12-04, "Commissions", and its note of 2026-12-26).
+        self.paired_close("wednesday", 3, 100000, [], at="2027-01-12T21:00:00Z")
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1,
+                "filled_at": "2027-01-13T15:00:00Z"}
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        self.engine.decisions = {"reconnect:" + RECONCILIATION: [{"type": "risk.reconciliation.result", "payload": {
+            "classification": "matched", "cash_compared": True}}]}
+        commit(self.engine, "reconnect:" + RECONCILIATION, kind=RECONCILIATION, payload={
+            "as_of": "2027-01-13T20:00:00Z", "total_cash": 99998, "currency": "USD", "unreadable": []})
+        self.journal_cost(fill["fill_id"], "commission", -1, "2027-01-14T15:00:00Z")
+        self.journal_cost("0001f4e8.u.01.01", "commission", -0.5, "2027-01-14T15:00:00Z")
+        first = self.engine_log
+        self.engine_log = str(Path(self.dir.name) / (RUN + "-2.log"))
+        self.engine = LoggedEngine(self.engine_log, approval=run_approval(
+            ACCOUNT, previous_log=Path(first).name, previous_log_final_hash=final_hash(first)))
+        loop = self.loop()
+        daily, cumulative, _ = loop._book_bases(read_engine_log(self.engine_log).inputs)
+        self.assertEqual(([f["fill_id"] for f in daily.fills], list(cumulative.fills)), ([fill["fill_id"]], []),
+                         "setup: the fill is in the daily window's fills alone")
+        self.assertEqual(self.comparison(loop, 148, "99997.50"), (0, 0, False, []))
 
     def test_a_reading_checks_a_queued_fill_as_the_start_does(self):
         # A fill another producer queues after the start, at a version this
