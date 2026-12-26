@@ -323,7 +323,11 @@ class StartStructureTests(StructureCases, unittest.TestCase):
                 entry = reconciliation("daily")
                 set_field(entry, "payload", payload)
                 stage(loop, [entry])
-                self.reject("cannot be judged: payload must be a JSON object", f"staged {loop.delivery.staged.path} line 1")
+                # The staged read refuses a line that is not a whole outbox
+                # entry before any judging (docs/manual/market-data.md).
+                self.reject(f"the staged batch {loop.delivery.staged.path} cannot be read: "
+                            "line 1 is not an outbox entry",
+                            exception=guard.delivery.DeliveryRecordInvalid)
 
 
 class RunningStructureTests(StructureCases, unittest.TestCase):

@@ -49,6 +49,8 @@ from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, Reso
 from reports import FILL_TYPE, UnreportableOrder
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from sender import SESSION_ZONE
+import delivery
+import relay
 
 RUN = "engine"
 BAR = "market.bar.completed"
@@ -123,7 +125,9 @@ def commit_bar(engine, ident):
 
 
 def approve(engine, previous_log):
-    """The run's Run approval committed first, naming previous_log, as cmd/engine records a fresh run's."""
+    """The run's Run approval committed second, straight after its configuration, naming previous_log, as cmd/engine
+    records a fresh run's (ADR 0027, amended 2026-10-17)."""
+    assert engine.next_sequence == 2, "setup: the approval is the run's second record"
     lines = Path(previous_log).read_text(encoding="utf-8").splitlines()
     final = [json.loads(line)["commit"]["record_hash"] for line in lines if line.startswith('{"commit"')][-1]
     commit(engine, "operator-run-approved:" + final, kind="operator.run.approved", payload={
@@ -1931,11 +1935,22 @@ class DeliveryTests(unittest.TestCase):
         return caught.exception
 
     def test_a_saved_bar_whose_field_names_fold_together_stops_the_restart_before_anything_is_resumed(self):
+        folded = '{} [^\n]*states "CLOSE" more than once under the engine\'s case-insensitive match'
         for where in ("pending", "outbox", "staged"):
             with self.subTest(where=where):
                 self.setUp()
-                self.assert_restart_refused(where, '{} [^\n]*states "CLOSE" more than once under the engine\'s '
-                                                   'case-insensitive match'.format(where))
+                if where != "outbox":
+                    self.assert_restart_refused(where, folded.format(where))
+                    continue
+                # The damaged outbox bar is a part already queued, so its
+                # staged copy still holds it undamaged: copies that disagree
+                # stop the margin check first, which runs before the
+                # field-name check, and a person decides which copy is right
+                # (docs/manual/redelivery.md, "What can go wrong"). The
+                # field-name check still reads the outbox copy on its own.
+                self.assert_restart_refused(where, 'staged [^\n]*cannot be judged: its copies disagree[^\n]*'
+                                                   'also in outbox ')
+                self.assertRegex(self.saved_keys_refusal(), folded.format(where))
 
     @staticmethod
     def repeat_close(name):
@@ -3075,3 +3090,169 @@ class OutboxExtendTests(unittest.TestCase):
             with self.assertRaises(OutboxInvalid):
                 outbox.extend([{"id": "b"}])
             self.assertEqual(outbox.load(), [entry])
+
+
+def _adapter_entry(ident, payload=None, run=RUN):
+    """A whole adapter entry of run, as the delivery writer records it."""
+    return {"id": ident, "event_type": "test.input", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+            "payload": {"x": 1} if payload is None else payload, "run": run}
+
+
+def _stream_entry(ident, payload=None, run=RUN):
+    """A whole stream entry of run: the envelope repeats the entry's five fields."""
+    payload = {"close": "1.5", "market_open": True} if payload is None else payload
+    outer = {"id": ident, "event_type": "market.bar", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+             "payload": payload}
+    envelope = {"id": ident, "type": "market.bar", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
+                "payload": json.loads(json.dumps(payload)), "correlation_id": run, "sequence": 1}
+    return dict(outer, envelope=envelope)
+
+
+class StagedCopyTests(unittest.TestCase):
+    """A staged line is struck against or queued only when it is whole, of its batch, strictly encodable,
+    unrepeated and equal to its outbox copy (docs/manual/ibkr-adapter.md, the stop table's staged-batch row)."""
+
+    def _deliverer(self, d, outbox_entries, staged_texts, queued=0):
+        outbox = Outbox(str(Path(d) / "outbox"))
+        # Written directly, so a fixture the writer refuses still reaches the reader.
+        Path(outbox.path).write_text(json.dumps(outbox_entries), encoding="utf-8")
+        staged = delivery.StagedBatch(str(Path(d) / "staged"))
+        record = staged.write(staged_texts)
+        record["queued"] = queued
+        batch = {"run": RUN, "snapshot": "snap", "staged": record, "files": [{"name": "boost-2027-01-14.jsonl"}],
+                 "state": delivery.QUEUED}
+        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move"])
+        fake.staged, fake._outbox, fake.run, fake._tracking = staged, outbox, RUN, None
+        return fake, batch, outbox
+
+    def _assert_no_strike(self, d, outbox_entries, staged_texts, reason):
+        fake, batch, outbox = self._deliverer(d, outbox_entries, staged_texts)
+        before = Path(outbox.path).read_bytes()
+        with mock.patch.object(Outbox, "strike_all") as strike_all:
+            with self.assertRaises(DeliveryRecordInvalid) as caught:
+                delivery.Deliverer._finish_move(fake, batch)
+        strike_all.assert_not_called()
+        self.assertIn(reason, str(caught.exception))
+        self.assertEqual(Path(outbox.path).read_bytes(), before)
+        return str(caught.exception)
+
+    def test_finish_move_never_strikes_for_an_incomplete_staged_line(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        whole = _stream_entry("tail")
+        no_version = dict(whole)
+        del no_version["schema_version"]
+        other_type = _stream_entry("tail")
+        other_type["envelope"]["schema_version"] = 1.0
+        no_correlation = _stream_entry("tail")
+        del no_correlation["envelope"]["correlation_id"]
+        no_batch = dict(_adapter_entry("tail"))
+        del no_batch["run"]
+        cases = {
+            "ID only": ({"id": "tail"}, "line 3 is not an outbox entry"),
+            "envelope of the ID only": ({"id": "tail", "envelope": {"id": "tail"}}, "line 3 is not an outbox entry"),
+            "no schema_version": (no_version, "line 3 is not an outbox entry"),
+            "an extra field": (dict(whole, note="x"), "line 3 is not an outbox entry"),
+            "neither run nor envelope": (no_batch, "line 3 is not an outbox entry"),
+            "another run": (_adapter_entry("tail", run="other"), "line 3 is not an outbox entry"),
+            "another run's envelope": (_stream_entry("tail", run="other"), "line 3 is not an outbox entry"),
+            "no correlation_id": (no_correlation, "line 3 is not an outbox entry"),
+            "copies differing by type": (other_type, "line 3 is not an outbox entry"),
+            "an ID an earlier line names": (_adapter_entry("b"), "line 3 names an input an earlier line names"),
+            "an ID an earlier line names, other content": (_adapter_entry("b", {"x": 2}),
+                                                           "line 3 names an input an earlier line names"),
+        }
+        for name, (bad, reason) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self._assert_no_strike(d, [a, b], [delivery._text(a), delivery._text(b), json.dumps(bad)], reason)
+
+    def test_finish_move_never_strikes_for_a_non_finite_staged_line(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        for token in ("NaN", "Infinity", "-Infinity", "1e400"):
+            bad = '{"event_time":"2027-01-14T21:00:00Z","event_type":"test.input","id":"tail","payload":' \
+                  '{"unread":' + token + '},"run":"' + RUN + '","schema_version":1}'
+            with self.subTest(token), tempfile.TemporaryDirectory() as d:
+                self._assert_no_strike(d, [a, b], [delivery._text(a), delivery._text(b), bad],
+                                       "line 3 holds a number the adapter never writes")
+
+    def test_finish_move_never_strikes_when_copies_disagree(self):
+        a = _adapter_entry("a")
+        held = _adapter_entry("U1234567", {"excess_liquidity": False})
+        staged = _adapter_entry("U1234567", {"excess_liquidity": 0})
+        with tempfile.TemporaryDirectory() as d:
+            text = self._assert_no_strike(d, [a, held], [delivery._text(a), delivery._text(staged)],
+                                          "line 2 disagrees with the outbox copy of ")
+        self.assertNotIn("U1234567", text)
+        self.assertIn(relay._shown_name("U1234567"), text)
+        self.assertIn(str(Path(d) / "outbox"), text)
+
+    def test_finish_move_strikes_identical_copies_whatever_their_key_order(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b", {"x": 1, "y": 2})
+        reordered = json.dumps(dict(reversed(list(dict(b, payload={"y": 2, "x": 1}).items()))))
+        with tempfile.TemporaryDirectory() as d:
+            fake, batch, outbox = self._deliverer(d, [a, b], [delivery._text(a), reordered])
+            delivery.Deliverer._finish_move(fake, batch)
+            self.assertEqual(outbox.load(), [])
+
+    def test_next_part_never_queues_a_staged_line_of_no_batch(self):
+        a, b = _adapter_entry("a"), _adapter_entry("b")
+        no_batch = dict(_adapter_entry("tail"))
+        del no_batch["run"]
+        no_correlation = _stream_entry("tail")
+        del no_correlation["envelope"]["correlation_id"]
+        cases = {
+            "neither run nor envelope": (json.dumps(no_batch), "line 3 is not an outbox entry"),
+            "another run": (json.dumps(_adapter_entry("tail", run="other")), "line 3 is not an outbox entry"),
+            "another run's envelope": (json.dumps(_stream_entry("tail", run="other")),
+                                       "line 3 is not an outbox entry"),
+            "no correlation_id": (json.dumps(no_correlation), "line 3 is not an outbox entry"),
+            # Which stop fires: the staged read's, before the outbox writer's own refusal.
+            "a non-finite number": (json.dumps(_adapter_entry("tail", {"unread": float("nan")})),
+                                    "line 3 holds a number the adapter never writes"),
+        }
+        for name, (bad, reason) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                fake, batch, outbox = self._deliverer(d, [], [delivery._text(a), delivery._text(b), bad], queued=2)
+                with self.assertRaises(DeliveryRecordInvalid) as caught:
+                    delivery.Deliverer._next_part(fake, batch)
+                self.assertIn(reason, str(caught.exception))
+                self.assertEqual(outbox.load(), [])
+                fake.record.advance.assert_not_called()
+
+
+class OutboxCopiesTests(unittest.TestCase):
+    """A stream entry's two copies agree exactly, as JSON (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+
+    def test_outbox_copies_differing_by_type_are_not_an_entry(self):
+        def differing(path, value):
+            entry = _stream_entry("m", {"excess_liquidity": False, "nested": {"v": 1}})
+            target = entry["envelope"]
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return entry
+
+        omitted = _stream_entry("m")
+        omitted["event_time"] = None
+        del omitted["envelope"]["event_time"]
+        cases = {
+            "false and 0": differing(("payload", "excess_liquidity"), 0),
+            "true and 1": dict(differing(("payload", "excess_liquidity"), 1), payload={"excess_liquidity": True,
+                                                                                    "nested": {"v": 1}}),
+            "1 and 1.0": differing(("schema_version",), 1.0),
+            "nested 1 and 1.0": differing(("payload", "nested", "v"), 1.0),
+            "envelope omits event_time": omitted,
+        }
+        for name, entry in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.assertFalse(relay._is_outbox_entry(entry))
+                outbox = Outbox(str(Path(d) / "outbox"))
+                Path(outbox.path).write_text(json.dumps([entry]), encoding="utf-8")
+                with self.assertRaisesRegex(OutboxInvalid, "not a list of inputs as the adapter records them"):
+                    outbox.load()
+
+    def test_agreeing_copies_are_an_entry(self):
+        self.assertTrue(relay._is_outbox_entry(_stream_entry("m")))
+        with self.subTest("NaN in both copies is not a disagreement"):
+            entry = json.loads(json.dumps(_stream_entry("m", {"v": float("nan")})))
+            entry["envelope"]["payload"] = entry["payload"]
+            self.assertTrue(relay._is_outbox_entry(json.loads(json.dumps(entry))))

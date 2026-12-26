@@ -208,7 +208,7 @@ from outbox_guard import check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _shown_name, released_orders, released_quantity, run_logs)
+                   _same_json, _shown_name, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
 import report_versions
@@ -2990,8 +2990,10 @@ class AdapterLoop:
                         # sent on either; it is read again.
                         continue
                 if committed is not None:
-                    if (committed.event_type, committed.schema_version, committed.payload) != (
-                            entry["event_type"], entry["schema_version"], entry["payload"]):
+                    # Type for type, as JSON: a false the engine committed
+                    # as 0 is other content (docs/manual/paper-trading.md).
+                    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
+                                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
                         raise OutboxInvalid(
                             "the outbox entry {} carries other content than the input the engine committed under "
                             "that ID; it is neither sent nor struck off: a person decides which is right "
