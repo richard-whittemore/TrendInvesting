@@ -1513,7 +1513,11 @@ a run of letters A–Z, a–z and digits.
 In a quoted broker message or order ID, the reporter treats a Go escape
 such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
-journal read and covers other accounts too.
+journal read and covers other accounts too. An escape the reporter can parse
+is never part of an account number found inside a word, so its last hex
+digit stays readable: `\x1DU0000003` goes as `\x1D[redacted]`, also when a
+hidden key follows it. If the part of the escape that would be cut off holds a
+digit, the reporter masks it with the account instead.
 
 Inside a longer word, such as a delivery ID, the reporter masks paper IDs
 (`DU` followed by four or more digits, or `DU` or `DF` followed by five or
@@ -1540,9 +1544,15 @@ Each place the key appears ends a word, so an account number written right
 before or after it is still masked. Where the key and an account number
 overlap, the two are replaced by a single `[redacted]`. If two copies of the
 key overlap, the same redaction also covers the letters and digits touching
-either end, since they may be part of an account number. Letters and digits
-caught right between two places the key appears are masked when they hold a
-digit, since they may be the rest of an account number. The account field
+either end, since they may be part of an account number. The start and end
+of every place the key appears are word edges on their own, whatever the
+other places are, and so is every letter or digit inside a copy of the key.
+An account number that starts anywhere inside one copy of the key and ends
+where the next begins is read whole: with the key
+`order:AB12345`, `order:AB123456789order:AB12345` goes as
+`[redacted][redacted]`. Letters and digits between two copies of the key stay
+readable only when no account number between word edges covers them:
+`order:AB12345x1order:AB12345` goes as `[redacted]x1[redacted]`. The account field
 Pushover shows has the key replaced too.
 This includes a reconciliation key and a lost-heartbeat key when the journal
 names the paper account. For a repeating alert with a hidden key, ntfy tells
