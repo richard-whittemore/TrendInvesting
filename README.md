@@ -226,10 +226,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **IB Gateway** runs twice on the server: `ti-gateway` for the joint login
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
-  encrypted login file, and at startup only the selected login is staged
-  into that instance's own runtime directory. Separate service directories
-  and fixed displays keep their state and displays from colliding by
-  accident, but the two processes share a service user, so this is not a
+  encrypted login file. At startup the joint Gateway stages only the login
+  the selector names, and the IRA instance ignores the selector and stages
+  only its own login, each into that instance's own runtime directory.
+  Separate service directories keep their state apart, and the IRA instance
+  uses a fixed display (100) while the joint Gateway picks one
+  automatically, so neither collides with the other by accident, but the two processes share a service user, so this is not a
   security boundary between them ([manual](docs/manual/server.md#the-traditional-iras-gateway)).
   If another login displaces one, it takes its IBKR session back and pages once. Each listens on every
   interface, and a port guard (`ti-gateway-guard.service`) lets only the

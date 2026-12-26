@@ -10,10 +10,16 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$work/tree/deploy/rehearsal" "$work/tree/docs" "$work/tmp" "$work/bin"
-cp "$here/../rehearse.sh" "$work/tree/deploy/rehearse.sh"
+cp "${TI_REHEARSE_UNDER_TEST:-$here/../rehearse.sh}" "$work/tree/deploy/rehearse.sh"
 cp "$here/platform.sh" "$work/tree/deploy/rehearsal/platform.sh"
-# The step that runs right after the temporary directory is made fails.
-printf '#!/bin/bash\nexit 1\n' >"$work/tree/deploy/build-data.sh"
+# The step that runs right after the temporary directory is made leaves a
+# marker naming the build directory it was given, then fails, so the test
+# knows the script got that far and which directory must be gone afterwards.
+cat >"$work/tree/deploy/build-data.sh" <<BUILD
+#!/bin/bash
+dirname "\$1" >"$work/build-reached"
+exit 1
+BUILD
 chmod +x "$work/tree/deploy/build-data.sh"
 # A docker that reports an arm64 daemon and container, and logs any other use.
 cat >"$work/bin/docker" <<STUB
@@ -30,6 +36,9 @@ status=0
 PATH="$work/bin:$PATH" TMPDIR="$work/tmp" TI_REHEARSAL_PLATFORM="" DOCKER_DEFAULT_PLATFORM="" \
   bash "$work/tree/deploy/rehearse.sh" >/dev/null 2>&1 || status=$?
 test "$status" -ne 0 || fail "rehearse.sh succeeded although its build step failed"
+test -e "$work/build-reached" || fail "rehearse.sh never reached the build step, so the cleanup was not exercised"
+built=$(cat "$work/build-reached")
+test ! -e "$built" || { rm -rf "$built"; fail "rehearse.sh left its build directory behind: $built"; }
 leftover=$(ls -A "$work/tmp")
 test -z "$leftover" || fail "rehearse.sh left its temporary directory behind: $leftover"
 test ! -e "$work/docker-calls" || fail "rehearse.sh created containers before the build step: $(cat "$work/docker-calls")"
