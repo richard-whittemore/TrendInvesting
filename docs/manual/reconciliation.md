@@ -1195,7 +1195,7 @@ next morning never reaches the midnight, and its Trades section, if you add
 one, cannot prove the evening: every session would be withheld. The proof
 comes from a separate **Trade Confirmation** Flex query (below, step 4),
 read with the same token in the same reading, right after the cash query.
-Without one (`TI_IBKR_FLEX_TRADES_QUERY_ID` empty) the reader writes
+Without one (leave the `TI_IBKR_FLEX_TRADES_QUERY_ID` line out of the account file: an empty value there is refused; an empty value is accepted only in `secrets.env`, which Boost's reader falls back to when its account file holds no Flex lines) the reader writes
 `"state": "none"` (a Trades section in the cash query is never used), and
 the cash reading still succeeds; sessions delivered the next morning are
 then withheld, each page saying why.
