@@ -768,7 +768,12 @@ healthy holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
-the failed unit is paged anyway: on every channel, routed as
+the failed unit is paged anyway (the wait tries the lock every 50
+milliseconds, cuts its last pause to the time left and makes exactly one
+final try after it, at the end of the 10 seconds give or take the system's
+scheduling delay; if that try fails it gives up, with no further pause or
+try, so a holder that lets go later is not waited for): on every channel,
+routed as
 if a session were near, never held (with no record there is nowhere to keep a
 hold), and its full text says the page could not be recorded, so it may repeat
 and no all-clear may follow. The record file is left as it was, and nothing
@@ -782,7 +787,9 @@ such unit once, even one listed twice, and names a run systemd gave no ID for
 by the time of the page, so two such failures are separate incidents. It
 neither resolves anything nor pages the data jobs until a later firing gets
 the lock. A `unit-failures.json` that cannot be read under the lock (damaged,
-or not the record's format) is treated the same way: the hook and the
+not the record's format, or not a regular file: a FIFO or device in its
+place is opened without blocking and refused, so it cannot hold the page) is
+treated the same way: the hook and the
 periodic check page the failed unit unrecorded, the page says the record
 could not be read, the file is left as it is (moved aside by you if it is
 damaged, or left in place while you fix access; see the troubleshooting row "the state file is unreadable"), and the hook or the
@@ -954,15 +961,20 @@ dropped, or another writer) and fix the cause. A page is never withheld or skipp
 after every delivery of the firing. The look's hold of the lock is one
 stat, open and read of at most 64 KiB, and one more stat when the record is
 missing; a failure hook, or a sibling reporter's unit check, all-clear or
-Gateway bookkeeping, that tries the lock during it meets it once and retries
-after its usual 50-millisecond step, within its 10-second lock wait, so it is
-delayed by at most that step. A stalled disk would stall the hook's own read of the same record
-anyway. The one exception is a hook whose last try, at or after the end of
-its 10-second wait (another holder kept the lock that long), lands on the
-look's hold: it gives up instead of retrying, so its page still goes on time
-but unrecorded, and may repeat later. A sibling reporter's unit check,
-all-clear or Gateway bookkeeping that meets the hold on its last try the same
-way fails its firing, and that firing's own failure hook pages. The tries
+Gateway hold bookkeeping (recording that a maintenance window held the
+Gateway's outage, and closing that hold), that tries the lock during it
+meets it once and retries after its usual 50-millisecond step, within its
+10-second lock wait, so it is delayed by at most that step. A stalled disk would stall the hook's own read of the same record
+anyway. The one exception is a hook whose last try lands on the look's hold.
+That happens only when another holder has kept the lock for the whole
+10-second wait. The wait cuts its last pause to the time left and makes
+exactly one final try after it, at the end of the 10 seconds give or take
+the system's scheduling delay. When that final try meets the hold, the hook
+gives up instead of retrying, with no further pause or
+try, so its page still goes on time but unrecorded, and may repeat
+later. A sibling reporter's unit check, all-clear or Gateway hold
+bookkeeping that meets the hold on its last try the same way fails its
+firing, and that firing's own failure hook pages. The tries
 make such a landing slightly more likely when the lock is busy, since the
 one hold can come right after a long holder lets go; neither case withholds
 a page. A lock busy at all 10 tries withholds only that firing's ping; the next
