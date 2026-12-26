@@ -53,21 +53,92 @@ def keychain_key(service=KEYCHAIN_SERVICE):
 
 
 def load_key(env=None, secrets_file=None, keychain=keychain_key):
-    """The API key: the MASSIVE_API_KEY environment variable, else the first
-    line of ``secrets_file`` (a server's secrets file, mode 600, outside the
-    repository), else the Keychain (the Mac)."""
+    """The API key: the MASSIVE_API_KEY environment variable, else
+    ``secrets_file`` (a server's secrets file, mode 600, outside the
+    repository; ``key_from_file``), else the Keychain (the Mac)."""
     env = os.environ if env is None else env
     key = (env.get("MASSIVE_API_KEY") or "").strip()
     if not key and secrets_file:
-        try:
-            with open(secrets_file) as f:
-                key = f.read().strip()
-        except OSError as e:
-            raise MarketDataError("cannot read secrets file {}: {}".format(secrets_file, e.strerror))
+        key = key_from_file(secrets_file)
     if not key and keychain:
         key = keychain()
     if not key:
         raise MarketDataError("no Massive API key: set MASSIVE_API_KEY, a secrets file, or the Keychain item")
+    return key
+
+
+_PADDING = " \t"
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Every character str.splitlines breaks a line at, other than the "\n"
+# that ends a line here (one "\r" before it is removed first).
+_LINE_BREAKS = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _wrapped_tail(lines):
+    """Whether the line right after the ``MASSIVE_API_KEY=`` line is an entry
+    whose value is empty or only "=" padding: the shape of a base64 key's
+    tail wrapped onto a second line (``abcd==`` reads as NAME ``abcd``,
+    value ``=``), which would otherwise pass as another program's entry and
+    leave the key cut short (manual, Market data, "Running it")."""
+    at = next(i for i, line in enumerate(lines)
+              if line.partition("=")[0].strip(_PADDING) == "MASSIVE_API_KEY")
+    if at + 1 >= len(lines) or "=" not in lines[at + 1] or lines[at + 1].startswith("#"):
+        return False
+    return not lines[at + 1].partition("=")[2].strip(_PADDING + "=")
+
+
+def key_from_file(path):
+    """The key in ``path``, in one of two layouts (manual, Market data,
+    "Running it"): the key alone on one line, or NAME=VALUE lines, as the
+    server's secrets.env (deploy/etc/secrets.env.example), of which only the
+    one ``MASSIVE_API_KEY=`` line is read. Lines end at "\n" with an optional
+    "\r" before it, and only ASCII spaces and tabs are trimmed; Python's
+    wider line breaks and whitespace (form feed, U+2028, no-break space and
+    the like) are not, so a key holding one is refused, never cut short and
+    accepted. Blank lines and ``#`` comment lines are ignored, a UTF-8
+    byte-order mark is dropped, and "" is returned for a file with nothing
+    else in it. Anything else is refused, fail closed: any line, a comment
+    included, holding another line break (a "\r" not before the "\n", or
+    one of the others ``str.splitlines`` breaks at); more than one bare
+    line; a NAME=VALUE file with a line whose NAME is not a shell variable
+    name, without exactly one nonblank ``MASSIVE_API_KEY=`` line, or whose
+    next line is an entry with an empty or "="-only value (a wrapped key's
+    tail, ``_wrapped_tail``); or a key that is not one printable ASCII
+    token. A refusal names the file, never anything in it."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            lines = [line.removesuffix("\r").strip(_PADDING) for line in f.read().split("\n")]
+    except OSError as e:
+        raise MarketDataError("cannot read secrets file {}: {}".format(path, e.strerror)) from None
+    except UnicodeDecodeError:
+        raise MarketDataError("secrets file {} is not readable text".format(path)) from None
+    # Checked on every line, comments included: a comment holding another
+    # line break would hide the key line after it, and the file would count
+    # as no key and fall through to the Keychain instead of being refused.
+    if any(c in _LINE_BREAKS for line in lines for c in line):
+        raise MarketDataError("secrets file {} has a line break other than a newline".format(path))
+    entries = [line for line in lines if line and not line.startswith("#")]
+    if not entries:
+        return ""
+    if not any("=" in line for line in entries):
+        if len(entries) > 1:
+            raise MarketDataError("secrets file {} has more than one line and no MASSIVE_API_KEY= line".format(path))
+        key = entries[0]
+    else:
+        pairs = [line.partition("=") for line in entries]
+        if not all(sep and _NAME.fullmatch(name.strip(_PADDING)) for name, sep, _ in pairs):
+            raise MarketDataError("secrets file {} has a line that is not NAME=VALUE".format(path))
+        values = [value.strip(_PADDING) for name, _, value in pairs
+                  if name.strip(_PADDING) == "MASSIVE_API_KEY"]
+        if len(values) != 1 or not values[0]:
+            raise MarketDataError("secrets file {} needs exactly one nonblank MASSIVE_API_KEY= line".format(path))
+        key = values[0]
+        if _wrapped_tail(lines):
+            raise MarketDataError("secrets file {} has an empty entry right after the MASSIVE_API_KEY= line"
+                                  .format(path))
+    if (not all("!" <= c <= "~" for c in key) or any(c in key for c in "\"'#")
+            or key == "MASSIVE_API_KEY"):
+        raise MarketDataError("secrets file {} holds a key that is not one printable token".format(path))
     return key
 
 
@@ -84,15 +155,40 @@ def https_on(*hosts):
 _is_massive = https_on(urllib.parse.urlsplit(BASE).netloc)
 
 
+class _Undrained:
+    """A redirect hop's body as urllib's redirect handler sees it: a read with
+    no size returns nothing instead of draining the body, so a hop is never
+    read without the byte cap and deadline of ``read_bounded`` (manual,
+    Market data, "What can go wrong"). Closing it closes the real body."""
+
+    def __init__(self, fp):
+        self._fp = fp
+
+    def read(self, amt=None):
+        if amt is None or amt < 0:
+            return b""
+        return self._fp.read(amt)
+
+    def __getattr__(self, name):
+        return getattr(self._fp, name)
+
+
 class HostOnlyRedirect(urllib.request.HTTPRedirectHandler):
     """Refuses (as the redirect's HTTP error) any redirect for which
     ``allowed(url)`` is false, so every hop is checked, not only the first;
     ``refusal`` is the error's message. An allowed redirect is one more
     request, so it waits on the request's ``massive_pace`` (the client's rate
-    limit), where the request carries one, and hands it to the next hop."""
+    limit), where the request carries one, and hands it to the next hop.
+    A hop's body is closed unread (``_Undrained``); only the final
+    response's body is read, by ``read_bounded``."""
 
     def __init__(self, allowed, refusal):
         self._allowed, self._refusal = allowed, refusal
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        return super().http_error_302(req, _Undrained(fp) if fp is not None else fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self._allowed(urllib.parse.urljoin(req.full_url, newurl)):
