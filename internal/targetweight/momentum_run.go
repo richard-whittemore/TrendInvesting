@@ -1102,8 +1102,9 @@ func (r *momentumRun) cash(s event.AccountCashSnapshotPayload) float64 {
 // amendment of 2026-12-25): a snapshot reading negative total or settled
 // cash plans no buy (negative-cash), and a rebalance that sells, or meets
 // sells still working or skipped as held by working sells, plans no buy
-// phase (cash-account-sold). Each planned buy is recorded skipped, so none disappears silently; sells are never held
-// back. It reports whether the buy phase was skipped.
+// phase (cash-account-sold). Each planned buy is recorded skipped, so none
+// disappears silently; sells are never held back. It reports whether the buy
+// phase was skipped.
 func (r *momentumRun) cashAccountSkips(b *emissions, plan orderplan.IRAPlan, working map[string]int64) bool {
 	if r.exec.CashRule != event.CashRuleCashAccount || len(plan.Buys) == 0 {
 		return false
