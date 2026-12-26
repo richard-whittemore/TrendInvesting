@@ -16,8 +16,8 @@ import (
 func TestRulesVersionDeclaresTheVersion2ConfigurationBreak(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.0.0" {
-		t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.0.0 once the configuration schema moved to version 2", targetweight.RulesVersion)
+	if targetweight.BoostRulesVersion == "1.0.0" {
+		t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.0.0 once the configuration schema moved to version 2", targetweight.BoostRulesVersion)
 	}
 }
 
@@ -30,8 +30,8 @@ func TestRulesVersionDeclaresTheGlidePath(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.1.0 once momentum decisions carry the glide path", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.1.0 once momentum decisions carry the glide path", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -45,8 +45,8 @@ func TestRulesVersionDeclaresTheVersion2BarBreak(t *testing.T) {
 	t.Parallel()
 
 	for _, old := range []string{"1.0.0", "1.1.0", "1.2.0"} {
-		if targetweight.RulesVersion == old {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.2.0 once the handler reads bar version 2 and the adjusted close", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == old {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.2.0 once the handler reads bar version 2 and the adjusted close", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -61,8 +61,8 @@ func TestRulesVersionDeclaresMinimumLot(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.3.0 once momentum decisions apply D7-L", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.3.0 once momentum decisions apply D7-L", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -76,8 +76,8 @@ func TestRulesVersionDeclaresTheVersion5ConfigurationBreak(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.4.0 once the configuration schema moved to version 5", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.4.0 once the configuration schema moved to version 5", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -93,8 +93,8 @@ func TestRulesVersionDeclaresTheDeclaredUniverseInput(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.5.0 once the configuration declares the universe input", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.5.0 once the configuration declares the universe input", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -111,8 +111,8 @@ func TestRulesVersionDeclaresTheDryRunSyntheticReports(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.10.0 once a dry-run records synthetic terminal reports", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.10.0 once a dry-run records synthetic terminal reports", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -143,8 +143,8 @@ func TestRulesVersionDeclaresTheHalfCentLimitMatch(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.6.0 once the gate matches a lifecycle report's limit within half a cent", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.6.0 once the gate matches a lifecycle report's limit within half a cent", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -160,8 +160,8 @@ func TestRulesVersionDeclaresReconciliation(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.9.0 or later once a reconciliation moves the engine state", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.9.0 or later once a reconciliation moves the engine state", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -179,8 +179,8 @@ func TestRulesVersionDeclaresTheOwnersClearance(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.11.0 once a momentum run reads the owner's clearance of a rebalance in progress and the gate orders kill switches by their stated time", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.11.0 once a momentum run reads the owner's clearance of a rebalance in progress and the gate orders kill switches by their stated time", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -196,8 +196,8 @@ func TestRulesVersionDeclaresTheUnlabelledNamePicked(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.12.0 once a momentum decision picks a name with no sector label", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.12.0 once a momentum decision picks a name with no sector label", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -213,8 +213,8 @@ func TestRulesVersionDeclaresTheHeldNameScoredAcrossItsGap(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.14.0 once a momentum decision scores a held name across its gap", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.14.0 once a momentum decision scores a held name across its gap", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -230,8 +230,8 @@ func TestRulesVersionDeclaresTheReplanAfterARefusal(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.15.0 once Boost re-plans a refused order at the next decision", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.15.0 once Boost re-plans a refused order at the next decision", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -247,8 +247,8 @@ func TestRulesVersionDeclaresTheHeldNameKeptOneLotShort(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.16.0 once D7-L keeps a held name one lot short", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.16.0 once D7-L keeps a held name one lot short", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -264,8 +264,8 @@ func TestRulesVersionDeclaresTheReplanAfterAPartFill(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.17.0 once Boost re-plans an unfilled remainder and skips a missing bar", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.17.0 once Boost re-plans an unfilled remainder and skips a missing bar", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -280,8 +280,8 @@ func TestRulesVersionDeclaresThePostCloseReadingInputs(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.18.0 once the handler reads broker snapshot and mark version 2", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.18.0 once the handler reads broker snapshot and mark version 2", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -296,8 +296,8 @@ func TestRulesVersionDeclaresTheCloseSnapshotCheck(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.19.0 once a close snapshot no fill explains degrades the account", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.19.0 once a close snapshot no fill explains degrades the account", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -313,8 +313,8 @@ func TestRulesVersionDeclaresTheDryRunBoostSyntheticReports(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.21.0 once a dry-run Boost run ends each unsent release with a synthetic report", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.21.0 once a dry-run Boost run ends each unsent release with a synthetic report", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -331,8 +331,8 @@ func TestRulesVersionDeclaresTheRetiredOrder(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.22.0 once a retired order is read", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.22.0 once a retired order is read", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -349,8 +349,8 @@ func TestRulesVersionDeclaresTheNamedLiveSale(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.23.0 once a decision records a live sale a venue named", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.23.0 once a decision records a live sale a venue named", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -368,8 +368,8 @@ func TestRulesVersionDeclaresTheEndedSale(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.24.0 once a decision records an ended sale", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.24.0 once a decision records an ended sale", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -385,8 +385,8 @@ func TestRulesVersionDeclaresTheIRAApproval(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.25.0 once a momentum run reads its approval", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.25.0 once a momentum run reads its approval", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -400,8 +400,8 @@ func TestRulesVersionDeclaresTheRecordedApprovalAcceptance(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0", "1.23.0", "1.24.0", "1.25.0", "1.26.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want a version above 1.26.0 once a momentum run records the approval it accepted", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want a version above 1.26.0 once a momentum run records the approval it accepted", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -414,8 +414,8 @@ func TestRulesVersionDeclaresTheRecordedApprovalAcceptance(t *testing.T) {
 func TestRulesVersionDeclaresTheContractMark(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.27.0" {
-		t.Fatalf("targetweight.RulesVersion = %q, want 1.28.0 or later once a version-3 mark is read", targetweight.RulesVersion)
+	if targetweight.BoostRulesVersion == "1.27.0" {
+		t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.28.0 or later once a version-3 mark is read", targetweight.BoostRulesVersion)
 	}
 }
 
@@ -428,8 +428,8 @@ func TestRulesVersionDeclaresTheContractMark(t *testing.T) {
 func TestRulesVersionDeclaresPerOrderCommissionBooking(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.31.0" {
-		t.Fatalf("targetweight.RulesVersion = %q, want 1.32.0 or later once commissions are booked per order", targetweight.RulesVersion)
+	if targetweight.BoostRulesVersion == "1.31.0" {
+		t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.32.0 or later once commissions are booked per order", targetweight.BoostRulesVersion)
 	}
 }
 
@@ -442,8 +442,8 @@ func TestRulesVersionDeclaresCostsExplainCash(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.31.0", "1.32.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.33.0 or later once costs explain cash", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.33.0 or later once costs explain cash", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -457,8 +457,8 @@ func TestRulesVersionDeclaresDayOnlyCostPlacement(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.32.0", "1.33.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.34.0 or later once a day-only cost counts after a same-day read-time book", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.34.0 or later once a day-only cost counts after a same-day read-time book", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -474,8 +474,8 @@ func TestRulesVersionDeclaresTheOrderScope(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.33.0", "1.34.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.35.0 or later once an incident's order scope survives a restart", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.35.0 or later once an incident's order scope survives a restart", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -489,8 +489,8 @@ func TestRulesVersionDeclaresTheMarginReading(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.34.0", "1.35.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.36.0 or later once the margin alarm reads intraday readings", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.36.0 or later once the margin alarm reads intraday readings", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -505,8 +505,8 @@ func TestRulesVersionDeclaresTheIRANetsWorkingSells(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.35.0", "1.36.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.37.0 or later once the IRA's sells are netted of working sells", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.37.0 or later once the IRA's sells are netted of working sells", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -522,8 +522,8 @@ func TestRulesVersionDeclaresTheOrdersInstruments(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.35.0", "1.36.0", "1.37.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.38.0 or later once an order freezes only its instrument", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.38.0 or later once an order freezes only its instrument", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -536,8 +536,8 @@ func TestRulesVersionDeclaresTheJointAccountsCash(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.36.0", "1.37.0", "1.38.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.39.0 or later once Boost compares cash", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.39.0 or later once Boost compares cash", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -551,8 +551,8 @@ func TestRulesVersionDeclaresTheMarginSalesSnapshot(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.37.0", "1.38.0", "1.39.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.40.0 or later once a stale margin sale waits for a snapshot read at or after the alarm's reading", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.40.0 or later once a stale margin sale waits for a snapshot read at or after the alarm's reading", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -567,8 +567,8 @@ func TestRulesVersionDeclaresTheSharedCashSum(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.38.0", "1.39.0", "1.40.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.41.0 or later once the buys' fit and the gate share one sum", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.41.0 or later once the buys' fit and the gate share one sum", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -582,8 +582,8 @@ func TestRulesVersionDeclaresTheRefusedReportsOrders(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.39.0", "1.40.0", "1.41.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.42.0 or later once a refused venue report stops its order's retirement", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.42.0 or later once a refused venue report stops its order's retirement", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -597,8 +597,8 @@ func TestRulesVersionDeclaresTheRefusedReports(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.40.0", "1.41.0", "1.42.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.43.0 or later once a refused venue report is recorded", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.43.0 or later once a refused venue report is recorded", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -611,8 +611,8 @@ func TestRulesVersionDeclaresTheProcessingFailures(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.41.0", "1.42.0", "1.43.0"} {
-		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.44.0 or later once a processing failure is recorded apart from a refusal", targetweight.RulesVersion)
+		if targetweight.BoostRulesVersion == earlier {
+			t.Fatalf("targetweight.BoostRulesVersion = %q, want 1.44.0 or later once a processing failure is recorded apart from a refusal", targetweight.BoostRulesVersion)
 		}
 	}
 }
@@ -622,7 +622,7 @@ func TestRulesVersionDeclaresTheProcessingFailures(t *testing.T) {
 func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.44.0" {
+	if targetweight.BoostRulesVersion == "1.44.0" {
 		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
 	}
 }
@@ -633,7 +633,7 @@ func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
 func TestRulesVersionDeclaresUnreadableBalances(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.45.0" {
+	if targetweight.BoostRulesVersion == "1.45.0" {
 		t.Fatal("want 1.46.0 or later once an unstated or repeated balance is no longer read as stated")
 	}
 }
@@ -645,7 +645,7 @@ func TestRulesVersionDeclaresUnreadableBalances(t *testing.T) {
 func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.46.0" {
+	if targetweight.BoostRulesVersion == "1.46.0" {
 		t.Fatal("want 1.47.0 or later once an IRA listing stops a momentum retirement")
 	}
 }
@@ -657,8 +657,8 @@ func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 func TestRulesVersionDeclaresBoostListingRefusal(t *testing.T) {
 	t.Parallel()
 
-	if !rulesAtLeast(t, targetweight.RulesVersion, "1.53.0") {
-		t.Fatalf("RulesVersion = %s, want 1.53.0 or later once a joint listing of a retired order stops a Boost run", targetweight.RulesVersion)
+	if !rulesAtLeast(t, targetweight.BoostRulesVersion, "1.53.0") {
+		t.Fatalf("BoostRulesVersion = %s, want 1.53.0 or later once a joint listing of a retired order stops a Boost run", targetweight.BoostRulesVersion)
 	}
 }
 

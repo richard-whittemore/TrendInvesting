@@ -193,8 +193,8 @@ func checkIdentity(path string, cfg event.TargetWeightConfigurationPayload, head
 	if err != nil {
 		return fmt.Errorf("boost-demo: the durable log header's strategy version: %w", err)
 	}
-	if strategyID != cfg.StrategyID || rulesVersion != targetweight.RulesVersion {
-		return fmt.Errorf("boost-demo: the durable log header names strategy version %q, but this build runs %s at rules version %s", header.StrategyVersion, cfg.StrategyID, targetweight.RulesVersion)
+	if strategyID != cfg.StrategyID || rulesVersion != targetweight.BoostRulesVersion {
+		return fmt.Errorf("boost-demo: the durable log header names strategy version %q, but this build runs %s at rules version %s", header.StrategyVersion, cfg.StrategyID, targetweight.BoostRulesVersion)
 	}
 	return nil
 }
