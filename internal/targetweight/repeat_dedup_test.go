@@ -15,11 +15,11 @@ import (
 // fillRedeliveries are the fill counted delivered again under a fresh
 // envelope ID at the next eligible sequence, its fill ID unchanged: the
 // same execution, and a conflicting one (another commission). Each comes
-// clean and with its commission stated twice, the last copy the one that
-// copy is read as, so read clean last-wins the repeated same execution is
-// an idempotent redelivery and the repeated conflicting one an ordinary
-// reused-fill-ID refusal (ADR 0019, "Explained means"; ADR 0027, "How it is
-// read").
+// clean and with its commission stated twice. In the repeated forms the
+// payload's own commission is the last copy, so a last-wins reader would take
+// the repeated same execution as an idempotent redelivery and the repeated
+// conflicting one as an ordinary reused-fill-ID refusal (ADR 0019, "Explained
+// means"; ADR 0027, "How it is read").
 func fillRedeliveries(t *testing.T, counted event.Envelope) (same, sameRepeated, conflict, conflictRepeated event.Envelope, cause string) {
 	t.Helper()
 	var p event.TargetWeightFillPayload
@@ -115,7 +115,8 @@ func countedFills(t *testing.T) map[string]countedFill {
 // idempotent redelivery, nothing marked or counted twice; the conflicting one
 // without it is the ordinary reused-fill-ID refusal, one mark, the run not
 // stopped (ADR 0019, "Explained means"; ADR 0027, "How it is read"; ADR
-// 0026, point 2, "Boost", read alike for Momentum; fail closed, AGENTS.md).
+// 0026, point 2, "Budget"; fail closed, AGENTS.md). Naming the orders a
+// refused report may be about is pinned elsewhere, not here.
 func TestARepeatedKeyOnAFreshRedeliveryOfACountedFillStopsTheRun(t *testing.T) {
 	for strategy, c := range countedFills(t) {
 		counted := c.inputs[len(c.inputs)-1]
