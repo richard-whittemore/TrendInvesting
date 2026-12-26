@@ -469,6 +469,146 @@ func TestEarlierRunsKeepSnapshotOrder(t *testing.T) {
 	}
 }
 
+// A close two runs both read validly keeps the earlier run's reading, in the
+// equity point and the costs' average alike, whether the later run is current
+// or earlier: the current run is read by the same order across runs, so a
+// restart changes no past figure (manual, "Reading the figures").
+func TestASharedCloseKeepsTheEarlierRunsReadingAcrossRestart(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := summary(t, inputs(first), next.out)
+			after := summary(t, append(inputs(first), inputs(next)...), current.out)
+			if !reflect.DeepEqual(before.Equity, after.Equity) {
+				t.Errorf("equity with the later run current %+v, once it is earlier %+v; want the same", before.Equity.Points, after.Equity.Points)
+			}
+			if before.Costs.AverageNetLiquidation != after.Costs.AverageNetLiquidation {
+				t.Errorf("average with the later run current %v, once it is earlier %v; want the same", before.Costs.AverageNetLiquidation, after.Costs.AverageNetLiquidation)
+			}
+			for path, got := range map[string]report.Summary{"current": before, "earlier": after} {
+				for _, p := range got.Equity.Points {
+					if p.Net == 16001 {
+						t.Errorf("%s: the later run's reading replaced the earlier run's at %s", path, p.Date)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A run whose first reading repeats an earlier run's close still holds that
+// reading's cash form for its own run, so a later snapshot of the run that
+// states cash differently is refused whether the run is current or earlier:
+// the close counts once, the refused snapshot never (manual, "Reading the
+// figures").
+func TestASharedCloseKeepsItsRunsCashFormAcrossRestart(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.session(1, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.snapshot(2, 17000, 0)
+	next.bar(2, "SPY", 100)
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				var nets []float64
+				for _, p := range got.Equity.Points {
+					nets = append(nets, p.Net)
+				}
+				if !reflect.DeepEqual(nets, []float64{10000, 10001}) || got.Costs.AverageNetLiquidation != 10000.5 {
+					t.Errorf("%s: points %v, average %v; want [10000 10001] and 10000.5", path, nets, got.Costs.AverageNetLiquidation)
+				}
+			}
+		})
+	}
+}
+
+// An earlier run's failed reading, stamped at its read time after a close,
+// does not hide a later run's valid reading of that close: only a reading
+// that stood holds a close for its run, so the point and the costs' average
+// take the later run's figure whether it is current or earlier (manual,
+// "Reading the figures").
+func TestAnEarlierRunsFailedReadingLeavesTheNextRunsCloseStanding(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.batch(1, openOrder, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	close1 := day(1).Format(time.DateOnly)
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				var net float64
+				for _, p := range got.Equity.Points {
+					if p.Date == close1 {
+						net = p.Net
+					}
+				}
+				if net != 16001 || got.Costs.AverageNetLiquidation != 12001 {
+					t.Errorf("%s: close %s net %v, average %v, unknown %v; want 16001 and 12001", path, close1, net, got.Costs.AverageNetLiquidation, got.Equity.UnknownAccountPoints)
+				}
+			}
+		})
+	}
+}
+
 func TestUnreadableBrokerSnapshotFailsOnlyItsOwnBatch(t *testing.T) {
 	s := newStream(t)
 	s.accountSnapshot("broker:1:account.snapshot", day(0))
