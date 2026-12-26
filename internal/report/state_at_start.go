@@ -33,7 +33,9 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 // appliedApproval), Boost's buys when two venue rejections in a
 // row stop them, with the latch it holds (from the latest Boost decision),
 // the kill switch when engaged, every pending cash read, the margin-cushion
-// alarm when not clear, and every open alert (repeating and not acknowledged),
+// alarm when not clear, a history that a broker listing blocks, from the
+// latest such page whether or not acknowledged, with the cue in the title
+// (KindHistoryBlocked), and every open alert (repeating and not acknowledged),
 // which follow it. It keeps pending cash reads in log order until a later
 // result for each read's own reconciliation input decides it (ADR 0019,
 // amended 2026-10-21). envelopes carry no journal kind, so a caller must
@@ -196,6 +198,20 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			open = append(open, a.Title)
 		}
 	}
+	// The latest page a blocking listing raised names every sale the history
+	// holds blocked; it is named, with those sales as orderRefs to check,
+	// whether or not acknowledged, so a channel that begins after the
+	// acknowledgement still has the cue and the orders (ADR 0019, amended
+	// 2026-10-17, reading 4). The public text names it by title only: the
+	// key can hold an account number.
+	var blocked []string
+	for _, a := range alerts {
+		if a.Kind == KindHistoryBlocked {
+			const line = "Approval from this history is blocked: %s%s. Check IBKR by orderRef first: check IBKR open orders and executions by orderRef for %s, and raise it (docs/manual/restart.md, \"A listing that could name the sale\")."
+			refs := a.blockedRefs
+			blocked = []string{fmt.Sprintf(line, a.Title, " ("+a.Key+")", refs), fmt.Sprintf(line, a.Title, "", refs)}
+		}
+	}
 	var body, public []string
 	if headline == "Normal" {
 		switch {
@@ -215,7 +231,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		line := fmt.Sprintf("The clearance record(s) %s cannot be read (the engine refuses a clearance it cannot read): check which Boost orders were never sent.", strings.Join(rej.unread, ", "))
 		unreadClearances = []string{line, line}
 	}
-	for _, l := range [][]string{state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm} {
+	for _, l := range [][]string{blocked, state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm} {
 		if l != nil {
 			body, public = append(body, l[0]), append(public, l[1])
 		}
@@ -229,6 +245,14 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		body, public = append(body, line), append(public, line)
 	}
 	end := " This is the account's standing when the reporter began delivering to this channel; the log's earlier events are not sent to it again. Check the account on the dashboard or with journal-query."
+	if blocked != nil {
+		return Alert{
+			Key: key, Kind: KindStateAtStart, Severity: Urgent, AccountID: account,
+			Title:      fmt.Sprintf("%s: state at reporter start (approval from this history is blocked): %s", account, headline),
+			Body:       strings.Join(body, " ") + end,
+			PublicBody: strings.Join(public, " ") + end,
+		}, true, nil
+	}
 	return Alert{
 		Key: key, Kind: KindStateAtStart, Severity: Urgent, AccountID: account,
 		Title:      fmt.Sprintf("%s: state at reporter start: %s", account, headline),

@@ -125,7 +125,8 @@ func (p OrderSkippedPayload) Validate() error {
 		errs = append(errs, fmt.Errorf("skip reason %q is not recognised", p.Reason))
 	}
 	if !isFinite(p.Shares) || p.Shares < 0 || (!wholeOrderSkip(p.Reason) && p.Shares >= 1) {
-		errs = append(errs, errors.New("shares must be finite, not negative, and below one share unless held by working sells"))
+		errs = append(errs, fmt.Errorf("shares must be finite, not negative, and below one share unless the whole order is skipped (%s, %s or %s)",
+			OrderSkippedHeldByWorkingSells, OrderSkippedCashAccountSold, OrderSkippedNegativeCash))
 	}
 	if !isFinite(p.TargetWeight) || p.TargetWeight < 0 {
 		errs = append(errs, errors.New("target weight must be finite and not negative"))
