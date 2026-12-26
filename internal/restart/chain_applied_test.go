@@ -53,8 +53,8 @@ func engineRun(t *testing.T, name, previous, strategy string) journal.Recovery {
 	}
 	entries := []journal.Entry{config, ap}
 	if strategy == event.TargetWeightStrategyMomentum {
-		entries = append(entries, recorded(t, journal.KindDecision, "accepted:"+name, event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
-			event.RunApprovalAcceptedPayload{AccountID: account, ApprovalID: ap.Envelope.ID, ApprovalSequence: 2}))
+		entries = append(entries, caused(recorded(t, journal.KindDecision, "accepted:"+name, event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion,
+			event.RunApprovalAcceptedPayload{AccountID: account, ApprovalID: ap.Envelope.ID, ApprovalSequence: 2}), ap))
 	}
 	return journal.Recovery{Entries: entries, FinalRecordHash: hashOf(name)}
 }
@@ -282,7 +282,7 @@ func TestFollowChainRefusesAnIRAApprovalItsRunDidNotAccept(t *testing.T) {
 		checkRefusedAt(t, event.TargetWeightStrategyMomentum, at, "accepted no approval at its second record", func(t *testing.T, e []journal.Entry) []journal.Entry {
 			later := e[1]
 			later.Envelope.ID, later.Envelope.Sequence = "approved:later", 3
-			acceptance := e[2]
+			acceptance := caused(e[2], later)
 			rePayload(t, &acceptance, func(p *event.RunApprovalAcceptedPayload) { p.ApprovalID, p.ApprovalSequence = "approved:later", 3 })
 			return []journal.Entry{e[0], e[1], later, acceptance}
 		})

@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func TestAMomentumApprovalWithNoAcceptanceThatFitsItRefusesTheJournal(t *testing
 			if a, ok, err := report.StateAtStartAlert(s.out, nil); err == nil {
 				t.Errorf("%s: standing %q, %v, nil; want the journal refused", label, a.Title, ok)
 			}
-			if _, err := report.Alerts(s.out, "ira"); err == nil {
+			if _, err := report.Alerts(s.out, s.accountID()); err == nil {
 				t.Errorf("%s: alerts read; want the journal refused", label)
 			}
 			if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "ira"); err == nil {
@@ -220,7 +221,7 @@ func TestAMomentumAcceptanceThatDoesNotReadRefusesTheJournal(t *testing.T) {
 	if a, ok, err := report.StateAtStartAlert(s.out, nil); !refused(err) {
 		t.Errorf("standing %q, %v, %v; want the journal refused for the acceptance", a.Title, ok, err)
 	}
-	if _, err := report.Alerts(s.out, "ira"); !refused(err) {
+	if _, err := report.Alerts(s.out, s.accountID()); !refused(err) {
 		t.Errorf("alerts: %v; want the journal refused for the acceptance", err)
 	}
 	// The dashboard reads the journal's own verdicts, and the order reader
@@ -271,7 +272,7 @@ func TestAMomentumAcceptanceOfAnApprovalItDoesNotFitRefusesTheJournal(t *testing
 	// own reading of Boost's count, before the approval's own case reads it.
 	s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
 	s.out[1].SchemaVersion = 99
-	if _, err := report.Alerts(s.out, "ira"); err == nil || !strings.Contains(err.Error(), event.OperatorRunApprovedEventType) {
+	if _, err := report.Alerts(s.out, s.accountID()); err == nil || !strings.Contains(err.Error(), event.OperatorRunApprovedEventType) {
 		t.Errorf("alerts with an accepted approval that does not read: %v; want the journal refused", err)
 	}
 }
@@ -654,7 +655,7 @@ func assertAcceptanceRefused(t *testing.T, name string, s *stream) {
 	if a, ok, err := report.StateAtStartAlert(s.out, nil); !acceptanceRefused(err) {
 		t.Errorf("%s: standing %q, %v, %v; want the journal refused for the acceptance", name, a.Title, ok, err)
 	}
-	if _, err := report.Alerts(s.out, "ira"); !acceptanceRefused(err) {
+	if _, err := report.Alerts(s.out, s.accountID()); !acceptanceRefused(err) {
 		t.Errorf("%s: alerts: %v; want the journal refused for the acceptance", name, err)
 	}
 	if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "ira"); !acceptanceRefused(err) {
@@ -701,5 +702,31 @@ func TestABoostAcceptanceRefusesTheJournal(t *testing.T) {
 	}
 	if _, err := report.JournalAlertsForDashboard(c.out, entriesOf(c), "boost"); err != nil {
 		t.Errorf("no acceptance: dashboard alerts %v; want read", err)
+	}
+}
+
+// TestAMomentumAcceptanceStatingAKeyTwiceOrInAnotherCaseRefusesTheJournal:
+// the reporter reads the acceptance through the restart readers' decoder, so
+// an acceptance stating a key twice or in another case, at any depth, is
+// refused here as it is at restart, never shown as accepting the approval
+// (fail closed, AGENTS.md; docs/manual/alerts-and-dashboard.md).
+func TestAMomentumAcceptanceStatingAKeyTwiceOrInAnotherCaseRefusesTheJournal(t *testing.T) {
+	for name, payload := range map[string]string{
+		"a repeated key": `{"account_id":%q,"approval_id":%q,"approval_sequence":%d,"rebalance_in_progress":null,"rebalance_in_progress":null}`,
+		"a lone alias":   `{"Account_ID":%q,"approval_id":%q,"approval_sequence":%d,"rebalance_in_progress":null}`,
+	} {
+		s := approvedStream(t, event.TargetWeightStrategyMomentum, event.EngineStateHalted)
+		acceptance := &s.out[2]
+		if acceptance.Type != event.RunApprovalAcceptedEventType {
+			t.Fatalf("setup: record 3 is %s, want the acceptance", acceptance.Type)
+		}
+		acceptance.Payload = json.RawMessage(fmt.Sprintf(payload, s.accountID(), s.out[1].ID, s.out[1].Sequence))
+		acceptance.PayloadHash = event.HashPayload(acceptance.Payload)
+		if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); err == nil || !strings.Contains(err.Error(), "the approval acceptance states") {
+			t.Errorf("%s: summary %q, %v; want the journal refused naming the key", name, got.EngineState, err)
+		}
+		if _, err := report.Alerts(s.out, s.accountID()); err == nil {
+			t.Errorf("%s: alerts read; want the journal refused", name)
+		}
 	}
 }

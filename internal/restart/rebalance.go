@@ -111,8 +111,14 @@ func acceptanceOutsideMomentum(logName, id string) error {
 // readAcceptance checks the IRA's sole acceptance against the configured
 // account and the approval in its input group (ADR 0027, note of 2026-10-28).
 // Read both at their recorded schemas (ADR 0015). The decision remains the
-// source of the carried rebalance.
-func readAcceptance(env event.Envelope, input journal.Entry, accountID, logName string, alreadyAccepted bool) (*event.RebalanceInProgress, *event.OperatorRunApprovedPayload, error) {
+// source of the carried rebalance. Last, it must have been caused by that
+// approval input, and the input must carry config's configuration hash as
+// recorded, never recomputed, so a log an older build wrote still reads
+// (docs/manual/restart.md, "The IRA records which approval it accepted").
+// These two run after every other check so each earlier refusal keeps its
+// text. An empty hash equals an empty hash: a log recovered from disk
+// cannot hold one (the journal validates every envelope).
+func readAcceptance(env event.Envelope, input journal.Entry, config event.Envelope, accountID, logName string, alreadyAccepted bool) (*event.RebalanceInProgress, *event.OperatorRunApprovedPayload, error) {
 	if alreadyAccepted {
 		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s is a second approval acceptance", env.ID))
 	}
@@ -138,6 +144,10 @@ func readAcceptance(env event.Envelope, input journal.Entry, accountID, logName 
 		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s names Boost-shaped approval %s with no momentum state", env.ID, in.ID))
 	case !sameRebalance(approval.Momentum.RebalanceInProgress, p.RebalanceInProgress):
 		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s and approval %s disagree on the rebalance in progress", env.ID, in.ID))
+	case env.CausationID != in.ID:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s was caused by input %q, not approval %s it accepts", env.ID, env.CausationID, in.ID))
+	case in.ConfigurationHash != config.ConfigurationHash:
+		return nil, nil, cannotReadBack(logName, fmt.Errorf("%s accepts approval %s whose configuration hash %s is not configuration input %s's %s", env.ID, in.ID, in.ConfigurationHash, config.ID, config.ConfigurationHash))
 	}
 	return p.RebalanceInProgress, &approval, nil
 }
@@ -150,6 +160,7 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, *event
 	if err != nil {
 		return -1, nil, err
 	}
+	config, _ := configurationInput(entries) // logAccount refused a log with none
 	input, accepted := 0, -1
 	var approval *event.OperatorRunApprovedPayload
 	var offered string
@@ -165,7 +176,7 @@ func acceptedApprovalIndex(entries []journal.Entry, logName string) (int, *event
 		if entry.Kind != journal.KindDecision || env.Type != event.RunApprovalAcceptedEventType {
 			continue
 		}
-		_, approval, err = readAcceptance(env, entries[input], account, logName, accepted >= 0)
+		_, approval, err = readAcceptance(env, entries[input], config, account, logName, accepted >= 0)
 		if err != nil {
 			return -1, nil, err
 		}
@@ -243,6 +254,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	if err != nil {
 		return nil, "", err
 	}
+	config, _ := configurationInput(entries) // logAccount refused a log with none
 	if err := checkAnyMarkAsInput(entries, logName); err != nil {
 		return nil, "", err
 	}
@@ -283,7 +295,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 				if !momentum {
 					return nil, "", acceptanceOutsideMomentum(logName, env.ID)
 				}
-				carried, _, err = readAcceptance(env, entries[input], accountID, logName, accepted)
+				carried, _, err = readAcceptance(env, entries[input], config, accountID, logName, accepted)
 				if err != nil {
 					return nil, "", err
 				}

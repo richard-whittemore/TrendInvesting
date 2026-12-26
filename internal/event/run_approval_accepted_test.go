@@ -64,3 +64,32 @@ func TestARecordedAcceptanceStatesItsRebalanceKey(t *testing.T) {
 		t.Errorf("an unknown version: %v", err)
 	}
 }
+
+// TestTheAcceptanceStatesEveryKeyOnceAndExactly: encoding/json keeps the
+// last of a repeated key and matches keys without regard to case, so an
+// acceptance stating a key twice or in another case, at any depth, could
+// carry a rebalance the presence check never read. The decoder refuses it
+// before decoding (fail closed, ADR 0015; docs/manual/restart.md, "The IRA
+// records which approval it accepted").
+func TestTheAcceptanceStatesEveryKeyOnceAndExactly(t *testing.T) {
+	base := `"account_id":"DUIRA","approval_id":"a","approval_sequence":2`
+	working := `{"decision_id":"d","decision_time":"2025-01-31T21:00:00Z","phase":"sells-working","client_order_ids":["o"]}`
+	for name, c := range map[string]struct{ raw, want string }{
+		"a repeated key": {`{` + base + `,"rebalance_in_progress":` + working + `,"rebalance_in_progress":null}`,
+			"the approval acceptance states rebalance_in_progress twice"},
+		"a case alias": {`{` + base + `,"rebalance_in_progress":null,"Rebalance_In_Progress":` + working + `}`,
+			"the approval acceptance states Rebalance_In_Progress, not rebalance_in_progress as its schema names it"},
+		"a nested repeat": {`{` + base + `,"rebalance_in_progress":{"decision_id":"d","decision_time":"2025-01-31T21:00:00Z","phase":"sells-working","phase":"buys-pending","client_order_ids":["o"]}}`,
+			"the approval acceptance states rebalance_in_progress.phase twice"},
+		"a nested alias": {`{` + base + `,"rebalance_in_progress":{"decision_id":"d","decision_time":"2025-01-31T21:00:00Z","phase":"sells-working","client_order_ids":["o"],"Client_Order_IDs":["p"]}}`,
+			"rebalance_in_progress.Client_Order_IDs, not rebalance_in_progress.client_order_ids"},
+		"a lone alias": {`{"Account_ID":"DUIRA","approval_id":"a","approval_sequence":2,"rebalance_in_progress":null}`,
+			"the approval acceptance states Account_ID, not account_id"},
+		"malformed JSON past the keys": {`{` + base + `,"rebalance_in_progress":null`, "decode the run approval accepted record"},
+	} {
+		_, err := event.DecodeRunApprovalAccepted([]byte(c.raw), event.RunApprovalAcceptedSchemaVersion)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a refusal mentioning %q", name, err, c.want)
+		}
+	}
+}

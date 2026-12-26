@@ -18,16 +18,17 @@ import (
 // checks and the decoder read the same keys (fail closed, ADR 0015). t is the
 // Go type raw decodes into; pointers are followed, slices and arrays are
 // walked element by element, structs other than time.Time are walked field
-// by field, and any other value is skipped. A key that names no field in any case is left to the
+// by field, and any other value is skipped. noun names the record in the
+// refusal ("the approval", "the approval acceptance"). A key that names no field in any case is left to the
 // strict decoder, which refuses it as unknown, and which keys a schema
 // version may state is left to the version checks.
-func checkExactKeys(raw []byte, t reflect.Type) error {
+func checkExactKeys(raw []byte, t reflect.Type, noun string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	return walkExactKeys(decoder, t, "")
+	return walkExactKeys(decoder, t, "", noun)
 }
 
-func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
+func walkExactKeys(decoder *json.Decoder, t reflect.Type, path, noun string) error {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -53,7 +54,7 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
 			element = t.Elem()
 		}
 		for index := 0; decoder.More(); index++ {
-			if err := walkExactKeys(decoder, element, fmt.Sprintf("%s[%d]", path, index)); err != nil {
+			if err := walkExactKeys(decoder, element, fmt.Sprintf("%s[%d]", path, index), noun); err != nil {
 				return err
 			}
 		}
@@ -71,19 +72,19 @@ func walkExactKeys(decoder *json.Decoder, t reflect.Type, path string) error {
 			key, _ := keyToken.(string)
 			name := strings.TrimPrefix(path+"."+key, ".")
 			if seen[key] {
-				return fmt.Errorf("the approval states %s twice; every key is stated once", name)
+				return fmt.Errorf("%s states %s twice; every key is stated once", noun, name)
 			}
 			seen[key] = true
 			fieldType, known := fields[key]
 			if !known {
 				for field := range fields {
 					if strings.EqualFold(field, key) {
-						return fmt.Errorf("the approval states %s, not %s as its schema names it; every key is spelt exactly", name, strings.TrimPrefix(path+"."+field, "."))
+						return fmt.Errorf("%s states %s, not %s as its schema names it; every key is spelt exactly", noun, name, strings.TrimPrefix(path+"."+field, "."))
 					}
 				}
 				fieldType = reflect.TypeFor[any]()
 			}
-			if err := walkExactKeys(decoder, fieldType, name); err != nil {
+			if err := walkExactKeys(decoder, fieldType, name, noun); err != nil {
 				return err
 			}
 		}
