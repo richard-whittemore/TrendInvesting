@@ -1625,8 +1625,12 @@ func (h *Handler) applyAcknowledgement(in event.Envelope) error {
 // applyBrokerSnapshot records the latest broker observation p, decoded from
 // in by its caller, and journals the margin alarm when its level changes; an
 // alarm turning urgent fires the sale back to 98%. Its emissions are timed
-// at the snapshot.
+// at the snapshot. It upcasts a legacy whole-share snapshot (ADR 0015) on
+// copies of Positions and OpenOrders, so the caller's p is left unchanged:
+// the momentum run passes that same p on to its listings afterwards.
 func (h *Handler) applyBrokerSnapshot(in event.Envelope, p event.BrokerSnapshotPayload) ([]event.Envelope, error) {
+	p.Positions = slices.Clone(p.Positions)
+	p.OpenOrders = slices.Clone(p.OpenOrders)
 	if err := h.normalizeBroker(&p); err != nil {
 		return nil, err
 	}

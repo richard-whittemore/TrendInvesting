@@ -155,3 +155,37 @@ func TestFractionalFillBudgetUsesDirectionalCents(t *testing.T) {
 		}
 	}
 }
+
+// TestFractionalBrokerUpcastLeavesCallerPayload checks that the handler's
+// ADR 0015 upcast of a legacy whole-share broker snapshot on a fractional
+// account (ADR 0026 D7-F) works on its own copy: the momentum run passes the
+// same payload on to its listings afterwards, so the caller's quantities and
+// QuantityScale must come back unchanged.
+func TestFractionalBrokerUpcastLeavesCallerPayload(t *testing.T) {
+	raw, err := os.ReadFile("../../cmd/engine/testdata/momentum-dry-run.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Execution.ShareQuantity = event.ShareQuantityFractional
+	cfg.Mode = event.TradingModePaper
+	cfg.AccountID = "DUfixture"
+	at := time.Date(2025, 1, 2, 21, 0, 0, 0, time.UTC)
+	h, err := New("momentum/test", cfg, Options{DecideFrom: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := event.BrokerSnapshotPayload{AccountID: cfg.AccountID, AsOf: at, Unreadable: []string{}, Positions: []event.BrokerPosition{{InstrumentID: "AAA", Quantity: 12, Mark: 10, MarkSet: true}}, OpenOrders: []event.BrokerOrder{{ClientOrderID: "synthetic", InstrumentID: "AAA", Side: event.OrderSideSell, Status: "Submitted", RemainingQuantity: 7}}, NetLiquidation: 1000, ExcessLiquidity: 1000}
+	payload, err := json.Marshal(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := event.Envelope{ID: "synthetic", Type: event.BrokerSnapshotEventType, SchemaVersion: 1, EventTime: at, Payload: payload}
+	_, _ = h.applyBrokerSnapshot(in, broker)
+	if broker.QuantityScale != 0 || broker.Positions[0].Quantity != 12 || broker.OpenOrders[0].RemainingQuantity != 7 {
+		t.Fatalf("caller's payload mutated: scale %d, position %d, open order %d", broker.QuantityScale, broker.Positions[0].Quantity, broker.OpenOrders[0].RemainingQuantity)
+	}
+}
