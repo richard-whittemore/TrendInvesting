@@ -1,6 +1,6 @@
 # ADR 0030: The engine records the state it leaves after each input
 
-- Status: Proposed (revision v2, awaiting supervisor review and owner decisions)
+- Status: Proposed (revision v2, ratified by the supervisor outside §7 on 2026-12-26; §7 awaits the owner)
 - Date: 2026-12-22, revised 2026-12-26
 - Relates to: ADR 0015, ADR 0016, ADR 0017, ADR 0018, ADR 0019, ADR 0022, ADR 0025, ADR 0026, ADR 0027, ADR 0029
 
@@ -24,16 +24,17 @@ changed from v1 (2026-12-22):
   It now cites `_mark`.
 - The owner's decisions are in one section (§7), each with a
   recommendation. The slice plan is replaced (§6). Everything else is new
-  mechanism the supervisor ratifies.
+  mechanism the supervisor ratified on 2026-12-26, outside §7.
 - Review fixes of 2026-12-26. Reader 10 no longer claims the walk counts
   a repeated execution once. Reader 11 keeps `_book_bases`' duplicate
   execution refusal, corrections included. Reader 1 keeps the listing
   check of every broker snapshot at approval. Decision 3 is an install
   hold for both strategies. Decision 1 says what actually changes. The
   slice gate pins a state-bearing golden from slice 1. §3 cites the code
-  for the stopping refusal, which no ADR records yet.
+  for the stopping refusal, and ADR 0027's note of 2026-12-26 records it.
 
-This is an unratified design. It changes no behaviour, so no manual
+The supervisor ratified this design outside §7 on 2026-12-26; §7 waits on
+the owner. It changes no behaviour, so no manual
 chapter and no README text changes with it (AGENTS.md rule 8).
 
 ## In plain English
