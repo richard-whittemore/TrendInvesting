@@ -15,8 +15,9 @@ reports other clients' and manual orders too, so an order is identified by
 TWS order); see order_key.
 
 The `updated` status is not produced here: an amendment's acknowledgement
-arrives as a changed openOrder, which needs the order this adapter sent to
-compare against, and there is no sending path yet.
+arrives as a changed openOrder, and PaperSender (sender.py) only places new
+whole-share DAY limit orders for a paper account; it never amends or replaces
+one (ADR 0026 point 2), so no amendment of its own is there to acknowledge.
 """
 from collections import deque, namedtuple
 from datetime import datetime, timezone

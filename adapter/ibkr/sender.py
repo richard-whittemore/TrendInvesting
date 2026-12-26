@@ -403,7 +403,12 @@ class PaperSender:
         return request
 
     def _next_id(self):
-        """The order ID the next order goes out under: IBKR's next valid ID, or the connection's floor when that is higher."""
+        """The order ID the next order goes out under: the higher of IBKR's next valid ID and the connection's floor.
+
+        Both are the lowest ID still usable (inclusive): IBKR's next valid ID is unused, and the floor is one above
+        the highest ID this client ID has used (the report journal's, the saved order_id_mark.py's, or one sent
+        since), so the higher of the two is above every ID already used.
+        """
         return max(self._conn.next_order_id, self._conn.order_id_floor)
 
     def _check_shape(self, request):
@@ -444,8 +449,9 @@ class PaperSender:
         """
         config = self._check_shape(request)
         self._require_prompt(request)
-        # Above both IBKR's next valid ID and the connection's floor, so an
-        # order ID an earlier run journalled in a lifecycle report, or one
+        # The higher of IBKR's next valid ID and the connection's floor (each
+        # already one above an ID in use, so the choice is above every used
+        # ID), so an order ID an earlier run journalled in a lifecycle report, or one
         # saved as used (order_id_mark.py), is never sent again
         # (docs/manual/paper-trading.md, "What can go wrong"). Saved on disk
         # before the order is placed: a stop in between wastes the ID.
@@ -512,15 +518,18 @@ def release_to_request(order, mode, con_ids, session=None, recorded_contracts=No
 
     Only a release marked send whose mode is the adapter's own is sent
     (ADR 0026 point 3, "Mode"). con_ids maps the engine's instrument ID to
-    IBKR's contract ID, falling back to recorded_contracts(order), the latest
-    version-3 mark contract preceding this release in the durable log
+    IBKR's contract ID, falling back to recorded_contracts(order), the one
+    contract every version-3 mark preceding this release in the durable log names
     (docs/manual/ibkr-adapter.md, "Contracts and marks for an IRA"). Invalid
     recorded contracts, conflicting IDs and missing contracts are refused,
     never looked up by name at send time. These and a noninteger wire
     quantity raise UnsendableOrder: the order can never be sent as it stands. session is
-    the New York date when the adapter recorded the input whose reply
-    released the order (docs/manual/paper-trading.md, "A paper day");
-    without one the order is refused.
+    the New York date the relay dated the release by (relay._order_session): for an input that is
+    not a fill or terminal report, the date the adapter recorded it if that is no later than the next
+    NYSE session after the event's date, else the event's date so a stale order is retired; for a
+    release by a fill or terminal report, the session of the order it ends
+    (ADR 0026, release-dating notes of 2026-12-11 and 2026-12-15;
+    docs/manual/paper-trading.md, "A paper day"); without one the order is refused.
     """
     if order.get("send") is not True:
         raise ValueError("order {} is not marked to be sent".format(order.get("client_order_id")))
