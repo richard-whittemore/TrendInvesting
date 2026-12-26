@@ -407,8 +407,12 @@ summary is no longer used.
   A refusal stops the adapter for a person with "Saved margin readings
   refused while running". A pending file or an outbox the adapter cannot
   read (torn mid-write, not readable, or past a reader's limit) also stops
-  it for a person, with the reader's own error and type in place of that
-  heading, naming the file. Whenever a pending file is there, or the
+  it for a person, with the reader's own error in place of that heading,
+  naming the file. A pending file that is
+  not UTF-8, and an outbox the outbox reader itself refuses (torn, not
+  UTF-8, not a list, or naming an input or a field twice), stop as
+  `WhileRunningRefused`, as a refusal does; any other reader error keeps
+  its own type. Whenever a pending file is there, or the
   adapter cannot tell, the message also says the pending input may already
   have released orders: check IBKR's open orders, executions and order
   history before anything restarts. The message's last line is the one a

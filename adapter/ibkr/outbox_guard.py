@@ -364,18 +364,20 @@ def _restated(err, text):
 
 
 class WhileRunningRefused(relay.OutboxInvalid):
-    """The running check's stop for a person (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """The running check's refusal, and every relay.OutboxInvalid check_while_running raises
+    (docs/manual/ibkr-adapter.md, "The margin ratio").
+
+    A decoder, OS or other loader error the check raises keeps its own type
+    and is not this class.
 
     Invariant: it is never read as an order due or as none. Raised inside a
     read that judges whether an order is due, it propagates out of
-    AdapterLoop._order_due, and its callers add no handler (ADR 0025, amended
-    2026-12-14, clarification 1; docs/manual/ibkr-adapter.md, "What can go
-    wrong"); run() then ends an open incomplete-read episode, as at every
-    stop for a person. A loader's own relay.OutboxInvalid met there stays
-    that class and counts as an order due. A known gap: the broad excepts of
-    AdapterLoop._waiting_deliveries still name it as a delivery waiting. It
-    is an exception class only: no record is written for it and nothing
-    recovers from it.
+    AdapterLoop._order_due, and its callers add no handler
+    (docs/manual/ibkr-adapter.md, "What can go wrong"); run() then ends an
+    open incomplete-read episode, as at every stop for a person. A loader's
+    own relay.OutboxInvalid met there stays that class and counts as an
+    order due. It is an exception class only: no record is written for it
+    and nothing recovers from it.
     """
 
 

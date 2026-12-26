@@ -1164,6 +1164,11 @@ class AdapterLoop:
         adapter input in the outbox is named by its ID only while it is held:
         with the link ready (a reconciliation owed), it is sent at once.
         Anything unreadable is named as waiting (fail toward a page).
+
+        A known gap: its broad excepts also name the running check's refusal
+        (outbox_guard.WhileRunningRefused) as a delivery waiting, where
+        _order_due lets it stop the adapter (docs/manual/ibkr-adapter.md,
+        "What can go wrong").
         """
         names = []
         if self.delivery is not None:

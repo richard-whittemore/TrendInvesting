@@ -1,5 +1,5 @@
-"""The running check's refusal is a stop for a person, never an order due (ADR 0025, amended 2026-12-14,
-clarification 1; docs/manual/ibkr-adapter.md, "What can go wrong")."""
+"""The running check's refusal is a stop for a person, never an order due (docs/manual/ibkr-adapter.md,
+"The margin ratio" and "What can go wrong")."""
 import json
 import os
 import sys
@@ -12,6 +12,7 @@ adapter_dir = str(Path(__file__).resolve().parents[1])
 if adapter_dir not in sys.path:
     sys.path.insert(0, adapter_dir)
 
+import test_cli as cli_fixtures
 import test_delivery as fixtures
 import test_loop as loop_fixtures
 import loop as loop_module
@@ -54,6 +55,30 @@ class RefusalClassTests(unittest.TestCase):
                                  ("outbox stating a name twice", self.outbox.path, twice.encode())):
             with self.subTest(case):
                 self.assertIn("could not be read while running", self.refused(path, data))
+
+    def raised(self, target, error):
+        """What check_while_running raises when target's load raises error."""
+        from outbox_guard import check_while_running
+        with mock.patch.object(target, "load", side_effect=error), self.assertRaises(Exception) as caught:
+            check_while_running(self.pending, self.outbox)
+        return caught.exception
+
+    def test_every_loader_error_the_running_check_restates_as_an_outbox_invalid_is_its_refusal_class(self):
+        class NotJSONInvalid(json.JSONDecodeError, relay.OutboxInvalid):
+            """A decoder error that is also an OutboxInvalid: the not-JSON branch restates it as itself."""
+
+        for case, target, error, said in (
+                ("pending: a decoder error that is an OutboxInvalid", "pending", NotJSONInvalid("bad", "x", 0),
+                 "is not JSON"),
+                ("pending: the loader's own OutboxInvalid", "pending", relay.OutboxInvalid("stated twice"),
+                 "could not be read"),
+                ("pending: an odd loader error", "pending", KeyError("odd"), "could not be read"),
+                ("outbox: an odd loader error", "outbox", KeyError("odd"), "could not be read")):
+            with self.subTest(case):
+                err = self.raised(getattr(self, target), error)
+                self.assertIs(type(err), WhileRunningRefused)
+                self.assertIn(said, str(err))
+                self.assertIn("could not be read while running", str(err))
 
 
 class OrderDueRefusalTests(unittest.TestCase):
@@ -99,11 +124,50 @@ class OrderDueRefusalTests(unittest.TestCase):
     def test_a_guard_refusal_reading_the_settled_orders_stops_and_is_never_an_order_due(self):
         self.assert_refusal_stops(lambda loop: loop.pending, "settled_orders")
 
-    def test_a_guard_refusal_reading_the_run_chains_logs_stops_and_is_never_an_order_due(self):
-        for name in ("run_logs", "read_engine_log"):
-            with self.subTest(name):
-                self.setUp()
-                self.assert_refusal_stops(lambda loop: loop_module, name)
+    def test_a_guard_refusal_listing_the_run_chains_logs_stops_and_is_never_an_order_due(self):
+        self.assert_refusal_stops(lambda loop: loop_module, "run_logs")
+
+    def test_a_guard_refusal_reading_an_engine_log_stops_and_is_never_an_order_due(self):
+        self.assert_refusal_stops(lambda loop: loop_module, "read_engine_log")
+
+    def test_a_guard_refusal_met_by_a_step_with_an_episode_open_stops_run_with_nothing_written(self):
+        # The real path: step() reconciles, the read is incomplete again, and
+        # the refusal comes out of _order_due, through every caller and run().
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        refuse = WhileRunningRefused("Saved margin readings refused while running: synthetic")
+        armed = {}
+        real = loop._sent_unaccounted
+
+        def unaccounted(marks, broker):
+            if armed:
+                raise refuse
+            return real(marks, broker)
+
+        def should_stop():
+            if not armed:
+                # After start: an episode is open with no order due.
+                record = self.episode()
+                self.assertIsNotNone(record, "start opened an episode")
+                self.assertEqual(record["order_due"], "")
+                armed["files"] = self.saved(loop)
+                armed["counts"] = (loop._incomplete_due_reads, loop._owed_due_reads)
+                for name in ("record", "incomplete", "owed_cut_off"):
+                    patcher = mock.patch.object(loop._incomplete, name, wraps=getattr(loop._incomplete, name))
+                    armed[name] = patcher.start()
+                    self.addCleanup(patcher.stop)
+                armed["steps"] = 0
+            armed["steps"] += 1
+            return armed["steps"] > 200  # the back-off ends within about 60 steps
+        with mock.patch.object(loop, "_sent_unaccounted", side_effect=unaccounted), \
+                self.assertRaises(WhileRunningRefused) as caught:
+            loop.run(should_stop)
+        self.assertIs(caught.exception, refuse)
+        self.assertEqual(self.saved(loop), armed["files"], "the files are kept byte for byte")
+        for name in ("record", "incomplete", "owed_cut_off"):
+            armed[name].assert_not_called()
+        self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), armed["counts"], "no try is counted")
+        self.assertIsNone(self.episode(), "the stop for a person ends the open episode")
+        self.assertEqual(fake.placed, [])
 
     def test_a_guard_refusal_reading_the_journal_stops_and_is_never_an_order_due(self):
         self.assert_refusal_stops(lambda loop: loop, "_journalled")
@@ -131,6 +195,26 @@ class OrderDueRefusalTests(unittest.TestCase):
             with self.subTest(name):
                 with mock.patch.object(target, name, side_effect=relay.OutboxInvalid("stated twice")):
                     self.assertIn(said, loop._order_due(clean, none_open))
+
+
+class StopLineTests(unittest.TestCase):
+    """The command prints the refusal's stop line the manual promises ("What can go wrong")."""
+
+    setUp = cli_fixtures.CommandTests.setUp
+    write_config = cli_fixtures.CommandTests.write_config
+    argv = cli_fixtures.CommandTests.argv
+    api = cli_fixtures.CommandTests.api
+    run_main = cli_fixtures.CommandTests.run_main
+
+    def test_a_guard_refusal_inside_the_order_due_judgement_stops_the_command_with_its_own_stop_line(self):
+        # Cash left out of the account read: the read is incomplete, so the
+        # start judges whether an order is due, and meets the refusal there.
+        self.fake.summary = cli_fixtures.SUMMARY[:1]
+        with mock.patch.object(loop_module.AdapterLoop, "_sent_unaccounted",
+                               side_effect=WhileRunningRefused("Saved margin readings refused while running: synthetic")):
+            self.assertEqual(self.run_main(self.argv()), 1)
+        self.assertIn("adapter stopped: WhileRunningRefused: Saved margin readings refused while running: synthetic",
+                      self.err.getvalue())
 
 
 if __name__ == "__main__":
