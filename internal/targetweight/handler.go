@@ -758,7 +758,11 @@ func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 	case event.KillSwitchEventType:
 		return nil, h.applyKillSwitch(in)
 	case event.BrokerSnapshotEventType:
-		return h.applyBrokerSnapshot(in)
+		p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
+		if err != nil {
+			return nil, err
+		}
+		return h.applyBrokerSnapshot(in, p)
 	case event.MarginReadingEventType:
 		return h.applyMarginReading(in)
 	case event.CompletedBarEventType:
@@ -1618,14 +1622,11 @@ func (h *Handler) applyAcknowledgement(in event.Envelope) error {
 	return nil
 }
 
-// applyBrokerSnapshot records the latest broker observation and journals the
-// margin alarm when its level changes; an alarm turning urgent fires the sale
-// back to 98%. Its emissions are timed at the snapshot.
-func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, error) {
-	p, err := decodeVersions[event.BrokerSnapshotPayload](in, event.BrokerSnapshotVersions())
-	if err != nil {
-		return nil, err
-	}
+// applyBrokerSnapshot records the latest broker observation p, decoded from
+// in by its caller, and journals the margin alarm when its level changes; an
+// alarm turning urgent fires the sale back to 98%. Its emissions are timed
+// at the snapshot.
+func (h *Handler) applyBrokerSnapshot(in event.Envelope, p event.BrokerSnapshotPayload) ([]event.Envelope, error) {
 	if err := h.normalizeBroker(&p); err != nil {
 		return nil, err
 	}
