@@ -49,10 +49,16 @@ func accountResultEntry(t *testing.T, account, id, input, c string) journal.Entr
 func checkCashOutcomes(t *testing.T, history []journal.Entry, proposal event.OperatorRunApprovedPayload, approvalError ...string) {
 	t.Helper()
 	const log = "run-1.log"
-	result := func(id, classification string) journal.Entry {
-		return accountResultEntry(t, proposal.AccountID, id, "reconciliation:7", classification)
+	// A later reading settles the pending difference under risklimit's
+	// settlement ID (its own result's ID, ":pending-cash:" and the pending
+	// input), never as a second result of the pending input's own.
+	result := func(id, input, classification string) journal.Entry {
+		return accountResultEntry(t, proposal.AccountID, id, input, classification)
 	}
-	pending := result("result:pending", event.ReconciliationPendingCashRead)
+	pendingIn := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	laterIn := reconciliationInput(t, "reconciliation:8", settlementTime(10))
+	trigger := "reconciliation-result:" + proposal.AccountID + ":reconciliation:8"
+	pending := caused(result("reconciliation-result:"+proposal.AccountID+":reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), pendingIn)
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	check := func(name string, results []journal.Entry, startingBook *event.StartingBook, cashError string) {
 		t.Helper()
@@ -78,12 +84,12 @@ func checkCashOutcomes(t *testing.T, history []journal.Entry, proposal event.Ope
 	for _, startingBook := range []*event.StartingBook{nil, book} {
 		check("none", nil, startingBook, "")
 		for _, settled := range []string{event.ReconciliationExplained, event.ReconciliationUnexplained} {
-			check(settled, []journal.Entry{pending, result("result:settled", settled)}, startingBook, "")
+			check(settled, []journal.Entry{pendingIn, pending, laterIn, caused(result(trigger+":pending-cash:reconciliation:7", "reconciliation:7", settled), laterIn), caused(result(trigger, "reconciliation:8", event.ReconciliationExplained), laterIn)}, startingBook, "")
 		}
-		check("unreadable", []journal.Entry{atVersion(pending, 0)}, startingBook, "result:pending in run-1.log")
+		check("unreadable", []journal.Entry{pendingIn, atVersion(pending, 0)}, startingBook, pending.Envelope.ID+" in run-1.log")
 	}
-	check("pending", []journal.Entry{pending}, nil, "reconciliation morning:2026-10-20 (input reconciliation:7) found -500.00 USD")
-	check("pending", []journal.Entry{pending}, book, "")
+	check("pending", []journal.Entry{pendingIn, pending}, nil, "reconciliation morning:2026-10-20 (input reconciliation:7) found -500.00 USD")
+	check("pending", []journal.Entry{pendingIn, pending}, book, "")
 }
 
 // Only an approval input counts as an offer, and a Momentum acceptance
@@ -160,7 +166,8 @@ func freshRequest() restart.ApprovalRequest {
 }
 
 func TestAFreshRunIsRefusedWhileACashDifferenceIsPendingUnlessItStatesTheBook(t *testing.T) {
-	pending := []journal.Entry{resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)}
+	in := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	pending := []journal.Entry{in, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in)}
 	end, err := restart.ReadEndState(pending, "joint", "run-1.log")
 	if err != nil {
 		t.Fatal(err)
@@ -191,9 +198,11 @@ func TestAFreshRunIsRefusedWhileACashDifferenceIsPendingUnlessItStatesTheBook(t 
 
 func TestADecidedPendingCashDifferenceIsNoBarToAFreshRun(t *testing.T) {
 	for _, settled := range []string{event.ReconciliationExplained, event.ReconciliationUnexplained} {
+		in7, in8 := reconciliationInput(t, "reconciliation:7", settlementTime(9)), reconciliationInput(t, "reconciliation:8", settlementTime(10))
 		entries := []journal.Entry{
-			resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead),
-			resultEntry(t, "reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7", "reconciliation:7", settled),
+			in7, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in7),
+			in8, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7", "reconciliation:7", settled), in8),
+			caused(resultEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:8", event.ReconciliationExplained), in8),
 		}
 		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
 		if err != nil || len(end.PendingCash) != 0 {
@@ -217,10 +226,11 @@ func TestADecidedPendingCashDifferenceIsNoBarToAFreshRun(t *testing.T) {
 // reading both refuse, naming the record.
 func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
 	const id = "reconciliation-result:joint:reconciliation:7"
-	pending := resultEntry(t, id, "reconciliation:7", event.ReconciliationPendingCashRead)
+	in := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	pending := caused(resultEntry(t, id, "reconciliation:7", event.ReconciliationPendingCashRead), in)
 	fractional := edited(t, pending, event.ReconciliationResultFractionalVersion, func(keys map[string]any) { keys["quantity_scale"] = event.FractionalQuantityScale })
 	for _, entry := range []journal.Entry{pending, fractional} {
-		if end, err := restart.ReadEndState([]journal.Entry{entry}, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 1 {
+		if end, err := restart.ReadEndState([]journal.Entry{in, entry}, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 1 {
 			t.Errorf("version %d: pending %+v, %v; want the one difference", entry.Envelope.SchemaVersion, end.PendingCash, err)
 		}
 	}
@@ -229,7 +239,7 @@ func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
 		"a later version":   edited(t, pending, event.ReconciliationResultFractionalVersion+1, nil),
 		"no classification": edited(t, pending, event.ReconciliationResultSchemaVersion, func(keys map[string]any) { delete(keys, "classification") }),
 	} {
-		entries := []journal.Entry{entry}
+		entries := []journal.Entry{in, entry}
 		if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id+" in run-1.log") {
 			t.Errorf("%s: ReadEndState = %v, want a refusal naming %s", name, err, id)
 		}
@@ -271,14 +281,16 @@ func settlementEntry(t *testing.T, trigger, input, c string) journal.Entry {
 // 0019, note of 2026-12-25).
 func TestOnlyExplainedOrUnexplainedSettlesAPendingDifference(t *testing.T) {
 	const log = "run-1.log"
-	pending := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)
+	in7, in8 := reconciliationInput(t, "reconciliation:7", settlementTime(9)), reconciliationInput(t, "reconciliation:8", settlementTime(10))
+	pending := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in7)
+	own := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:8", event.ReconciliationExplained), in8)
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for _, c := range []string{event.ReconciliationMatched, event.ReconciliationUnverifiable, event.ReconciliationPendingCashRead} {
-		settlement := settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", c)
+		settlement := caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", c), in8)
 		for _, startingBook := range []*event.StartingBook{nil, book} {
 			proposal := boostApprovalPayload(false, false)
 			proposal.StartingBook = startingBook
-			err := restart.CheckPendingCash([]journal.Entry{pending, settlement}, proposal, log)
+			err := restart.CheckPendingCash([]journal.Entry{in7, pending, in8, settlement, own}, proposal, log)
 			for _, part := range []string{log, settlement.Envelope.ID, "settles a pending cash difference only explained or unexplained", "stop for a person"} {
 				if err == nil || !strings.Contains(err.Error(), part) {
 					t.Errorf("CheckPendingCash(settlement %s, book=%t) = %v, want %q", c, startingBook != nil, err, part)
@@ -294,18 +306,26 @@ func TestOnlyExplainedOrUnexplainedSettlesAPendingDifference(t *testing.T) {
 // starting book is stated (ADR 0019, note of 2026-12-25).
 func TestASettlementOfNoOpenPendingRefusesTheFreshRun(t *testing.T) {
 	const log = "run-1.log"
-	pending := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead)
-	matched := resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationExplained)
-	settle := func(trigger string) journal.Entry {
-		return settlementEntry(t, "reconciliation-result:joint:"+trigger, "reconciliation:7", event.ReconciliationExplained)
+	in7 := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	pending := []journal.Entry{in7, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), in7)}
+	matched := []journal.Entry{in7, caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationExplained), in7)}
+	// settle is the group of the later input trigger, read at hour h,
+	// settling reconciliation:7 once per count before its own result.
+	settle := func(trigger string, h, count int) []journal.Entry {
+		in := reconciliationInput(t, trigger, settlementTime(h))
+		group := []journal.Entry{in}
+		for range count {
+			group = append(group, caused(settlementEntry(t, "reconciliation-result:joint:"+trigger, "reconciliation:7", event.ReconciliationExplained), in))
+		}
+		return append(group, caused(resultEntry(t, "reconciliation-result:joint:"+trigger, trigger, event.ReconciliationExplained), in))
 	}
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for name, entries := range map[string][]journal.Entry{
-		"missing":                     {settle("reconciliation:8")},
-		"never pending":               {matched, settle("reconciliation:8")},
-		"already settled":             {pending, settle("reconciliation:8"), settle("reconciliation:8")},
-		"already settled later group": {pending, settle("reconciliation:8"), settle("reconciliation:9")},
-		"pending later in the log":    {settle("reconciliation:8"), pending},
+		"missing":                     settle("reconciliation:8", 10, 1),
+		"never pending":               slices.Concat(matched, settle("reconciliation:8", 10, 1)),
+		"already settled":             slices.Concat(pending, settle("reconciliation:8", 10, 2)),
+		"already settled later group": slices.Concat(pending, settle("reconciliation:8", 10, 1), settle("reconciliation:9", 11, 1)),
+		"pending later in the log":    slices.Concat(settle("reconciliation:8", 10, 1), pending),
 	} {
 		for _, startingBook := range []*event.StartingBook{nil, book} {
 			proposal := boostApprovalPayload(false, false)
@@ -628,10 +648,10 @@ func TestASettlementsReadingIsReadWholeOrTheFreshRunIsRefused(t *testing.T) {
 		"snapshot undecodable":          {slices.Concat([]journal.Entry{in7, pending}, settled(payload(snapshotInput(t, "snapshot:8", settlementTime(10)), `[]`))), "decode snapshot:8 in run-1.log"},
 		"another input type":            {slices.Concat([]journal.Entry{in7, pending}, settled(killSwitchEntry(t, "kill:8", true))), "a reconciliation result stands in the group of a " + event.KillSwitchEventType + " input"},
 		"pending input unreadable":      {[]journal.Entry{atVersion(in7, 0), pending}, "reconciliation:7 in run-1.log is at schema version 0"},
-		// A settlement recorded with no group (no causation) is the last
-		// record: the repeat it owes is never read.
-		"log ends owing a repeat": {[]journal.Entry{in7, pending, in8, repeat,
-			family(t, settlementEntry(t, "reconciliation-result:joint:reconciliation:9", "reconciliation:7", event.ReconciliationExplained), "r:7", "")}, "repeat reconciliation:8 of its family is not settled with its original"},
+		// A snapshot group's settlement of the original is the last record:
+		// the repeat it owes is never read.
+		"log ends owing a repeat": {[]journal.Entry{in7, pending, in8, repeat, snapshotInput(t, "snapshot:9", settlementTime(11)),
+			caused(family(t, settlementEntry(t, "reconciliation-result:joint:snapshot:9", "reconciliation:7", event.ReconciliationExplained), "r:7", ""), snapshotInput(t, "snapshot:9", settlementTime(11)))}, "repeat reconciliation:8 of its family is not settled with its original"},
 	} {
 		for _, startingBook := range []*event.StartingBook{nil, book} {
 			proposal := boostApprovalPayload(false, false)
@@ -644,5 +664,86 @@ func TestASettlementsReadingIsReadWholeOrTheFreshRunIsRefused(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A reconciliation input has one result of its own; a second, identical or
+// conflicting, in its group or in a later group naming the same input, would
+// leave the reader to pick first or last, so the approval is refused
+// whether or not a starting book is stated (ADR 0019, note of 2026-12-25).
+func TestTwoResultsForOneReconciliationRefuseTheFreshRun(t *testing.T) {
+	const log = "run-1.log"
+	in := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	// A later snapshot group: under a reconciliation group the input it
+	// names would refuse first as outside its group.
+	laterIn := snapshotInput(t, "snapshot:8", settlementTime(10))
+	const id = "reconciliation-result:joint:reconciliation:7"
+	own := func(c string) journal.Entry { return caused(resultEntry(t, id, "reconciliation:7", c), in) }
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for name, entries := range map[string][]journal.Entry{
+		"identical":               {in, own(event.ReconciliationPendingCashRead), own(event.ReconciliationPendingCashRead)},
+		"conflicting":             {in, own(event.ReconciliationPendingCashRead), own(event.ReconciliationExplained)},
+		"second in a later group": {in, own(event.ReconciliationExplained), laterIn, caused(resultEntry(t, "reconciliation-result:joint:snapshot:8", "reconciliation:7", event.ReconciliationExplained), laterIn)},
+	} {
+		for _, startingBook := range []*event.StartingBook{nil, book} {
+			proposal := boostApprovalPayload(false, false)
+			proposal.StartingBook = startingBook
+			err := restart.CheckPendingCash(entries, proposal, log)
+			for _, part := range []string{log, "reconciliation:7", "more than one result of its own", "stop for a person"} {
+				if err == nil || !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckPendingCash(%s, book=%t) = %v, want %q", name, startingBook != nil, err, part)
+					break
+				}
+			}
+		}
+	}
+}
+
+// A reconciliation result stands in the group of the input that caused it,
+// under the ID risklimit gives it there: its own result
+// reconciliation-result:<account>:<input> naming that input, a settlement
+// that ID, ":pending-cash:" and the pending input. A result naming no
+// causing input, or one not in the log, or carrying another ID or input, is
+// a broken group, refused whether or not a starting book is stated (ADR
+// 0019, note of 2026-12-25).
+func TestAResultOutsideItsGroupRefusesTheFreshRun(t *testing.T) {
+	const log = "run-1.log"
+	pendingIn := reconciliationInput(t, "reconciliation:7", settlementTime(9))
+	pending := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), pendingIn)
+	later := reconciliationInput(t, "reconciliation:8", settlementTime(10))
+	settle := func(trigger string) journal.Entry {
+		return caused(settlementEntry(t, trigger, "reconciliation:7", event.ReconciliationExplained), later)
+	}
+	own := func(id, input string) journal.Entry {
+		return caused(resultEntry(t, id, input, event.ReconciliationExplained), later)
+	}
+	uncaused := pending
+	uncaused.Envelope.CausationID = ""
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	for name, c := range map[string]struct {
+		entries []journal.Entry
+		want    string
+	}{
+		"no causation":             {[]journal.Entry{uncaused}, "it names no reconciliation input that caused it"},
+		"causing input not in log": {[]journal.Entry{pending}, "its group's input reconciliation:7 is not in this log"},
+		"own result ID":            {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:9", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8"},
+		"own input_id":             {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:8", "reconciliation:9")}, "it names input reconciliation:9, not its group's reconciliation:8"},
+		"settlement result ID":     {[]journal.Entry{pendingIn, pending, later, settle("reconciliation-result:joint:reconciliation:9"), own("reconciliation-result:joint:reconciliation:8", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7"},
+	} {
+		for _, startingBook := range []*event.StartingBook{nil, book} {
+			proposal := boostApprovalPayload(false, false)
+			proposal.StartingBook = startingBook
+			err := restart.CheckPendingCash(c.entries, proposal, log)
+			for _, part := range []string{log, c.want, "stop for a person"} {
+				if err == nil || !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckPendingCash(%s, book=%t) = %v, want %q", name, startingBook != nil, err, part)
+					break
+				}
+			}
+		}
+	}
+	// The same groups whole are no bar.
+	if err := restart.CheckPendingCash([]journal.Entry{pendingIn, pending, later, settle("reconciliation-result:joint:reconciliation:8"), own("reconciliation-result:joint:reconciliation:8", "reconciliation:8")}, boostApprovalPayload(false, false), log); err != nil {
+		t.Errorf("CheckPendingCash(whole) = %v, want nil", err)
 	}
 }

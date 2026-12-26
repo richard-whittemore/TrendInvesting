@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,17 +60,32 @@ func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
 // result is an undecided difference a fresh run must not forget, and a
 // result that is not pending leaves none (ADR 0019, amended 2026-10-21).
 func TestTheRestartCheckReadsTheEnginesPendingCashFixture(t *testing.T) {
+	// Each fixture stands in the group of the reconciliation that caused it.
+	in1, in2 := reconciliationInput(t, "reconciliation:1", settlementTime(9)), reconciliationInput(t, "reconciliation:2", settlementTime(10))
 	for name, want := range map[string][]restart.PendingCashRead{
 		"reconciliation-result-pending.json": {{InputID: "reconciliation:1", ReconciliationID: "morning:1", Residual: -1234, Currency: "USD"}},
 		"reconciliation-result.json":         nil,
 	} {
-		end, err := restart.ReadEndState([]journal.Entry{engineWireFixture(t, name)}, "joint", "run-1.log")
+		fixture := engineWireFixture(t, name)
+		in := in1
+		if fixture.Envelope.CausationID != in1.Envelope.ID {
+			in = snapshotInput(t, fixture.Envelope.CausationID, settlementTime(21))
+		}
+		end, err := restart.ReadEndState([]journal.Entry{in, fixture}, "joint", "run-1.log")
 		if err != nil || !slices.Equal(end.PendingCash, want) {
 			t.Errorf("%s: read %+v, %v; want %+v", name, end.PendingCash, err, want)
 		}
 	}
-	// The matched result of the same input decides the difference.
-	decided := []journal.Entry{engineWireFixture(t, "reconciliation-result-pending.json"), engineWireFixture(t, "reconciliation-result-matched.json")}
+	// A later reading's settlement of the same input decides the difference;
+	// the engine never writes a second result of the pending input's own.
+	decided := []journal.Entry{in1, engineWireFixture(t, "reconciliation-result-pending.json"), in2,
+		caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:2", "reconciliation:1", event.ReconciliationExplained), in2),
+		caused(resultEntry(t, "reconciliation-result:joint:reconciliation:2", "reconciliation:2", event.ReconciliationExplained), in2)}
+	// Two results of its own for the one input refuse (ADR 0019, note of 2026-12-25).
+	twice := []journal.Entry{in1, engineWireFixture(t, "reconciliation-result-pending.json"), engineWireFixture(t, "reconciliation-result-matched.json")}
+	if _, err := restart.ReadEndState(twice, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "more than one result of its own") {
+		t.Errorf("two results of its own: %v; want a refusal", err)
+	}
 	if end, err := restart.ReadEndState(decided, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 0 {
 		t.Errorf("decided: read %+v, %v; want none pending", end.PendingCash, err)
 	}

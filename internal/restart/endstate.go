@@ -1064,12 +1064,13 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // pending-cash-read) with no later result deciding it: one for the same
 // reconciliation input, explained or unexplained (risklimit's settlement).
 // A result that cannot be read at its schema version refuses, naming it in
-// logName (readDecision), and so does a settlement of a pending difference
+// logName (readDecision), and so does a result outside its group (inGroup),
+// a settlement of a pending difference
 // classified other than explained or unexplained, or naming no pending
 // difference still open earlier in the log, or standing out of order
 // (settlementInOrder), or breaking its repeat family (familyInOrder,
 // opensInFamily), and so does a reconciliation input with no result of its
-// own (ADR 0019, note of 2026-12-25).
+// own or more than one (ADR 0019, note of 2026-12-25).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	// A committed reconciliation input has its own result after it, not only
 	// settlements; checked before any settlement applies (ADR 0019, note of
@@ -1106,8 +1107,8 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 	var pending []PendingCashRead
 	// open holds, by pending input, the group each open pending difference
 	// stands in and its family original's reading time; ownSeen the groups
-	// whose own result has been read.
-	open, ownSeen := map[string]openPending{}, map[string]bool{}
+	// whose own result has been read; ownInput the inputs given one.
+	open, ownSeen, ownInput := map[string]openPending{}, map[string]bool{}, map[string]bool{}
 	// expect holds the settlements of a family's repeats still owed, at once
 	// and in the same group, after its original's settlement.
 	var expect []repeatSettlement
@@ -1121,13 +1122,25 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 			return nil, err
 		}
 		settles := strings.Contains(env.ID, pendingCashSettlementMark)
+		if err := inGroup(env, p, settles, inputs, logName); err != nil {
+			return nil, err
+		}
+		// One result of its own per reconciliation input, whatever its group:
+		// a second would leave the reader to pick first or last (ADR 0019,
+		// note of 2026-12-25).
+		if !settles && ownInput[p.InputID] {
+			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("input %s has more than one result of its own", p.InputID))
+		}
+		if !settles {
+			ownInput[p.InputID] = true
+		}
 		if strings.Contains(env.ID, pendingCashSettlementMark) && p.Classification != event.ReconciliationExplained && p.Classification != event.ReconciliationUnexplained {
 			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles a pending cash difference only explained or unexplained, and it is %s", p.Classification))
 		}
 		if strings.Contains(env.ID, pendingCashSettlementMark) && !slices.ContainsFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID }) {
 			return nil, brokenGroup(logName, env.ID, fmt.Sprintf("it settles no open pending cash difference earlier in this log (input %s)", p.InputID))
 		}
-		if settles && env.CausationID != "" {
+		if settles {
 			if err := settlementInOrder(env, open[p.InputID], ownSeen, inputs, logName); err != nil {
 				return nil, err
 			}
@@ -1135,7 +1148,7 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if expect, err = familyInOrder(env, p, settles, expect, open, pending, logName); err != nil {
 			return nil, err
 		}
-		if !settles && env.CausationID != "" {
+		if !settles {
 			ownSeen[env.CausationID] = true
 		}
 		if p.Classification != event.ReconciliationPendingCashRead {
@@ -1174,6 +1187,36 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		return nil, brokenGroup(logName, expect[0].original, fmt.Sprintf("repeat %s of its family is not settled with its original", expect[0].inputID))
 	}
 	return pending, nil
+}
+
+// inGroup refuses a reconciliation result env (payload p) that names no
+// causing input, or one not in the log, or that, in the group of an
+// account.reconciliation, carries another ID than risklimit gives it there
+// (reconciliation-result:<account>:<input>, and for a settlement that ID,
+// ":pending-cash:" and the pending input) or, as the group's own result,
+// names another input (ADR 0019, note of 2026-12-25).
+func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bool, inputs map[string]event.Envelope, logName string) error {
+	if env.CausationID == "" {
+		return brokenGroup(logName, env.ID, "it names no reconciliation input that caused it")
+	}
+	in, ok := inputs[env.CausationID]
+	if !ok {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input %s is not in this log", env.CausationID))
+	}
+	if in.Type != event.ReconciliationEventType {
+		return nil
+	}
+	want := "reconciliation-result:" + p.AccountID + ":" + in.ID
+	if settles {
+		want += pendingCashSettlementMark + p.InputID
+	}
+	if env.ID != want {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its ID is not %s", want))
+	}
+	if !settles && p.InputID != in.ID {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("it names input %s, not its group's %s", p.InputID, in.ID))
+	}
+	return nil
 }
 
 // repeatSettlement is a settlement a family's original settlement owes next:
@@ -1243,7 +1286,7 @@ type openPending struct {
 
 // settlementInOrder refuses a settlement env of the pending difference o
 // that stands in o's own group, after its group's own result, or in a group
-// whose input is not in the log or, read at its recorded version, is not
+// whose input, read at its recorded version, is not
 // read after the family original's pending reading (ADR 0019, note of 2026-12-25; ADR 0015).
 func settlementInOrder(env event.Envelope, o openPending, ownSeen map[string]bool, inputs map[string]event.Envelope, logName string) error {
 	if env.CausationID == o.group {
@@ -1252,11 +1295,8 @@ func settlementInOrder(env event.Envelope, o openPending, ownSeen map[string]boo
 	if ownSeen[env.CausationID] {
 		return brokenGroup(logName, env.ID, "it stands after its group's own result")
 	}
-	in, ok := inputs[env.CausationID]
-	if !ok {
-		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input %s is not in this log", env.CausationID))
-	}
-	asOf, err := inputAsOf(in, logName)
+	// inGroup has found the group's input in the log.
+	asOf, err := inputAsOf(inputs[env.CausationID], logName)
 	if err != nil {
 		return err
 	}
