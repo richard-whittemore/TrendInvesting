@@ -1247,7 +1247,8 @@ The delivery rules:
 - **A page always means an incident.** Pushover pages you for every
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
-  else: never to Pushover, and never to the public ntfy.sh relay, which
+  else: never to Pushover, and never to the public ntfy.sh relay (however its
+  address is spelled, including with a trailing dot), which
   anyone who learns the topic can read. A summary never opens an incident and
   is never resolved.
 - With no ntfy server of your own taking the summary (ntfy absent, only the
