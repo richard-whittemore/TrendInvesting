@@ -497,9 +497,15 @@ liquidation):
    read, either way the text says instead what the gate refuses in that
    state: Halted refuses every order, and an engaged kill switch every order
    (in the joint account, both but the one sale back to 98%); Degraded
-   refuses every buy and the sells its scope freezes ([alerts and the
+   refuses every buy and the sells its scope freezes; an unreadable kill
+   switch record gives what the state refuses for certain, then what an
+   engaged switch would. The closing clause follows the state: a Degraded
+   account's scope takes in cash if the difference is unexplained, and a
+   Halted account stays Halted ([alerts and the
    dashboard](alerts-and-dashboard.md), the pending-cash-read row, has the
-   words). The public relay's copy leaves the amount out.
+   words). The private text keeps the gate's figures but, outside Normal or
+   with the kill switch not off, not the gate's own words on buys. The
+   public relay's copy leaves the amount out.
 2. **The next morning**, the Flex reader runs first (5:30), and records the
    transfer if IBKR's statement already shows it; the adapter's reading then
    finds it explained. If the statement does not show it yet, the adapter

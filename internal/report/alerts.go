@@ -1038,26 +1038,44 @@ func (d *stateDetails) of(detail string) string {
 func pendingCashAlert(account string, boost bool, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays bool, killed killSwitch, withheld bool) Alert {
 	key := "reconciliation:" + e.ID + "@" + account
 	residual := cashResidual(p)
-	direction, buys := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it"
+	// withholds is what the cash read refuses for certain whatever the kill
+	// switch is: every buy while a decrease is undecided.
+	direction, buys, withholds := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it", ""
 	if withheld {
-		buys = "buys are withheld while an earlier cash decrease is undecided, and sells and exits continue"
+		withholds = "buys are withheld while an earlier cash decrease is undecided"
 	}
 	if residual < 0 {
-		direction, buys = "a decrease, like a withdrawal", "buys are withheld until the reader explains it, and sells and exits continue"
+		direction, withholds = "a decrease, like a withdrawal", "buys are withheld until the reader explains it"
 	}
-	if refused := refusedOutsideNormal(boost, after, killed); refused != "" {
-		buys = refused
+	if withholds != "" {
+		buys = withholds + ", and sells and exits continue"
+	}
+	detail := p.Detail
+	if refused := refusedOutsideNormal(boost, after, killed, withholds); refused != "" {
+		// The gate's detail states the cash read's effect on buys as if
+		// nothing else refused them, so only its figures are kept.
+		buys, detail = refused, withoutBuyEffect(detail)
 	}
 	day := at.In(nysecalendar.NewYork).Format(time.DateOnly)
 	verb := "is"
 	if stays {
 		verb = "stays"
 	}
-	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; it becomes Degraded if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
-		direction, day, verb, after.name(), buys, day, event.PendingCashReadSessions)
-	if after.state == event.EngineStateDegraded && killed == killOff {
+	// An unexplained difference is Degraded on cash: it widens a Degraded
+	// scope to cash, and Halted overrides it (ADR 0019; risklimit.Gate.tighten).
+	becomes := "it becomes Degraded"
+	switch after.state {
+	case event.EngineStateHalted:
+		becomes = "it stays Halted"
+	case event.EngineStateDegraded:
+		becomes = "its Degraded scope takes in cash"
+	}
+	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; %s if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
+		direction, day, verb, after.name(), buys, becomes, day, event.PendingCashReadSessions)
+	if after.state == event.EngineStateDegraded && killed != killEngaged {
 		// The gate was told no unknown order, so the advice to treat their
-		// instruments as frozen comes with what stops them (unknownOrdersNote).
+		// instruments as frozen comes with what stops them (unknownOrdersNote),
+		// unless the kill switch already does.
 		rest += after.unknownOrdersNote(boost)
 	}
 	noAction := residual > 0 && !withheld && killed == killOff && (after.state == "" || after.state == event.EngineStateNormal)
@@ -1069,7 +1087,7 @@ func pendingCashAlert(account string, boost bool, e event.Envelope, p event.Reco
 	return Alert{
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
-		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, p.Detail, end),
+		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
 }
@@ -1092,26 +1110,56 @@ const (
 // (boost; ADR 0019, amended 2026-10-15 and 2026-10-16); then Degraded refuses
 // every buy and the orders of the instruments its scope freezes (ADR 0019,
 // amended 2026-09-24), every sell sized from IBKR's latest holding. A
-// kill-switch record that does not read may be engaged. It is "" on a Normal
-// account with the kill switch off, where the cash read alone decides.
-func refusedOutsideNormal(boost bool, after gateState, killed killSwitch) string {
+// kill-switch record that does not read may be engaged: what Degraded, or on a
+// Normal account withholds (the cash read's refusal of buys), refuses for
+// certain comes first, then what an engaged switch would. It is "" on a
+// Normal account with the kill switch off, where the cash read alone decides.
+func refusedOutsideNormal(boost bool, after gateState, killed killSwitch, withholds string) string {
 	all := "every order is refused: buys, sells and exits"
 	if boost {
 		all = "every order is refused but the one sale back to 98%: buys and every other sell"
 	}
+	certain := withholds
 	switch {
 	case after.state == event.EngineStateHalted:
 		return "while it is Halted " + all
 	case killed == killEngaged:
 		return "the kill switch is engaged, so " + all
-	case killed == killUnread:
-		return "the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + all
 	case after.state == event.EngineStateDegraded && after.cashOnly():
-		return "while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding"
+		certain = "while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding"
 	case after.state == event.EngineStateDegraded:
-		return "while it is Degraded every buy is refused; " + after.frozen() + degradedSale(boost, "; ") + strings.TrimSuffix(after.otherSells(), ".")
+		certain = "while it is Degraded every buy is refused; " + after.frozen() + degradedSale(boost, "; ") + strings.TrimSuffix(after.otherSells(), ".")
 	}
-	return ""
+	if killed != killUnread {
+		if after.state == event.EngineStateDegraded {
+			return certain
+		}
+		return ""
+	}
+	unread := "the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + all
+	if certain == "" {
+		return unread
+	}
+	return certain + "; " + unread
+}
+
+// withoutBuyEffect is the risk gate's pending-cash-read detail without the
+// effect on buys it gives after the direction ("like a deposit: ..." up to
+// the next clause), which holds only on a Normal account with the kill
+// switch off (risklimit.Gate.Reconcile); detail unchanged when it has none.
+func withoutBuyEffect(detail string) string {
+	for _, like := range []string{"like a deposit", "like a withdrawal"} {
+		i := strings.Index(detail, like+": ")
+		if i < 0 {
+			continue
+		}
+		from := i + len(like)
+		if j := strings.Index(detail[from:], "; "); j >= 0 {
+			return detail[:from] + detail[from+j:]
+		}
+		return detail[:from]
+	}
+	return detail
 }
 
 // cashResidual is the cash p found unexplained, in cents.
