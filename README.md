@@ -353,6 +353,18 @@ line. `ti-release` now needs `timeout`, which the
 server has; without it nothing is installed ([server](docs/manual/server.md),
 "If a release fails part way").
 
+**Engine recovery checks a record of what was kept (built, not yet installed
+on the server).** Each `--engine` install now writes `engine-set` last in its
+engine snapshot, giving the digest of the engine, `operator` and BUILD it kept
+(or `absent`). After a failed `--engine` install or `--engine --rollback`,
+recovery puts them back only when every file matches that record; otherwise
+it changes nothing, keeps the install unfinished and says the build
+`could NOT be put back`. A snapshot from an older `ti-release` has no record:
+recovery refuses it (roll forward with `sudo ti-release --engine <tag>` at the
+approved fresh run), and `--status` shows `engine before last --engine:
+invalid` until the next `--engine` install ([server](docs/manual/server.md),
+"If a release fails part way").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under

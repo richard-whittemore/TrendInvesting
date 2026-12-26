@@ -667,6 +667,57 @@ engine_set_changed() {
   return 1
 }
 
+# read_engine_set DIR: DIR/engine-set, the record keep_engine writes last in
+# its snapshot, is a regular file of exactly three lines, "ti-engine X",
+# "operator X" and "BUILD X" in that order, each X a SHA-256 or "absent" (not
+# kept); set_engine, set_operator and set_build get the three. Anything else
+# fails, so a snapshot without a whole record is never trusted
+# (docs/manual/server.md, "If a release fails part way").
+read_engine_set() {
+  local f=$1/engine-set n1 n2 n3 v
+  set_engine='' set_operator='' set_build=''
+  { test ! -L "$f" && test -f "$f" && test -r "$f"; } || return 1
+  { read -r n1 set_engine && read -r n2 set_operator && read -r n3 set_build; } <"$f" 2>/dev/null || return 1
+  test "$n1 $n2 $n3" = "ti-engine operator BUILD" || return 1
+  for v in "$set_engine" "$set_operator" "$set_build"; do
+    test "$v" = absent && continue
+    test "${#v}" = 64 || return 1
+    case $v in *[!0-9a-f]*) return 1 ;; esac
+  done
+  printf 'ti-engine %s\noperator %s\nBUILD %s\n' "$set_engine" "$set_operator" "$set_build" | cmp -s - "$f"
+}
+
+# engine_set_problem DIR: why DIR does not hold exactly what its engine-set
+# records, else nothing. A file recorded absent must not be there, and each
+# recorded file must be a regular file with that digest; an operator is kept
+# only beside an engine.
+engine_set_problem() {
+  local d=$1 f want
+  if ! read_engine_set "$d"; then
+    echo "has no whole, readable engine-set record (an older ti-release made it, or the record was lost or damaged), so it cannot say what it holds; do not restore from it by hand: roll forward with sudo ti-release --engine <tag> at the approved fresh run"
+    return 0
+  fi
+  if test "$set_engine" = absent && test "$set_operator" != absent; then
+    echo "has an engine-set that records an operator but no ti-engine (an operator is kept only beside an engine), so it is damaged"
+    return 0
+  fi
+  for f in ti-engine operator BUILD; do
+    case $f in ti-engine) want=$set_engine ;; operator) want=$set_operator ;; BUILD) want=$set_build ;; esac
+    if test -L "$d/$f"; then
+      echo "is damaged: its $f is a symbolic link, so it cannot be checked"
+      return 0
+    elif test "$want" = absent; then
+      if test -e "$d/$f"; then echo "holds a $f its engine-set records as not kept, so it is damaged"; return 0; fi
+    elif test ! -f "$d/$f"; then
+      echo "has lost the $f its engine-set records, so it is damaged"
+      return 0
+    elif test "$(sha "$d/$f")" != "$want"; then
+      echo "holds a $f that does not match its engine-set, so it is damaged"
+      return 0
+    fi
+  done
+}
+
 # say_proved ENGINE CURRENT SOURCE: operator matches the engine; it is held back
 # unless the current build is the one that has both, or the hand-installed one
 # (initial), or there is none.
@@ -875,8 +926,12 @@ if test "$mode" = status; then
   for p in $programs; do echo "  $p: $(tag_of "$p")"; done
   if valid_build_identity "$bin/BUILD"; then echo "engine: $(cat "$bin/BUILD")"; else echo "engine: invalid"; fi
   if test -d "$releases/.engine-before"; then
-    if valid_build_identity "$releases/.engine-before/initial/BUILD"; then
-      echo "engine before last --engine: $(cat "$releases/.engine-before/initial/BUILD")"
+    # Only a BUILD its engine-set vouches for names the engine before; a
+    # snapshot from an older ti-release says invalid until the next --engine.
+    before=$releases/.engine-before/initial
+    if valid_build_identity "$before/BUILD" && test ! -L "$before/BUILD" && read_engine_set "$before" &&
+      test "$set_build" != absent && test "$(sha "$before/BUILD")" = "$set_build"; then
+      echo "engine before last --engine: $(cat "$before/BUILD")"
     else
       echo "engine before last --engine: invalid"
     fi
@@ -1599,7 +1654,9 @@ verify_attested() {
   return 1
 }
 
-# install_from DIR: install the selected programs DIR/checksums.txt lists.
+# install_from DIR [IDENTITY [ENGINE [BUILD_FILE]]]: install the selected
+# programs DIR/checksums.txt lists, and with ENGINE a BUILD naming IDENTITY,
+# or a copy of BUILD_FILE when one is given.
 # Every engine-class program, and BUILD, moves only with --engine (server
 # manual, "Installing a release"); recovery can explicitly exclude them. Each is
 # written under a temporary name and renamed over the old one, so a running
@@ -1611,14 +1668,20 @@ verify_attested() {
 # that lost the lock while paused publishes nothing (server.md, Installing
 # a build).
 install_from() {
-  local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine}
+  local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine} build_file=${4:-}
   if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
   # Keep the installed identity with the engine for the services backup
   # label (docs/manual/server.md, "Installing a build").
   if test "$include_engine" = 1; then
     require_publish BUILD
     install -m 0644 /dev/null "$bin/.BUILD.new" || return 1
-    printf '%s\n' "$identity" >"$bin/.BUILD.new" || return 1
+    # A snapshot's BUILD goes back as its exact bytes, even one that is not
+    # a valid identity: --engine is what replaces that.
+    if test -n "$build_file"; then
+      cat "$build_file" >"$bin/.BUILD.new" || return 1
+    else
+      printf '%s\n' "$identity" >"$bin/.BUILD.new" || return 1
+    fi
   fi
   for p in $(listed "$dir"); do
     case $(class_of "$p") in
@@ -2009,27 +2072,39 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line
+  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line build_kept=''
+  local set_engine='' set_operator='' set_build=''
+  test ! -f "$d/BUILD" || build_kept=$d/BUILD
   if test "$engine" = 1; then
-    # keep_engine lists ti-engine in checksums.txt exactly when it copied one,
-    # and keeps and lists an operator only beside it, so only a readable, empty
-    # list with no engine and no operator records that there was no engine
-    # (BUILD is kept either way); a listed engine that is gone, a list that
-    # cannot be read, an engine the list does not name, or a list or operator
-    # with no engine, is a damaged snapshot:
+    # keep_engine writes engine-set last, recording each of ti-engine,
+    # operator and BUILD by digest or as absent (not kept), and lists ti-engine
+    # in checksums.txt exactly when it copied one, keeping and listing an
+    # operator only beside it. So only a whole record that matches every file,
+    # and says ti-engine absent beside a readable, empty list with no engine
+    # and no operator, records that there was no engine. A missing or damaged
+    # record, a file it does not vouch for, a listed engine that is gone, a
+    # list that cannot be read, an engine the list does not name, or a list
+    # or operator with no engine, is a damaged snapshot:
     # recovery fails with pending kept and touches nothing it holds, BUILD
     # included (docs/manual/server.md, "Release state").
-    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
+    # engine-set, written last, says what the snapshot holds; nothing in a
+    # snapshot it does not vouch for is put back.
+    engine_line=$(engine_set_problem "$d")
+    if test -z "$engine_line" && ! read_engine_set "$d"; then engine_line="has an engine-set that could not be read again"; fi
+    if test -n "$engine_line"; then
+      log "ALERT: the engine snapshot $d $engine_line"
+      engine_restored=0
+    elif test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
       log "ALERT: the engine snapshot $d has no readable checksums.txt, so it cannot say which engine was there before this install"
       engine_restored=0
     elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine" \
       && { test -s "$d/checksums.txt" || test -e "$d/operator" || test -L "$d/operator"; }; then
       log "ALERT: the engine snapshot $d has no ti-engine but its checksums.txt is not empty or it holds an operator (each is kept only beside an engine), so it is damaged and cannot be trusted"
       engine_restored=0
-    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
+    elif test -z "$engine_line" && test "$set_engine" = absent && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
       log "there was no engine before this install"
       trusted=1
-      install_from "$d" initial 1 || engine_restored=0
+      install_from "$d" initial 1 "$build_kept" || engine_restored=0
     elif test -z "$engine_line"; then
       log "ALERT: the engine snapshot $d holds a ti-engine its checksums.txt does not list, so it cannot be checked"
       engine_restored=0
@@ -2038,13 +2113,22 @@ put_back() {
       if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
       log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
       engine_restored=0
+    elif test -z "$engine_line"; then
+      log "ALERT: the engine snapshot $d has no ti-engine, but its engine-set does not record that there was none, so it is damaged"
+      engine_restored=0
     elif ! check_dir "$d"; then
       engine_restored=0
     else
       trusted=1
-      install_from "$d" initial 1 || engine_restored=0
+      install_from "$d" initial 1 "$build_kept" || engine_restored=0
     fi
-    if test "$trusted" = 1 && test ! -f "$d/BUILD"; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
+    # BUILD absent: there was none before this install.
+    if test "$trusted" = 1 && test "$set_build" = absent; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
+    if test "$trusted" = 1 && test "$engine_restored" = 1 && test "$set_build" != absent &&
+      { test -L "$bin/BUILD" || test ! -f "$bin/BUILD" || test "$(sha "$bin/BUILD")" != "$set_build"; }; then
+      log "ALERT: $bin/BUILD does not match the BUILD the engine snapshot $d records"
+      engine_restored=0
+    fi
     # No operator was installed, or an older ti-release made the copy.
     if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
       if operator_source >/dev/null; then
@@ -2234,6 +2318,20 @@ keep_engine() {
   if test -f "$bin/BUILD"; then
     if ! cp "$bin/BUILD" "$d/BUILD" || ! cmp -s "$bin/BUILD" "$d/BUILD"; then die "$keep_failed"; fi
   fi
+  # The record of what was kept, last: a snapshot without it is never whole,
+  # and put_back trusts only what it records (server.md, "If a release fails
+  # part way"). absent means not kept.
+  local f record=''
+  for f in ti-engine operator BUILD; do
+    if test -f "$d/$f"; then
+      record+="$f $(sha "$d/$f")"
+    else
+      record+="$f absent"
+    fi
+    record+=$'\n'
+  done
+  if ! printf '%s' "$record" >"$d/engine-set"; then die "$keep_failed"; fi
+  test -z "$(engine_set_problem "$d")" || die "$keep_failed"
   # On disk before the mark that says it is whole, and both before anything is
   # replaced.
   flush "$d"/* "$d" || die "$keep_failed"
