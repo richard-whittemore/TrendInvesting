@@ -36,7 +36,7 @@ func (s *stream) addBoostApproval(id string, payload any) {
 	s.t.Helper()
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(0), payload)
 	for i := range s.out {
-		s.out[i].StrategyVersion = "boost/" + targetweight.RulesVersion + "+test"
+		s.out[i].StrategyVersion = "boost/" + targetweight.BoostRulesVersion + "+test"
 	}
 }
 

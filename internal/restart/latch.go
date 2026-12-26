@@ -153,8 +153,8 @@ var recoverableBoostRules = targetweight.BoostRecoverableRules
 func checkBoostApproval(entries []journal.Entry, env event.Envelope, logName string) (*event.OperatorRunApprovedPayload, error) {
 	strategy, rules, _, err := event.DecomposeStrategyVersion(env.StrategyVersion)
 	if err != nil || strategy != event.TargetWeightStrategyBoost ||
-		(rules != targetweight.RulesVersion && !slices.Contains(recoverableBoostRules(), rules)) {
-		return nil, fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.RulesVersion)
+		(rules != targetweight.BoostRulesVersion && !slices.Contains(recoverableBoostRules(), rules)) {
+		return nil, fmt.Errorf("recorded strategy version %q does not establish the current Boost rules %s (ADR 0016)", env.StrategyVersion, targetweight.BoostRulesVersion)
 	}
 	return checkApprovalContents(entries, env, event.TargetWeightStrategyBoost, logName)
 }

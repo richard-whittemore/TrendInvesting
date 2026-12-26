@@ -990,7 +990,7 @@ func TestWireGuardCloseWaitsForAnInFlightCall(t *testing.T) {
 // target-weight handler fails closed through the wire (ADR 0026).
 func TestDeciderRefusesABarBeforeConfiguration(t *testing.T) {
 	cfg := boostConfiguration(t, boostConfigPath)
-	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build")
+	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build")
 	reducer, err := targetweight.New(strategyVersion, cfg, targetweight.Options{DecideFrom: mustTestAsOf(t)})
 	if err != nil {
 		t.Fatalf("construct the reducer: %v", err)

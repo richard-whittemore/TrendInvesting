@@ -87,7 +87,7 @@ func newBoostFeed(t *testing.T, socketPath string, cfg event.TargetWeightConfigu
 	t.Cleanup(func() { _ = client.Close() })
 	return &boostFeed{
 		t: t, client: client, account: cfg.AccountID, sequence: next, cash: 4000,
-		version: event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, build),
+		version: event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, build),
 		hash:    event.TargetWeightConfigurationHash(cfg),
 	}
 }

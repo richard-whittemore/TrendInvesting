@@ -51,7 +51,7 @@ func TestRunEndToEndOverASocket(t *testing.T) {
 	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
 	outPath := filepath.Join(dir, "journal.jsonl")
 	cfg := boostConfiguration(t, boostConfigPath)
-	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build")
+	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build")
 	configurationHash := event.TargetWeightConfigurationHash(cfg)
 
 	stop := startEngine(t, options{
@@ -191,7 +191,7 @@ func TestRunRefusesASecondConnectionEvenWhenItsCallsDoNotOverlapWithTheFirst(t *
 	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
 	outPath := filepath.Join(dir, "journal.jsonl")
 	cfg := boostConfiguration(t, boostConfigPath)
-	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build")
+	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build")
 	configurationHash := event.TargetWeightConfigurationHash(cfg)
 
 	stop := startEngine(t, options{

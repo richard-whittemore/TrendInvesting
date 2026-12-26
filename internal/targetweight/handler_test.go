@@ -234,7 +234,7 @@ func TestBoostRecoverableRulesListsNoVersion(t *testing.T) {
 }
 
 // Every listed entry is an earlier Boost rules version: dot-separated
-// numbers below RulesVersion, never Momentum's 1.48.0, and listed once
+// numbers below BoostRulesVersion, never Momentum's 1.48.0, and listed once
 // (ADR 0016, note of 2026-12-25).
 func TestBoostRecoverableRulesAreEarlierBoostVersions(t *testing.T) {
 	if err := validRecoverable(targetweight.BoostRecoverableRules()); err != nil {
@@ -244,7 +244,7 @@ func TestBoostRecoverableRulesAreEarlierBoostVersions(t *testing.T) {
 		t.Errorf("valid synthetic list refused: %v", err)
 	}
 	for _, bad := range [][]string{
-		{targetweight.RulesVersion}, {"1.48.0"}, {"999.0.0"}, {"1.47"}, {"1.47.0", "1.47.0"}, {"1.x.0"}, {""},
+		{targetweight.BoostRulesVersion}, {"1.48.0"}, {"999.0.0"}, {"1.47"}, {"1.47.0", "1.47.0"}, {"1.x.0"}, {""},
 	} {
 		if validRecoverable(bad) == nil {
 			t.Errorf("%v accepted, want refused", bad)
@@ -253,7 +253,7 @@ func TestBoostRecoverableRulesAreEarlierBoostVersions(t *testing.T) {
 }
 
 func validRecoverable(list []string) error {
-	current, err := numbers(targetweight.RulesVersion)
+	current, err := numbers(targetweight.BoostRulesVersion)
 	if err != nil {
 		return err
 	}
@@ -271,7 +271,7 @@ func validRecoverable(list []string) error {
 			return fmt.Errorf("1.48.0 is Momentum's rules version")
 		}
 		if !less(n, current) {
-			return fmt.Errorf("%s is not below the current rules %s", v, targetweight.RulesVersion)
+			return fmt.Errorf("%s is not below the current rules %s", v, targetweight.BoostRulesVersion)
 		}
 	}
 	return nil

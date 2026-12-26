@@ -83,7 +83,7 @@ MARGIN_READING_TYPE, MARGIN_READING_VERSION = kinds.MARGIN_READING
 # internal/event MarginReadingCurrency.
 CURRENCY = "USD"
 # The strategy whose engine reads the type, and the first rules version that
-# does (internal/targetweight RulesVersion).
+# does (internal/targetweight BoostRulesVersion).
 STRATEGY = "boost"
 FIRST_RULES = (1, 36, 0)
 READING_EVERY = timedelta(minutes=5)

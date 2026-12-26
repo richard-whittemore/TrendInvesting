@@ -59,7 +59,7 @@ func TestMomentumUnavailableMarkObservationsAdvance(t *testing.T) {
 }
 
 func TestRulesVersionDeclaresPickWithholding(t *testing.T) {
-	if targetweight.RulesVersion == "1.28.0" {
+	if targetweight.BoostRulesVersion == "1.28.0" {
 		t.Fatal("ADR 0016: withholding an IRA pick changes decisions and requires a rules bump")
 	}
 }

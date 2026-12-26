@@ -60,7 +60,7 @@ func TestSnapshotUnavailableSettledCash(t *testing.T) {
 }
 
 func TestUnavailableSettledCashRulesVersion(t *testing.T) {
-	if RulesVersion == "1.30.0" {
+	if BoostRulesVersion == "1.30.0" {
 		t.Fatal("ADR 0016: accepting a new snapshot needs a rules version")
 	}
 }
