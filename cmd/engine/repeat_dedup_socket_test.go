@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,8 @@ func withCommissionFirst(t *testing.T, p event.TargetWeightFillPayload, first fl
 }
 
 // refusalMarks are the strategy.input.refused marks in the readable log at
-// path, by the input each refuses, with that input's count of fills sent.
+// path, by the input each refuses, and the number of fill inputs the log
+// holds.
 func refusalMarks(t *testing.T, path string) (marks map[string]string, fills int) {
 	t.Helper()
 	recovery, err := recoverLogFile(path)
@@ -111,14 +113,42 @@ func refusalMarks(t *testing.T, path string) (marks map[string]string, fills int
 	return marks, fills
 }
 
+// groupDecisions are the event types of the decisions in the committed group
+// of input id in the readable log at path, in log order: every decision
+// record between that input and the next input. It fails the test when the
+// log holds no input id.
+func groupDecisions(t *testing.T, path, id string) []string {
+	t.Helper()
+	recovery, err := recoverLogFile(path)
+	if err != nil {
+		t.Fatalf("the log reads back as %v, want it readable", err)
+	}
+	var decisions []string
+	found, in := false, false
+	for _, e := range recovery.Entries {
+		if e.Kind == journal.KindInput {
+			in = e.Envelope.ID == id
+			found = found || in
+			continue
+		}
+		if in && e.Kind == journal.KindDecision {
+			decisions = append(decisions, e.Envelope.Type)
+		}
+	}
+	if !found {
+		t.Fatalf("the log holds no input %s", id)
+	}
+	return decisions
+}
+
 // A fill a paper run counted, Boost or Momentum, delivered again over the
 // socket under a fresh envelope ID with its commission stated twice, is
 // refused for the repeated key before the fill-ID check reads it, whether its
 // last copy is the same execution (read clean, an idempotent redelivery) or
 // a conflicting one (read clean, the ordinary reused-fill-ID refusal): the
 // engine commits it with one version 1 strategy.input.refused mark and
-// nothing else, the fill is counted once, the run stops and answers the next
-// input only as unavailable, and every start, a resume or a fresh run,
+// nothing else, so the redelivery decided nothing, the run stops and answers
+// the next input only as unavailable, and every start, a resume or a fresh run,
 // refuses the log for a person and keeps it in place (ADR 0019, "Explained
 // means"; ADR 0027, "How it is read"; docs/manual/engine.md, "An input that
 // repeats a key"; docs/manual/restart.md, "The stop sentence"; fail closed,
@@ -159,10 +189,11 @@ func TestARepeatedKeyOnAFreshRedeliveryOfACountedFillStopsTheRunAndBothStarts(t 
 				if err := r.stop(); !errors.As(err, &failed) || !failed.Refused || failed.InputID != "fill:redelivered" {
 					t.Fatalf("run = %v, want the refusal of fill:redelivered to stop it", err)
 				}
-				// The last group is the redelivery, its one mark and its
-				// commit: the fill is counted once, by the counted fill's
-				// own group, and nothing after it is read.
-				assertCommittedRefusal(t, r.opts.logPath, "fill:redelivered", string(ambiguous[:len(`{"commission":0.75,`)]), "fill:later")
+				// The last group is the redelivery, holding its whole
+				// payload, its one mark and its commit, and nothing else:
+				// the redelivery decided nothing, and nothing after it is
+				// read.
+				assertCommittedRefusal(t, r.opts.logPath, "fill:redelivered", string(ambiguous), "fill:later")
 				committed, _ := committedFromRawLines(t, r.opts.logPath)
 				if n := countRecords(committed, journal.KindInput, event.FillEventType); n != 2 {
 					t.Errorf("the log holds %d fills, want the counted one and the refused redelivery", n)
@@ -237,6 +268,18 @@ func TestACleanRedeliveryOfACountedFillCountsOnceAndKeepsTheRunGoing(t *testing.
 					t.Errorf("marks %v, want the conflicting redelivery's alone", marks)
 				case conflicting && (!marked || !strings.Contains(reason, "fill id "+counted.FillID) || !strings.Contains(reason, "for a different execution")):
 					t.Errorf("the conflicting redelivery's mark = %q, want the reused-fill-ID refusal", reason)
+				}
+				// The redelivery's committed group decides nothing beyond
+				// its refusal: no decision in the same execution and only
+				// the one mark in the conflicting one, so neither applies the
+				// fill, its commission or its cash a second time (ADR 0019,
+				// "Explained means", point 4).
+				want := []string{}
+				if conflicting {
+					want = []string{event.InputRefusedEventType}
+				}
+				if got := groupDecisions(t, r.opts.logPath, "fill:redelivered"); !slices.Equal(got, want) {
+					t.Errorf("the redelivery's group decided %v, want %v", got, want)
 				}
 			})
 		}
