@@ -127,6 +127,13 @@ class ExchangeStopTests(unittest.TestCase):
         with self.assertRaises(StopRequested):
             client.decide({})
 
+    def test_completed_reply_with_a_decision_that_is_no_object_stays_pending_on_stop(self):
+        reply = {"causation_id": "input-1", "payload": {"decisions": ["risk.order.released"]}}
+        engine = SimpleNamespace(decide=lambda envelope: reply)
+        client = _AskedOnItsOwnThread(engine, self.stopped_after_reply)
+        with self.assertRaises(StopRequested):
+            client.decide({})
+
     def test_unanswered_exchange_stops_promptly_and_stays_pending(self):
         release = threading.Event()
         started = threading.Event()

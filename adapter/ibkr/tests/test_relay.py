@@ -336,12 +336,13 @@ class RelayTests(unittest.TestCase):
         self.assertIsNone(self.pending.load())
 
     def test_every_release_of_a_reply_is_read_as_go_writes_one_before_any_is_handed_over(self):
-        # A reply's releases are read as internal/event OrderReleasedPayload
-        # ValidateSchema reads one: version 1 to 3 in whole shares, version 4
-        # with quantity_scale 10000, and send a boolean. One the adapter
-        # cannot read stops the whole reply before its first order is
-        # handed over, and the input stays awaiting its reply (fail closed,
-        # AGENTS.md; docs/manual/ibkr-adapter.md).
+        # Each release of a reply is checked for internal/event
+        # quantitySchema's rule (version 1 to 3 in whole shares, version 4
+        # with quantity_scale 10000), a boolean send and, when send is
+        # true, a client order ID in text. One that fails stops the whole
+        # reply before its first order is handed over, and the input stays
+        # awaiting its reply (fail closed, AGENTS.md;
+        # docs/manual/ibkr-adapter.md).
         def edited(**changes):
             release = go_release("tw-2")
             payload = release["payload"]
@@ -373,6 +374,10 @@ class RelayTests(unittest.TestCase):
             "no send": edited(send=MISSING),
             "a dry-run release at a future version": edited(schema_version=99, send=False, mode="dry-run"),
             "a payload that is no object": edited(payload=["tw-2"]),
+            "a null quantity scale": edited(quantity_scale=None),
+            "no client order ID": edited(client_order_id=MISSING),
+            "an empty client order ID": edited(client_order_id=""),
+            "a client order ID that is no text": edited(client_order_id=7),
         }
         for why, bad in cases.items():
             with self.subTest(why):
@@ -388,6 +393,31 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.sent, [], "the valid first release is never handed over")
                 self.assertEqual(self.pending.handovers(), {})
                 self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_decision_that_is_no_object_stops_the_whole_reply_before_any_hand_over(self):
+        # Fail closed (AGENTS.md): an entry of the reply's decisions that is
+        # not a JSON object is refused by name, as a release that cannot be
+        # read is, and nothing of the reply is handed over.
+        for bad in ("risk.order.released", ["tw-2"], None):
+            with self.subTest(bad=bad):
+                self.sent.clear()
+                self.pending.clear()
+                relay = self.relay(Restarts({}, {"session:0": [go_release("tw-1"), bad]}))
+                try:
+                    with self.assertRaisesRegex(EngineUnavailable, "decision 2 of 2 is not a JSON object"):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual((self.sent, self.pending.handovers()), ([], {}))
+                self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
+
+    def test_a_reply_without_a_decisions_list_is_refused_by_name(self):
+        for reply in ({"causation_id": "session:0", "payload": ["x"]},
+                      {"causation_id": "session:0", "payload": {"decisions": {"0": go_release("tw-1")}}},
+                      {"causation_id": "session:0", "payload": {}}):
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(EngineUnavailable, "reply to input session:0 carries no decisions list"):
+                    relay_module.released_orders(reply)
 
     def test_every_release_version_go_writes_is_handed_over(self):
         # internal/event OrderReleasedVersions: 1 to 3 in whole shares, 4
