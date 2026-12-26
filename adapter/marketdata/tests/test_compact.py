@@ -813,10 +813,12 @@ class GoRankerTest(unittest.TestCase):
                                         cwd=REPO, stdin=f, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def decide_both_ways(self, spoil=None):
+    def decide_both_ways(self, spoil=None, plant=None, expect=0):
         """Encodes the recordings both ways, feeds each to a fresh Go momentum
         run (the helper fails unless both emit byte-identical records), and
-        returns the decisions and the two streams' sizes."""
+        returns the decisions and the two streams' sizes. ``plant`` edits the
+        compact stream's records after it is written; ``expect`` is the
+        helper's exit status, and with a nonzero one the helper's output."""
         with tempfile.TemporaryDirectory() as d:
             build(d)
             if spoil:
@@ -824,13 +826,39 @@ class GoRankerTest(unittest.TestCase):
             full, small = os.path.join(d, "full.jsonl"), os.path.join(d, "compact.jsonl")
             encode.write_stream(full, run(d, optional=[], universe_members=True))
             encode.write_stream(small, compact(d, ranker=go_ranker))
+            if plant:
+                with open(small) as f:
+                    records = [json.loads(line) for line in f]
+                plant(records)
+                with open(small, "w") as f:
+                    f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in records)
             result = subprocess.run(["go", "run", "./adapter/marketdata/tests/testdata/decision_equivalence.go",
                                      "cmd/universe-rank/testdata/momentum.json", full, small],
                                     cwd=REPO, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
+            if expect:
+                return result.stderr
             with open(full) as f, open(small) as g:
                 sizes = (sum(1 for _ in f), sum(1 for _ in g))
         return [json.loads(line) for line in result.stdout.splitlines()], sizes
+
+    def test_the_helper_catches_a_difference_in_recorded_at_between_the_streams(self):
+        """An emitted record copies its recorded-at from the input that caused
+        it, so a session recorded at another instant in one stream than in the
+        other must fail the comparison, as a payload difference does. (Event
+        time is compared too, but the engine takes it from the session's
+        period end, which the payload and the decision's id carry as well, so
+        no input edit moves it alone.)"""
+        def plant(records):
+            # Whichever record of the last session triggers the decision, its recorded-at is the one planted.
+            closed = [r for r in records if r["type"] == "market.session.closed"][-1]["event_time"]
+            for r in records:
+                if r["event_time"] == closed:
+                    r["recorded_at"] = r["recorded_at"][:-3] + "59Z"
+        said = self.decide_both_ways(plant=plant, expect=1)
+        self.assertIn("differs", said)
+        self.assertIn("recorded-at 2026-11-30T23:30:00Z", said)
+        self.assertIn("recorded-at 2026-11-30T23:30:59Z", said)
 
     def test_the_momentum_engine_decides_the_same_from_the_compact_stream_as_from_full_bars(self):
         """The acceptance demo: the same recordings encoded both ways, each

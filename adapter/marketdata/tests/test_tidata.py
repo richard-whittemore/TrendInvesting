@@ -963,6 +963,25 @@ class DailyTest(unittest.TestCase):
                           "resume, the owner finds its first run's log as the engine wrote it; only if a log is an "
                           "old run's and its run has ended does the owner move the folder out of", err)
 
+    def test_the_warning_for_a_folder_skipped_carries_the_owner_stop_of_the_refusal(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = self.warmed(root)
+            Path(root, "run-x.log").write_text("not json\n")
+            (job.streams / "boost" / "run-x").mkdir()
+            warnings = []
+            with self.assertRaises(tidata.Refused):
+                tidata.stream_run(str(job.streams / "boost"), str(job.log), tidata.read_engine_log(str(job.log)),
+                                  warn=warnings.append)
+            self.assertEqual(len(warnings), 1)
+            self.assertTrue(warnings[0].startswith("stream folder {} skipped: its log's first records cannot be "
+                                                   "read, so it cannot be matched to any run (".format(
+                                                       job.streams / "boost" / "run-x")), warnings[0])
+            self.assertIn("): write nothing, stop every data timer, keep the logs and folders as they are and bring "
+                          "it to the owner, who decides what is done with them", warnings[0])
+            self.assertIn("only if a log is an old run's and its run has ended does the owner move the folder out "
+                          "of", warnings[0])
+            self.assertNotIn("Once its run has ended", warnings[0])
+
     def test_a_named_log_that_cannot_be_read_stops_for_the_owner(self):
         with tempfile.TemporaryDirectory() as root:
             job = self.warmed(root)

@@ -5,16 +5,18 @@
 // configuration given with its universe input declared to fit each stream
 // (bars for the full one, compact for the compact one), and fails unless
 // both runs emit the same records: the same id, type and schema version,
-// and a payload equal byte for byte (so the payload hash too). The other
-// envelope fields are not compared. The configuration hash differs by
-// design, as the two configurations differ in their universe input; the
-// strategy version and source are constants of the run. Sequence, causation
-// and correlation stay empty, as the engine sets them and this calls the
-// handler directly. Event time and recorded-at are copied from the input
-// that caused each record (its session's close, its recorded-at), so they
-// come from the streams' records and are left unchecked here. On success it
-// prints the compact run's strategy.targets.decided payloads, one per line,
-// for the Python test to read.
+// and a payload equal byte for byte (so the payload hash too), and the same
+// event time and recorded-at. The other envelope fields are not compared.
+// The configuration hash differs by design, as the two configurations differ
+// in their universe input; the strategy version and source are constants of
+// the run. Sequence, causation and correlation stay empty, as the engine sets
+// them and this calls the handler directly. Event time and recorded-at are
+// copied from the input that caused each record (its session's close, its
+// recorded-at), so they are compared here. The id and payload already carry
+// the session's instant, so an event time that differs alone is not planted
+// in a test of its own; recorded-at is the field no other check covers. On
+// success it prints the compact run's strategy.targets.decided payloads, one
+// per line, for the Python test to read.
 //
 // Usage: go run decision_equivalence.go CONFIG FULL COMPACT
 package main
@@ -53,9 +55,12 @@ func main() {
 	}
 	for i := range full {
 		f, c := full[i], compact[i]
-		if f.ID != c.ID || f.Type != c.Type || f.SchemaVersion != c.SchemaVersion || !bytes.Equal(f.Payload, c.Payload) {
-			fail(fmt.Errorf("record %d differs:\nfull    %s %s/%d %s\ncompact %s %s/%d %s",
-				i, f.ID, f.Type, f.SchemaVersion, f.Payload, c.ID, c.Type, c.SchemaVersion, c.Payload))
+		if f.ID != c.ID || f.Type != c.Type || f.SchemaVersion != c.SchemaVersion || !bytes.Equal(f.Payload, c.Payload) ||
+			!f.EventTime.Equal(c.EventTime) || !f.RecordedAt.Equal(c.RecordedAt) {
+			fail(fmt.Errorf("record %d differs:\nfull    %s %s/%d event time %s recorded-at %s %s\n"+
+				"compact %s %s/%d event time %s recorded-at %s %s",
+				i, f.ID, f.Type, f.SchemaVersion, f.EventTime.Format(time.RFC3339Nano), f.RecordedAt.Format(time.RFC3339Nano), f.Payload,
+				c.ID, c.Type, c.SchemaVersion, c.EventTime.Format(time.RFC3339Nano), c.RecordedAt.Format(time.RFC3339Nano), c.Payload))
 		}
 	}
 	for _, e := range compact {

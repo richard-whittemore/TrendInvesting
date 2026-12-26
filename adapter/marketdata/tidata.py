@@ -605,8 +605,8 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
         except Refused as e:
             skipped.append(name)
             warn("stream folder {} skipped: its log's first records cannot be read, so it cannot be matched to any "
-                 "run ({}). Once its run has ended, {}".format(os.path.join(engine_streams, name), e,
-                                                              _move_aside(engine_streams, logs)))
+                 "run ({}): {}".format(os.path.join(engine_streams, name), e,
+                                       _unmatched_remedy(engine_streams, logs)))
             continue
         if head != log.identity:
             continue
@@ -630,11 +630,7 @@ def stream_run(engine_streams, engine_log, log, warn=None, engine=ENGINE):
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
             "and no warm-up is to be run for this run's name; {}".format(
                 engine_log, ", ".join(os.path.join(engine_streams, n) for n in skipped),
-                _owner_stop("keep the logs and folders as they are",
-                            ", who decides what is done with them: if this run is a crash resume, the owner finds "
-                            "its first run's log as the engine wrote it; only if a log is an old run's and its run "
-                            "has ended does the owner {}".format(_move_aside(engine_streams, logs)),
-                            section=CRASH)))
+                _unmatched_remedy(engine_streams, logs)))
     if found == [log.run_id]:
         return log.run_id
     if not found:
@@ -687,10 +683,21 @@ def _own_or_resume(engine_streams, logs, engine_log, log):
                                                   "wrote it", section=CRASH), hint))
 
 
+def _unmatched_remedy(engine_streams, logs):
+    """The remedy for a stream folder whose log cannot be matched to any run, in the warning that names it and in the
+    refusal that follows: the job stops for the owner, who alone moves an old run's folder aside."""
+    return _owner_stop("keep the logs and folders as they are",
+                       ", who decides what is done with them: if this run is a crash resume, the owner finds its "
+                       "first run's log as the engine wrote it; only if a log is an old run's and its run has "
+                       "ended does the owner {}".format(_move_aside(engine_streams, logs)),
+                       section=CRASH)
+
+
 def _move_aside(engine_streams, logs):
-    """The remedy for a log that cannot be matched to any run, as the adapter's (delivery.move_aside)."""
+    """The last step of the owner's remedy for a log that cannot be matched to any run (_unmatched_remedy); the
+    adapter words it the same way (delivery.move_aside)."""
     return ("move the folder out of {} and its log out of the engine's log folder {}, keeping both as evidence in "
-            "a folder outside both (docs/manual/market-data.md, \"A crash resume\")".format(engine_streams, logs))
+            "a folder outside both".format(engine_streams, logs))
 
 
 def _logged_configuration(path, header, n, envelope, engine=ENGINE):
