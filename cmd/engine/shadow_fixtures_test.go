@@ -716,8 +716,8 @@ func TestTheCommittedLogsReachBoostsSale(t *testing.T) {
 // no longer refuses a price 9.1% from its mark (the one deviation the log
 // records, so only a band widened past that), that moves a hard-limit
 // breach to another state, or that plans the refused buy again decides a
-// committed log differently; a narrower or tighter band does not (ADR 0026, points 3 and 4;
-// ADR 0019, amended 2026-09-24; docs/manual/states-and-kill-switch.md, "The
+// committed log differently; a narrowed band, or one widened to under
+// 9.1%, does not (ADR 0026, points 3 and 4; ADR 0019, amended 2026-09-24; docs/manual/states-and-kill-switch.md, "The
 // three states"; docs/manual/boost.md, "A refused or unfilled order is
 // planned again (re-plan)").
 func TestTheCommittedLogsReachARiskRefusalAndADegradedState(t *testing.T) {
@@ -777,9 +777,9 @@ func TestTheCommittedLogsReachMomentumsRefusalAndDegradedState(t *testing.T) {
 // whose gate refuses a refused log's first refused order for another reason,
 // or whose refusal moves the account to another state, fails the replay of
 // that committed log, naming the session, the record and the field that
-// differs, while this build passes it. So a change to the price band or to
-// the state a hard-limit breach moves to cannot reach a release unseen.
-// It covers a refusal or state decided differently, and a band widened past
+// differs, while this build passes it. So a refusal decided for another
+// reason, or a hard-limit breach moved to another state, cannot reach a
+// release unseen. It covers those, and a band widened past
 // the 9.1% mark deviation the refused logs record; a narrowed band, or one
 // widened to under 9.1%, replays identically and is left to the gate's own
 // limit tests (ADR 0026, points 3 and 4; docs/manual/shadow-replay.md, "In the release
