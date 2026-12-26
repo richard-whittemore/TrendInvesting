@@ -349,6 +349,143 @@ class KeyTest(unittest.TestCase):
                 f.write(KEY + "\n")
             self.assertEqual(massive.load_key(env={}, secrets_file=p, keychain=None), KEY)
 
+    def secrets(self, d, text):
+        p = os.path.join(d, "secrets")
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def secrets_bytes(self, d, text):
+        p = os.path.join(d, "secrets")
+        with open(p, "wb") as f:
+            f.write(text.encode("utf-8"))
+        return p
+
+    def assert_refused_naming_only_the_file(self, p, text):
+        with self.assertRaises(massive.MarketDataError) as caught:
+            massive.load_key(env={}, secrets_file=p, keychain=lambda: "keychain-key")
+        message = str(caught.exception)
+        self.assertIn(p, message)
+        # The random temporary path may itself hold a short fragment of the text.
+        rest = message.replace(p, "")
+        for part in set(text.replace("=", "\n").split()) - {"MASSIVE_API_KEY"}:
+            self.assertNotIn(part, rest)
+
+    def test_a_bare_key_file_of_more_than_one_line_is_refused_without_its_contents(self):
+        with tempfile.TemporaryDirectory() as d:
+            text = KEY + "\nSECOND-LINE-entry\n"
+            self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_the_key_is_the_massive_line_of_a_key_value_secrets_file(self):
+        # The server's secrets.env layout (deploy/etc/secrets.env.example):
+        # comments and other programs' entries are never returned.
+        text = ("# Market data.\nMASSIVE_API_KEY=" + KEY + "\n\n# Alerts.\n"
+                "TI_NTFY_TOPIC=synthetic-topic\nTI_PUSHOVER_APP_TOKEN=synthetic-token\n")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text), keychain=None), KEY)
+
+    def test_a_key_value_secrets_file_without_the_massive_value_is_refused(self):
+        for text in ("MASSIVE_API_KEY=\nTI_NTFY_TOPIC=synthetic-topic\n",
+                     "TI_NTFY_TOPIC=synthetic-topic\n",
+                     "MASSIVE_API_KEY=" + KEY + "\nMASSIVE_API_KEY=other-synthetic\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_an_undecodable_secrets_file_is_refused_naming_only_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "secrets")
+            with open(p, "wb") as f:
+                f.write(b"MASSIVE_API_KEY=\xff\xfe" + KEY.encode() + b"\n")
+            with self.assertRaises(massive.MarketDataError) as caught:
+                massive.load_key(env={}, secrets_file=p, keychain=lambda: "keychain-key")
+            self.assertEqual(str(caught.exception), "secrets file {} is not readable text".format(p))
+
+    def test_a_utf8_byte_order_mark_is_dropped(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "secrets")
+            with open(p, "wb") as f:
+                f.write(b"\xef\xbb\xbfMASSIVE_API_KEY=" + KEY.encode() + b"\n")
+            self.assertEqual(massive.load_key(env={}, secrets_file=p, keychain=None), KEY)
+
+    def test_a_key_value_file_with_a_line_that_is_not_name_value_is_refused(self):
+        for text in ("MASSIVE_API_KEY=" + KEY + "\nstray-line\n",
+                     "MASSIVE_API_KEY=SECRET-KEY-do-not\n-leak-0123456789\n"):   # a value wrapped onto two lines
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_a_key_wrapped_onto_a_line_shaped_like_name_value_is_refused_not_cut_short(self):
+        # A base64 tail wrapped onto the next line reads as NAME= or NAME==;
+        # the line right after the key line must not be an empty or
+        # padding-only entry, so the key is never accepted cut short.
+        for text in ("MASSIVE_API_KEY=SECRET-KEY-do-not\nleak0123456789==\n",
+                     "MASSIVE_API_KEY=SECRET-KEY-do-not\nleak0123456789=\n",
+                     "MASSIVE_API_KEY=SECRET-KEY-do-not\r\nLEAK0123456789= \r\nTI_NTFY_TOPIC=synthetic-topic\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
+    def test_an_empty_entry_after_a_blank_line_or_comment_still_passes(self):
+        text = "MASSIVE_API_KEY=" + KEY + "\n\nTI_NTFY_TOPIC=\n# Alerts.\nTI_NTFY_SERVER=\n"
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text), keychain=None), KEY)
+
+    def test_a_line_break_hidden_inside_any_line_is_refused_not_swallowed(self):
+        # Only "\n" (with one "\r" before it) ends a line. A comment line holding
+        # another line break would otherwise hide the key line after it, and the
+        # file would count as no key and fall through to the Keychain.
+        for sep in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            for text in ("# Market data." + sep + "MASSIVE_API_KEY=" + KEY + sep,
+                         "# Market data." + sep + KEY + "\n",
+                         "# Synthetic-heading" + sep + "trailing-words\n"):
+                with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                    self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
+    def test_a_key_that_is_not_one_printable_token_is_refused(self):
+        for text in ("MASSIVE_API_KEY=two words\n", 'MASSIVE_API_KEY="quoted-key"\n',
+                     "MASSIVE_API_KEY='quoted-key'\n", "MASSIVE_API_KEY=key#comment\n",
+                     "MASSIVE_API_KEY=k\u00e9y-not-ascii\n", "MASSIVE_API_KEY=kq\tzx\n",
+                     "MASSIVE_API_KEY\n", "MASSIVE_API_KEY=MASSIVE_API_KEY\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_a_key_holding_a_unicode_line_break_or_space_is_refused_not_truncated(self):
+        # str.splitlines and str.strip treat these as line ends or padding; a
+        # key holding one must be refused, never cut short and accepted.
+        for sep in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029",
+                    "\u00a0", "\u3000", "\r"):
+            texts = ["MASSIVE_API_KEY=abc" + sep + "def=ghi\n", "abc" + sep + "#tail\n"]
+            if sep != "\r":   # "\r\n" is a CRLF line end, which is accepted
+                texts += ["abc" + sep + "\n", "MASSIVE_API_KEY=abc" + sep + "\n"]
+            for text in texts:
+                with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                    self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
+
+    def test_a_line_whose_name_is_not_a_variable_name_is_refused(self):
+        for text in ("MASSIVE_API_KEY=" + KEY + "\n=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\ntwo words=1\n",
+                     "MASSIVE_API_KEY=" + KEY + "\n1NAME=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\nNA-ME=stray-value\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_an_empty_or_comments_only_file_falls_through_to_the_keychain(self):
+        for text in ("", "\n  \n", "# only a comment\n# NAME=VALUE in a comment\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text),
+                                                  keychain=lambda: "keychain-key"), "keychain-key")
+
+    def test_the_accepted_layouts(self):
+        cases = (("# the Massive key\n" + KEY + "\n", KEY),
+                 ("# NAME=VALUE is not used here\n" + KEY + "\n", KEY),
+                 ("MASSIVE_API_KEY=abc=def==\n", "abc=def=="),
+                 ("  MASSIVE_API_KEY = " + KEY + "  \r\nTI_NTFY_TOPIC=synthetic-topic\r\n", KEY),
+                 ("  " + KEY + "  \r\n", KEY))
+        for text, want in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text), keychain=None), want)
+
+    def test_a_bare_key_containing_an_equals_sign_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            text = "abc=def==\n"
+            self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
     def test_environment_wins_then_file_then_keychain(self):
         self.assertEqual(massive.load_key(env={"MASSIVE_API_KEY": KEY}, secrets_file=None,
                                           keychain=lambda: "other"), KEY)
