@@ -154,6 +154,16 @@ type Alert struct {
 	// at reporter start can repeat them (KindHistoryBlocked). It is never
 	// stored: every firing rebuilds the alerts from the log.
 	blockedRefs string
+	// Lifecycle, IncidentEnded and OpenedAt are the incident's lifecycle for
+	// the heartbeat (docs/manual/alerts-and-dashboard.md, "When an incident
+	// ends"); they do not change delivery or the dashboard. The zero class is
+	// unlisted, which IncidentOpen reports open (fail closed). IncidentEnded is
+	// set only where the family's own ending record is read. OpenedAt is the
+	// position in the log of the record that opened the incident: an
+	// acknowledgement counts for the lifecycle only after it.
+	Lifecycle     LifecycleClass
+	IncidentEnded bool
+	OpenedAt      int
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
@@ -357,6 +367,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// After the last record, text[i] writes out[i] without moving the
 	// original alert.
 	text := map[int]func() Alert{}
+	ownAlarms := map[int]bool{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
 		if key := sell.key(account); !paged[key] {
 			paged[key] = true
@@ -387,7 +398,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
+	// boostRunSessions holds each Boost withheld run's key and the session
+	// that opened it, for the decision that ends it.
+	boostRunSessions := map[string]time.Time{}
+	stampFrom := 0
 	for i, e := range envelopes {
+		// A classed alert built while reading record i-1 was opened by it;
+		// one left unstamped keeps position 0, which no acknowledgement
+		// ends (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+		stampOpened(out[min(stampFrom, len(out)):], i-1)
+		stampFrom = len(out)
 		out = readings.settle(out, &e)
 		was := len(incident.blocked)
 		incident.listed(incident.retirements.Observe(e))
@@ -486,7 +506,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			// so its alert for information is over: explained, it needs
 			// nothing, and unexplained, the Degraded alert below replaces it.
 			if i, ok := pendingInfo[p.InputID]; ok && p.Action != event.ReconciliationActionAlert {
-				out[i].History, out[i].Ended = true, true
+				out[i].History, out[i].Ended, out[i].IncidentEnded = true, true, true
 				delete(pendingInfo, p.InputID)
 			}
 			if p.Action != event.ReconciliationActionAlert {
@@ -515,6 +535,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 						decreases[p.InputID] = true
 					}
 					if a.Attention() == ForInformation {
+						// For information, it ends on its own input's decision
+						// or on this account's acknowledgement
+						// (docs/manual/alerts-and-dashboard.md, "When an
+						// incident ends"). Any other pending read is unlisted.
+						a.Lifecycle, a.OpenedAt = LifecycleOwnOrAcknowledge, i
 						pendingInfo[p.InputID] = len(out)
 					}
 					out = append(out, a)
@@ -584,7 +609,26 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				return nil, err
 			}
 			tag, waits := waiting[e.CausationID]
-			out = append(out, marginAlarmAlert(account, instance, e, p, marginReadings[p.SnapshotID], waits, incident.adviceFor(tag)))
+			a := marginAlarmAlert(account, instance, e, p, marginReadings[p.SnapshotID], waits, incident.adviceFor(tag))
+			// The account's next alarm record ends the one before; a clear
+			// is a notice; another account's record ends nothing and stays
+			// open (docs/manual/alerts-and-dashboard.md, "When an incident
+			// ends").
+			a.Lifecycle, a.OpenedAt = LifecycleOwn, i
+			if p.AccountID == account {
+				for j := range out {
+					if ownAlarms[j] {
+						out[j].IncidentEnded = true
+					}
+				}
+				if p.Level == event.MarginAlarmClear {
+					a.Lifecycle = LifecycleNotice
+				}
+				// Every alert is stamped with the reader's account, so the
+				// record's own account marks which alarms this one may end.
+				ownAlarms[len(out)] = true
+			}
+			out = append(out, a)
 		case event.OrderPlannedEventType:
 			// A plan is a decision, and the one that names a sale back to
 			// 98%: one that does not read would silence that sale's sent,
@@ -696,7 +740,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if sl := pending.lifecycle(p); sl != nil {
 				attempt := incident.adviceFor(sl.planned.Tag)
 				text[len(out)] = func() Alert { return sl.failureAlert(account, instance, e, p, attempt) }
-				out = append(out, Alert{})
+				// The placeholder carries the failure's position, so the
+				// written alert keeps the record that opened it
+				// (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+				out = append(out, Alert{OpenedAt: i})
 			}
 		case event.EngineStateEventType:
 			var p event.EngineStatePayload
@@ -744,6 +791,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				out = append(out, stoppedRejectionAlert(account, instance, e, r, nth, p.Boost.RejectedInARow, incident.adviceOn(p.Boost.InstrumentID, inForce)))
 			}
 			if p.Outcome != event.TargetsOutcomeWithheld {
+				if p.Outcome == event.TargetsOutcomeDecided && p.StrategyID == event.TargetWeightStrategyBoost && p.AccountID == account {
+					// A Boost decision for a later session ends every earlier
+					// withheld run of the account (docs/manual/alerts-and-dashboard.md,
+					// "When an incident ends"); paging is unchanged.
+					for j := range out {
+						if session, ok := boostRunSessions[out[j].Key]; ok && p.SessionPeriodEnd.After(session) {
+							out[j].IncidentEnded = true
+						}
+					}
+				}
 				runReason = ""
 				continue
 			}
@@ -758,6 +815,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			}
 			runReason, runStart = thisRun, e.EventTime
 			a := withheldAlert(account, e, p, runStart)
+			if p.StrategyID == event.TargetWeightStrategyBoost {
+				a.Lifecycle, a.OpenedAt = boostRunLifecycle(p.WithheldReason), i
+				boostRunSessions[a.Key] = p.SessionPeriodEnd
+			}
 			if p.WithheldReason == event.WithheldStaleAccountSnapshot && notAtClose[0] != "" {
 				// The reason can state cash and order IDs, so the public text
 				// leaves it out (owner decision 2026-10-17,
@@ -768,10 +829,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			out = append(out, readings.withheld(a, p.WithheldReason))
 		}
 	}
+	stampOpened(out[min(stampFrom, len(out)):], len(envelopes)-1)
 	out = readings.settle(out, nil)
 	for i := range out {
 		if write, ok := text[i]; ok {
+			opened := out[i].OpenedAt
 			out[i] = write()
+			out[i].OpenedAt = opened
 		}
 		out[i].Acknowledged = acknowledged[out[i].Key]
 	}
@@ -1390,14 +1454,14 @@ func refusalAlerts(account string, e event.Envelope, p event.OrderRefusedPayload
 		return nil
 	}
 	out := []Alert{{
-		Key: "refusal:" + e.ID, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "refusal:" + e.ID, Kind: KindRefusal, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order refused (%s)", account, p.Reason),
 		Body: fmt.Sprintf("Risk gate refused %s %s %s, limit %.2f, order %s: %s. %s",
 			p.Side, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, p.ClientOrderID, p.Reason, p.Detail),
 	}}
 	if p.Reason == event.RefusedMissingMark {
 		out = append(out, Alert{
-			Key: "missing-data:mark:" + e.ID, Kind: KindMissingData, Severity: Urgent, AccountID: account, At: e.EventTime,
+			Key: "missing-data:mark:" + e.ID, Kind: KindMissingData, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 			Title: fmt.Sprintf("%s: no recorded mark for %s", account, p.InstrumentID),
 			Body:  fmt.Sprintf("The gate had no market.mark.recorded for %s, so order %s was refused.", p.InstrumentID, p.ClientOrderID),
 		})
@@ -1418,7 +1482,7 @@ func staleSaleAlert(account, instance string, e event.Envelope, p event.SaleWith
 		steps = salePendingTail(attempt.checkRefs)
 	}
 	return Alert{
-		Key: "missing-data:sale-withheld:" + e.ID, Kind: KindMissingData, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "missing-data:sale-withheld:" + e.ID, Kind: KindMissingData, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. Later stale refusals of this episode send nothing more; check the Gateway and the adapter. It is not an attempt: the program can still sell, from the next good IBKR snapshot, while what fired the sale is in force. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Reason, p.Detail, steps),
@@ -1640,7 +1704,7 @@ func rejectionAlert(account, instance string, e event.Envelope, w event.BoostRep
 		}
 	}
 	a := Alert{
-		Key: "replan-withheld:" + w.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "replan-withheld:" + w.ClientOrderID + "@" + account, Kind: KindRefusal, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected, two orders in a row; Boost buys stopped", account, w.ClientOrderID),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled)%s, and has now rejected two orders in a row for this account. The program sends no more buys for this account, whatever the target does, until you start a fresh run. Its sells still go: Boost's exit, tried again at each session while it is due, and the margin alarm's sale back to 98%%. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			w.ClientOrderID, w.Filled, w.Released, after, handSaleSteps(account, instance, attempt)),
@@ -1675,7 +1739,7 @@ func stoppedRejectionAlert(account, instance string, e event.Envelope, r event.B
 		stoppedBy = " Buys were stopped by the rejections of orders " + strings.Join(names, " and ") + "."
 	}
 	a := Alert{
-		Key: "rejected-while-stopped:" + r.ClientOrderID + "@" + account, Kind: KindRefusal, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "rejected-while-stopped:" + r.ClientOrderID + "@" + account, Kind: KindRefusal, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)", account, r.ClientOrderID, ordinal(nth)),
 		Body: fmt.Sprintf("IBKR rejected order %s (%d of %d shares filled): another rejection while Boost's buys are stopped, the %s since the stop.%s A rejected sell, such as Boost's exit, is planned again at the next decided session while it is due; the program still sends no buy for this account until you start a fresh run. %s Find why IBKR rejects the orders in IBKR's order log (journal-query orders lists the rejections), fix it, then approve a fresh run (sudo -u ti-trader operator approve, adding -clear-incident if the run also ended in an incident).",
 			r.ClientOrderID, r.Filled, r.Released, ordinal(nth), stoppedBy, handSaleSteps(account, instance, attempt)),
@@ -1711,6 +1775,19 @@ func ordinal(n int) string {
 		suffix = "th"
 	}
 	return fmt.Sprintf("%d%s", n, suffix)
+}
+
+// boostRunLifecycle is a Boost withheld or missing-data run's lifecycle
+// class: it ends on a later decided session or on this account's
+// acknowledgement, except that a run withheld for want of trend history,
+// routine while the history fills, is a notice. Only that reason is
+// excluded, so any reason added later is open (docs/manual/alerts-and-dashboard.md,
+// "When an incident ends").
+func boostRunLifecycle(reason string) LifecycleClass {
+	if reason == event.WithheldInsufficientTrendHistory {
+		return LifecycleNotice
+	}
+	return LifecycleOwnOrAcknowledge
 }
 
 func withheldAlert(account string, e event.Envelope, p event.TargetsDecidedPayload, start time.Time) Alert {

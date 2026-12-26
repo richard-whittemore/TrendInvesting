@@ -341,7 +341,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 		count = "This reader could verify " + quantity + " The engine may have counted more."
 	}
 	a := Alert{
-		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
 		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, count),
@@ -364,6 +364,7 @@ func (sl *sale) failureAlert(account, instance string, e event.Envelope, p event
 	if sl.complete() {
 		a.Title = fmt.Sprintf("%s: sale back to 98%% complete after IBKR reported %s (%s)", account, p.Status, p.InstrumentID)
 		a.Body += " Counting every accepted fill in the log, the sale is complete. Do not place another order. Verify the executions at IBKR."
+		a.Lifecycle = LifecycleNotice
 		return a
 	}
 	a.Body += " After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
@@ -403,7 +404,7 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 		hand = blockedLeadIn
 	}
 	a := Alert{
-		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-refused:" + p.ClientOrderID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% refused, sell by hand (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The risk gate refused the %s sale back to 98%% of net liquidation (%s, order %s, sell %s %s) as %s: it is larger than IBKR's holding net of working sells. %s. The refusal spends this incident's one attempt, so the program will not try again: %s. %s",
 			sl.planned.Sale.Kind, sl.planned.Sale.Trigger, p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Reason, p.Detail, hand, handSaleSteps(account, instance, attempt)),
@@ -441,7 +442,7 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 			hand = ". " + salePendingTail(attempt.checkRefs)
 		}
 		a := Alert{
-			Key: "sale-by-hand:" + p.Reason + ":" + p.Tag + ":" + p.InstrumentID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+			Key: "sale-by-hand:" + p.Reason + ":" + p.Tag + ":" + p.InstrumentID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 			Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 			Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: IBKR reported a net liquidation or mark of zero or less, so the shares to keep cannot be worked out. %s. It is not an attempt: the sale is decided again from the next positive IBKR snapshot while what fired it is in force, and until one comes nothing sells. Check the account at IBKR%s",
 				p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, p.Detail, hand),
@@ -464,7 +465,7 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 		hand = blockedLeadIn
 	}
 	a := Alert{
-		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Severity: Urgent, AccountID: account, At: e.EventTime,
+		Key: "sale-by-hand:" + e.ID + "@" + account, Kind: KindSaleByHand, Lifecycle: LifecycleAcknowledge, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, hand, handSaleSteps(account, instance, attempt)),
