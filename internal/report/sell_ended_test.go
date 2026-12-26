@@ -811,7 +811,7 @@ func TestAnEndedSellWhoseSupersessionCannotBeToldIsNotWordedAsHeldNow(t *testing
 					t.Fatalf("body = %q, want it to contain %q", a.Body, want)
 				}
 			}
-			if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Check the account's actual position at IBKR first: a later decision may already have sold the shares;") {
+			if _, got, _ := strings.Cut(report.WhatToDo(a.Title), "; otherwise "); !strings.HasPrefix(got, "check the account's actual position at IBKR first: a later decision may already have sold the shares;") {
 				t.Fatalf("WhatToDo(%q) = %q, want the IBKR position checked first", a.Title, got)
 			}
 		})
@@ -921,7 +921,7 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 					}
 				}
 			}
-			if do := report.WhatToDo(history.Title); !strings.Contains(do, "Check the account's actual position at IBKR first") {
+			if do := report.WhatToDo(history.Title); !strings.Contains(do, "; otherwise check the account's actual position at IBKR first") {
 				t.Errorf("the phone's what to do = %q, want the position checked first", do)
 			}
 		})
