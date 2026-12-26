@@ -787,7 +787,7 @@ every session it missed.
 **Changing the passphrase:** `sudo ti-secrets passphrase`. It asks for the
 current one, then the new one twice (at least 12 characters). A new
 passphrase the same as the current one is refused before anything is
-written ("the new passphrase is the same as the current one; nothing
+written ("the new passphrase is the same as the old one; nothing
 changed"), since the old one would still open every file; the same holds for
 `--resume` below. It writes a new
 copy of every file under the new passphrase and checks each by decrypting

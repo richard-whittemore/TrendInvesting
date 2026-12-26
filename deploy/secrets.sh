@@ -746,7 +746,7 @@ journal_add() {
 # changes nothing, so the old one would still unlock; refused before any file
 # or the journal is written (docs/manual/server.md, "Changing the passphrase").
 refuse_same_passphrase() {
-  test "$1" != "$2" || die "the new passphrase is the same as the current one; nothing changed"
+  test "$1" != "$2" || die "the new passphrase is the same as the old one; nothing changed"
 }
 
 # cmd_passphrase RESUME: every file encrypted again with a new passphrase.
