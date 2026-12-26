@@ -39,6 +39,7 @@ class ConfigurationRefused(ValueError):
 SCHEMA_VERSION = 7
 FRACTIONAL_SCHEMA_VERSION = 8
 FRACTIONAL = "fractional"
+MINIMUM_LOT = "minimum-lot"
 DEFAULT_FRACTIONAL_INCREMENT = "0.0001"
 DEFAULT_ROUNDING_SLACK = 0.10
 DEFAULT_MOMENTUM_CASH_BUFFER = 0.01
@@ -212,7 +213,10 @@ def check_account_type(payload, ex):
     Permitted: cash with cash-account; margin or no type with total-cash or
     settled-cash. A Boost configuration states no account type. A live
     momentum configuration states its type, and a live cash-account one is
-    refused until sales the run cannot see are covered.
+    refused until sales the run cannot see are covered. A cash-account
+    configuration is D7-F only: with minimum-lot (D7-L) it is refused, fail
+    closed, as the engine refuses it (ADR 0026, note of 2026-12-26,
+    "cash-account is D7-F only").
     """
     rule, account_type = ex["cash_rule"], ex["account_type"]
     if payload.get("strategy_id") != MOMENTUM:
@@ -227,6 +231,12 @@ def check_account_type(payload, ex):
     if (rule == CASH_ACCOUNT) != (account_type == ACCOUNT_TYPE_CASH):
         raise ConfigurationRefused("execution cash rule {!r} with account type {!r} is not a permitted combination".format(
             rule, account_type))
+    if rule == CASH_ACCOUNT and ex["share_quantity"] == MINIMUM_LOT:
+        # Double quotes, as the engine's %q prints them: the manual quotes one
+        # message for both (docs/manual/momentum.md, "From targets to orders:
+        # the order planner").
+        raise ConfigurationRefused('execution cash rule "{}" with share quantity "{}" is refused: a cash-account '
+                                   'configuration is D7-F ("{}") only'.format(rule, MINIMUM_LOT, FRACTIONAL))
     if payload.get("mode") == LIVE:
         if not account_type:
             raise ConfigurationRefused("a live momentum configuration names its account type (cash or margin)")

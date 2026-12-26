@@ -56,14 +56,15 @@ MOMENTUM = {
 }
 MOMENTUM_HASH = "sha256:b0a3a1bf3e326d830695020d2727adb223f51e2532586c8f69d785cb0f9b30ba"
 MOMENTUM_FRACTIONAL_HASH = "sha256:c3bd4e8bb887afd22067c6d11683a35a4540011edbf56c871866c15e7e92487d"
-# The engine's cashAccountConfiguration: account type cash with the cash-account rule (ADR 0026, 2026-12-25).
-CASH_ACCOUNT_HASH = "sha256:a37e3ac03ecbd1898f911cce355d0b708da8b7d53cf69bb0e74f1ff1f9e19416"
+# The engine's cashAccountConfiguration: account type cash with the cash-account rule, under D7-F (ADR 0026, 2026-12-25).
+CASH_ACCOUNT_HASH = "sha256:d0b22cc5220d16fc067eae73ea4560fba00cffec51ade5c4e27e48af2daad62f"
 
 
 def cash_account():
     cfg = copy.deepcopy(MOMENTUM)
     cfg["execution"]["account_type"] = "cash"
     cfg["execution"]["cash_rule"] = "cash-account"
+    cfg["execution"]["share_quantity"] = "fractional"
     return cfg
 
 
@@ -182,6 +183,20 @@ class AccountType(unittest.TestCase):
                     if account_type:
                         cfg["execution"]["account_type"] = account_type
                     load_limits(self.write(cfg), configuration_hash(cfg))
+
+    def test_cash_account_with_minimum_lot_refused(self):
+        # ADR 0026, note of 2026-12-26, "cash-account is D7-F only": the
+        # adapter refuses cash-account with minimum-lot, as the engine does.
+        cfg = cash_account()
+        cfg["execution"]["share_quantity"] = "minimum-lot"
+        cfg["execution"].pop("fractional_increment", None)
+        cfg["execution"]["cash_buffer_fraction"] = 0.01
+        with self.assertRaises(ConfigurationRefused) as refused:
+            load_limits(self.write(cfg), configuration_hash(cfg))
+        # The manual quotes one message for both (docs/manual/momentum.md,
+        # "From targets to orders: the order planner").
+        self.assertEqual(str(refused.exception), 'execution cash rule "cash-account" with share quantity "minimum-lot" '
+                         'is refused: a cash-account configuration is D7-F ("fractional") only')
 
     def test_live_refusals(self):
         live = copy.deepcopy(MOMENTUM)
