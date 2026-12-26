@@ -1180,7 +1180,9 @@ decide the sale during the session. The engine still makes the decision.
   fresh run from that log yet; the row "awaits its reply from an earlier
   engine run" applies only to a fresh run started from a log with no such mark.
 - **Never late.** One that could not go to the engine at once is dropped at the
-  adapter's next turn or start. Only an input already handed to the engine and
+  adapter's next turn or start. A retirement named after it is not dropped:
+  it is checked at IBKR before it is sent ("A queued retirement is checked
+  at IBKR before it is sent", below). Only an input already handed to the engine and
   not yet answered is asked for again, byte for byte (ADR 0027, section 4). If
   the adapter stops after sending the
   reconciliation but before the snapshot, the engine keeps the reconciliation
@@ -1440,7 +1442,8 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "can never be sent as it stands" | Not a limit order, a fractional quantity on a whole-share account, more than four decimal places, or no usable contract number for the stock (none is named, the recorded one is invalid or differs from `con_ids`, or, for an IRA, the run's marks name more than one contract for it): the configured account cannot send it, so the adapter stops at it at every start; you are paged "order ... not acknowledged". If the message holds `adapter-limit:`, see the next row | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Find the cause (a missing contract: add it to `con_ids`, a new configuration; "recorded marks name more than one contract": the stock's contract changed during the run, and `con_ids` does not help; anything else is a fault), then `retire ... --by <your name> --reason "..."` as `ti-trader` ([operator](operator.md), "Retiring an order the adapter can never send") and start the adapter. For marks that name more than one contract, also start a fresh run you approve (`docs/runbooks/durable-log.md`, "Restarting an engine") before the next rebalance, once no order of this one is working at IBKR: until then every later order for that stock stops the adapter the same way |
 | "can never be sent as it stands (adapter-limit:...", with a limit's name | The adapter's own check of the hard limits refused the order before "about to send". It stops at it at every start, even after the order's session is over, and you are paged as above | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Find the limit in [momentum](momentum.md), "The hard limits in plain words", and report the defect. Then `retire ...` as in the row above, and start the adapter |
 | "adapter-limit:configuration" | The adapter cannot use the engine's configuration file: it is missing, unreadable or not the one this run started with. Normally it stops at start. Nothing is sent | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Point `--engine-config` at the file the engine runs with, then start the adapter. Do not retire an order for this: the order is not at fault |
-| "was settled as never sent, but IBKR shows" | IBKR shows an order the relay marked never sent, including a retired order | `resolve ... --sent` (the only decision accepted), then reconcile |
+| "was settled as never sent, but IBKR shows", or "was settled as never sent, but the adapter's record says IBKR showed" | IBKR shows an order the relay marked never sent, including a retired order. It also comes just before a queued retirement is sent with no input waiting: the adapter reads IBKR's open orders and today's executions again first, and if IBKR shows the order (the first wording), or its record already says IBKR did (the second wording, with nothing read at IBKR), the retirement is kept in the outbox, unsent, and the adapter stops at it again at every start, whatever IBKR shows then ("A queued retirement is checked at IBKR before it is sent", below) | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** `resolve ... --sent` (the only decision accepted; it strikes off every retirement of the order and works with no input waiting), then reconcile |
+| "does not match it to one order and its retiring input" or "is named or typed as a retirement but is not one as the relay queues it" | A queued retirement the relay cannot match to one order and the input that retired it (a malformed entry, no retirement recorded, an entry naming another input, a last decision or mark the check does not accept). Nothing was read at IBKR, sent or struck off | Leave the adapter stopped, change no file, and give the message to the developer. Only when the message names `settle-ended-run` (a settlement of an ended run stopped part way) run `relay.py settle-ended-run` again for that log to finish it |
 | "is not among the accounts this IBKR login manages" | The Gateway is logged in to another login than the configured account's; nothing is sent | Compare the configured account with the paper account the Gateway logged in to. A corrected account is a new configuration and a new run |
 | "which is none of", "not an object of marks" or "is not JSON", naming the `.handover` file | The hand-over record holds something the adapter did not write | Restore it to the adapter's own marks, then settle each "handing-over" order with `resolve` ([re-delivery](redelivery.md)) |
 | "is not JSON" or "is not a refusal as the relay writes one", naming the `.refused` file | The refusal record holds something the adapter did not write; every start stops, and the file is never replaced or removed | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** No command gets past it, and never delete, edit or move it: restore it only from a snapshot copy that is exactly what the adapter last wrote for the waiting input: every field matches its source (the input's latest "can never be sent as it stands" stop for the order ID and the reason, and `unsendable` must be `true`; the waiting input in the pending file for `input_id`; the engine's log for `order`; a field whose source is missing or unreadable cannot be checked, so the copy fails), and no later fault at an order could have replaced it (one after a hard-limit refusal that names that order cannot; any other can); otherwise check IBKR and tell the developer ([re-delivery](redelivery.md), the row for the `.refused` file) |
@@ -1689,6 +1692,72 @@ apply even if the shared maintenance file is absent or empty. They do not
 change that file's 1100/2110 restoration deadlines, the exit-3 Gateway healer,
 or the service's `Restart=no` and owner veto rules. The shared schedule's
 DST boundary rules below also apply to this nightly wait.
+
+## A queued retirement is checked at IBKR before it is sent
+
+ADR 0026's note of 2026-12-26 amends "The adapter" of its 2026-10-22
+amendment. A retirement the adapter queued in its outbox
+(`order-retired:<order>`, or `order-retired:<order>:<input>`, the
+urgent-named form included) may wait there after the input that released
+the order is no longer awaiting its reply. Just before it is sent, the
+adapter checks it again:
+
+- It reads its own record first. A retirement it cannot match to one order
+  and its retiring input stops the adapter with nothing read, sent or struck
+  ("Every stop, and the command that settles it", above).
+- If the record already says IBKR showed the order, it stops at it with no
+  read.
+- Otherwise it reads IBKR's open orders and today's executions afresh, only
+  on a link that is up and reconciled, and keeps the read only if the link
+  did not change during it. A read made on an untrusted link is discarded
+  and the retirement is held unsent until the link is reconciled; a read
+  that does not end in time counts as a cut-off, exactly like the read for an
+  order due, and the third outside the nightly window stops the adapter for
+  a person. While it is held, every entry behind it waits too (fills and
+  reports included). Only a read kept in full resets the cut-off count.
+  A hold because the link went, was not reconciled, or changed during the
+  read is not counted at all: it lasts until a reconcile and a read both
+  complete, with no stop of its own, so a link that keeps changing under
+  every read holds the retirement, and everything behind it, for as long as
+  it does. The link's own alerts and the reconcile's cut-off count are what
+  tell you.
+- If IBKR shows the order (an open row of any status, `Cancelled` included,
+  or only an execution today), the adapter records it at the broker, keeps
+  the retirement queued and unsent, and stops. Every later start reaches it
+  first, ahead of any fill or report recorded behind it, and stops again,
+  with none of them delivered, whatever IBKR shows then, until you run
+  `relay.py resolve <pending> <order> --sent`, which strikes off every
+  retirement of the order.
+- If IBKR shows nothing, it is sent once, as before.
+
+The urgent-named form is held and kept the same way: the extra snapshot's
+clean-up at each turn and start strikes only the snapshot's own inputs,
+never a retirement named after one.
+
+The same gate on a reconciled, unchanged link now covers the relay's read
+for an input awaiting its reply too: such an input is held and asked for
+again after the reconcile rather than judged on that read.
+
+Cost: one `reqAllOpenOrders` and one `reqExecutions` per queued
+retirement, each up to `request_timeout`.
+
+Stated limits:
+
+- An order IBKR ended in an earlier session is in neither list (executions
+  reach back only to midnight; ADR 0025 point 5), so it is not seen. Reading
+  completed orders is a follow-up.
+- A retirement already sent and awaiting the engine's reply is asked for
+  again byte for byte after a restart with no new check (ADR 0027 section 4).
+  A follow-up would check it.
+- In each case the engine's refusal of a later venue report on a retired
+  order is the backstop, and it holds only once IBKR reports on the order.
+- A quiet open Boost order after a delivered retirement sends no venue
+  report. Momentum also refuses a broker listing that shows a retired
+  order; **Boost has no such listing rule yet**, so that order has no
+  engine backstop and is not caught, pending the owner's decision on
+  issue #1975.
+
+Built, not yet installed.
 
 ## Scheduled interruptions and stopping during a wait
 
