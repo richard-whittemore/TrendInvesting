@@ -1,5 +1,5 @@
 [Unit]
-Description=IB Gateway under IBC (one gateway for all three engines)
+Description=IB Gateway under IBC for the joint login (the IRA's runs as ti-gateway@trad-ira)
 Documentation=https://github.com/IbcAlpha/IBC
 After=network-online.target
 Requires=ti-gateway-guard.service
