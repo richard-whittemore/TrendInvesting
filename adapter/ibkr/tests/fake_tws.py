@@ -187,6 +187,18 @@ class FakeTWS(TWSApi):
         # once release_held() is called (an answer delayed past its read).
         self.hold_open_orders = False
         self._held = []
+        # While set, every reqAllOpenOrders is answered at once by an end
+        # alone (an early end not its own, then each list's end landing in
+        # the next), and the rows of every list and the last list's own end
+        # arrive only after the next reqExecutions (the last list of a
+        # broker read), one each time the adapter waits; then it clears.
+        self.shift_by_one_end = False
+        self._shifted = []
+        # While set, after the next reqExecutions (the last list of a broker
+        # read) stray open-order ends keep arriving, one each time the
+        # adapter waits, each after this hook has moved the clock on, so
+        # the link is never quiet; then it clears.
+        self.never_quiet_after_executions = None
         # Answers still to come, one arriving each time the adapter waits
         # with nothing else left to take.
         self._later = deque()
@@ -264,6 +276,7 @@ class FakeTWS(TWSApi):
         self._summaries_held = set()
         self._later.clear()
         self._held = []
+        self._shifted = []
         waiting = callbacks.get
 
         # One answer still to come arrives each time the adapter waits on
@@ -433,6 +446,10 @@ class FakeTWS(TWSApi):
         self.calls.append(("req_all_open_orders",))
         callbacks = self.callbacks
         rows = list(self.open_order_answers.pop(0) if self.open_order_answers else self.open_orders)
+        if self.shift_by_one_end:
+            callbacks.open_order_end()
+            self._shifted.append(lambda: self._send_open_orders(callbacks, rows))
+            return
         if self.volunteer_open_orders and self.volunteer_after_request:
             self.volunteer_after_request = False
             self._volunteer(callbacks, lambda send: send())
@@ -484,6 +501,13 @@ class FakeTWS(TWSApi):
                 self.callbacks.commission_report(self.commissions[ex.execId])
         if self.end_executions:
             self.callbacks.exec_details_end(req_id)
+        if self.shift_by_one_end:
+            self.shift_by_one_end = False
+            self._later.extend(self._shifted + [self.callbacks.open_order_end])
+            self._shifted = []
+        if self.never_quiet_after_executions is not None:
+            self.later_hook, self.never_quiet_after_executions = self.never_quiet_after_executions, None
+            self._later.extend([self.callbacks.open_order_end] * 20)
 
     # -- market data -----------------------------------------------------
     def req_mkt_data(self, req_id, contract_):

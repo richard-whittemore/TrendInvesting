@@ -101,10 +101,12 @@ If a page says approval from this history is blocked, the steps below are not fo
      the sale waited when the alarm was raised.
    - *The program sells back to 98% of net liquidation once for this alarm*:
      it did not wait. The sale may still have been withheld or refused and
-     left to you, so also look for "sale of ... withheld, sell by hand" and
+     left to you, so also look for "sale of ... withheld, sell by hand",
+     "sale of ... withheld, check IBKR before any sale" and
      "sale back to 98% refused, sell by hand" alerts, or, where approval from
      this history is blocked, the same alerts ending "check IBKR by orderRef
-     first" in place of "sell by hand" (step 2).
+     first" in place of "sell by hand" or "check IBKR before any sale"
+     (step 2).
 
    **If you cannot read the dashboard or those channels**, read the durable log
    on the server, as `ti-trader`. `journal-query refusals <log>` lists a
@@ -151,13 +153,22 @@ If a page says approval from this history is blocked, the steps below are not fo
    and price. Use the alert's count only as a cross-check.
 2. **If the sale was withheld or refused** (`sale-withheld` or `refused`
    in `journal-query refusals`):
-   - `broker-values-unreadable`, or `unknown-working-sell` (only while the
-     account is Halted, Degraded on SPY or under the kill switch): the program will
-     not try again, and the urgent "sale withheld, sell by
-     hand" alert says so. **Act by hand at IBKR now**: sell back to 98% of
-     net liquidation, following the manual's "Selling by hand safely" (stop
-     the adapter, then the engine, cancel and confirm nothing is working in
-     IBKR's app, then sell).
+   - `broker-values-unreadable`: the program will not try again, and the
+     urgent "sale withheld, sell by hand" alert says so. **Act by hand at
+     IBKR now**: sell back to 98% of net liquidation, following the manual's
+     "Selling by hand safely" (stop the adapter, then the engine, cancel and
+     confirm nothing is working in IBKR's app, then sell).
+   - `unknown-working-sell` (only while the account is Halted, Degraded on
+     SPY or under the kill switch; CONTAINMENT REQUIRED): IBKR lists a sell
+     of the instrument, which may be this program's own, and the urgent
+     "sale withheld, check IBKR before any sale" alert says so. The
+     program will not try again. **Sell nothing by hand yet**: stop the adapter, then the
+     engine, cancel every listed sell (never leave one to fill: on a flat or
+     short holding, or past the part over 98%, its fill oversells) and
+     confirm none is open; then check IBKR's executions and the current
+     holding and recalculate. At or below 98% of net liquidation, flat or
+     short included, sell nothing; otherwise sell by hand only the part over
+     98%, following the manual's "Selling by hand safely".
    - `stale-broker-snapshot` or `non-positive-broker-values`: the program
      decides it again from the next good snapshot while the alarm is urgent
      (a stale one, from the next read at or after the alarm's reading).

@@ -208,7 +208,7 @@ from outbox_guard import check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _shown_name, released_orders, released_quantity, run_logs)
+                   _same_json, _shown_name, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
 from quantities import quantity_scale, shares
 import report_versions
@@ -2205,20 +2205,30 @@ class AdapterLoop:
     def _broker_lists(self, confirm, strays):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went, the open-order list contradicted itself or
-        its working orders are not confirm's (the account read the snapshot
-        is built from: side, instrument and quantity included), an open-order
-        row or end came with no list outstanding since the attempt's first
-        account read (Connection.open_order_strays changed from strays, or a
-        resync is due): an end not a list's own may have ended each list of
-        the attempt before its rows, so the lists agree on the same omission
-        (ADR 0019: a list not read in full is unread), or it never
-        ended (no request ID, so drop the link first, during an upstream
-        outage too: Connection.drop waits for the restoration). Rule: ADR
-        0019 (one cutoff). _retry_same_link is true only for the
-        contradiction, the disagreement or a stray on a link still up: a
-        read a few seconds later may agree. "unread" when only the executions were
-        incomplete and the list agreed.
+        None, to wait, in each of these cases:
+
+        - the link went before or during the read, or while it was pumped
+          quiet after the final list (Connection.resync_open_orders raised
+          NotConnected; a link never quiet within VOLUNTEER_MAX is dropped
+          there, ADR 0019: a list not read in full is unread);
+        - the open-order list never ended (no request ID, so the link is
+          dropped first, during an upstream outage too: Connection.drop
+          waits for the restoration);
+        - the open-order list contradicted itself;
+        - an open-order row or end came with no list outstanding since the
+          attempt's first account read, the quiet pump after the final list
+          included (Connection.open_order_strays changed from strays, or a
+          resync is due): an end not a list's own may have ended each list
+          of the attempt before its rows, so the lists agree on the same
+          omission (ADR 0019: a list not read in full is unread);
+        - the final list's working orders are not confirm's (the account
+          read the snapshot is built from: side, instrument and quantity
+          included).
+
+        Rule: ADR 0019 (one cutoff). _retry_same_link is true only for the
+        contradiction, the stray or the disagreement on a link still up: a
+        read a few seconds later may agree. "unread" when only the
+        executions were incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
         self._retry_same_link = False
@@ -2238,6 +2248,15 @@ class AdapterLoop:
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
             broker, listed = "unread", err.open_orders
+        # An early end may shift every list of the attempt by one end, its
+        # evidence (the rows and the last list's own end) arriving only after
+        # the last list: the link is pumped quiet before the lists are judged,
+        # as reconciliation does (Connection.resync_open_orders, bounded by
+        # VOLUNTEER_MAX; a link never quiet is dropped, ADR 0019).
+        try:
+            self.conn.resync_open_orders()
+        except NotConnected:
+            return None
         if self.conn.open_order_strays != strays or self.conn._resync_due:
             return self._withheld("an open-order list end or row came with no list outstanding during the read, so "
                                   "an open-order list may have ended before its rows")
@@ -2971,8 +2990,10 @@ class AdapterLoop:
                         # sent on either; it is read again.
                         continue
                 if committed is not None:
-                    if (committed.event_type, committed.schema_version, committed.payload) != (
-                            entry["event_type"], entry["schema_version"], entry["payload"]):
+                    # Type for type, as JSON: a false the engine committed
+                    # as 0 is other content (docs/manual/paper-trading.md).
+                    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
+                                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
                         raise OutboxInvalid(
                             "the outbox entry {} carries other content than the input the engine committed under "
                             "that ID; it is neither sent nor struck off: a person decides which is right "

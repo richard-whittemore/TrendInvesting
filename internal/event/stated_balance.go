@@ -21,6 +21,13 @@ import (
 // what this scan meets as malformed it refuses. Keys are looked up by their
 // foldedKey, so the scan is linear in the number of keys.
 func refuseDuplicateKeys(raw []byte, what string) error {
+	return refuseDuplicateKeysAtMost(raw, what, 0)
+}
+
+// refuseDuplicateKeysAtMost is refuseDuplicateKeys that also refuses an
+// object stating more than most keys when most is above zero, at the key
+// past most, so the rest of a long object is never read.
+func refuseDuplicateKeysAtMost(raw []byte, what string, most int) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	open, err := decoder.Token()
 	if err != nil {
@@ -37,6 +44,9 @@ func refuseDuplicateKeys(raw []byte, what string) error {
 		}
 		// Inside an object the decoder yields a key here or fails above.
 		key, _ := token.(string)
+		if most > 0 && len(seen) == most {
+			return fmt.Errorf("%s: it states more than %d fields, more than it may hold", what, most)
+		}
 		folded := foldedKey(key)
 		if earlier, repeated := seen[folded]; repeated {
 			return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)

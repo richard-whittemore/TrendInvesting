@@ -124,9 +124,10 @@ func TestFollowChainRefusesAMisplacedApprovalInAnEarlierLog(t *testing.T) {
 
 // TestFollowChainOrdersApprovalChecksAsTheEngineDoes: each approval input is
 // checked in log order as the engine's resume checks it: a second approval
-// first, then the placement of the first, then its decoding.
+// first, then the placement of the first, then the rest of the engine's
+// checks, its decoding among them.
 func TestFollowChainOrdersApprovalChecksAsTheEngineDoes(t *testing.T) {
-	const two, unread = "more than one run approval", "does not read"
+	const two, unread = "more than one run approval", "every key is required"
 	placed := run(t, "b.log", "a.log")
 	ap := placed.Entries[1]
 	bad := ap
