@@ -429,7 +429,11 @@ whether it is the crashed run. The message says which case it is.
    and `sudo chmod 600` on it. Start again.
 2. **A disk fault on a log that is or may be the latest run** ("it is or may
    be the latest run", given when no log holding a record was modified after
-   it; a log the engine refuses for any reason never counts as one): fix
+   it; a log the engine could not read or recover never counts as one: a
+   read fault, a repeated key, an unrecoverable log, or a refusal behind a
+   damaged fragment; a log read cleanly whose committed records hold a
+   refusal that stops both starts still counts, and so names this log
+   superseded, step 3): fix
    the disk the error names and start again, leaving the log where
    it is. Never quarantine it while the disk may yet be fixed: it may be the
    intact crashed run. If the disk

@@ -1034,6 +1034,46 @@ func TestAnOlderReadFaultBeforeARefusedDamagedLogStopsForAPerson(t *testing.T) {
 	}
 }
 
+// A later log read cleanly whose committed records hold a refusal that
+// stops both starts still counts as a later log holding a record: an older
+// log that cannot be read is named superseded by it, never "is or may be
+// the latest run". Only a log the engine could not read or recover is left
+// out (docs/runbooks/durable-log.md, "A log that cannot be read", steps 2
+// and 3; ADR 0027, note of 2026-12-25, second).
+func TestAnOlderReadFaultBeforeACleanRefusedLogIsSuperseded(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	newer := rewriteLog(t, "second.log", log, log.Header, nil, nil)
+	if err := refusalStop(recoverFile(t, newer).Entries); err == nil {
+		t.Fatal("the newer log holds no committed refusal")
+	}
+	dir := filepath.Dir(newer)
+	older := filepath.Join(dir, "first.log")
+	if err := os.WriteFile(older, []byte("synthetic older log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now()
+	if err := os.Chtimes(older, then.Add(-time.Hour), then.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newer, then, then); err != nil {
+		t.Fatal(err)
+	}
+	faultLogRead(t, older, -1, errDiskFault)
+	_, _, err := readLogs(options{logPath: filepath.Join(dir, "next.log")})
+	if err == nil {
+		t.Fatal("readLogs went on past a read fault")
+	}
+	for _, want := range []string{"first.log could not be read", "second.log, a log holding a record, was modified after it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("readLogs = %v, does not say %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "may be the latest run") {
+		t.Errorf("readLogs = %v, calls the superseded log the latest run", err)
+	}
+}
+
 // A log whose committed refusal sits behind an overlong fragment comes back
 // with no records beside its error, so no caller can take it for a run with
 // records, replay it or date the latest run by it (ADR 0027, note of
