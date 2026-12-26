@@ -29,7 +29,8 @@ written unless every one fetched answered usably.
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
 (steps.SETTLE) and before the next session's close. A past session is
-refused (Backdated) before any fetch, and ``latest`` refuses a recording
+refused (Backdated) before any fetch and again if a download completes
+after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
@@ -46,7 +47,7 @@ import urllib.request
 
 from . import nyse_calendar, record
 from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
-from .steps import SETTLE, MissingData, _now, _stamp, require_settled
+from .steps import SETTLE, MissingData, _now, require_settled, utc_stamp
 
 IWV_SOURCE = "ishares-iwv-gics"
 NASDAQ_SOURCE = "nasdaq-screener"
@@ -201,22 +202,26 @@ def labels(iwv, nasdaq):
     return out
 
 
-def _fetch_iwv(get, day, stamp):
+def _fetch_iwv(get, day, now):
+    """(recording, moment its download completed)."""
     text, url = get(IWV_URL)
+    done = now()
     as_of, _ = parse_iwv(text)
-    return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": stamp,
-            "url": url, "as_of": as_of, "body": text}
+    return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": utc_stamp(done),
+            "url": url, "as_of": as_of, "body": text}, done
 
 
-def _fetch_nasdaq(get, day, stamp):
+def _fetch_nasdaq(get, day, now):
+    """(recording, moment its download completed)."""
     text, url = get(NASDAQ_URL)
+    done = now()
     try:
         body = json.loads(text)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
     parse_nasdaq(body)
-    return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": stamp,
-            "url": url, "rows": body["data"]["rows"]}
+    return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
+            "url": url, "rows": body["data"]["rows"]}, done
 
 
 def _window(session):
@@ -228,12 +233,17 @@ def _window(session):
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     """Records each source not yet recorded for ``session``, fetching only
     those; returns the paths written. ``session`` must be the latest NYSE
-    session settled by ``now`` (see above). Writes nothing unless every
-    source fetched answered usably."""
+    session settled by ``now`` (see above). Each recording's fetch time is
+    the moment its download completed, not when it was asked for: a download
+    that finishes at or after the next session's close holds a later
+    session's file, so the window is checked again once every download is
+    in, and Backdated is raised with nothing written. Writes nothing unless
+    every source fetched answered usably, within the window."""
     if not nyse_calendar.is_trading_day(session):
         raise MarketDataError("{} is not an NYSE trading day".format(session))
     require_settled(session, now, settle)
-    if now() >= _window(session)[1]:
+    until = _window(session)[1]
+    if now() >= until:
         raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     day = session.isoformat()
     missing = []
@@ -243,9 +253,12 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             record.read(path)   # raises Corrupt rather than trusting a damaged file
         else:
             missing.append(fetch)
-    stamp = _stamp(now)
-    fetched = [fetch(get, day, stamp) for fetch in missing]
-    return [record.write(directory, rec) for rec in fetched]
+    fetched = [fetch(get, day, now) for fetch in missing]
+    late = [rec["fetched_at"] for rec, done in fetched if done >= until]
+    if late:
+        raise Backdated("{} is no longer the latest session; a source's file finished downloading at {}, "
+                        "after the next session's close".format(session, late[0]))
+    return [record.write(directory, rec) for rec, _ in fetched]
 
 
 def latest(directory, kind, session, max_age_days=7, paths=None, read=None):

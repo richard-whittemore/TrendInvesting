@@ -649,7 +649,10 @@ settled session only: from an hour after its close until the next session's
 close. `--asof` on a weekend or holiday means the trading day before it. A
 past session is refused before anything is fetched, because today's file
 saved under an earlier date would let a backtest use labels it could not
-have had. A rerun fetches only the source not yet recorded for the session.
+have had. Each recording's fetch time is the moment its download finished;
+if any download finishes at or after the next session's close, `sectors`
+records nothing and refuses the session the same way ("... is no longer the
+latest session"). A rerun fetches only the source not yet recorded for the session.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
 
@@ -2935,7 +2938,8 @@ including a file whose directory sync failed after the hard link.
   every hop, not only the first; each recording names the URL its body was
   actually read from.
 - **Sector labels for a past session**: `sectors` refuses a session that is
-  no longer the latest one, and the encoder refuses a sector recording
+  no longer the latest one, before fetching and again once every download
+  has finished, and the encoder refuses a sector recording
   fetched before its session's close or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit

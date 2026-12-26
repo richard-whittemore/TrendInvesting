@@ -154,6 +154,11 @@ class GoReport(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "schema_version"):
             run.check_go_report({}, "r.json")
 
+    def test_a_report_that_is_no_json_object_is_refused(self):
+        for report in ([], None, "report", 1):
+            with self.subTest(report=report), self.assertRaisesRegex(SystemExit, "r.json.*no JSON object"):
+                run.check_go_report(report, "r.json")
+
     def test_a_malformed_record_is_refused(self):
         record = self.good["files"][0]["mutations"][0]
         files = [("a file that is no object", ["a.go"]), ("file_name", [{"mutations": [record]}]),
@@ -404,6 +409,27 @@ class Python(unittest.TestCase):
             run.require_complete([r for r in results if "x__working_session" not in r[0]])
         with self.assertRaisesRegex(SystemExit, "not checked"):
             run.require_complete(results + [("sender.x_f__mutmut_9", "not checked")])
+
+    def test_a_status_mutmut_does_not_document_stops_the_run(self):
+        # Anything but a known status would otherwise be counted as killed,
+        # and a baseline entry for it reported as no longer surviving.
+        results = [(p.replace("*", "1"), "killed") for p in run.PY_MUTANTS]
+        for status in ("caught by a new check", "Survived", "", "caught by type check"):
+            with self.subTest(status=status), self.assertRaisesRegex(SystemExit, "status"):
+                run.require_complete(results + [("relay.x_journalled_fills__mutmut_1", status)])
+        for status in ("killed", "survived", "no tests") + run.PY_UNSETTLED:
+            run.require_complete(results + [("sender.x_f__mutmut_9", status)])
+
+    def test_the_run_refuses_results_with_an_unknown_status_before_counting_them(self):
+        def mutmut(cmd, **kwargs):
+            names = (p.replace("*", "x_f__mutmut_1") if p.endswith(".*") else p.replace("*", "1") for p in run.PY_MUTANTS)
+            return mock.Mock(stdout="".join("    {}: killed\n".format(n) for n in names)
+                             + "    sender.x_f__mutmut_2: renamed survivor\n")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "venv_python", return_value=Path(tmp)), \
+                mock.patch.object(run.subprocess, "run", mutmut):
+            with self.assertRaisesRegex(SystemExit, "renamed survivor"):
+                run.run_py(Path(tmp), 1, "python3", lambda m: None)
 
     def test_the_configuration_the_limits_come_from_is_mutated(self):
         self.assertTrue(run.in_scope("engine_config.x_load_limits__mutmut_1"))
