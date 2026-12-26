@@ -40,7 +40,11 @@ const (
 // among logs ordered least recently modified first: a fault in reading it,
 // not damage to what it holds, so it may be an intact crashed run. For a
 // SupersededFault it also returns the latest log holding a committed record
-// that was modified after it.
+// that was modified after it. Only a log read without error counts: a log
+// carrying an error, even one whose committed records were read before
+// damage after them, never proves the faulted log superseded, since its
+// file time may date the damage rather than its records (ADR 0027, note of
+// 2026-12-25, second; fail closed, AGENTS.md).
 func ClassifyReadFault(logs []ReadLog, i int) (kind ReadFault, newer string) {
 	if errors.Is(logs[i].Err, fs.ErrPermission) {
 		return PermissionFault, ""
