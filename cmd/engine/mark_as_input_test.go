@@ -273,9 +273,11 @@ func TestAPlacedRetirementMarkStopsNeitherStart(t *testing.T) {
 		return path
 	}
 	opts := boostOptions(t, dir)
-	opts.approvalPath = approval(dir, recovered.FinalRecordHash, false, 0)
-	if _, err := checkApproval(opts, comp, dir, "run-1.log"); err == nil || strings.Contains(err.Error(), "inspect invalid mark") {
-		t.Errorf("checkApproval of the sale stated not attempted = %v, want it refused, not for the mark", err)
+	// The same retired count as the control below, so only the placed mark
+	// keeps the sale attempted.
+	opts.approvalPath = approval(dir, recovered.FinalRecordHash, false, 1)
+	if _, err := checkApproval(opts, comp, dir, "run-1.log"); err == nil || !strings.Contains(err.Error(), "records an attempt of incident") {
+		t.Errorf("checkApproval of the sale stated not attempted = %v, want it refused for the recorded attempt", err)
 	}
 	// The control: with no mark, the retirement of the released, never-sent
 	// sale counts and frees it, so the approval stating it not attempted passes.
