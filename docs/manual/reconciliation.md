@@ -820,6 +820,19 @@ is delivered from it, so a difference an undelivered cost would have explained
 stays a difference; a cost the run had already journalled still counts. The adapter's cash check after the close subtracts the same
 costs, with the transfers, before it applies its 1% bound, so the
 `cash drift` and `unexplained cash` it records agree with the engine.
+For that check a commission posting is a fill's own, and so not a cost,
+when its transaction ID is the execution ID, or a correction of the
+execution, of a fill the engine holds: any fill this run logged, any still
+waiting in the adapter's queue, and any fill an earlier run of the chain
+logged after either book the check starts from (the previous close, and the
+book the cash was last explained at). It is one list for both comparisons,
+so a fill logged between those two books, whose commission is already in
+the previous close's cash and in the fills counted since the older book, is
+not charged a second time in either when IBKR posts its commission a day
+late (since 2026-12-26; ADR 0019, amended 2026-12-04). Before this, such a
+late posting showed as a difference of the commission in both figures. A
+commission posting that names no fill the engine holds is still counted as a
+cost.
 
 **Interest and fees dated by day alone count after a book read that day.**
 IBKR dates interest and most fees by day only, with no time, so the reader

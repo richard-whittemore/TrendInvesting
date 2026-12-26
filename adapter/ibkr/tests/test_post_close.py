@@ -533,8 +533,7 @@ class PostCloseTests(unittest.TestCase):
         self.snapshot_version = 4
         self.fake.summary = list(self.fake.summary) + [(ACCOUNT, "SettledCash", "100000.00", "USD")]
 
-    def paired_close(self, ident, version, cash, unreadable):
-        at = "2027-01-13T21:00:00Z"
+    def paired_close(self, ident, version, cash, unreadable, shares=147, at="2027-01-13T21:00:00Z"):
         # Cash listed unreadable carries no currency, as the adapter journals it.
         currency = "" if "total-cash" in unreadable else "USD"
         commit(self.engine, ident + ":" + RECONCILIATION, kind=RECONCILIATION,
@@ -542,7 +541,7 @@ class PostCloseTests(unittest.TestCase):
         scale = 10000 if version == 5 else 0
         commit(self.engine, ident + ":" + ACCOUNT_SNAPSHOT, kind=ACCOUNT_SNAPSHOT, version=version,
                payload={"as_of": at, "quantity_scale": scale, "positions": [
-                   {"instrument_id": "SPY", "quantity": 147 * (scale or 1)}]})
+                   {"instrument_id": "SPY", "quantity": shares * (scale or 1)}]})
 
     def test_own_listed_zero(self):
         self.paired_close("bad", 3, 0, ["total-cash"])
@@ -596,6 +595,43 @@ class PostCloseTests(unittest.TestCase):
         restarted = self.loop()
         self.assertEqual(len(restarted.outbox.load()), 1)
         self.assertEqual(self.comparison(restarted, 148, "99998"), (0, 0, False, []))
+
+    def delayed_commission(self, own_daily):
+        """The comparison after an ended run's fill whose commission IBKR posts a day late, from a fresh run.
+
+        The ended run journalled the fill on THURSDAY, after its owner's
+        starting book, the cumulative cutoff. The daily cutoff is the ended
+        run's THURSDAY close, or, with own_daily, the fresh run's own book of
+        FRIDAY morning: either way after the fill, so the daily basis's cash
+        holds its commission while the cumulative window books it with the
+        fill. IBKR posts that commission on FRIDAY under the execution's
+        correction, and a commission naming no fill the engine holds, 0.50.
+        """
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-test", "fill_id": "0001f4e8.t.01.01",
+                "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 1, "commission": 1,
+                "filled_at": "2027-01-13T15:00:00Z"}
+        self.journal_cost("0001f4e8.t.01.02", "commission", -1, "2027-01-14T15:00:00Z")
+        self.journal_cost("0001f4e8.u.01.01", "commission", -0.5, "2027-01-14T15:00:00Z")
+        commit(self.engine, "fill", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)
+        if not own_daily:
+            self.paired_close("book", 3, 99998, [], shares=148)
+        first = self.engine_log
+        self.engine_log = str(Path(self.dir.name) / (RUN + "-2.log"))
+        self.engine = LoggedEngine(self.engine_log, approval=run_approval(
+            ACCOUNT, previous_log=Path(first).name, previous_log_final_hash=final_hash(first)))
+        if own_daily:
+            self.paired_close("book", 3, 99998, [], shares=148, at="2027-01-14T14:30:00Z")
+        loop = self.loop()
+        # Twice: before the earlier runs' bases are kept and after (book_basis.previous_close).
+        return [self.comparison(loop, 148, "99997.50") for _ in range(2)]
+
+    def test_a_delayed_commission_for_an_inherited_fill_is_its_own_in_both_windows(self):
+        # The fill's own commission is in neither window's costs again; the
+        # unknown one is (ADR 0019, amended 2026-12-04, "Commissions").
+        self.assertEqual(self.delayed_commission(own_daily=False), [(0, 0, False, [])] * 2)
+
+    def test_a_delayed_commission_for_an_inherited_fill_is_its_own_after_the_runs_own_book(self):
+        self.assertEqual(self.delayed_commission(own_daily=True), [(0, 0, False, [])] * 2)
 
     def test_a_reading_checks_a_queued_fill_as_the_start_does(self):
         # A fill another producer queues after the start, at a version this

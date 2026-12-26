@@ -2806,6 +2806,13 @@ class AdapterLoop:
         # subtracted before the bound is applied, the bound itself unchanged
         # (ADR 0019, amended 2026-10-21 and 2026-12-04); a ledger that cannot
         # be read fails the check.
+        # Both windows' fills too, an earlier run's among them, in one set for
+        # both comparisons: a fill between the two cutoffs has its commission
+        # in the daily basis's cash and in the cumulative window's fills, so
+        # IBKR's later posting of it is a cost in neither (ADR 0019, amended
+        # 2026-12-04, "Commissions"; docs/manual/reconciliation.md). Each
+        # window's fills alone move its own cash (cash_change).
+        executions += list(daily.fills) + list(cumulative.fills)
         transfers, refused = self._transfers(daily.as_of, reading.as_of, executions)
         if refused:
             reasons.append(refused)
@@ -2857,9 +2864,10 @@ class AdapterLoop:
         A cost counts at its latest record (flex.read_costs: IBKR's last restatement; a reversal is 0), its amount as
         IBKR states it, money in positive, so interest received adds and interest paid, a fee or a commission
         adjustment takes away; a commission whose transaction ID is the execution ID of one of executions, the fill
-        payloads the engine holds (every fill of this run, not only those dated in the window), or a correction of
-        it, is that fill's own commission, already in the cash the fills give, and is not counted again (ADR 0019,
-        amended 2026-12-04; the engine's reconcile.fillCommissions). Each amount is rounded to the cent, half away
+        payloads the engine holds (every fill of this run, not only those dated in the window, and both bases'
+        fills, an earlier run's among them), or a correction of it, is that fill's own commission, already in the
+        cash the fills give, and is not counted again (ADR 0019, amended 2026-12-04; the engine's
+        reconcile.fillCommissions). Each amount is rounded to the cent, half away
         from zero, before it is added, as the engine counts each (reconcile.Cents; book_basis.cents).
 
         A basis stamped at its session's close was read after the close, so it holds the rest of that New York day,
