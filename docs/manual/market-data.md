@@ -1720,8 +1720,11 @@ waiting, which also counts as success): stop there and read `sudo journalctl
 session's.
 
 The IRA's adapter, `ti-adapter@trad-ira`, delivers that file to the engine
-("Who delivers it", above). The daily summary and the dashboard have no line
-for the data job yet.
+("Who delivers it", above). Each account's daily summary has a line for its
+data job's last run: when it ended, whether it succeeded, and the newest
+session in the stream file it wrote or found ([alerts and
+dashboard](alerts-and-dashboard.md#the-data-jobs-line), "The data job's
+line"). The dashboard has no line for the data job yet.
 
 ### A file the adapter would refuse
 

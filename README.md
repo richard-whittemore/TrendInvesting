@@ -303,6 +303,14 @@ it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
 
+**The data job in the daily summary (built, not yet installed on the
+server).** Each account's summary says when its data job last ran, whether it
+succeeded and the newest session on file, or that the result is unknown when
+systemd cannot be read
+([alerts and dashboard](docs/manual/alerts-and-dashboard.md#the-data-jobs-line)).
+It is information only and pages nothing. The dashboard has no data job line
+yet.
+
 **Flex token reminders (built, pending installation).** The reporter uses
 each paper login's [expiry date](docs/manual/reconciliation.md#flex-token-expiry)
 in `reporter.env` to warn weekly from 30 days out and page once in the

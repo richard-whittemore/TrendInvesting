@@ -649,6 +649,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 					a.Body += "Equity vs " + *benchmark + ": " + notice.Body + "\n"
 				}
 			}
+			// The data job's last run is information only: reading it fails
+			// nothing (docs/manual/market-data.md, "The daily data job").
+			if unit := dataJobUnitFor(*accountName, resolveOnly); unit != "" {
+				a.Body += dataJobSummaryLine(*systemctl, *journalctl, unit) + "\n"
+			}
 			a.Body += report.OpenInformation(alerts) + notDelivering(setAside)
 			if err := deliver(senders, a, seen, sent, repeats, at, *repeat, record, policy); err != nil {
 				failures = append(failures, err)
