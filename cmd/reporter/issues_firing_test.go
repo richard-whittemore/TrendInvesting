@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // The github-issues channel across one firing and across incidents: the
@@ -77,7 +78,7 @@ func TestAForgottenAlertClosesItsIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
-	if err := closeForgotten(senders, []string{prefix}, seen, sent, repeats); err != nil {
+	if err := closeForgotten(senders, []string{prefix}, nil, nil, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[0].open {
@@ -107,7 +108,7 @@ func TestAForgottenAlertWhoseCloseFailsIsKept(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.failing = fmt.Errorf("GitHub answered 422")
-	if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
+	if err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats); err == nil {
 		t.Fatal("a failed close is not an error")
 	}
 	if !seen[channelKey(issuesChannel, a.Key)] {
@@ -320,7 +321,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
+	if err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats); err == nil {
 		t.Fatal("a failed close is not an error")
 	}
 	// The fault is back: the run forgets nothing, yet the close is tried.
@@ -328,7 +329,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err == nil {
+		if err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats); err == nil {
 			t.Fatalf("try %d: a failed close is not an error", n+1)
 		}
 	}
@@ -359,9 +360,9 @@ func TestAForgottenAlertsCloseIsRetriedWhileTheFaultIsBack(t *testing.T) {
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
+	_ = closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats)
 	tr.closeFailing = nil
-	if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil {
+	if err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[0].open || seen[channelKey(issuesChannel, a.Key)] || repeats[closeTriesKey(a.Key)] != 0 || len(repeats) > 1 {
@@ -553,12 +554,12 @@ func giveUp(t *testing.T, s *issuesSender, tr *fakeTracker, a report.Alert) (see
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
-	_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
+	_ = closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats)
 	for n := 1; n < maxCloseTries; n++ {
 		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
-		_ = closeForgotten([]sender{s}, nil, seen, sent, repeats)
+		_ = closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats)
 	}
 	tr.closeFailing = nil
 	return seen, sent, repeats
@@ -588,7 +589,7 @@ func TestAnAbandonedIssueNeverSuppressesALaterIncident(t *testing.T) {
 	}
 	// The replacement's incident clears and is resolved.
 	forget(report.HistoryUnavailableKeyPrefix("joint"), seen, sent, repeats)
-	if err := closeForgotten([]sender{s}, []string{report.HistoryUnavailableKeyPrefix("joint")}, seen, sent, repeats); err != nil {
+	if err := closeForgotten([]sender{s}, []string{report.HistoryUnavailableKeyPrefix("joint")}, nil, nil, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if tr.issues[1].open || tr.issues[1].labelled() {
@@ -650,7 +651,7 @@ func TestAnUntriedCloseIsNotCounted(t *testing.T) {
 				s := newIssues(tr)
 				s.records = repeats
 				fail(s, tr)
-				if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
+				if err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats); err == nil {
 					t.Fatalf("firing %d: an untried close is not an error", n)
 				}
 			}
@@ -660,7 +661,7 @@ func TestAnUntriedCloseIsNotCounted(t *testing.T) {
 			tr.failing, tr.closeFailing = nil, nil
 			s = newIssues(tr)
 			s.records = repeats
-			if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil || tr.issues[0].open {
+			if err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats); err != nil || tr.issues[0].open {
 				t.Fatalf("err=%v open=%v: the close must still be made", err, tr.issues[0].open)
 			}
 		})
@@ -696,7 +697,7 @@ func TestOnlyARefusedCloseRequestIsCounted(t *testing.T) {
 			for n := range maxCloseTries - 1 {
 				s := newIssues(tr)
 				s.records = repeats
-				if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
+				if err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats); err == nil {
 					t.Fatalf("firing %d: a failed close is not an error", n)
 				}
 			}
@@ -729,7 +730,7 @@ func TestAnUnclosedRecordLeavesWithItsIssue(t *testing.T) {
 	for n := range maxCloseTries {
 		s := newIssues(tr)
 		s.records = repeats
-		if err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats); err == nil {
+		if err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats); err == nil {
 			t.Fatalf("firing %d: a failed close is not an error", n)
 		}
 	}
@@ -778,7 +779,7 @@ func TestALabelRemovedAndRestoredStillLetsTheNextIncidentOpen(t *testing.T) {
 	for range maxCloseTries {
 		s := newIssues(tr)
 		s.records = repeats
-		_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
+		_ = closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats)
 	}
 	tr.closeFailing = nil
 	if repeats[unclosedKey(a.Key, 1)] != 1 {
@@ -1027,4 +1028,56 @@ func unclosedCount(repeats map[string]int) int {
 		}
 	}
 	return n
+}
+
+// TestSupersedingAHistoryKindForgetsExactKeys: the break whose earlier log
+// repeats a key withdraws the unreadable kind at its link, whose key begins
+// its own, and leaves every record of its own key, and of another link,
+// alone; the current key takes the earlier kind's first observation, so its
+// escalation is no later (alerts-and-dashboard.md, "Paging invariant").
+func TestSupersedingAHistoryKindForgetsExactKeys(t *testing.T) {
+	r := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason}
+	current := report.HistoryUnavailableAlert("joint", report.History{Broken: r}, t0).Key
+	u := strings.TrimSuffix(current, ":repeats-key")
+	other := report.HistoryUnavailableKeyPrefix("joint") + "run3.log:run2.log:unreadable"
+	seen := map[string]bool{"ntfy|" + u: true, issuesChannel + "|" + u: true, "ntfy|" + current: true, issuesChannel + "|" + current: true, "ntfy|" + other: true}
+	sent := map[string]time.Time{"observed|" + u: t0, "escalation|" + u: t0, "observed|" + current: t0.Add(time.Hour), "ntfy|" + current: t0.Add(time.Hour)}
+	if !supersedeHistory(current, report.HistorySupersededKeys("joint", r), seen, sent, map[string]int{}) {
+		t.Fatal("the unreadable kind's records were not reported removed")
+	}
+	if seen["ntfy|"+u] || !seen[issuesChannel+"|"+u] {
+		t.Fatalf("the unreadable kind: ntfy kept = %v, tracker kept = %v; want dropped and kept", seen["ntfy|"+u], seen[issuesChannel+"|"+u])
+	}
+	if !seen["ntfy|"+current] || !seen[issuesChannel+"|"+current] || !seen["ntfy|"+other] || sent["ntfy|"+current].IsZero() {
+		t.Fatalf("a record of the current key or another link was forgotten: %v %v", seen, sent)
+	}
+	if !sent["observed|"+current].Equal(t0) || !sent["escalation|"+current].Equal(t0) {
+		t.Fatalf("the current key's clocks are %v and %v, want the earlier kind's %v", sent["observed|"+current], sent["escalation|"+current], t0)
+	}
+	if supersedeHistory(current, report.HistorySupersededKeys("joint", r), seen, sent, map[string]int{}) {
+		t.Fatal("a second firing at the same kind forgot something")
+	}
+}
+
+// TestHistoryClosingLineIsTrueAtItsFiring: each closing comment says what
+// this firing found (alerts-and-dashboard.md, "How an issue closes").
+func TestHistoryClosingLineIsTrueAtItsFiring(t *testing.T) {
+	p := report.HistoryUnavailableKeyPrefix("joint")
+	for _, c := range []struct {
+		key, current string
+		superseded   []string
+		whole        bool
+		want         string
+	}{
+		{p + "a:b:unreadable", p + "a:b:hash-mismatch", []string{p + "a:b:unreadable"}, false, supersededLine},
+		{p + "a:b:unreadable", p + "a:b:unreadable", nil, false, currentAgainLine},
+		{p + "a:b:unreadable", "", nil, true, clearedLine},
+		{p + "a:b:unreadable", "", nil, false, pendingCloseLine},
+		{p + "x:y:unreadable", p + "a:b:hash-mismatch", []string{p + "a:b:unreadable"}, false, pendingCloseLine},
+		{report.RestoredLogNewerKeyPrefix("joint") + "a", "", nil, false, clearedLine},
+	} {
+		if got := historyClosingLine(c.key, c.current, c.superseded, c.whole); got != c.want {
+			t.Errorf("%s (current %q, whole %v) closes with %q, want %q", c.key, c.current, c.whole, got, c.want)
+		}
+	}
 }

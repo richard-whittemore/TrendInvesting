@@ -258,16 +258,22 @@ func TestASellHeldBackNamesTheIncidentInForce(t *testing.T) {
 }
 
 // TestASellHeldBackShortInstructionPutsTheIncidentFirst: the phone's one
-// sentence cannot see the engine's state, so it names the incident before
-// the fresh run, as does the page sent while the engine is Normal, for an
-// incident raised after it was read (ADR 0019, amended 2026-09-24).
+// sentence cannot see the engine's state, so after the opener that sends to
+// every alert first (alerts-and-dashboard.md, "Pushover details") it names
+// the incident before the fresh run, as does the page sent while the engine
+// is Normal, for an incident raised after it was read (ADR 0019, amended
+// 2026-09-24).
 func TestASellHeldBackShortInstructionPutsTheIncidentFirst(t *testing.T) {
 	s := newIRAStream(t)
 	iraSkip(s, 2, event.OrderSkippedHeldByWorkingSells)
 	a := heldBack(t, s)[0]
 	do := report.WhatToDo(a.Title)
-	incident, fresh := strings.Index(do, "If the engine is Halted, or Degraded on it, clear that incident first"), strings.Index(do, "start a fresh run")
-	if incident != 0 || fresh < 0 {
+	opener, own, found := strings.Cut(do, "; otherwise ")
+	if !found || !strings.HasPrefix(opener, "Read this alert and every other alert first") {
+		t.Errorf("the short instruction does not open by sending to every alert: %q", do)
+	}
+	incident, fresh := strings.Index(own, "if the engine is Halted, or Degraded on it, clear that incident first"), strings.Index(own, "start a fresh run")
+	if incident != 0 || fresh <= incident {
 		t.Errorf("the short instruction does not put the incident first: %q", do)
 	}
 	if !strings.Contains(a.Body, "If the engine is Halted, or Degraded on HHH, by then") {

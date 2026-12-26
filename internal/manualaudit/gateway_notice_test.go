@@ -283,10 +283,11 @@ func TestAdapterRecoveryDefersToUnreachableNotice(t *testing.T) {
 			t.Fatalf("incomplete adapter row: %s", line)
 		}
 		// Incomplete-reading alerts keep their diagnostic phone sentence
-		// first (alerts-and-dashboard.md, "Pushover details"). No recovery
+		// first, behind the opener that sends to every alert first
+		// (alerts-and-dashboard.md, "Pushover details"). No recovery
 		// instruction may precede the refusal.
 		remedy := plainText(cs[2])
-		if strings.HasPrefix(remedy, "Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook)") {
+		if strings.HasPrefix(remedy, "Read this alert and every other alert first: ") && strings.Contains(firstSentence(remedy), "; otherwise check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook)") {
 			remedy = strings.TrimSpace(strings.TrimPrefix(remedy, firstSentence(remedy)))
 		}
 		if !strings.HasPrefix(remedy, precedence) {

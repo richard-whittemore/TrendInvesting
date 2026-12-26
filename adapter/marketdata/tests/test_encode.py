@@ -782,6 +782,99 @@ class BoostRetractionTest(unittest.TestCase):
             self.assertAlmostEqual(got, want, places=9)
 
 
+class CalendarEndTest(unittest.TestCase):
+    """Only a stream that writes a calendar reaches past its last session for it. Boost reads no calendar
+    (BoostStreamTest), so a Boost stream ending at the last session the NYSE rules know is encoded, while a
+    momentum stream, whose calendar must list a session past its last, is still refused there."""
+
+    END = D(nyse_calendar.LAST_YEAR, 12, 31)
+
+    def build_end(self, d):
+        days = nyse_calendar.sessions(self.END - dt.timedelta(days=3), self.END)
+        for day in days:
+            record.write(d, {"kind": "grouped", "source": "massive", "session": day.isoformat(),
+                             "fetched_at": stamp(day), "adjusted": False,
+                             "bars": dated(day, [row("SPY", 600.0), row("IEF", 95.0)])})
+        for kind in ("splits", "dividends"):
+            record.write(d, {"kind": kind, "source": "massive", "session": self.END.isoformat(),
+                             "from": days[0].isoformat(), "fetched_at": stamp(self.END), "rows": []})
+        return days
+
+    def test_a_boost_stream_ending_at_the_calendars_last_session_is_encoded(self):
+        with tempfile.TemporaryDirectory() as d:
+            days = self.build_end(d)
+            stream = encode.encode(d, days[0], days[-1], IDENTITY, required=["SPY"], engine="boost")
+        self.assertEqual([e["type"] for e in stream], ["market.bar.completed", "market.session.closed"] * len(days))
+
+    def test_a_momentum_stream_ending_there_is_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            days = self.build_end(d)
+            with self.assertRaises(nyse_calendar.OutOfRange):
+                encode.encode(d, days[0], days[-1], IDENTITY, required=["SPY", "IEF"])
+
+
+class LoadRetractionsTest(unittest.TestCase):
+    """load_retractions refuses rather than reading a recordings folder it cannot list, a retraction file that
+    is not a retraction recording, or two recordings of one session as fewer retractions (AGENTS.md rule 5;
+    docs/manual/market-data.md, "A session the exchange cancels")."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def retract(self, day):
+        return encode.record_retraction(self.dir, day, "NYSE closed (synthetic)", recorded_at="2026-11-24T23:00:00Z")
+
+    def test_a_folder_not_made_yet_has_no_retractions(self):
+        self.assertEqual(encode.load_retractions(os.path.join(self.dir, "not-made-yet")), {})
+
+    def test_a_folder_that_cannot_be_listed_is_refused(self):
+        self.retract(D(2026, 11, 25))
+        with mock.patch("marketdata.encode.os.scandir", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(encode.Malformed, "cannot be listed"):
+                encode.load_retractions(self.dir)
+        not_a_folder = os.path.join(self.dir, "a-file")
+        Path(not_a_folder).write_text("")
+        with self.assertRaisesRegex(encode.Malformed, "cannot be listed"):
+            encode.load_retractions(not_a_folder)
+
+    def test_a_retraction_file_of_another_kind_or_source_is_refused(self):
+        for field, value in (("kind", "grouped"), ("source", "massive")):
+            with self.subTest(field), tempfile.TemporaryDirectory() as self.dir:
+                rec = {"kind": "retraction", "source": encode.RETRACTION_SOURCE, "session": "2026-11-25",
+                       "fetched_at": "2026-11-24T23:00:00Z", "reason": "NYSE closed (synthetic)", field: value}
+                path = record.write(self.dir, rec)
+                os.rename(path, os.path.join(self.dir, "retraction_2026-11-25.json"))
+                with self.assertRaisesRegex(encode.Malformed, "retraction_2026-11-25.json is not a retraction "
+                                                              "recording") as caught:
+                    encode.load_retractions(self.dir)
+                self.assertNotIn(value, str(caught.exception).replace(self.dir, ""))
+
+    def test_a_retraction_file_whose_record_is_not_an_object_is_refused(self):
+        for value in (["retraction"], "retraction", 7, None):
+            with self.subTest(value=value):
+                text = record.canonical(value)
+                doc = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": value}
+                Path(self.dir, "retraction_2026-11-25.json").write_text(json.dumps(doc))
+                with self.assertRaisesRegex(encode.Malformed, "retraction_2026-11-25.json is not a retraction "
+                                                              "recording"):
+                    encode.load_retractions(self.dir)
+
+    def test_two_recordings_of_one_session_are_refused(self):
+        path = self.retract(D(2026, 11, 25))
+        Path(self.dir, "retraction_copy.json").write_bytes(Path(path).read_bytes())
+        with self.assertRaisesRegex(encode.Conflict, "retraction_2026-11-25.json and retraction_copy.json"):
+            encode.load_retractions(self.dir)
+
+    def test_each_recorded_retraction_is_read_by_its_session(self):
+        self.retract(D(2026, 11, 25))
+        self.retract(D(2026, 11, 27))
+        self.assertEqual(sorted(encode.load_retractions(self.dir)), [D(2026, 11, 25), D(2026, 11, 27)])
+
+
 class FailClosedTest(unittest.TestCase):
     def assertRefused(self, error, **build_kw):
         with tempfile.TemporaryDirectory() as d:

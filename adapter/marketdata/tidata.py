@@ -1967,7 +1967,7 @@ def _refuse_later_recording(data, day):
                       .format(data, e, REFETCH_PERSON)) from None
     for name in names:
         if name.startswith("retraction_") and name.endswith(".json"):
-            # Read here as well as by encode.load_retractions, whose glob swallows listing errors.
+            # Read here as well as by encode.load_retractions, so this listing's own names are the ones checked.
             if encode.load_retraction(os.path.join(data, name)) == day:
                 raise Refused("{} is retracted ({})".format(day, os.path.join(data, name)))
             continue

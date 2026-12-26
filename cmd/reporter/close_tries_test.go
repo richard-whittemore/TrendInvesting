@@ -36,7 +36,7 @@ func TestACloseRetryNamingAnActiveIncidentIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	repeats[closeTriesKey(a.Key)] = 1
-	err := closeForgotten([]sender{s}, nil, seen, sent, repeats)
+	err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats)
 	if err == nil || !strings.Contains(err.Error(), refusedCloseRetry(a.Key)) || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("err = %v, want a refusal naming the close-retry record", err)
 	}
@@ -76,7 +76,7 @@ func TestALegitimateCloseRetryStillCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	repeats[closeTriesKey(a.Key)] = 1
-	if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil {
+	if err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats); err != nil {
 		t.Fatal(err)
 	}
 	if issues := gh.snapshot(); len(issues) != 1 || issues[0].open {
@@ -113,7 +113,7 @@ func TestACloseRetryOfEachForgottenFamilyStillCloses(t *testing.T) {
 				t.Fatal(err)
 			}
 			repeats[closeTriesKey(key)] = 1
-			if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err != nil {
+			if err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats); err != nil {
 				t.Fatalf("a retried close of a forgotten family was refused: %v", err)
 			}
 			if issues := gh.snapshot(); len(issues) != 1 || issues[0].open {
@@ -160,7 +160,7 @@ func TestARefusalNeverPrintsTheRecordsKey(t *testing.T) {
 			s := githubChannel(t, fakeGitHubServer(t, gh), 5*time.Second)
 			seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{closeTriesKey(key): 1}
 			s.records = repeats
-			err := closeForgotten([]sender{s}, nil, seen, sent, repeats)
+			err := closeForgotten([]sender{s}, nil, nil, nil, seen, sent, repeats)
 			if err == nil || !strings.Contains(err.Error(), "is refused") {
 				t.Fatalf("err = %v, want a refusal", err)
 			}
@@ -206,7 +206,7 @@ func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
 				tr.closeFailing = closeFailing
 				s = newIssues(tr)
 				s.records = repeats
-				err := closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
+				err := closeForgotten([]sender{s}, []string{prefix}, nil, nil, seen, sent, repeats)
 				if err == nil || !strings.Contains(err.Error(), refusedCloseRetry(a.Key)+" is refused") || strings.Contains(err.Error(), "joint") {
 					t.Fatalf("err = %v, want the record refused by its hash", err)
 				}
