@@ -1169,7 +1169,7 @@ func TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine(t *testing.T) {
 }
 
 // TestTheStateNotSavedPrefixKeepsTheInstruction: a page delivered after the
-// reporter's state folder could not be flushed starts with StateNotSavedTitle,
+// reporter's state could not be saved starts with StateNotSavedTitle,
 // outside any StateAtStartTitle, and still takes its own row's instruction
 // (alerts-and-dashboard.md, the "Reporter state not saved." row). For the
 // form without StateAtStartTitle, a format that starts with the account or

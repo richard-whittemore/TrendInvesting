@@ -373,6 +373,10 @@ history. So does the reporter update that saves a clock-step correction of
 a channel's start time when every channel is unavailable or `run.env` can't
 be read, and flushes a zero start time to disk again before delivery
 ([server](docs/manual/server.md), "After a clock step"). So does the
+reporter update that still delivers every alert, marked "Reporter state not
+saved.", when a clock-step correction or another write of its state file
+before delivery fails, instead of sending nothing (built, not installed;
+[server](docs/manual/server.md), "After a clock step"). So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and

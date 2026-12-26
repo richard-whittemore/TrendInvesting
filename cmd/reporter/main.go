@@ -255,7 +255,24 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		// set-aside does: with no channel left, no page can say it.
 		failures = append(failures, fmt.Errorf("reporter: the %s channel is set aside: %w", issuesChannel, fault.err))
 	}
-	record := func() error { return saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines) }
+	// stateNote is the fixed note every account page of the firing carries
+	// once a state write failed: the first failure sets it, and noted reads
+	// it at each page, so every page after a failed save says so, whichever
+	// save it was (ADR 0019, "Alerting": a page is never withheld, and a
+	// state that cannot be saved is said; server.md, "After a clock step").
+	stateNote := ""
+	setNote := func(note string) {
+		if stateNote == "" {
+			stateNote = note
+		}
+	}
+	record := func() error {
+		err := saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines)
+		if err != nil {
+			setNote(stateNotWritten)
+		}
+		return err
+	}
 	// A maintenance window is open for this firing only if it was open when
 	// the firing started and is still open at the moment of each decision it
 	// holds (windowNow, asked at that moment with the clock at that moment):
@@ -292,6 +309,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// back, during the unit checks cannot hide a baseline ahead of it;
 	// comparing the two readings with each other would use their monotonic
 	// readings and miss a wall-clock step (server.md, "After a clock step").
+	hadZero := hasZero(baselines)
 	corrected := correctFutureBaselines(baselines, sampledAt, start)
 	if corrected {
 		_, _ = fmt.Fprintln(out, baselinesResetNote)
@@ -306,19 +324,28 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// midway (systemd stops one at its TimeoutStartSec) cannot leave the next
 	// run to take a later one and drop what the log recorded between the two.
 	// Save corrections with any pruning and additions in the first write.
-	// If that fails, a restart after the clock catches up could silently
-	// hide alerts again (server.md, "After a clock step").
-	// Without a correction, drop unsaved additions and send those channels
-	// the whole log (ADR 0019, "Alerting").
+	// If that fails, nothing is withheld: delivery goes on from the corrected
+	// start times in memory, so an alert logged before the old start time
+	// reaches the owner at this firing; every account page says the state
+	// could not be saved (record sets the note), and the firing fails, so
+	// no heartbeat is pinged and the unit's failure hook pages. The old start
+	// time stays on disk until a save succeeds (server.md, "After a clock
+	// step"; ADR 0019, "Alerting": a page is never withheld). Unsaved
+	// additions are dropped, so those channels are sent the whole log rather
+	// than a cutoff the next firing would move later. A loaded present zero
+	// is still the one on disk, so its folder is flushed again, as
+	// correctBeforeExit does.
 	added := baseline(baselines, seen, senders, setAside, channelBaseline(start))
 	if corrected || len(added) > 0 {
 		if err := record(); err != nil {
 			failures = append(failures, err)
-			if corrected {
-				return errors.Join(failures...)
-			}
 			for _, name := range added {
 				delete(baselines, name)
+			}
+			if corrected && hadZero {
+				if err := syncDir(*statePath); err != nil {
+					failures = append(failures, err)
+				}
 			}
 		}
 	}
@@ -332,16 +359,15 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// and the state-at-start page say so (withStateNotSaved), the firing's other
 	// pages are not marked, and the firing fails (ADR 0019, "Alerting": a
 	// page is never withheld; server.md, "After a clock step").
-	stateNote := false
 	if !corrected && hasZero(baselines) {
 		if err := syncDir(*statePath); err != nil {
 			failures = append(failures, err)
-			stateNote = true
+			setNote(stateNotFlushed)
 		}
 	}
 	noted := func(a report.Alert) report.Alert {
-		if stateNote {
-			return withStateNotSaved(a)
+		if stateNote != "" {
+			return withStateNotSaved(a, stateNote)
 		}
 		return a
 	}
@@ -816,9 +842,9 @@ func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time
 // once to each channel whose baseline follows the log's first event or
 // was corrected to zero (ADR 0019, "Alerting"; server.md, "After a clock
 // step"). Record a quiet standing too, so a later incident reaches the
-// channel only as itself. With stateNote the standing says the reporter's
+// channel only as itself. With a stateNote the standing says the reporter's
 // state could not be saved (withStateNotSaved).
-func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error, stateNote bool) error {
+func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error, stateNote string) error {
 	var first time.Time
 	for _, e := range envelopes {
 		if first.IsZero() || e.EventTime.Before(first) {
@@ -854,29 +880,31 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 	// No paging policy: the standing is capital-safety, which the policy sends
 	// to every channel at once (alerts-and-dashboard.md, "Paging invariant").
 	// The caller leaves out the failed units whose own page the policy delays.
-	if stateNote {
-		return deliver(due, withStateNotSaved(a), seen, sent, repeats, at, every, record, nil)
+	if stateNote != "" {
+		return deliver(due, withStateNotSaved(a, stateNote), seen, sent, repeats, at, every, record, nil)
 	}
 	return deliver(due, a, seen, sent, repeats, at, every, record, nil)
 }
 
-// withStateNotSaved is a page delivered after the reporter's state folder
-// could not be flushed: its title starts with report.StateNotSavedTitle,
-// outermost, since Pushover sends no body (as the Gateway's own "State not
-// saved." title does), and its body and public body end with
-// stateNotFlushed. The page itself is unchanged (ADR 0019, "Alerting": a page
-// is never withheld, and a state that cannot be saved is said).
-func withStateNotSaved(a report.Alert) report.Alert {
+// withStateNotSaved is a page delivered after the reporter's state could not
+// be saved (its state file could not be written, or its folder flushed): its
+// title starts with report.StateNotSavedTitle, outermost, since Pushover
+// sends no body (as the Gateway's own "State not saved." title does), and its
+// body and public body end with note (stateNotWritten or stateNotFlushed).
+// It is applied once per page. The page itself is unchanged (ADR 0019,
+// "Alerting": a page is never withheld, and a state that cannot be saved is
+// said).
+func withStateNotSaved(a report.Alert, note string) report.Alert {
 	a.Title = report.StateNotSavedTitle + a.Title
-	note := func(text string) string {
+	add := func(text string) string {
 		if text == "" {
-			return stateNotFlushed
+			return note
 		}
-		return text + " " + stateNotFlushed
+		return text + " " + note
 	}
-	a.Body = note(a.Body)
+	a.Body = add(a.Body)
 	if a.PublicBody != "" {
-		a.PublicBody = note(a.PublicBody)
+		a.PublicBody = add(a.PublicBody)
 	}
 	return a
 }
@@ -1704,9 +1732,16 @@ func runEvidence(engineDir, marker string) string {
 
 // stateNotFlushed is added to the account's alerts and the state-at-start page a
 // firing delivers after the folder of a present-zero start time could not be
-// flushed (withStateNotSaved; server.md, "After a clock step"); the firing's
-// other pages are not marked. Its first sentence is general.
+// flushed, when no state write failed before it (withStateNotSaved;
+// server.md, "After a clock step"); the firing's other pages are not marked.
+// Its first sentence is general.
 const stateNotFlushed = "The reporter's state could not be saved. Its folder could not be flushed to disk, so after a power cut a channel's earlier start time can return and hide later alerts. Check the reporter's output and the state folder's free space and permissions."
+
+// stateNotWritten is added to the account's alerts and the state-at-start
+// page a firing delivers after a write of its state file failed before them
+// (withStateNotSaved; server.md, "After a clock step"); the firing's other
+// pages are not marked. Its first sentence is stateNotFlushed's.
+const stateNotWritten = "The reporter's state could not be saved. A write to its state file failed, so an alert may be sent again; if a channel's start time was reset after a clock step, the earlier time can return and hide later alerts. Check the reporter's output and the state folder's free space and permissions."
 
 // historyStateNotSaved is added to a history-unavailable alert whose forget
 // of the earlier kinds at its link could not be saved (ADR 0019, "Alerting":

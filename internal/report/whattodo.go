@@ -358,8 +358,8 @@ var whatToDoMatchers = func() []titleMatcher {
 var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
 
 // StateNotSavedTitle is how the title of a page begins when the reporter
-// delivered it after its state folder could not be flushed to disk
-// (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
+// delivered it after its state could not be saved (a write of its state file
+// failed, or its folder could not be flushed to disk) (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
 // outermost part of the title, since Pushover sends no body; it holds no
 // colon, so a format whose account or host leads still reads the title
 // (whatToDoMatchers).
