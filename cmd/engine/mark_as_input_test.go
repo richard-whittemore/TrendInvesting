@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -14,23 +15,32 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
-// The tests in this file pin that both engine starts refuse a log holding a
+// The tests in this file pin that the engine refuses a Boost log holding a
 // refusal mark (strategy.input.refused) recorded as an input, naming the
-// mark itself (`inspect invalid mark <id>`), and start nothing
-// (docs/manual/restart.md, "A refusal mark recorded as an input"; ADR 0019,
-// amended 2026-10-15; ADR 0027, note of 2026-12-17; fail closed, AGENTS.md).
-// The helper-level grid of a lone or standalone mark is pinned in
-// processing_failed_test.go; these add the Boost log whose incident sale was
-// retired, through the full run as well as the start checks.
+// mark itself (`inspect invalid mark <id>`), and starts nothing, on an
+// approved fresh run (the latest log, or an older log behind a cut-short
+// latest) and on -resume of a crashed log (docs/manual/restart.md, "A refusal
+// mark recorded as an input"; ADR 0019, amended 2026-10-15; ADR 0027, note of
+// 2026-12-17; fail closed, AGENTS.md). The helper-level grid of a lone or
+// standalone mark is pinned in processing_failed_test.go; these add the Boost
+// log whose incident sale was released, never sent, and retired, through the
+// full run as well as the start checks.
 
-// bRetLog writes at path a Boost log whose incident sale was attempted, then
-// a retirement of it recorded as an input, then each of after (an entry
+// bRetLog writes at path a Boost log whose incident sale was planned and
+// released, never sent, then a retirement of it recorded as an input, then each of after (an entry
 // whose kind is its own), and returns the log as recovered.
 func bRetLog(t *testing.T, path string, comp composition, after func(retired event.Envelope) []journal.Entry) journal.Recovery {
 	t.Helper()
 	halted, sale := incidentSale(t, "joint")
+	releasePayload, err := json.Marshal(event.OrderReleasedPayload{AccountID: "joint", PlanID: sale.ID, Tag: halted.ID, ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
+		Side: event.OrderSideSell, Quantity: 1, LimitPrice: 99, Mode: event.TradingModePaper, Send: true,
+		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, OrdersInDecision: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := event.Envelope{ID: "order-released:joint-sale-1", Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion, Payload: releasePayload}
 	scratch := filepath.Join(t.TempDir(), "scratch.log")
-	log := craftedLog(t, scratch, comp, halted, sale)
+	log := craftedLog(t, scratch, comp, halted, sale, released)
 	at := boostSession(1)
 	stamp := func(e event.Envelope, sequence uint64) event.Envelope {
 		e.EnvelopeVersion, e.EventTime, e.RecordedAt, e.Sequence, e.Source = event.CurrentEnvelopeVersion, at, at, sequence, "test"
@@ -98,7 +108,13 @@ func markAsInputShapes(t *testing.T) map[string]func(event.Envelope) []journal.E
 func startsNothing(t *testing.T, opts options, path string, held []byte, want ...string) {
 	t.Helper()
 	refuse(t, "start", opts, "inspect invalid mark input-refused:retired:joint-sale-1")
-	err := run(t.Context(), opts, io.Discard)
+	// An accepted start serves until cancelled, so bound the second run too.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err := run(ctx, opts, io.Discard)
+	if ctx.Err() != nil {
+		t.Fatalf("run() = %v: the start was not refused within 30s", err)
+	}
 	for _, w := range want {
 		if err == nil || !strings.Contains(err.Error(), w) {
 			t.Errorf("run() = %v, want it to say %q", err, w)
@@ -142,11 +158,12 @@ func TestApprovalStartRefusesAMarkRecordedAsAnInput(t *testing.T) {
 	}
 }
 
-// TestApprovalStartRefusesAnOlderLogWithAMarkRecordedAsAnInput: behind a
-// cut-short latest log, the approval names the older B-ret log, and that
-// log's mark recorded as an input refuses the start (docs/manual/restart.md,
-// "A refusal mark recorded as an input"). The logs are ordered by
-// modification time, as the engine lists them.
+// TestApprovalStartRefusesAnOlderLogWithAMarkRecordedAsAnInput: the approval
+// names a cut-short latest log (its configuration only), whose state is read
+// from the older B-ret log behind it, and that log's mark recorded as an
+// input refuses the start (docs/manual/restart.md, "A refusal mark recorded
+// as an input"). The logs are ordered by modification time, as the engine
+// lists them.
 func TestApprovalStartRefusesAnOlderLogWithAMarkRecordedAsAnInput(t *testing.T) {
 	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
 	if err != nil {
@@ -164,12 +181,26 @@ func TestApprovalStartRefusesAnOlderLogWithAMarkRecordedAsAnInput(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := journal.CreateLog(file, logHeader(comp)); err != nil {
+	cut, err := journal.CreateLog(file, logHeader(comp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A later start's configuration, so the cut-short log is no copy of run-1.log.
+	later, err := compose(boostConfigPath, "test-build", boostSession(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cut.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: later.configEnvelope}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = file.Close()
+	cutShort := recoverFile(t, latest)
 	opts := boostOptions(t, dir)
-	opts.approvalPath = writeApproval(t, dir, "run-1.log", recovered.FinalRecordHash, false)
+	opts.approvalPath = writeApproval(t, dir, "run-2.log", cutShort.FinalRecordHash, false)
+	if _, err := checkApproval(opts, comp, dir, "run-2.log"); err == nil || !strings.Contains(err.Error(), "-approval refuses run-1.log") ||
+		!strings.Contains(err.Error(), "inspect invalid mark "+recovered.Entries[len(recovered.Entries)-1].Envelope.ID) {
+		t.Errorf("checkApproval = %v, want the older run-1.log refused for its mark", err)
+	}
 	held, _ := os.ReadFile(older)
 	startsNothing(t, opts, older, held, "-approval refuses run-1.log")
 }
@@ -222,15 +253,15 @@ func TestAPlacedRetirementMarkStopsNeitherStart(t *testing.T) {
 	if err := refusalStop(recovered.Entries); err != nil {
 		t.Errorf("refusalStop = %v, want a placed mark to pass", err)
 	}
-	if err := checkResumable(recovered, logHeader(comp), comp.configEnvelope); err != nil && strings.Contains(err.Error(), "inspect invalid mark") {
-		t.Errorf("checkResumable = %v, want no mark refusal", err)
+	if err := checkResumable(recovered, logHeader(comp), comp.configEnvelope); err != nil {
+		t.Errorf("checkResumable = %v, want a placed mark to leave the log resumable", err)
 	}
-	approval := func(attempted bool) string {
+	approval := func(dir, hash string, attempted bool, retired int) string {
 		raw, err := json.Marshal(event.OperatorRunApprovedPayload{
-			AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: recovered.FinalRecordHash,
+			AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: hash,
 			ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
 			Boost:           event.BoostStateInForce{Latched: new(false)},
-			IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateHalted, SaleAttempted: new(attempted)},
+			IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateHalted, SaleAttempted: new(attempted), SaleRetiredAttempts: retired},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -242,11 +273,20 @@ func TestAPlacedRetirementMarkStopsNeitherStart(t *testing.T) {
 		return path
 	}
 	opts := boostOptions(t, dir)
-	opts.approvalPath = approval(false)
+	opts.approvalPath = approval(dir, recovered.FinalRecordHash, false, 0)
 	if _, err := checkApproval(opts, comp, dir, "run-1.log"); err == nil || strings.Contains(err.Error(), "inspect invalid mark") {
 		t.Errorf("checkApproval of the sale stated not attempted = %v, want it refused, not for the mark", err)
 	}
-	opts.approvalPath = approval(true)
+	// The control: with no mark, the retirement of the released, never-sent
+	// sale counts and frees it, so the approval stating it not attempted passes.
+	plain := t.TempDir()
+	unmarked := bRetLog(t, filepath.Join(plain, "run-1.log"), comp, func(event.Envelope) []journal.Entry { return nil })
+	control := boostOptions(t, plain)
+	control.approvalPath = approval(plain, unmarked.FinalRecordHash, false, 1)
+	if _, err := checkApproval(control, comp, plain, "run-1.log"); err != nil {
+		t.Errorf("checkApproval of the unmarked log's sale stated not attempted = %v, want the retirement to free it", err)
+	}
+	opts.approvalPath = approval(dir, recovered.FinalRecordHash, true, 0)
 	if _, err := checkApproval(opts, comp, dir, "run-1.log"); err != nil {
 		t.Errorf("checkApproval of the sale stated attempted = %v, want it to pass", err)
 	}

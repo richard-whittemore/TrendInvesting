@@ -147,7 +147,9 @@ func TestApproveWritesNothingFromABoostLogWithAMarkRecordedAsAnInput(t *testing.
 // release, the one input that would otherwise state the sale not attempted,
 // writes no approval either (docs/manual/restart.md, "A refusal mark recorded
 // as an input"; ADR 0019, amended 2026-10-17, reading 4; fail closed,
-// AGENTS.md).
+// AGENTS.md). The settlement's log holds the release with no retirement yet,
+// so without its mark the same settlement writes an approval stating the
+// sale not attempted (the control).
 func TestApproveRefusesAMarkRecordedAsAnInputBeforeSettlementsOrFlags(t *testing.T) {
 	retired := bRetRetired(t)
 	mark := markAsInput(t, retired, event.InputRefusedSchemaVersion, "input_id")
@@ -161,13 +163,39 @@ func TestApproveRefusesAMarkRecordedAsAnInputBeforeSettlementsOrFlags(t *testing
 	}
 	book := bookArgs["with_book"]
 	for name, extra := range map[string][]string{
-		"a missing settlements file":               append([]string{"-never-sent", filepath.Join(dir, "absent.never-sent")}, book...),
-		"a valid settlement of the sale's release": append([]string{"-never-sent", settled}, book...),
-		"-sale-attempted":                          append([]string{"-sale-attempted"}, book...),
-		"-clear-incident":                          append([]string{"-clear-incident", "engine-state:joint:1"}, book...),
+		"a missing settlements file": append([]string{"-never-sent", filepath.Join(dir, "absent.never-sent")}, book...),
+		"-sale-attempted":            append([]string{"-sale-attempted"}, book...),
+		"-clear-incident":            append([]string{"-clear-incident", "engine-state:joint:1"}, book...),
 	} {
 		t.Run(name, func(t *testing.T) { refusesAsMarkAsInput(t, path, mark.ID, extra...) })
 	}
+	// The release's own input is session:1; the misfiled mark names it.
+	sessionMark := markAsInput(t, event.Envelope{ID: "session:1", Type: event.SessionClosedEventType}, event.InputRefusedSchemaVersion, "input_id")
+	settledLog := func(inputs ...event.Envelope) string {
+		path := filepath.Join(t.TempDir(), "run-1.log")
+		previousLogThen(t, path, "boost/1.6.0+test", derived(validOpening(t, event.TargetWeightStrategyBoost, "joint")), inputs, bRetSale(t)...)
+		return path
+	}
+	t.Run("a valid settlement of the sale's release", func(t *testing.T) {
+		refusesAsMarkAsInput(t, settledLog(sessionMark), sessionMark.ID, append([]string{"-never-sent", settled}, book...)...)
+	})
+	t.Run("control: the same settlement with no mark frees the sale", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "approval.json")
+		if _, err := invoke(t, append([]string{"approve", "-log", settledLog(), "-account", "joint", "-by", "owner", "-out", out, "-at", at, "-never-sent", settled}, book...)...); err != nil {
+			t.Fatalf("approve without the mark: %v", err)
+		}
+		raw, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := event.DecodeOperatorRunApproved(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in := p.IncidentInForce; in == nil || in.SaleAttempted == nil || *in.SaleAttempted {
+			t.Errorf("approval %+v, want the settlement to state the sale not attempted", p.IncidentInForce)
+		}
+	})
 }
 
 // TestApproveWritesNothingFromAnIRALogWithAMarkRecordedAsAnInput: an IRA
