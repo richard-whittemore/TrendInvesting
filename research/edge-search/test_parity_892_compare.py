@@ -346,12 +346,14 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(code, 1, out)
 
     def test_passed_reads_the_rows_not_only_the_verdict(self):
-        # A table whose rows fail under a PASS verdict and no FAIL word: the
-        # rows are read (a lone FAILED result would otherwise slip by).
-        report = _report("IRA_D7F_PARITY").replace("| ira-plan | t | 3 | 0 | 0 | PASS |",
-                                                   "| ira-plan | t | 3 | 0 | 0 | PASSED |")
-        code, out = self._with_report(0, report)
-        self.assertEqual(code, 2, out)
+        # A well-formed FAIL row is refused by passed() itself, even under a
+        # PASS verdict line and exit 0.
+        report = _report("IRA_D7F_PARITY")
+        rows = c.checks_table("IRA_D7F_PARITY", report)
+        self.assertTrue(c.passed(0, report, rows))
+        failing = [r[:3] + ("FAIL",) + r[4:] for r in rows]
+        failing[2] = rows[2]
+        self.assertFalse(c.passed(0, report, failing))
 
     def test_the_tool_unable_to_compare_is_an_input_error(self):
         self._pair()
@@ -787,7 +789,9 @@ class CompareTest(unittest.TestCase):
                                               ("no quantity", c.ABSENT, 3, [4.0]),
                                               ("a quantity not a number", "4", 3, [4.0]),
                                               ("a boolean quantity", True, 3, [1.0]),
-                                              ("a zero quantity", 0.0, 3, [0.0])):
+                                              ("a zero quantity", 0.0, 3, [0.0]),
+                                              ("a quantity too large for a float", 10 ** 400, 3, [4.0]),
+                                              ("a fill too large for a float", 4.0, 3, [10 ** 400])):
             with self.subTest(name=name):
                 code, out = self._fills(quantity, status, fills)
                 self.assertEqual(code, 2, out)

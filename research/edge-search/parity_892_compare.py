@@ -76,6 +76,7 @@ import datetime
 import functools
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -304,6 +305,16 @@ _STATUSES = {0: "New", 1: "Submitted", 2: "PartiallyFilled", _FILLED: "Filled", 
 _PART_FILLED = {2, 5, 8, 9}
 
 
+def _finite(x):
+    """True when x reads as a finite float. A JSON integer too large for a
+    float (OverflowError), NaN or an infinity is not a share quantity, and is
+    refused as an input error rather than left to crash the run."""
+    try:
+        return math.isfinite(float(x))
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 def check_fills(orders, where):
     """Reconcile each order's fills with its quantity and final status, as
     cmd/parity reads them (internal/parity/ira.go DecodeOrders: quantity and
@@ -320,11 +331,15 @@ def check_fills(orders, where):
     for o in orders:
         oid = o["id"]
         q, status = _one(o, "quantity", where, ABSENT), _one(o, "status", where, ABSENT)
-        if isinstance(q, bool) or not isinstance(q, (int, float)) or q != q or q in (0, float("inf"), -float("inf")):
+        if isinstance(q, bool) or not isinstance(q, (int, float)) or not _finite(q) or q == 0:
             raise InputError("{}: order {} has no nonzero numeric quantity".format(where, oid))
+        q = float(q)
         if type(status) is not int or status not in _STATUSES:
             raise InputError("{}: order {} has status {!a}, not one of QuantConnect's".format(where, oid, status))
         fills = [e["fillQuantity"] for e in o["events"]]
+        if not all(_finite(f) for f in fills):
+            raise InputError("{}: order {} has a fill quantity that is not a finite number".format(where, oid))
+        fills = [float(f) for f in fills]
         if any(f * q < 0 for f in fills):
             raise InputError("{}: order {} has a fill against its quantity {}'s direction".format(where, oid, q))
         filled, want, tol = sum(abs(f) for f in fills), abs(q), 1e-9 * max(1.0, abs(q))
