@@ -113,8 +113,8 @@ def urgent_input(item, where):
     amended 2026-10-22, "The adapter"). An item named or typed as a
     retirement (relay.RETIRED_ID, relay.RETIRED_TYPE) is judged as a
     retirement only, whatever else it states. It raises UrgentIdentityUnclear,
-    and nothing else, for an item with no usable ID or no type, one that
-    states an extra snapshot's evidence under another ID, one named or typed
+    and nothing else, for an item with no usable ID, one that states an
+    extra snapshot's evidence under another ID, one named or typed
     as a retirement that is not one as retire_order queues it, and one that
     ends as an extra snapshot's input does but is not one as the adapter
     records it: which it is, is a person's to decide (fail closed, AGENTS.md;
