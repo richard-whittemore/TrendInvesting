@@ -53,6 +53,11 @@ from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
 SESSION_CLOSED = "2026-10-16T20:00:00Z"
+# A valid session close of that session, as the data job writes it: a saved one is held to the stream
+# reader's close rule at start (docs/manual/market-data.md, "What happens to the file").
+CLOSE_PAYLOAD = {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]}
+WAITING_CLOSE = {"id": "ibkr:session:9", "type": "market.session.closed", "schema_version": 1,
+                 "event_time": SESSION_CLOSED, "payload": CLOSE_PAYLOAD}
 RECEIVED = datetime(2026, 10, 17, 13, 30, 0, 750000, tzinfo=timezone.utc)
 COMMISSION_WAIT = 30.0
 SUMMARY = [(ACCOUNT, "NetLiquidation", "100000.00", "USD"), (ACCOUNT, "TotalCashValue", "100000.00", "USD"),
@@ -792,7 +797,7 @@ class LoopTests(unittest.TestCase):
 
     def test_an_input_awaiting_its_reply_is_an_order_due_so_three_tries_then_stop(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
+        PendingInput(self.pending).save(dict(WAITING_CLOSE))
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
         self.assertIn("order is due", str(caught.exception))
@@ -1188,7 +1193,7 @@ class LoopTests(unittest.TestCase):
 
     def test_a_waiting_delivery_is_not_an_order_due_and_is_named_in_the_record(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        loop.submit("market.session.closed", 1, {"session": "2026-10-16"}, SESSION_CLOSED, input_id="ibkr:wait:1")
+        loop.submit("market.session.closed", 1, CLOSE_PAYLOAD, SESSION_CLOSED, input_id="ibkr:wait:1")
         loop.start()
         loop.step()
         self.assertFalse(loop.ready())
@@ -1240,7 +1245,7 @@ class LoopTests(unittest.TestCase):
         # The reporter delivers every alert (ADR 0019, "Alerting"); the record is the hand-off.
         with self.assertLogs("ibkr", level="INFO") as logs:
             fake, loop = self.incomplete_loop(withheld=10 ** 6)
-            loop.submit("market.session.closed", 1, {"session": "2026-10-16"}, SESSION_CLOSED,
+            loop.submit("market.session.closed", 1, CLOSE_PAYLOAD, SESSION_CLOSED,
                         input_id="ibkr:wait:1")
             loop.start()
         self.assertFalse([line for line in logs.output if "ibkr page" in line], logs.output)
@@ -1618,7 +1623,7 @@ class LoopTests(unittest.TestCase):
 
     def test_a_read_of_the_account_with_cash_unread_and_an_order_due_stops_before_any_order(self):
         self.fake.summary = SUMMARY[:1]
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
+        PendingInput(self.pending).save(dict(WAITING_CLOSE))
         loop = self.loop()
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()
@@ -1866,7 +1871,7 @@ class LoopTests(unittest.TestCase):
     def test_a_stop_that_already_ended_the_episode_does_not_try_a_failed_removal_again(self):
         # ADR 0025, clarification of 2026-12-15, "How it is built": a removal that fails at a stop is not tried again.
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
-        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
+        PendingInput(self.pending).save(dict(WAITING_CLOSE))
         with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")) as remove, \
                 self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(ReconcileIncomplete):
             loop.run(lambda: False)
@@ -1980,7 +1985,7 @@ class LoopTests(unittest.TestCase):
             with self.subTest(account=account):
                 self.setUp()
                 self.fake.positions = [self.unnamed_position(account)]
-                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed", "payload": {}})
+                PendingInput(self.pending).save(dict(WAITING_CLOSE))
                 with self.assertRaises(ReconcileIncomplete) as caught:
                     self.loop().start()
                 self.assertIn("order is due", str(caught.exception))
