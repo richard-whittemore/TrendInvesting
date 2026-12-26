@@ -60,14 +60,15 @@ class NoDecisionYet(unittest.TestCase):
     engine's log header names: Momentum at a month's last session (docs/manual/momentum.md, "1. When"), Boost every
     session (docs/manual/boost.md, "The rule in plain words"), and neither when the header names another."""
 
-    def note(self, strategy_version):
+    def note(self, strategy_version, queued=False):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "engine.log"
             path.write_text(chained([header(strategy_version)] + log_group(
                 1, [("input", "market.session.closed", 1, {"period_end": "x"})])))
             report = Report()
-            check_engine_log(str(path), 4, "dry-run", report, False, ["e:1"])
-        self.assertEqual(report.failures, 0, report.lines)
+            check_engine_log(str(path), 4, "dry-run", report, queued, ["e:1"])
+        if not queued:
+            self.assertEqual(report.failures, 0, report.lines)
         notes = [line for line in report.lines if line.startswith("probe: no decision yet")]
         self.assertEqual(len(notes), 1, report.lines)
         return notes[0]
@@ -79,8 +80,19 @@ class NoDecisionYet(unittest.TestCase):
 
     def test_boost_names_every_session(self):
         self.assertEqual(self.note("boost/1.48.0+abc"),
-                         "probe: no decision yet: Boost decides every session, after the close, from the morning "
-                         "delivery after it")
+                         "probe: no decision yet: Boost decides each session after its warm-up, after the close, "
+                         "from the morning delivery after it")
+
+    def test_a_batch_this_start_delivered_that_drew_no_decision_says_so_plainly(self):
+        for version, rule in (("momentum/1.48.0+abc", "the first is made at the close of a month's last session, from "
+                                                      "the morning delivery after it"),
+                              ("boost/1.48.0+abc", "Boost decides each session after its warm-up, after the close, "
+                                                   "from the morning delivery after it"),
+                              ("unknown", None)):
+            with self.subTest(version=version):
+                self.assertEqual(self.note(version, queued=True),
+                                 "probe: no decision yet: this start's batch drew no decision"
+                                 + ("; " + rule if rule else ""))
 
     def test_another_strategy_is_not_given_either_rule(self):
         for version in ("target-weight-ira/1.0.0+test", "momentumx/1.0.0+a", "Boost/1.0.0+a", "unknown"):

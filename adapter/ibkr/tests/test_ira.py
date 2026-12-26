@@ -1220,6 +1220,28 @@ class ProbeEvidenceTests(ProbeTests):
         with mock.patch("probe._committed_groups", side_effect=lambda path: _read_groups(path)):
             return self.probe(journal)
 
+    def restamped(self, strategy_version):
+        """This start's journal, with the engine log's header naming strategy_version (the chain is not read)."""
+        journal = self.start()
+        lines = self.engine_log.read_text().splitlines()
+        header = json.loads(lines[0])
+        header["strategy_version"] = strategy_version
+        self.engine_log.write_text("\n".join([json.dumps(header, separators=(",", ":"))] + lines[1:]) + "\n")
+        return journal
+
+    def assertNoDecisionNote(self, strategy_version, rule):
+        status, lines = self.probe_unchained(self.restamped(strategy_version))
+        self.assertEqual(status, 0, lines)
+        self.assertIn("probe: no decision yet: this start's batch drew no decision; " + rule, lines)
+
+    def test_a_momentum_log_names_the_month_end_when_this_starts_batch_drew_no_decision(self):
+        self.assertNoDecisionNote("momentum/1.48.0+abc", "the first is made at the close of a month's last session, "
+                                  "from the morning delivery after it")
+
+    def test_a_boost_log_names_its_warm_up_when_this_starts_batch_drew_no_decision(self):
+        self.assertNoDecisionNote("boost/1.48.0+abc", "Boost decides each session after its warm-up, after the "
+                                  "close, from the morning delivery after it")
+
     def test_a_negative_net_liquidation_fails_naming_the_field(self):
         journal = self.tampered("account.snapshot", lambda p: p.update(net_liquidation=-5.0))
         status, lines = self.probe_unchained(journal)
@@ -1256,7 +1278,7 @@ def _read_groups(path):
             elif "commit" in row and current:
                 groups.append(current)
                 current = []
-    return header, groups
+    return relay.CommittedLog(header, groups, None, (), None)
 
 
 

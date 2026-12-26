@@ -992,15 +992,24 @@ restart or a binary install with no new file (the start must say it is
 caught up). In
 dry-run an order released marked to be sent is a `FAIL`; in paper the
 probe only counts them (whether IBKR acknowledged each is in the order
-reports). After a month-end the second-to-last line names the latest decision instead
+reports). Once this start's inputs drew a decision (for Momentum after a month-end,
+for Boost after any session past its warm-up) the second-to-last line names it
+instead
 (`latest decision: session <close> decided with <n> target(s)`, or
 `withheld (<reason>: <detail>)`). With no decision among the start's, the
 note says when one is due by the strategy the engine's log header names:
 the month-end wording above for Momentum ([momentum](momentum.md), "1. When"),
-`no decision yet: Boost decides every session, after the close, from the morning delivery after it`
-for Boost ([Boost](boost.md), "The rule in plain words"), and
-`no decision yet: this start recorded no target decision` for a log of any
-other strategy. For Boost's paper start, use
+`no decision yet: Boost decides each session after its warm-up, after the close, from the morning delivery after it`
+for Boost ([Boost](boost.md), "The rule in plain words"; "Before the first
+decision: the warm-up", where sessions before the first decision session only
+feed the readings), and `no decision yet: this start recorded no target
+decision` for a log of any other strategy. When this start delivered a batch
+and no decision came back, the note says so first and then gives the
+strategy's wording: `no decision yet: this start's batch drew no decision; <the
+wording above>` (for a log of any other strategy, only `no decision yet: this
+start's batch drew no decision`). It is a note, never a failure, but it is not
+reassurance: look in the record for why the batch drew no decision
+([Boost](boost.md), "What you see in the record"). For Boost's paper start, use
 `--mode paper --client-id 11 --snapshot-version 3` against
 `ti-adapter-boost`'s journal and Boost's log (marks at version 2).
 

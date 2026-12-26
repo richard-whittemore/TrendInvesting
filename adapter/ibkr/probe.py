@@ -93,11 +93,12 @@ ORDER_REFUSED = "risk.order.refused"
 # stamps ("<strategy>/<rules>+<build>", ADR 0016): Momentum decides at the
 # close of each month's last trading session (docs/manual/momentum.md, "1.
 # When"), Boost every session after the close (docs/manual/boost.md, "The rule
-# in plain words"), each from the morning delivery after it ("One IRA month,
-# end to end"; "One Boost day, from the data to IBKR and back"). A header
-# naming neither is given neither rule.
+# in plain words"; "Before the first decision: the warm-up": sessions before
+# the first decision session only feed the readings), each from the morning
+# delivery after it ("One IRA month, end to end"; "One Boost day, from the
+# data to IBKR and back"). A header naming neither is given neither rule.
 NOT_YET = {"momentum": "the first is made at the close of a month's last session, from the morning delivery after it",
-           "boost": "Boost decides every session, after the close, from the morning delivery after it"}
+           "boost": "Boost decides each session after its warm-up, after the close, from the morning delivery after it"}
 NOT_YET_UNKNOWN = "this start recorded no target decision"
 # The account snapshot versions: whole-share cash, fractional, and fractional
 # without settled cash (ADR 0015; ADR 0026, D7-F).
@@ -375,7 +376,7 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
     except ResolveRefused as err:
         report.fail(str(err))
         return
-    header, groups = found[0], found[1]
+    header, groups = found.header, found.groups
     mine = set(answered)
     own = [g for g in groups if g[0][1] == LOG_INPUT and g[0][2]["id"] in mine]
     decisions = [e for g in own for _, kind, e in g if kind == LOG_DECISION]
@@ -403,8 +404,12 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
         report.ok("no order released to be sent and none refused for a missing mark")
     decided = [e for e in decisions if e["type"] == DECIDED]
     if not decided:
-        report.note("no decision yet: " + NOT_YET.get(header["strategy_version"].partition("/")[0],
-                                                      NOT_YET_UNKNOWN))
+        due = NOT_YET.get(header["strategy_version"].partition("/")[0])
+        if queued:
+            # A batch this start delivered that drew no decision is not reassurance by the rule's schedule alone.
+            report.note("no decision yet: this start's batch drew no decision" + ("; " + due if due else ""))
+        else:
+            report.note("no decision yet: " + (due or NOT_YET_UNKNOWN))
     else:
         p = decided[-1]["payload"]
         report.note("latest decision: session {} {}{}".format(
