@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -116,6 +117,14 @@ func (u *unitState) record() error {
 // one isn't. Tests shorten it.
 var unitLockWait = gatewayBookkeepingWait
 
+// unitLockNow and unitLockSleep are the clock and the pause of the bounded
+// lock wait (withUnitStateWait); tests replace them, so no test of the
+// deadline depends on wall time.
+var (
+	unitLockNow   = time.Now
+	unitLockSleep = time.Sleep
+)
+
 // withUnitState runs fn on the unit-failure record under an exclusive lock.
 func withUnitState(path string, at time.Time, fn func(*unitState) error) error {
 	return withUnitStateWait(path, at, 0, fn)
@@ -140,19 +149,27 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 			return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock: %w", err)}
 		}
 	} else {
-		deadline := time.Now().Add(wait)
+		// No try is made after the deadline: each pause is cut to the time
+		// left, and the time is checked again before the next try, so a
+		// holder that lets go after the deadline is not got (the page then
+		// goes unrecorded, on time).
+		deadline := unitLockNow().Add(wait)
 		for {
 			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 			if err == nil {
 				break
 			}
-			if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			left := deadline.Sub(unitLockNow())
+			if !errors.Is(err, syscall.EWOULDBLOCK) || left <= 0 {
 				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
 			}
-			time.Sleep(50 * time.Millisecond)
+			unitLockSleep(min(50*time.Millisecond, left))
+			if unitLockNow().After(deadline) {
+				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
+			}
 		}
 	}
-	seen, sent, repeats, baselines, err := loadState(path)
+	seen, sent, repeats, baselines, err := loadUnitRecord(path)
 	if err != nil {
 		return lockError{error: err, unreadable: true}
 	}
@@ -165,6 +182,41 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 		pruneErr = u.record()
 	}
 	return errors.Join(pruneErr, fn(u))
+}
+
+// loadUnitRecord reads the unit-failure record under its lock as loadState
+// does, but opens it without blocking and checks the open descriptor: a FIFO
+// or device in its place is not a regular file and is refused as unreadable,
+// so it can never hold a page past the lock's bound (the unrecorded page
+// still goes; alerts-and-dashboard.md, "Maintenance windows"). A missing
+// record is empty. Links are followed, as loadState and the ping's read of
+// the same record follow them.
+func loadUnitRecord(path string) (seen map[string]bool, sent map[string]time.Time, repeats map[string]int, baselines map[string]time.Time, err error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return stateFromRaw(path, nil)
+	}
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, nil, nil, unreadableState(path, fmt.Errorf("not a regular file (%s)", info.Mode().Type()))
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("reporter: read state: %w", err)
+	}
+	if raw == nil {
+		// An empty file is refused as unreadable, as loadState refuses it;
+		// a nil raw would read as no record.
+		raw = []byte{}
+	}
+	return stateFromRaw(path, raw)
 }
 
 // lockError is a unit-failure record's lock that could not be opened or got,

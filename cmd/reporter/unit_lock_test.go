@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -81,6 +82,20 @@ func checkUnrecordedPage(t *testing.T, r *relay, err error, path string, before 
 // (cause) and the page's full text says (note).
 func checkUnrecordedPageFor(t *testing.T, r *relay, err error, path string, before []byte, cause, note string) {
 	t.Helper()
+	checkUnrecordedPagesSent(t, r, err, cause, note)
+	after, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("the record changed:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// checkUnrecordedPagesSent is checkUnrecordedPageFor without the look at the
+// record, for a record that cannot be read back.
+func checkUnrecordedPagesSent(t *testing.T, r *relay, err error, cause, note string) {
+	t.Helper()
 	if err == nil {
 		t.Errorf("the record failed (%s) and the call returned no error", cause)
 	} else if !strings.Contains(err.Error(), cause) {
@@ -104,13 +119,6 @@ func checkUnrecordedPageFor(t *testing.T, r *relay, err error, path string, befo
 		if host == ntfyHost && count(pages, note) != 1 {
 			t.Errorf("the page on %s does not say %q:\n%s", host, note, strings.Join(pages, "\n"))
 		}
-	}
-	after, readErr := os.ReadFile(path)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if !bytes.Equal(before, after) {
-		t.Errorf("the record changed:\nbefore %s\nafter  %s", before, after)
 	}
 }
 
@@ -323,6 +331,100 @@ func TestTheFiringPagesAFailedUnitWhoseRecordIsUnreadable(t *testing.T) {
 	checkUnrecordedPageFor(t, r, hard, path, before, "unreadable", "could not be read")
 }
 
+// fifoRecord puts a FIFO with no writer where the unit-failure record goes
+// and returns its path. A blocking open of it never returns; the cleanup
+// opens it for writing and closes it, which ends such an open, so a call the
+// test gave up on does not outlive it.
+func fifoRecord(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+	})
+	return path
+}
+
+// boundedCall runs call and fails the test if it does not return within a
+// few seconds, so a call that blocks on the record fails rather than hangs.
+func boundedCall(t *testing.T, call func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call blocked on a FIFO at the record's path; want it read without blocking and refused")
+		return nil
+	}
+}
+
+// checkStillFIFO checks the call left the FIFO in place, as it leaves any
+// record it cannot read.
+func checkStillFIFO(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Type() != os.ModeNamedPipe {
+		t.Errorf("the FIFO at the record's path was not left in place (%v, %v)", info, err)
+	}
+}
+
+// A FIFO with no writer at the record's path never holds the hook: the
+// record is opened without blocking and refused as not a regular file, so the
+// page goes out unrecorded, saying the record could not be read, and the hook
+// fails (ADR 0019, "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestTheHookPagesAFailedUnitWhoseRecordIsAFIFO(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path := fifoRecord(t)
+	dir := t.TempDir()
+	settings := map[string]string{"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+	get := func(k string) string {
+		if v := settings[k]; v != "" {
+			return v
+		}
+		if v := monitored(lockUnit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	r := &relay{sent: map[string][]string{}}
+	err := boundedCall(t, func() error {
+		return notifyUnitFailed([]string{"-state", path, "-channel", "ntfy,pushover", "-maintenance", filepath.Join(dir, "maintenance.json"), "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), lockUnit}, get, func() time.Time { return lockSaturday }, io.Discard, &http.Client{Transport: r})
+	})
+	checkUnrecordedPagesSent(t, r, err, "unreadable", "could not be read")
+	checkStillFIFO(t, path)
+}
+
+// The firing's unit check reads the record the same way: a FIFO at its path
+// pages the failed trading unit unrecorded and fails the firing.
+func TestTheFiringPagesAFailedUnitWhoseRecordIsAFIFO(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	path := fifoRecord(t)
+	r := &relay{sent: map[string][]string{}}
+	senders, setAside, err := buildSenders("ntfy,pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+	var soft error
+	hard := boundedCall(t, func() error {
+		var hard error
+		soft, hard = unitStep(path, []string{lockUnit}, nil, samples, lockSaturday, systemd.journalctl(), nil, senders, setAside, lockSaturday, func() time.Time { return lockSaturday }, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+		return hard
+	})
+	if soft != nil {
+		t.Errorf("soft error: %v", soft)
+	}
+	checkUnrecordedPagesSent(t, r, hard, "unreadable", "could not be read")
+	checkStillFIFO(t, path)
+}
+
 // heldLock holds the lock of the unit-failure record at path on a separately
 // opened descriptor and returns the function that releases it.
 func heldLock(t *testing.T, path string) (release func()) {
@@ -446,5 +548,86 @@ func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
 	}
 	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday); err == nil {
 		t.Fatal("an unreadable record let the firing succeed; want it failed")
+	}
+}
+
+// fakeUnitLockClock replaces the bounded lock wait's clock and pause with a
+// clock that each pause advances by exactly its length; onSleep sees the new
+// time after each pause.
+func fakeUnitLockClock(t *testing.T, start time.Time, onSleep func(now time.Time)) {
+	t.Helper()
+	wasNow, wasSleep := unitLockNow, unitLockSleep
+	now := start
+	unitLockNow = func() time.Time { return now }
+	unitLockSleep = func(d time.Duration) {
+		now = now.Add(d)
+		onSleep(now)
+	}
+	t.Cleanup(func() { unitLockNow, unitLockSleep = wasNow, wasSleep })
+}
+
+// No try at the lock is made after the wait's deadline: a holder that lets go
+// after the deadline but before the next 50 ms poll is not got, and the wait
+// gives up with a lockError, so the page goes unrecorded on time rather than
+// recorded late (alerts-and-dashboard.md, "Maintenance windows").
+func TestTheUnitLockWaitMakesNoTryAfterItsDeadline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	release := heldLock(t, path)
+	const wait = 120 * time.Millisecond
+	start := lockSaturday
+	deadline := start.Add(wait)
+	released := false
+	var latest time.Time
+	fakeUnitLockClock(t, start, func(now time.Time) {
+		latest = now
+		if now.After(deadline) && !released {
+			released = true
+			release()
+		}
+	})
+	ran := false
+	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+		ran = true
+		return nil
+	})
+	var le lockError
+	if err == nil || !errors.As(err, &le) || le.unreadable {
+		t.Errorf("the wait returned %v; want a lockError for a lock not got by its deadline", err)
+	}
+	if ran {
+		t.Error("the callback ran on a lock got after the wait's deadline")
+	}
+	if latest.After(deadline) {
+		t.Errorf("the wait paused until %s, past its deadline %s", latest.Format(time.StampMilli), deadline.Format(time.StampMilli))
+	}
+}
+
+// A holder that lets go exactly at the deadline is got by the try made at
+// the deadline: each pause is cut to the time left, so the last try lands on
+// the deadline and not past it.
+func TestTheUnitLockWaitTriesAtItsDeadline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	release := heldLock(t, path)
+	const wait = 120 * time.Millisecond
+	deadline := lockSaturday.Add(wait)
+	released := false
+	var latest time.Time
+	fakeUnitLockClock(t, lockSaturday, func(now time.Time) {
+		latest = now
+		if !now.Before(deadline) && !released {
+			released = true
+			release()
+		}
+	})
+	ran := false
+	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+		ran = true
+		return nil
+	})
+	if err != nil || !ran {
+		t.Errorf("a lock let go at the deadline was not got by the try at the deadline (ran %v): %v", ran, err)
+	}
+	if !latest.Equal(deadline) {
+		t.Errorf("the last pause ended at %s; want it cut to the deadline %s", latest.Format(time.StampMilli), deadline.Format(time.StampMilli))
 	}
 }
