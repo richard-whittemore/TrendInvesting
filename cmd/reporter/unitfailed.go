@@ -1045,9 +1045,25 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				var runs []string
 				if (window == nil || window().IsZero()) && len(senders) > 0 {
 					prefix := report.UnitFailedKeyPrefix(unit)
-					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
+					// Released in hold order, then by key, so the run that
+					// began the failure keys the episode (the first not
+					// handled is recorded observed below) whatever order the
+					// record is read in. A run systemd named no invocation
+					// for is named by the time it was held, so a later such
+					// failure never shares its key.
+					released := takeHeld(u.sent, prefix, time.Time{})
+					slices.SortFunc(released, func(a, b held) int {
+						if c := a.at.Compare(b.at); c != 0 {
+							return c
+						}
+						return strings.Compare(a.alertKey, b.alertKey)
+					})
+					for _, h := range released {
 						changed = true
 						run := strings.TrimPrefix(h.alertKey, prefix)
+						if run == unnamedRun {
+							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
+						}
 						if handledRun(u, unit, run) {
 							// Seen recovered inside the window: over, as at
 							// any close (alerts-and-dashboard.md,
