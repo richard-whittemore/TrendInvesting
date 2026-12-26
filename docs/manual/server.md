@@ -383,11 +383,16 @@ and name the same build. A truncated stamp fails even if its remaining text
 matches the other program.
 
 Matching stamps alone cannot show altered bytes. When a kept build has
-the same engine, `ti-release --status` compares `operator` with that build's
-copy byte for byte. Otherwise it checks both stamps against `bin/BUILD`.
+the same engine and holds a verified `operator` (its checksum matches, and
+for the hand-installed `initial` build its stamp is the engine's),
+`ti-release --status` compares `operator` with that build's copy byte for
+byte. Otherwise it relies on the build stamps and `bin/BUILD`.
 Follow the table above for any warning. If the stamps match but the status
-says `UNPROVED`, run `sudo ti-release <the current tag>` to restore the right
-copy if a kept build has it, then check the status and stamps again.
+says `UNPROVED` and there is a current release tag (not before the first
+release, and not after a rollback to `initial`), run
+`sudo ti-release <the current tag>` to restore the right copy if a kept build
+has it, then check the status and stamps again. With no current release tag,
+use the verified manual replacement steps below.
 
 Before approval, check for a clear status (no `WARNING` or `UNPROVED`).
 For a released engine, also download `checksums.txt` from the GitHub release
