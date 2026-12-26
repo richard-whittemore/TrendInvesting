@@ -355,7 +355,9 @@ func TestAMixedQuarantineGivesOneRefusalInClassOrder(t *testing.T) {
 	s.crashed(t, s.groups, s.quarantine(t, "c1.log"))
 	writeEntry(t, s.quarantine(t, "a-garbage.log"), "x")
 	s.crashed(t, s.groups/2-1, s.quarantine(t, "p.log"))
-	got := refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, unprovenText}, []string{"p.log"})
+	// The never-resume instruction is the last word: the unproven entries
+	// are only named, never given the route that ends in a resume.
+	got := refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, unprovenText}, []string{"p.log", "and resume"})
 	c1, c2, u := strings.Index(got, "c1.log"), strings.Index(got, "c2.log"), strings.Index(got, "a-garbage.log")
 	if c1 < 0 || c2 < 0 || u < 0 || c1 > c2 || c2 > u {
 		t.Errorf("want c1.log, c2.log, then a-garbage.log: %s", got)
@@ -397,4 +399,237 @@ func TestAnExistingLogRefusalComesBeforeTheSetAsideCheck(t *testing.T) {
 	if got, _ := os.ReadFile(opts.logPath); !bytes.Equal(got, before) {
 		t.Fatal("the existing log changed")
 	}
+}
+
+// An entry whose committed part is a prefix of A but which ends in a torn
+// tail is never shown to hold nothing beyond A: its last group's commit line
+// may have been lost after the group's orders were released, which no read
+// can tell from a crash part way through an Append (ADR 0027 §6, fail
+// closed, AGENTS.md). Refused as a continuation, for both strategies.
+func TestAResumeIsRefusedBesideAPrefixWithATornTail(t *testing.T) {
+	for _, strategy := range []string{"momentum", "boost"} {
+		t.Run(strategy, func(t *testing.T) {
+			s := newSetAside(t, strategy)
+			s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+			path := s.quarantine(t, "torn.log")
+			s.crashed(t, s.groups/2, path)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw[:len(raw)-8], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if rec := recoverFile(t, path); rec.Torn == nil || len(rec.Entries) >= len(recoverFile(t, filepath.Join(s.dir, "run-1.log")).Entries) {
+				t.Fatalf("the entry is not a shorter prefix with a torn tail: %d entries, torn %v", len(rec.Entries), rec.Torn)
+			}
+			refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, "torn.log"}, []string{presenceText})
+		})
+	}
+}
+
+// The instruction to set an unrecoverable log aside says which older log is
+// never resumed after it: by name when the unrecoverable log's start reads
+// and an older log in the folder shares it (a resume of that log), and in
+// general words otherwise, since it may be a fresh run that followed one
+// (ADR 0027, "An unrecoverable log is set aside", note of 2026-12-26).
+func TestTheUnrecoverableLogInstructionNamesTheRunItContinued(t *testing.T) {
+	s := newSetAside(t, "momentum")
+	s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+	damaged := filepath.Join(s.dir, "run-2.log")
+	s.crashed(t, s.groups, damaged)
+	raw, err := os.ReadFile(damaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	lines[len(lines)-3] = []byte("garbage that is not a record\n")
+	if err := os.WriteFile(damaged, bytes.Join(lines, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refusedResume(t, s.resume(t, modeDryRun), []string{"move run-2.log, unchanged, into", "run-1.log is never resumed after this: start a fresh run from a reconciled baseline"}, []string{"or you cannot tell"})
+
+	g := &setAside{dir: t.TempDir(), stopped: s.stopped, full: s.full, groups: s.groups, strategy: s.strategy}
+	g.crashed(t, g.groups/2, filepath.Join(g.dir, "run-1.log"))
+	writeEntry(t, filepath.Join(g.dir, "run-2.log"), "x")
+	refusedResume(t, g.resume(t, modeDryRun), []string{"move run-2.log, unchanged, into", "if run-2.log continued or followed an older log in this folder (a resume of it, or a fresh run approved from it), or you cannot tell, that log is never resumed after this"}, nil)
+}
+
+// at writes the run's first n groups to path, as crashed does, modified at
+// when, so the folder's age order is the chain's order.
+func (s *setAside) at(t *testing.T, n int, path string, when time.Time) {
+	t.Helper()
+	s.crashed(t, n, path)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A set-aside log of the resumed run's start is found whatever the chain
+// around it: a later link of a chain whose resumed log is itself a resume
+// (A -> B -> C, -resume B), two set-aside links named in order (-resume A
+// beside B and C), a resumed log whose own source is still in the root
+// (A0 -> A, B set aside), a fork from the resumed run's history (A0 -> Q1
+// set aside, A0 -> A), and a continuation in the variant spelling of the
+// folder. Refused as a continuation for both strategies (ADR 0027 §6; ADR
+// 0027, "An unrecoverable log is set aside", note of 2026-12-26).
+func TestAResumeIsRefusedWhenASetAsideLogContinuesThroughAChain(t *testing.T) {
+	base := time.Now().Add(-time.Hour)
+	for _, strategy := range []string{"momentum", "boost"} {
+		src := newSetAside(t, strategy)
+		k, h := src.groups/4, src.groups/2
+		cases := map[string]struct {
+			build  func(t *testing.T, s *setAside) (resumed string)
+			names  []string
+			skipFS bool
+		}{
+			"a later link of a chain": {func(t *testing.T, s *setAside) string {
+				s.at(t, k, filepath.Join(s.dir, "run-1.log"), base)
+				s.at(t, h, filepath.Join(s.dir, "run-2.log"), base.Add(time.Minute))
+				s.crashed(t, s.groups, s.quarantine(t, "c.log"))
+				return "run-2.log"
+			}, []string{"quarantine/c.log"}, false},
+			"two set-aside links": {func(t *testing.T, s *setAside) string {
+				s.crashed(t, k, filepath.Join(s.dir, "run-1.log"))
+				s.crashed(t, s.groups, s.quarantine(t, "c.log"))
+				s.crashed(t, h, s.quarantine(t, "b.log"))
+				return "run-1.log"
+			}, []string{"quarantine/b.log", "quarantine/c.log"}, false},
+			"a resumed log beside its source": {func(t *testing.T, s *setAside) string {
+				s.at(t, k, filepath.Join(s.dir, "run-0.log"), base)
+				s.at(t, h, filepath.Join(s.dir, "run-1.log"), base.Add(time.Minute))
+				s.crashed(t, s.groups, s.quarantine(t, "b.log"))
+				return "run-1.log"
+			}, []string{"quarantine/b.log"}, false},
+			"a fork from its history": {func(t *testing.T, s *setAside) string {
+				s.at(t, k, filepath.Join(s.dir, "run-0.log"), base)
+				s.at(t, h, filepath.Join(s.dir, "run-1.log"), base.Add(time.Minute))
+				moveTo(t, rewriteLog(t, "q1.log", s.full, s.full.Header, func(i int) bool { return i != k }, nil), s.quarantine(t, "q1.log"))
+				return "run-1.log"
+			}, []string{"quarantine/q1.log"}, false},
+			"the variant spelling": {func(t *testing.T, s *setAside) string {
+				s.crashed(t, h, filepath.Join(s.dir, "run-1.log"))
+				q := filepath.Join(s.dir, "Quarantine")
+				if err := os.Mkdir(q, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				s.crashed(t, s.groups, filepath.Join(q, "b.log"))
+				return "run-1.log"
+			}, []string{"Quarantine/b.log"}, true},
+		}
+		for name, c := range cases {
+			t.Run(strategy+"/"+name, func(t *testing.T) {
+				s := &setAside{dir: t.TempDir(), stopped: src.stopped, full: src.full, groups: src.groups, strategy: strategy}
+				resumed := c.build(t, s)
+				opts := s.resume(t, modeDryRun)
+				opts.resumePath = filepath.Join(s.dir, resumed)
+				got := refusedResume(t, opts, append([]string{continuedText}, c.names...), []string{presenceText})
+				for i := 1; i < len(c.names); i++ {
+					if strings.Index(got, c.names[i-1]) > strings.Index(got, c.names[i]) {
+						t.Errorf("want %s before %s: %s", c.names[i-1], c.names[i], got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A set-aside log that a fresh run approved from A wrote, and one a fresh
+// run approved from that run wrote, are other starts: an IRA resume of A
+// refuses, naming both in order; a Boost resume keeps its presence refusal (ADR 0027, "An unrecoverable log is set
+// aside", note of 2026-12-26).
+func TestAResumeIsRefusedWhenASetAsideFreshRunFollowedIt(t *testing.T) {
+	for _, strategy := range []string{"momentum", "boost"} {
+		t.Run(strategy, func(t *testing.T) {
+			s := newSetAside(t, strategy)
+			s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+			moveTo(t, rewriteLog(t, "g.log", s.full, underRules(t, s.full.Header, "1.47.0"), nil, nil), s.quarantine(t, "g.log"))
+			moveTo(t, rewriteLog(t, "g2.log", s.full, underRules(t, s.full.Header, "1.46.0"), nil, nil), s.quarantine(t, "g2.log"))
+			if strategy == "boost" {
+				refusedResume(t, s.resume(t, modeDryRun), []string{presenceText, `"g.log", "g2.log"`}, []string{continuedText})
+				return
+			}
+			got := refusedResume(t, s.resume(t, modeDryRun), []string{unprovenText, "a log of another start", "no IRA resume goes on"}, []string{continuedText})
+			if g, g2 := strings.Index(got, "quarantine/g.log"), strings.Index(got, "quarantine/g2.log"); g < 0 || g2 < 0 || g > g2 {
+				t.Errorf("want g.log then g2.log: %s", got)
+			}
+		})
+	}
+}
+
+// A set-aside log of the resumed run's start that repeats a key deeper than
+// its first group is refused with the repeated-key wording, never the
+// ordinary continuation's, for both strategies: the bounded read reaches it.
+func TestASetAsideLogThatRepeatsAKeyDeeperGetsItsOwnWording(t *testing.T) {
+	for _, strategy := range []string{"momentum", "boost"} {
+		t.Run(strategy, func(t *testing.T) {
+			s := newSetAside(t, strategy)
+			root := filepath.Join(s.dir, "run-1.log")
+			s.crashed(t, s.groups/2, root)
+			rootRaw, err := os.ReadFile(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := s.quarantine(t, "k.log")
+			s.crashed(t, s.groups, path)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := bytes.SplitAfter(raw, []byte("\n"))
+			deep := len(bytes.SplitAfter(rootRaw, []byte("\n"))) - 1
+			end := bytes.IndexByte(lines[deep][2:], '"') + 2
+			key := lines[deep][1 : end+1]
+			lines[deep] = append(append(append([]byte("{"), key...), []byte(":null,")...), lines[deep][1:]...)
+			if err := os.WriteFile(path, bytes.Join(lines, nil), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			refusedResume(t, s.resume(t, modeDryRun), []string{repeatedText, "k.log", "do not move"}, []string{continuedText, presenceText})
+		})
+	}
+}
+
+// A fresh run cut short before its approval was recorded is resumed with
+// that approval; while quarantine/ holds a log of its start that recorded
+// the approval and went on, the resume refuses as a continuation, after
+// every check of the pending approval (ADR 0027 §6; ADR 0027, "An
+// unrecoverable log is set aside", note of 2026-12-26).
+func TestAPendingResumeIsRefusedBesideASetAsideContinuation(t *testing.T) {
+	src := t.TempDir()
+	first := boostOptions(t, src)
+	first.logPath, first.outPath = filepath.Join(src, "run-1.log"), filepath.Join(src, "run-1.journal")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	latch, _ := lastLatch(t, recoverFile(t, first.logPath).Entries)
+	approval := writeApproval(t, src, "run-1.log", recoverFile(t, first.logPath).FinalRecordHash, latch)
+	fresh := boostOptions(t, src)
+	fresh.logPath, fresh.outPath = filepath.Join(src, "run-2.log"), filepath.Join(src, "run-2.journal")
+	fresh.asOf, fresh.approvalPath = laterAsOf, approval
+	if err := startEngine(t, fresh)(); err != nil {
+		t.Fatalf("the approved fresh run: %v", err)
+	}
+
+	dir := t.TempDir()
+	now := time.Now()
+	moveTo(t, first.logPath, filepath.Join(dir, "run-1.log"))
+	if err := os.Chtimes(filepath.Join(dir, "run-1.log"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	cut := committedPrefix(t, fresh.logPath, dir, "run-2.log", 1, now.Add(time.Hour))
+	if err := os.Mkdir(filepath.Join(dir, "quarantine"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moveTo(t, fresh.logPath, filepath.Join(dir, "quarantine", "run-2b.log"))
+
+	resumed := boostOptions(t, dir)
+	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-3.log"), filepath.Join(dir, "run-3.journal")
+	resumed.asOf, resumed.resumePath = laterAsOf, cut
+	refusedResume(t, resumed, []string{"-approval"}, []string{continuedText})
+	resumed.approvalPath = approval
+	refusedResume(t, resumed, []string{continuedText, "quarantine/run-2b.log"}, []string{presenceText})
 }

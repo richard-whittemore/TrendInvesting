@@ -341,7 +341,9 @@ func existingLogError(path string) error {
 }
 
 // admitBoostStart is the last admission check of a Boost start, after every
-// other: a -log that already exists keeps its own refusal, then a start
+// other (on a -resume, refuseSetAsideContinuation runs just before it and
+// makes the same check of an existing -log first): a -log that already
+// exists keeps its own refusal, then a start
 // refuses while the folder the log is created in has a quarantine/ that is
 // not an empty plain folder (restart.QuarantineBlockers; docs/manual/restart.md "A log set aside in
 // quarantine"; fail closed, AGENTS.md). It reads, never writes; the
@@ -358,7 +360,7 @@ func admitBoostStart(logPath string) error {
 type setAsideClass int
 
 const (
-	setAsideWithin    setAsideClass = iota // a non-stopped committed prefix of X: holds nothing beyond it
+	setAsideWithin    setAsideClass = iota // a committed prefix of X ending in neither a stop's mark nor a torn tail: holds nothing beyond it
 	setAsideContinues                      // of X's start, continues X or cannot be shown to stay within it
 	setAsideRepeats                        // repeats a key: kept where it is for a person
 	setAsideUnproven                       // not shown to be within X: another start, unreadable, not a regular file
@@ -377,7 +379,8 @@ const setAsideFreshRun = `start a fresh run from a reconciled baseline (ADR 0019
 // folder, opening only a regular file without following a link, and only to
 // refuse: nothing read there reaches the reducer, an approval or the
 // journal. For both strategies an entry of X's start that is not a
-// non-stopped committed prefix of X continued X or forked from its history,
+// committed prefix of X ending in neither a clean stop's mark nor a torn
+// tail continued X, forked from its history or cannot be shown not to,
 // and an entry that repeats a key is kept where it is for a person. For an
 // IRA resume, any entry not shown to be such a prefix refuses too, whatever
 // its start, name or type; for Boost such an entry is left to
@@ -433,7 +436,14 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 		parts = append(parts, strings.Join(repeats, "; ")+`: it should not have been set aside; stop for a person; keep it unchanged where it is; do not move, edit, delete or restore over it, whatever another refusal of this folder says (docs/runbooks/durable-log.md, "A log that repeats a key"). Nothing is created.`)
 	}
 	if momentum && len(unproven) > 0 {
-		parts = append(parts, fmt.Sprintf("-resume names %s, but %s is not shown to hold nothing beyond %s: a set-aside run may have continued or followed %s, and a log a later run continued or followed is never resumed, so no IRA resume goes on while it sits there. Nothing is created. %s", resumePath, strings.Join(unproven, ", "), resumePath, resumePath, setAsideUnprovenWayOn(resumePath)))
+		// Beside a continuation or a repeated key, the instruction above is
+		// the last word: the route that ends in a resume is left out, so the
+		// message never closes by permitting what it has just refused.
+		wayOn := setAsideUnprovenWayOn(resumePath)
+		if len(parts) > 0 {
+			wayOn = "The instruction above holds for it too."
+		}
+		parts = append(parts, fmt.Sprintf("-resume names %s, but %s is not shown to hold nothing beyond %s: a set-aside run may have continued or followed %s, and a log a later run continued or followed is never resumed, so no IRA resume goes on while it sits there. Nothing is created. %s", resumePath, strings.Join(unproven, ", "), resumePath, resumePath, wayOn))
 	}
 	if len(parts) == 0 {
 		return nil
@@ -454,7 +464,7 @@ func setAsideUnprovenWayOn(resumePath string) string {
 // The read is bounded to resumed's committed entry count plus one, in
 // groups: a deliberate over-bound, never less than resumed's group count
 // plus one, so an entry no longer than resumed is read whole and its clean
-// stop's mark and any damage after its committed part are seen.
+// stop's mark, a torn tail and any damage after its committed part are seen.
 func classifySetAside(path string, resumed journal.Recovery) (class setAsideClass, cause string) {
 	if info, err := os.Lstat(path); err != nil {
 		return setAsideUnproven, err.Error()
@@ -469,7 +479,7 @@ func classifySetAside(path string, resumed journal.Recovery) (class setAsideClas
 	if info, err := file.Stat(); err != nil {
 		return setAsideUnproven, err.Error()
 	} else if !info.Mode().IsRegular() {
-		return setAsideUnproven, "not a regular file, not opened"
+		return setAsideUnproven, "not a regular file, not read"
 	}
 	var repeated *journal.RepeatedKeyError
 	rec, err := journal.RecoverLogStart(file, len(resumed.Entries)+1)

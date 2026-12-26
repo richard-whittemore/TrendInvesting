@@ -27,11 +27,14 @@ func OfStart(resumed, setAside journal.Recovery) bool {
 }
 
 // ContinuesStart reports whether setAside, of resumed's start, holds
-// anything beyond resumed: it is not a committed prefix of resumed (it is
-// longer, or differs at some entry), or it ends in a clean stop's mark, a
-// run that ended and is never assumed harmless. A non-stopped committed
-// prefix, resumed's equal included, holds nothing beyond it (ADR 0027, "An
+// anything beyond resumed or cannot be shown not to: it is not a committed
+// prefix of resumed (it is longer, or differs at some entry), it ends in a
+// clean stop's mark, a run that ended and is never assumed harmless, or it
+// ends in a torn tail, which may be a group whose commit line was lost after
+// it was released and which no read can tell from a crash part way through
+// an Append (fail closed, AGENTS.md). Only a committed prefix ending in
+// neither, resumed's equal included, holds nothing beyond it (ADR 0027, "An
 // unrecoverable log is set aside", note of 2026-12-26).
 func ContinuesStart(resumed, setAside journal.Recovery) bool {
-	return setAside.Stopped || !committedPrefixOf(setAside, resumed)
+	return setAside.Stopped || setAside.Torn != nil || !committedPrefixOf(setAside, resumed)
 }

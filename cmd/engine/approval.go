@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -74,8 +75,9 @@ const durableLogSuffix = ".log"
 // Every *.log in the root of the directory of -log is read; a log whose
 // content the engine cannot recover (ADR 0027 §5) refuses every start until
 // the operator moves it, unchanged, into the directory's quarantine folder,
-// which the engine never reads (ADR 0018: evidence is never edited or
-// deleted). A log the engine cannot open or read, for its permissions or a
+// which this search for the latest run never reads; a -resume reads the
+// start of each entry there only to refuse (refuseSetAsideContinuation)
+// (ADR 0018: evidence is never edited or deleted). A log the engine cannot open or read, for its permissions or a
 // disk fault, refuses every start too. Three cases are told apart
 // (readFault): a permission fault, where the fix is the file's owner or mode;
 // a disk fault on a log that is or may be the latest run, where the fix is
@@ -609,8 +611,8 @@ func readLogs(opts options) ([]string, []journal.Recovery, error) {
 			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so no start goes on: stop for a person; keep %s unchanged where it is; do not quarantine, edit, delete or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\")",
 				err, names[i])
 		case errors.As(err, &unrecoverable):
-			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"An unrecoverable log\"); a Boost start then refuses while it sits there, so for Boost move it on to an evidence folder outside the state directory (docs/manual/restart.md, \"A log set aside in quarantine\")",
-				err, names[i], prefix+quarantineFolder)
+			return nil, nil, fmt.Errorf("%w; every log in the directory is read to find the latest run, so move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"An unrecoverable log\"); %s; a Boost start then refuses while it sits there, and so does a later -resume, Boost or IRA, so move it on to an evidence folder outside the state directory before the start (docs/manual/restart.md, \"A log set aside in quarantine\")",
+				err, names[i], prefix+quarantineFolder, neverResumedAfter(prefix, names, recovered, i))
 		default:
 			return nil, nil, readFault(err, prefix, logs, recovered, failed, i)
 		}
@@ -638,9 +640,40 @@ func readFault(err error, prefix string, logs []restart.LoggedFile, recovered []
 		return fmt.Errorf("%w; %s could not be read, a fault in reading it, such as the disk, not damage to what it holds, and no log holding a record was modified after it, so it is or may be the latest run, an intact crashed run: fix the fault and start again, leaving the log where it is: never set aside while the disk may yet be fixed; if the disk is written off, follow the runbook's give-up steps (docs/runbooks/durable-log.md, \"A log that cannot be read\")",
 			err, name)
 	default:
-		return fmt.Errorf("%w; %s could not be read, a fault in reading it, such as the disk, not damage to what it holds: fix the fault and start again; if it persists, %s, a log holding a record, was modified after it, so it is not the latest run unless %s is a resume of it abandoned partway: once the service journal shows a start after it was last written that finished its resume or recorded an approval, move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"A log that cannot be read\")",
+		return fmt.Errorf("%w; %s could not be read, a fault in reading it, such as the disk, not damage to what it holds: fix the fault and start again; if it persists, %s, a log holding a record, was modified after it, so it is not the latest run unless %s is a resume of it abandoned partway: once the service journal shows a start after it was last written that finished its resume or recorded an approval, move %s, unchanged, into %s and start again, never editing or deleting it (ADR 0018; docs/runbooks/durable-log.md, \"A log that cannot be read\"); a Boost start then refuses while it sits there, and so does a later -resume, Boost or IRA, so move it on to an evidence folder outside the state directory before the start (docs/manual/restart.md, \"A log set aside in quarantine\")",
 			err, name, newer, newer, name, prefix+quarantineFolder)
 	}
+}
+
+// neverResumedAfter is the sentence the instruction to set names[i] aside
+// adds: a log that a set-aside run continued or followed is never resumed
+// (ADR 0027, "An unrecoverable log is set aside", note of 2026-12-26). When
+// the start of names[i] reads and another log in the folder shares it
+// (restart.OfStart: a resume of that log), that log is named; otherwise the
+// sentence says it in general words, since names[i] may be a fresh run that
+// followed one. The start is read only for this sentence: nothing read
+// reaches the reducer, an approval or the journal.
+func neverResumedAfter(prefix string, names []string, recovered []journal.Recovery, i int) string {
+	general := fmt.Sprintf(`if %s continued or followed an older log in this folder (a resume of it, or a fresh run approved from it), or you cannot tell, that log is never resumed after this: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3)`, names[i])
+	file, err := openDurableLog(prefix + names[i])
+	if err != nil {
+		return general
+	}
+	start, err := journal.RecoverLogStart(file, 1)
+	_ = file.Close()
+	if err != nil || len(start.Entries) == 0 {
+		return general
+	}
+	var continued []string
+	for j, rec := range recovered {
+		if j != i && len(rec.Entries) > 0 && restart.OfStart(rec, start) {
+			continued = append(continued, names[j])
+		}
+	}
+	if len(continued) == 0 {
+		return general
+	}
+	return fmt.Sprintf(`%s shares the start of %s, so it may have continued it: %s is never resumed after this: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3)`, names[i], strings.Join(continued, ", "), strings.Join(continued, ", "))
 }
 
 // logHeader is the durable log header this composition records under.

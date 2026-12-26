@@ -437,7 +437,11 @@ whether it is the crashed run. The message says which case it is.
    1. Write the disk off (replace it or restore the folder from backup;
       do not keep retrying it).
    2. Move the unreadable log, unchanged, into the quarantine folder as
-      evidence, as in "An unrecoverable log" step 2 (a move needs no read).
+      evidence, as in "An unrecoverable log" step 2 (a move needs no read),
+      then on to an evidence folder outside the state directory before the
+      fresh run: a Boost start refuses while it sits there, and so does a
+      later `-resume`, Boost or IRA (docs/manual/restart.md, "A log set
+      aside in quarantine").
    3. Start a fresh run from a reconciled baseline (ADR 0019's recovery
       procedure), with an approval naming the latest run the engine can
       still read. The engine can check the approval only against that older
@@ -500,8 +504,11 @@ whether it is the crashed run. The message says which case it is.
    began a fresh run (`recorded the owner's approval`) after the log was last
    written, so a later run supersedes it. With such a line, follow "An
    unrecoverable log" step 2 to move it, unchanged, into the quarantine
-   folder (a move needs no read), then start again. With no line, treat it as
-   case 2: leave it where it is.
+   folder (a move needs no read), then on to an evidence folder outside the
+   state directory, since a Boost start and a later `-resume`, Boost or IRA,
+   refuse while it sits there (docs/manual/restart.md, "A log set aside in
+   quarantine"), then start again. With no line, treat it as case 2: leave
+   it where it is.
 4. If the engine then reads the log and finds its content unrecoverable,
    follow "An unrecoverable log".
 
@@ -576,7 +583,7 @@ with step 3 as that message says).
    [A log set aside in quarantine](../manual/restart.md#a-log-set-aside-in-quarantine)
    says before the start. **For an IRA, a log left there refuses every
    `-resume`** unless it is shown to be a committed prefix of the resumed
-   log, so move it on the same way before the run you approve, or its crash
+   log ending in neither a clean stop nor a torn tail, so move it on the same way before the run you approve, or its crash
    resume is refused. A log that continued or followed an older run (a
    resume of it, or a fresh run approved from it) means that older run is
    never resumed: the engine refuses that `-resume` while the set-aside log

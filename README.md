@@ -141,6 +141,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   record it). Built, not yet installed: before the
   install, the nine Boost logs set aside on 2026-12-24 move to an evidence
   folder ([A log set aside in quarantine](docs/manual/restart.md#a-log-set-aside-in-quarantine)).
+  Also built, not yet installed: a `-resume`, Boost or IRA, refuses while
+  `quarantine/` holds a log of the resumed run's start that continued it
+  (or ends in a clean stop or a torn tail), and an IRA `-resume` refuses on
+  any entry not shown to hold nothing beyond the resumed log.
 - **The adapter needs readable cash for both post-close comparisons.**
   At [book selection](docs/manual/ibkr-adapter.md#the-book-basis) the
   adapter stops before staging the batch if either book has missing, null

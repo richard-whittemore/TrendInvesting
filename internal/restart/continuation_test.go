@@ -90,3 +90,34 @@ func TestASetAsideStoppedCopyIsFound(t *testing.T) {
 		t.Error("a stopped copy equal to X is not found")
 	}
 }
+
+// A committed prefix of X that ends in a torn tail is found: the tail may be
+// a group whose commit line was lost after it was released, which no read
+// can tell from a crash part way through an Append (fail closed, AGENTS.md).
+func TestASetAsidePrefixWithATornTailIsFound(t *testing.T) {
+	x := resumedRun(t)
+	for n := 0; n <= len(x.Entries); n++ {
+		torn := withEntries(x, x.Entries[:n])
+		torn.Torn = &journal.TornTail{Offset: 1, Length: 1}
+		if !restart.ContinuesStart(x, torn) {
+			t.Errorf("a prefix of %d entries with a torn tail is not found", n)
+		}
+	}
+}
+
+// X's last group holds two records (an approval input and its decision), so
+// entries are records, not groups: a set-aside log that differs from X only
+// at the second record of that group, or adds one record to it, is found.
+func TestASetAsideLogDifferingInsideAGroupOfSeveralRecordsIsFound(t *testing.T) {
+	x := resumedRun(t)
+	last := len(x.Entries) - 1
+	other := withEntries(x, x.Entries)
+	other.Entries[last] = recorded(t, journal.KindDecision, "decided:other", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, event.OperatorRunApprovedPayload{AccountID: "joint"})
+	if !restart.ContinuesStart(x, other) {
+		t.Error("a log differing at the second record of X's last group is not found")
+	}
+	extra := recorded(t, journal.KindDecision, "decided:extra", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, event.OperatorRunApprovedPayload{AccountID: "joint"})
+	if !restart.ContinuesStart(x, withEntries(x, append(append([]journal.Entry(nil), x.Entries...), extra))) {
+		t.Error("a log adding a record to X's last group is not found")
+	}
+}
