@@ -565,8 +565,7 @@ class _AskedOnItsOwnThread:
             # section 4; docs/manual/redelivery.md). No new broker work is
             # done at shutdown, nor is an unanswered input discarded.
             worker.join(ENGINE_WAIT_POLL)
-            if (worker.is_alive() or "reply" not in outcome
-                    or any(released_orders(outcome["reply"]))):
+            if worker.is_alive() or "reply" not in outcome or _keeps_pending(outcome["reply"]):
                 raise
         except CallbacksUnsettled:
             # The worker's own error is never masked: the engine's refusals
@@ -581,6 +580,16 @@ class _AskedOnItsOwnThread:
         if "error" in outcome:
             raise outcome["error"]
         return outcome["reply"]
+
+
+def _keeps_pending(reply):
+    """Whether a reply that came in at a stop keeps its input pending: it releases an order to send, or a release
+    in it cannot be read (relay.released_orders), which the next start refuses instead of settling (fail closed,
+    AGENTS.md)."""
+    try:
+        return bool(released_orders(reply))
+    except EngineUnavailable:
+        return True
 
 
 # Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
