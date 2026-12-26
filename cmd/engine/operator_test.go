@@ -955,28 +955,6 @@ func TestARefusedRecordIsSettledUnderItsFileName(t *testing.T) {
 	}
 }
 
-// TestADeliveredRecordIsNotReadAgain: the inbox reads a record once; one
-// already delivered is not read again before each later input.
-func TestADeliveredRecordIsNotReadAgain(t *testing.T) {
-	dir := t.TempDir()
-	opts := inboxOptions(t, dir)
-	stop := startEngine(t, opts)
-	engaged := writeKillSwitch(t, opts.operatorDir, "joint", boostSession(0).Add(-2*time.Hour), true)
-	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
-	feed.sessions(0, 1)
-	if err := os.WriteFile(filepath.Join(opts.operatorDir, engaged.FileName()), []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	feed.sessions(1, 2)
-	_ = feed.client.Close()
-	if err := stop(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(noteFor(opts.operatorDir, engaged.FileName(), refusedSuffix)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a delivered record was read again: %v", err)
-	}
-}
-
 // TestARefusedInputAfterOperatorInputsStatesItsSequence: when operator
 // inputs were recorded before the adapter's input and that input is
 // refused, the refusal states, in its Sequence, where the input was
@@ -1138,7 +1116,7 @@ func TestAFailedDeliveryStatesTheLastSequenceRecorded(t *testing.T) {
 		}
 	}
 	inbox := &operatorInbox{
-		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: dir, notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, hashes: map[string]string{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 	adapter := record(at.Add(3*time.Hour)).Envelope(2, "test", hash)
@@ -1194,7 +1172,7 @@ func TestAnInputMovedByAnOperatorInputIsAnsweredAgain(t *testing.T) {
 func directInbox(t *testing.T, recorder *journal.Recorder, hash string) *operatorInbox {
 	t.Helper()
 	return &operatorInbox{
-		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, decoded: map[string]operator.Record{},
+		dir: t.TempDir(), notes: t.TempDir(), delivered: deliveredInputs{}, settled: map[string]bool{}, hashes: map[string]string{},
 		recorder: recorder, out: io.Discard, strategyVersion: "test", configurationHash: hash,
 	}
 }

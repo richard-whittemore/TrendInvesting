@@ -736,8 +736,11 @@ func TestARecordTheEngineCouldNotReadIsRefused(t *testing.T) {
 // TestARecordIsReadableThroughTheInboxsGroup: the engine reads the inbox
 // through its group and runs as a user other than the record's writer
 // (ADR 0026, kill-switch amendment; docs/manual/operator.md, "Who can write
-// an instruction"), so each record is mode 0640 in the inbox's group: the
-// engine can read it, and only its writer can change it.
+// an instruction"), so each record is mode 0440 in the inbox's group: the
+// engine can read it, and nobody changes it by mistake; the engine's hash
+// of a settled record is the guarantee, the mode a courtesy (ADR 0026, note
+// of 2026-12-26). The record is written whole through the descriptor the
+// mode was set on.
 func TestARecordIsReadableThroughTheInboxsGroup(t *testing.T) {
 	inbox := t.TempDir()
 	if _, err := invoke(t, "kill-switch", "-inbox", inbox, "-account", "joint", "-state", "engaged", "-by", "owner", "-detail", "x", "-at", at); err != nil {
@@ -755,8 +758,15 @@ func TestARecordIsReadableThroughTheInboxsGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o640 {
-		t.Errorf("the record is mode %o, want 0640", info.Mode().Perm())
+	if info.Mode().Perm() != 0o440 {
+		t.Errorf("the record is mode %o, want 0440", info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(filepath.Join(inbox, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := operator.Decode(raw); err != nil {
+		t.Errorf("the record is not complete: %v", err)
 	}
 	if got, want := info.Sys().(*syscall.Stat_t).Gid, dir.Sys().(*syscall.Stat_t).Gid; got != want {
 		t.Errorf("the record's group is %d, want the inbox's %d", got, want)
