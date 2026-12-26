@@ -33,6 +33,7 @@ def setUpModule():
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
 
+
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
     if rows is None:
@@ -478,14 +479,15 @@ class CompareTest(unittest.TestCase):
                 c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
 
     def test_a_go_setting_other_than_the_default_is_an_input_error(self):
-        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64 or GOARM64
+        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64, GOARM64 or GOFIPS140
         # change the compiled code without GOFLAGS or GOEXPERIMENT in the
         # caller's environment.
         defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1",
-                    "GOARCH": "arm64", "GOOS": "darwin"}
+                    "GOARCH": "arm64", "GOOS": "darwin", "GOROOT": "/synthetic/go", "GOFIPS140": "off"}
         for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
                             ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0"),
-                            ("GOARCH", "amd64"), ("GOOS", "linux")):
+                            ("GOARCH", "amd64"), ("GOOS", "linux"), ("GOROOT", "/synthetic/other-go"),
+                            ("GOFIPS140", "v1.0.0")):
             with self.subTest(name=name):
                 go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
                 with self.assertRaisesRegex(c.InputError, name):
@@ -500,12 +502,14 @@ class CompareTest(unittest.TestCase):
             calls.append((list(args), dict(kw.get("env") or {})))
             return subprocess.CompletedProcess(args, 0, stdout='{"GOTOOLCHAIN": "auto"}', stderr="")
         with mock.patch.object(c.subprocess, "run", run), \
-                mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.20", "GOFLAGS": "-x"}):
+                mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.20", "GOFLAGS": "-x", "GOROOT": "/synthetic/other-go"}):
             _REAL_GO_SETTINGS(False)
             _REAL_GO_SETTINGS(True)
         self.assertEqual(calls[0][0][:3], ["go", "env", "-json"])
         self.assertEqual(calls[0][1]["GOTOOLCHAIN"], "go1.20")
         self.assertNotIn("GOTOOLCHAIN", calls[1][1])
+        self.assertEqual(calls[0][1]["GOROOT"], "/synthetic/other-go")
+        self.assertNotIn("GOROOT", calls[1][1])
         self.assertEqual(calls[1][1]["GOENV"], "off")
 
     def test_go_env_is_read_with_the_builds_workspace_setting(self):
@@ -531,7 +535,7 @@ class CompareTest(unittest.TestCase):
         shell = {name: "x" for name in c._GO_SETTINGS}
         with mock.patch.object(c.subprocess, "run", run):
             _REAL_GO_SETTINGS(True, shell)
-        self.assertEqual(len(c._GO_SETTINGS), 8)
+        self.assertEqual(len(c._GO_SETTINGS), 10)
         for name in c._GO_SETTINGS:
             self.assertNotIn(name, calls[0])
 
