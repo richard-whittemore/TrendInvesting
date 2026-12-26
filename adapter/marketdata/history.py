@@ -132,7 +132,7 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
     present = [os.path.exists(p) for p in paths]
     for p, there in zip(paths, present):
         if there:
-            record.read(p)   # raises Corrupt
+            record.verify(p)   # raises Corrupt
     if all(present):
         raise record.AlreadyRecorded(paths[0])
     fetch = {"splits": (massive.SPLITS, client.splits), "dividends": (massive.DIVIDENDS, client.all_dividends)}
@@ -152,7 +152,7 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
             # IRAs' data jobs may run at once): that recording stands, is
             # checked as one found on disk is, and the other kind is still
             # written.
-            record.read(str(e))
+            record.verify(str(e))
             written[kind] = str(e)
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
 
