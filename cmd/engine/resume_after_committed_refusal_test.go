@@ -150,6 +150,7 @@ func assertCommittedAmbiguousInputStopsEveryStart(t *testing.T, opts options, ro
 		t.Fatalf("run = %v, want the refusal to stop it", err)
 	}
 	refused := readFile(t, opts.logPath)
+	assertCommittedRefusal(t, opts.logPath, "report:ambiguous", `{"`+key+`":"`+value+`",`, "report:later")
 
 	// The restart through the folder's logs: the refusal's own line is the
 	// first failure, so it is the repeat, kept in place.
