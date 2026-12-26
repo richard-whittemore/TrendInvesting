@@ -1333,11 +1333,12 @@ The delivery rules:
   aside for the firing: nothing is written to GitHub or recorded as
   delivered there, the other channels page that the reporter
   cannot deliver to github-issues (the page says the secrets are not at
-  fault; once for as long as the count stays refused, and the next firing
-  that loads no such refused count ends the incident under every name its
-  page can have carried: the journal's account, the reporter's `-account`
-  name, or the journal's file name; so a later one pages again), and the
-  run's error names
+  fault; once for as long as the count stays refused, except that a
+  firing that cannot read the journal's account keys the page by the
+  reporter's `-account` name, or without one the journal's file name, so
+  it can be paged a second time under that name; the next firing that
+  loads no such refused count ends the incident under every name its page
+  can have carried, so a later one pages again), and the run's error names
   the channel set aside every firing. Every alert is still sent on the other
   channels and recorded, and every firing fails with "repeat counts in the
   state file are refused, kept and not used", naming the file but never the
