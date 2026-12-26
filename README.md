@@ -357,8 +357,10 @@ server has; without it nothing is installed ([server](docs/manual/server.md),
 on the server).** Each `--engine` install now writes `engine-set` last in its
 engine snapshot, giving the digest of the engine, `operator` and BUILD it kept
 (or `absent`). After a failed `--engine` install or `--engine --rollback`,
-recovery puts them back only when every file matches that record; otherwise
-it changes nothing, keeps the install unfinished and says the build
+recovery puts them back only when every file matches that record and its
+checksums.txt agrees with it; otherwise
+it leaves the installed engine, `operator` and BUILD as they are, keeps the
+install unfinished and says the build
 `could NOT be put back`. A snapshot from an older `ti-release` has no record:
 recovery refuses it (roll forward with `sudo ti-release --engine <tag>` at the
 approved fresh run), and `--status` shows `engine before last --engine:

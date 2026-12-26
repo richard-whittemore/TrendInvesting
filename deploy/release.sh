@@ -692,7 +692,7 @@ read_engine_set() {
 # recorded file must be a regular file with that digest; an operator is kept
 # only beside an engine.
 engine_set_problem() {
-  local d=$1 f want
+  local d=$1 f want a
   if ! read_engine_set "$d"; then
     echo "has no whole, readable engine-set record (an older ti-release made it, or the record was lost or damaged), so it cannot say what it holds; do not restore from it by hand: roll forward with sudo ti-release --engine <tag> at the approved fresh run"
     return 0
@@ -703,16 +703,18 @@ engine_set_problem() {
   fi
   for f in ti-engine operator BUILD; do
     case $f in ti-engine) want=$set_engine ;; operator) want=$set_operator ;; BUILD) want=$set_build ;; esac
+    a=a
+    test "$f" != operator || a=an
     if test -L "$d/$f"; then
       echo "is damaged: its $f is a symbolic link, so it cannot be checked"
       return 0
     elif test "$want" = absent; then
-      if test -e "$d/$f"; then echo "holds a $f its engine-set records as not kept, so it is damaged"; return 0; fi
+      if test -e "$d/$f"; then echo "holds $a $f its engine-set records as not kept, so it is damaged"; return 0; fi
     elif test ! -f "$d/$f"; then
       echo "has lost the $f its engine-set records, so it is damaged"
       return 0
     elif test "$(sha "$d/$f")" != "$want"; then
-      echo "holds a $f that does not match its engine-set, so it is damaged"
+      echo "holds $a $f that does not match its engine-set, so it is damaged"
       return 0
     fi
   done
@@ -2073,7 +2075,7 @@ restored_kept() {
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
   local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line build_kept=''
-  local set_engine='' set_operator='' set_build=''
+  local set_engine='' set_operator='' set_build='' f want disagree=''
   test ! -f "$d/BUILD" || build_kept=$d/BUILD
   if test "$engine" = 1; then
     # keep_engine writes engine-set last, recording each of ti-engine,
@@ -2083,14 +2085,20 @@ put_back() {
     # and says ti-engine absent beside a readable, empty list with no engine
     # and no operator, records that there was no engine. A missing or damaged
     # record, a file it does not vouch for, a listed engine that is gone, a
-    # list that cannot be read, an engine the list does not name, or a list
-    # or operator with no engine, is a damaged snapshot:
+    # list that cannot be read, an engine the list does not name, a list
+    # or operator with no engine, or a record and list that disagree about
+    # ti-engine or operator, is a damaged snapshot:
     # recovery fails with pending kept and touches nothing it holds, BUILD
     # included (docs/manual/server.md, "Release state").
-    # engine-set, written last, says what the snapshot holds; nothing in a
-    # snapshot it does not vouch for is put back.
     engine_line=$(engine_set_problem "$d")
     if test -z "$engine_line" && ! read_engine_set "$d"; then engine_line="has an engine-set that could not be read again"; fi
+    # The list must give each of ti-engine and operator exactly the digest the
+    # record does, and no line for one recorded absent.
+    for f in ti-engine operator; do
+      if test "$f" = ti-engine; then want=$set_engine; else want=$set_operator; fi
+      test "$want" != absent || want=''
+      test "$(awk -v f="$f" '$2 == f { print $1 }' "$d/checksums.txt" 2>/dev/null)" = "$want" || { disagree=$f; break; }
+    done
     if test -n "$engine_line"; then
       log "ALERT: the engine snapshot $d $engine_line"
       engine_restored=0
@@ -2113,8 +2121,8 @@ put_back() {
       if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
       log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
       engine_restored=0
-    elif test -z "$engine_line"; then
-      log "ALERT: the engine snapshot $d has no ti-engine, but its engine-set does not record that there was none, so it is damaged"
+    elif test -n "$disagree"; then
+      log "ALERT: the engine snapshot $d is damaged: its engine-set and checksums.txt disagree about its $disagree, so it cannot be trusted"
       engine_restored=0
     elif ! check_dir "$d"; then
       engine_restored=0
@@ -2124,6 +2132,16 @@ put_back() {
     fi
     # BUILD absent: there was none before this install.
     if test "$trusted" = 1 && test "$set_build" = absent; then require_publish BUILD; rm -f "$bin/BUILD" || engine_restored=0; fi
+    # What install_from left must be what the record vouches for.
+    for f in ti-engine operator; do
+      test "$trusted" = 1 && test "$engine_restored" = 1 || break
+      if test "$f" = ti-engine; then want=$set_engine; else want=$set_operator; fi
+      test "$want" != absent || continue
+      if test -L "$bin/$f" || test ! -f "$bin/$f" || test "$(sha "$bin/$f")" != "$want"; then
+        log "ALERT: $bin/$f does not match the $f the engine snapshot $d records"
+        engine_restored=0
+      fi
+    done
     if test "$trusted" = 1 && test "$engine_restored" = 1 && test "$set_build" != absent &&
       { test -L "$bin/BUILD" || test ! -f "$bin/BUILD" || test "$(sha "$bin/BUILD")" != "$set_build"; }; then
       log "ALERT: $bin/BUILD does not match the BUILD the engine snapshot $d records"

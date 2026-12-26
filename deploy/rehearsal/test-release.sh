@@ -561,7 +561,7 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
       if test "$damage" = listed-operator; then
         why='records an operator but no ti-engine'
       else
-        why='holds a operator its engine-set records as not kept'
+        why='holds an operator its engine-set records as not kept'
       fi
       ;;
     linked-engine)
@@ -618,7 +618,8 @@ refused() {
 printf 'v1.2.0\n' >"$work/build-v1.2.0"
 WANT_ENGINE=$(sha "$work/rel/v1.2.0/ti-engine") WANT_OPERATOR=$(sha "$work/rel/v1.2.0/operator") WANT_BUILD=$(sha "$work/build-v1.2.0")
 for damage in operator-deleted operator-changed set-deleted set-linked set-short set-malformed set-extra set-unreadable \
-  build-deleted build-retagged build-unrecorded build-linked engine-gone-no-operator; do
+  build-deleted build-retagged build-unrecorded build-linked engine-gone-no-operator operator-unlisted engine-unlisted \
+  operator-listed-absent; do
   snap_setup
   case $damage in
     operator-deleted) rm "$snap/operator" ;;
@@ -628,14 +629,30 @@ for damage in operator-deleted operator-changed set-deleted set-linked set-short
     set-short) sed -i.bak '3d' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
     set-malformed) sed -i.bak '1s/ .*/ 1234/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
     set-extra) echo 'ti-engine absent' >>"$snap/engine-set" ;;
-    set-unreadable) test "$(id -u)" != 0 || continue; chmod 0000 "$snap/engine-set" ;;
+    set-unreadable)
+      # Root reads a mode-0000 file, so the case cannot be made as root.
+      if test "$(id -u)" = 0; then echo "test-release: skipping the set-unreadable case: running as root"; continue; fi
+      chmod 0000 "$snap/engine-set"
+      ;;
     build-deleted) rm "$snap/BUILD" ;;
     build-retagged) printf 'v1.1.0\n' >"$snap/BUILD" ;;
     build-unrecorded) sed -i.bak '3s/ .*/ absent/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
     build-linked) mv "$snap/BUILD" "$work/build-target"; ln -s "$work/build-target" "$snap/BUILD" ;;
     engine-gone-no-operator) rm "$snap/ti-engine" "$snap/operator"; : >"$snap/checksums.txt" ;;
+    # The record and the list disagree: the record names a kept operator or
+    # engine that the list does not.
+    operator-unlisted | engine-unlisted)
+      if test "$damage" = operator-unlisted; then f=operator; else f=ti-engine; fi
+      awk -v f="$f" '$2 != f' "$snap/checksums.txt" >"$work/list" && cat "$work/list" >"$snap/checksums.txt"
+      ;;
+    # The list names an operator the record calls absent.
+    operator-listed-absent) rm "$snap/operator"; sed -i.bak '2s/ .*/ absent/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
   esac
   refused "a retry over a snapshot with $damage"
+  case $damage in
+    operator-unlisted | operator-listed-absent) says "a retry over a snapshot with $damage" 'its engine-set and checksums.txt disagree about its operator' ;;
+    engine-unlisted) says "a retry over a snapshot with $damage" 'holds a ti-engine its checksums.txt does not list' ;;
+  esac
 done
 # A pending snapshot from an older ti-release has no engine-set: recovery
 # refuses and names the roll-forward, which clears pending without reading it.
