@@ -112,6 +112,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   broker snapshot if an open-order row repeats a field or lists a `tw-`
   ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
   check IBKR and cancel working `tw-` orders or let them finish first.
+  From Boost rules 1.53.0 (built, not yet installed) the engine also
+  refuses a joint-account broker snapshot that lists an order it retired
+  as never sent, and stops ([boost](docs/manual/boost.md#ibkr-lists-a-retired-order)).
   From Boost rules 1.50.0 and Momentum rules 1.51.0 (built, not yet
   installed) the engine refuses, before reading it, any broker snapshot,
   reconciliation, fill, order status, retirement or clearance that repeats

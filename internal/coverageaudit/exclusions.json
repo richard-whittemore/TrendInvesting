@@ -76,6 +76,13 @@
     },
     {
       "file": "internal/targetweight/handler.go",
+      "function": "(*Handler).applyBrokerSnapshot",
+      "statement": "return nil, err",
+      "category": "unreachable-by-construction",
+      "reason": "Both callers decode the same envelope at the same versions with decodeVersions before calling it: applyBoostBrokerSnapshot, to check its listings against the orders retired as never sent (ADR 0026, note of 2026-12-26), and momentumRun.applyBrokerSnapshot, to check Momentum's listings (ADR 0026, notes of 2026-12-24). The same bytes decode the same way, so this second decode cannot fail. Passing the decoded payload in instead would remove the statement."
+    },
+    {
+      "file": "internal/targetweight/handler.go",
       "function": "(*Handler).applyApproval",
       "statement": "return fmt.Errorf(\"targetweight: approval %s: %w\", in.ID, err)",
       "category": "unreachable-by-construction",
