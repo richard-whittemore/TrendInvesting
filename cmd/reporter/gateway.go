@@ -271,9 +271,11 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// save and before the guarded flag is cleared, so every saved state that
 	// has dropped the flag has dropped the delivery times too, and a failed
 	// send, a failed save or a stop repeats the page rather than missing it.
-	// The incident's observed and escalation clocks and its receipts stay:
-	// only the reminder clock restarts (docs/manual/server.md, "The Gateway is
-	// logged out"; ADR 0019, "Alerting").
+	// The incident's observed clock and its receipts stay. Its escalation
+	// clock stays too, except for a restart-only incident whose start loop has
+	// ended: the hand-over below then moves the start and drops the escalation
+	// clock with it (docs/manual/server.md, "The Gateway is logged out"; ADR
+	// 0019, "Alerting").
 	if ev.ibcOut && h.Since != nil && (h.IBKRUnreachable || h.RestartOnly) {
 		for k := range sent {
 			if ch, alert, _ := strings.Cut(k, "|"); alert == report.GatewayKey(target.scope(host)) && ch != "observed" && ch != "escalation" && !strings.Contains(ch, ":") {

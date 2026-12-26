@@ -356,7 +356,7 @@ func TestARefusalAfterAHandRestartsStartPagesTheLogoutAgain(t *testing.T) {
 	p := &policyRecorder{channel: "ntfy"}
 	refused := []string{stamp(tuesday(10, 0), ibcCompleted), stamp(tuesday(11, 0), ibcRefused)}
 	g.ibc(refused...)
-	for _, at := range []time.Time{tuesday(18, 0), tuesday(18, 10)} {
+	for _, at := range []time.Time{tuesday(12, 0), tuesday(12, 10)} {
 		if err := unknownThenLogoutFire(t, g, path, at, p); err != nil {
 			t.Fatal(err)
 		}
