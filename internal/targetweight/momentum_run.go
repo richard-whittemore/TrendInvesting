@@ -1143,7 +1143,7 @@ func wholeBuySkip(o event.OrderPlannedPayload, reason string) event.OrderSkipped
 	}
 	value := new(big.Rat).Mul(event.DecimalRat(o.ReferencePrice), big.NewRat(o.Quantity, event.QuantityUnits(o.QuantityScale)))
 	p.QuantityScale, p.FractionalIncrement = o.QuantityScale, o.FractionalIncrement
-	p.RequestedValue = strings.TrimRight(strings.TrimRight(value.FloatString(12), "0"), ".")
+	p.RequestedValue = orderplan.FiniteDecimal(value)
 	return p
 }
 

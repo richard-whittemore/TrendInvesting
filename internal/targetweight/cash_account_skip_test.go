@@ -28,6 +28,13 @@ func TestCashAccountSkipOfAFractionalBuyValidates(t *testing.T) {
 			t.Errorf("%s: requested %q, shares %v; want 146.4645 and 0", reason, p.RequestedValue, p.Shares)
 		}
 	}
+	// The record keeps every digit of the product, beyond twelve decimals
+	// (the field's doc: an exact decimal).
+	long := o
+	long.Quantity, long.ReferencePrice = 1234, 80.67000000000002
+	if p := wholeBuySkip(long, event.OrderSkippedCashAccountSold); p.Validate() != nil || p.RequestedValue != "9.954678000000002468" {
+		t.Errorf("requested %q; want the exact 9.954678000000002468", p.RequestedValue)
+	}
 	whole := o
 	whole.Quantity, whole.QuantityScale, whole.FractionalIncrement = 12, 0, ""
 	if p := wholeBuySkip(whole, event.OrderSkippedCashAccountSold); p.Validate() != nil || p.Shares != 12 {
