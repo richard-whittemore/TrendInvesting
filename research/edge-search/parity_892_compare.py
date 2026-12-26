@@ -42,7 +42,10 @@ writes, a NaN or Infinity constant), the checkout has any local change
 entries included) before or after the build, or HEAD moves during it (the
 report records the commit compared), the caller sets GOFLAGS or
 GOEXPERIMENT or go env -json reports GOFLAGS, GOEXPERIMENT, GOTOOLCHAIN,
-CGO_ENABLED, GOAMD64 or GOARM64 other than its default, or the comparator
+CGO_ENABLED, GOAMD64, GOARM64, GOARCH, GOOS, GOROOT or GOFIPS140 other
+than its default (GOROOT: other than the go binary's own root), or the Go toolchain
+line (version, GOROOT, GOOS, GOARCH) differs after the build from before
+it, or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
 AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
 through a symlink, inside the repository (in any letter case of its
@@ -590,9 +593,13 @@ _GO_INPUTS = re.compile(r"(^|/)(go\.mod|go\.sum|go\.work(\.sum)?|[^/]*\.go)$")
 #: than cleared, so the run that is recorded is the one the operator set up.
 _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
 #: Settings that change the compiled code however they are set (the shell,
-#: go env -w); refused when go reports any other than its default.
+#: go env -w); refused when go reports any other than its default. GOROOT
+#: is one: it selects the compiler and standard library, and its default is
+#: the root of the go binary run, which go reports when GOROOT is not set.
+#: GOFIPS140 is another: it selects a frozen copy of Go's crypto module, and
+#: go reports its default ("off") when it is not set.
 _GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64",
-                "GOARCH", "GOOS")
+                "GOARCH", "GOOS", "GOROOT", "GOFIPS140")
 
 
 def source_check(out, git=_git, environ=None, go=None, version=None):
@@ -608,8 +615,9 @@ def source_state(out, git=_git, environ=None, go=None, version=None):
     go.mod, go.sum, go.work), an index entry marked assume-unchanged or
     skip-worktree, the caller sets GOFLAGS or GOEXPERIMENT, or go env -json
     reports any of _GO_SETTINGS other than its default, or go cannot name
-    its version. The report also records the Go version and GOROOT, so the
-    compiler is part of the evidence. The report
+    its version. The report also records the Go version, GOOS/GOARCH and GOROOT, so the
+    compiler is part of the evidence; a GOROOT other than the go binary's own
+    default is refused like the other settings. The report
     would then name a commit that is not the code compared, and the record
     of a run must be the evidence itself (AGENTS.md rule 6; the runbook,
     "Step 5"). The whole tree is checked: the build compiles packages beyond
@@ -702,7 +710,8 @@ def _go_version(environ=None):
 def source_unchanged(sha, toolchain, git=_git, environ=None, go=None, version=None):
     """The check of source_state again, after the build: an InputError when
     the tree is no longer clean, a Go setting is no longer its default, HEAD
-    is no longer sha or the Go version and GOROOT are no longer toolchain, as
+    is no longer sha or the toolchain line (Go version, GOROOT, GOOS and GOARCH)
+    is no longer toolchain, as
     the build may then have compiled code other than the commit recorded, or
     with another compiler than the one recorded."""
     now, now_toolchain = source_state(io.StringIO(), git=git, environ=environ, go=go, version=version)

@@ -242,7 +242,8 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil, nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
-	// with no channel, and the Gateway's session and reachability.
+	// with no channel, the Gateway's session and reachability, and a log of the
+	// engine's folder that repeats a key.
 	{"%s: account changed",
 		"Nothing, if the account changed as intended.", nil, nil},
 	{"%s: the daily summary has no channel: name your own ntfy server",
@@ -251,6 +252,8 @@ var whatToDo = []whatToDoEntry{
 		"Stop using that username elsewhere.", nil, nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 		"Do not restart the Gateway or start the adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service); inside a window wait for the healer; otherwise stop and tell the developer (give them the healer's row).", nil, nil},
+	{"%s: a log in the engine's folder repeats a key",
+		"Stop for a person. Keep the log unchanged: do not quarantine, edit, delete, resume or restore over it (docs/runbooks/durable-log.md, \"A log that repeats a key\").", nil, nil},
 	{"%s: IB Gateway: IBKR's servers treated as unreachable (login status unknown)",
 		"Do not restart the Gateway or start its adapters yourself. Read the healer journal (journalctl -u ti-gateway-heal@ti-adapter-boost.service.service) for diagnosis only, then stop and tell the developer (give them the healer's row, if any).", nil, nil},
 }

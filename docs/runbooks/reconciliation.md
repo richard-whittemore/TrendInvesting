@@ -82,17 +82,23 @@ stops ordering, not an order resting at the broker.
 5. **If the alert or `journal-query refusals` says CONTAINMENT REQUIRED**
    (`unknown-working-sell`): IBKR lists a sell order of the instrument,
    which may be this program's own released sale or one placed elsewhere,
-   and the program will not sell beside it. **First, if the alert's title
-   ends "check IBKR by orderRef first" or its text says approval from this
-   history is blocked:** stop the adapter, then the engine, and cancel
-   nothing, since the listed sell may be the program's own earlier sale.
-   Check IBKR's open orders and executions by orderRef as the full alert
-   says, and raise it; sell nothing by hand. Otherwise stop the adapter,
-   then the engine, then at IBKR cancel every listed sell, never leaving one to fill
-   (on a flat or short holding, or past the part over 98%, its fill
-   oversells); **wait for each cancellation to be confirmed.** Then check
-   IBKR's executions and the current holding and recalculate before any
-   sale by hand: at or below 98% of net liquidation, sell nothing. Write down what you did and why.
+   and the program will not sell beside it. If you came here from
+   `journal-query refusals`, read the alert first; if you cannot, treat it
+   as blocked.
+   - **Approval from this history is blocked** (the alert's text says so, or
+     its title says "check IBKR by orderRef first", as in `<account>: sale of
+     <instrument> withheld, check IBKR by orderRef first (unknown-working-sell)`;
+     the reason in brackets ends it): stop the adapter, then the engine, and
+     cancel nothing, since the listed sell may be the program's own earlier
+     sale. Check IBKR's open orders and executions by orderRef as the full
+     alert says, and raise it; sell nothing by hand. Keep both stopped, start
+     no fresh run and never resume the stopped run.
+   - **Otherwise:** stop the adapter, then the engine, then at IBKR cancel
+     every listed sell, never leaving one to fill (on a flat or short
+     holding, or past the part over 98%, its fill oversells); **wait for each
+     cancellation to be confirmed.** Then check IBKR's executions and the
+     current holding and recalculate before any sale by hand: at or below 98%
+     of net liquidation, sell nothing. Write down what you did and why.
 6. **Never "fix" the account by editing a number, a log or a file.** The
    engine never copies IBKR's figures to make a difference go away (ADR
    0019). Every repair is something done at IBKR and recorded, or a fresh
