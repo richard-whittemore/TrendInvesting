@@ -99,6 +99,31 @@ type unitState struct {
 	unsaved   bool
 }
 
+// unitRecordUnsavedNote ends the text of a unit-failure page or reminder sent
+// after a save of the unit-failure record failed.
+const unitRecordUnsavedNote = "\nThe unit-failure record could not be saved, so this page may repeat and no all-clear may follow; acknowledge it by hand."
+
+// withUnitRecordUnsaved returns a, the page or reminder to send once a save of the
+// unit-failure record failed in this firing: its title starts with
+// report.StateNotSavedTitle (once), since Pushover sends no body, and its body
+// and public body end with unitRecordUnsavedNote. Its instruction is kept,
+// since report.WhatToDo trims the prefix. A record that saved is no change;
+// the page is never withheld (ADR 0019, "Alerting": a page is never withheld,
+// and a state that cannot be saved is said).
+func withUnitRecordUnsaved(u *unitState, a report.Alert) report.Alert {
+	if !u.unsaved {
+		return a
+	}
+	if !strings.HasPrefix(a.Title, report.StateNotSavedTitle) {
+		a.Title = report.StateNotSavedTitle + a.Title
+	}
+	a.Body += unitRecordUnsavedNote
+	if a.PublicBody != "" {
+		a.PublicBody += unitRecordUnsavedNote
+	}
+	return a
+}
+
 func (u *unitState) record() error {
 	if err := saveState(u.path, u.seen, u.sent, u.repeats, u.baselines); err != nil {
 		u.unsaved = true
@@ -668,7 +693,7 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 	}
 	errs := []error{policyErr}
 	if len(due) > 0 {
-		a := report.UnitStillFailedAlert(hostName(), unit, episode, since, runs, at)
+		a := withUnitRecordUnsaved(u, report.UnitStillFailedAlert(hostName(), unit, episode, since, runs, at))
 		for _, s := range echoes {
 			_ = s.send(a, 0)
 		}
@@ -714,13 +739,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	full := report.UnitFailedAlert(hostName(), unit, invocation, unitReason(journalctl, unit, invocation, secrets), at)
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
-	if u.unsaved {
-		const note = "\nThe unit-failure record could not be saved, so this page may repeat and no all-clear may follow; acknowledge it by hand."
-		a.Body += note
-		if a.PublicBody != "" {
-			a.PublicBody += note
-		}
-	}
+	a = withUnitRecordUnsaved(u, a)
 	// Each channel's taking is stamped with the page's time, which deliver
 	// keeps only for a repeating alert: a firing resolves no page stamped at
 	// or after its own sample of systemd. A channel that had taken it before

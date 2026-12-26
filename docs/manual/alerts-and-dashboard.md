@@ -841,7 +841,9 @@ marks none of their runs as handled, so the failure pages and is reminded like
 any other; a failure hook that pages drops the unit's holds the same way. A
 hook with no working channel keeps them for the next check. A drop the hook
 cannot save never stops its page: the page says the unit-failure record could
-not be saved, and the hook then fails. Neither does the record's lock. The
+not be saved, and the hook then fails. The Pushover title starts "Reporter
+state not saved." (with the unit's instruction kept), and every later reminder
+of that firing says so too. Neither does the record's lock. The
 hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
 the page's own delivery (a journal read of up to 15 seconds, then up to 30
@@ -920,9 +922,11 @@ stops the ping once the wait crosses 05:30 or the window's end. That firing
 does not then send the held page; the next firing judges the failure afresh,
 as at the window's close ("What happens when it closes", below). The unit check also counts as
 near when the clock, read under the unit-state lock at each unit's decision,
-is near, and that decision routes the unit's page as well as its hold: a
-failure decided after 05:30 reaches Pushover in the same firing, even when
-the firing began before 05:30. The failure hook likewise
+is near, and that decision routes the unit's page as well as its hold: an
+engine, adapter or Gateway failure classified capital-safety when the session
+becomes near (05:30 ET) reaches Pushover in the same firing, even when the
+firing began before 05:30. A reporter or data-job failure decided at 05:31
+stays operational and is held during maintenance. The failure hook likewise
 decides the hold and the route once, under the unit-state lock, and counts as
 near when either its first reading or the reading under the lock is near. A
 broader rule, no ping while any capital-safety incident is open on any
