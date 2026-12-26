@@ -2940,7 +2940,7 @@ including a file whose directory sync failed after the hard link.
 - **Sector labels for a past session**: `sectors` refuses a session that is
   no longer the latest one, before fetching and again once every download
   has finished, and the encoder refuses a sector recording
-  fetched before its session's close or after the next session's close.
+  fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit
   the request** (another session, a stock not in the snapshot, a stock named

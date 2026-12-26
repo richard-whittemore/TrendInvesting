@@ -239,9 +239,9 @@ class RecordTest(unittest.TestCase):
     def test_a_download_finishing_after_the_next_close_writes_nothing(self):
         # Started inside 2026-03-27's window, which ends at the next
         # session's close (20:00 UTC on 2026-03-30); a file that finished
-        # after it describes a later session, so neither recording is kept.
-        # Both fetched: the iShares file finishes at 19:59, in the window,
-        # the screener at 20:00, after it. Only the screener missing: it
+        # at or after it may describe a later session, so neither recording
+        # is kept. Both fetched: the iShares file finishes at 19:59, in the
+        # window, the screener at 20:00, at its end. Only the screener missing: it
         # finishes at 20:00:30.
         for start, recorded, queue in (
                 ((19, 58, 0), False, (iwv_csv(("A", "Energy", "Equity")), screener(("A", "Energy")))),
@@ -252,7 +252,8 @@ class RecordTest(unittest.TestCase):
                 if recorded:
                     record.write(d, records([("A", "Energy", "Equity")], [])[0])
                 before = sorted(os.listdir(d))
-                with self.assertRaisesRegex(sectors.Backdated, "no longer the latest session"):
+                with self.assertRaisesRegex(sectors.Backdated,
+                                            "no longer the latest session.*at or after the next session's close"):
                     sectors.record_sectors(d, D(2026, 3, 27), get=get, now=lambda: clock[0])
                 self.assertEqual(sorted(os.listdir(d)), before)
 

@@ -8,6 +8,7 @@ hide a new survivor.
 import ast
 import fnmatch
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -374,9 +375,30 @@ class Python(unittest.TestCase):
         self.assertFalse(run.in_scope("relay.xǁReleasedContractsǁ__call____mutmut_2"))
 
     def test_results_lines(self):
-        text = "    sender.x_validate__mutmut_4: survived\n    sender.x_f__mutmut_1: no tests\nnoise\n"
+        text = "    sender.x_validate__mutmut_4: survived\n\n    sender.x_f__mutmut_1: no tests\n   \n"
         self.assertEqual(run.parse_results(text), [("sender.x_validate__mutmut_4", "survived"),
                                                     ("sender.x_f__mutmut_1", "no tests")])
+
+    def test_a_results_line_this_driver_cannot_read_stops_the_run(self):
+        # The pinned mutmut prints nothing but "    <mutant>: <status>" lines.
+        # A line of another shape, a mutant with no status among them, would
+        # otherwise be dropped and its mutant read as never made.
+        good = "    sender.x_validate__mutmut_4: survived\n"
+        for line in ("    sender.x_f__mutmut_1: ", "    sender.x_f__mutmut_1:", "sender.x_f__mutmut_1 survived",
+                     "noise"):
+            with self.subTest(line=line), self.assertRaisesRegex(SystemExit, re.escape(repr(line))):
+                run.parse_results(good + line + "\n")
+
+    def test_the_run_refuses_a_mutant_with_no_status(self):
+        def mutmut(cmd, **kwargs):
+            names = (p.replace("*", "x_f__mutmut_1") if p.endswith(".*") else p.replace("*", "1") for p in run.PY_MUTANTS)
+            return mock.Mock(stdout="".join("    {}: killed\n".format(n) for n in names)
+                             + "    sender.x_f__mutmut_2: \n")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "venv_python", return_value=Path(tmp)), \
+                mock.patch.object(run.subprocess, "run", mutmut):
+            with self.assertRaisesRegex(SystemExit, "sender.x_f__mutmut_2"):
+                run.run_py(Path(tmp), 1, "python3", lambda m: None)
 
     def test_mutant_line_maps_to_the_original_file(self):
         mutated = ["def x_f__mutmut_orig(a):", "    b = 1", "    return a < b",
@@ -410,7 +432,7 @@ class Python(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not checked"):
             run.require_complete(results + [("sender.x_f__mutmut_9", "not checked")])
 
-    def test_a_status_mutmut_does_not_document_stops_the_run(self):
+    def test_a_status_this_driver_does_not_read_stops_the_run(self):
         # Anything but a known status would otherwise be counted as killed,
         # and a baseline entry for it reported as no longer surviving.
         results = [(p.replace("*", "1"), "killed") for p in run.PY_MUTANTS]

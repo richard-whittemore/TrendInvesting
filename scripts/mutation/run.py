@@ -547,12 +547,20 @@ def unchecked(results):
 
 
 def parse_results(text):
-    """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status)."""
+    """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status).
+
+    The pinned mutmut prints no other line, so any other non-blank line,
+    a mutant with no status among them, stops the run (SystemExit). Dropped,
+    its mutant would read as never made.
+    """
     out = []
     for line in text.splitlines():
+        if not line.strip():
+            continue
         m = re.match(r"^\s+(\S+__mutmut_\d+): (.+)$", line)
-        if m:
-            out.append((m.group(1), m.group(2).strip()))
+        if not m:
+            raise SystemExit("mutmut results holds a line this driver cannot read: {!r}".format(line))
+        out.append((m.group(1), m.group(2).strip()))
     return out
 
 

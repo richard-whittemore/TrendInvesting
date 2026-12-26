@@ -235,7 +235,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     those; returns the paths written. ``session`` must be the latest NYSE
     session settled by ``now`` (see above). Each recording's fetch time is
     the moment its download completed, not when it was asked for: a download
-    that finishes at or after the next session's close holds a later
+    that finishes at or after the next session's close may hold a later
     session's file, so the window is checked again once every download is
     in, and Backdated is raised with nothing written. Writes nothing unless
     every source fetched answered usably, within the window."""
@@ -257,7 +257,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     late = [rec["fetched_at"] for rec, done in fetched if done >= until]
     if late:
         raise Backdated("{} is no longer the latest session; a source's file finished downloading at {}, "
-                        "after the next session's close".format(session, late[0]))
+                        "at or after the next session's close".format(session, late[0]))
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
