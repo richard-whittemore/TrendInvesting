@@ -238,17 +238,20 @@ def resumed_release_problem(committed, replies):
     if len(released) != 1:
         return "{} releases came back, not the one committed under {}".format(len(released), cid)
     # Compared as JSON, so a figure changed only in type (5 to 5.0, true to 1)
-    # differs too; only the differing field names are reported, never their
-    # values, so the account number is never printed (ADR 0028;
-    # docs/manual/paper-trading.md).
+    # differs too; only the committed fields that differ are named, never
+    # their values, and a field the resumed release has but the committed one
+    # lacks is only counted, so the account number is never printed
+    # (docs/manual/paper-trading.md).
     def same(a, b):
         return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
     resumed = released[0]
     if not same(resumed, committed):
         if not isinstance(resumed, dict):
             return "the resumed release is not a payload object"
-        fields = sorted(k for k in set(resumed) | set(committed)
-                        if k not in resumed or k not in committed or not same(resumed[k], committed[k]))
+        fields = sorted(k for k in committed if k not in resumed or not same(resumed[k], committed[k]))
+        extra = sum(1 for k in resumed if k not in committed)
+        if extra:
+            fields.append("an extra field" if extra == 1 else "{} extra fields".format(extra))
         return "the resumed release differs from the committed one in: {}".format(", ".join(fields))
     return ""
 
