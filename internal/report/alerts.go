@@ -367,6 +367,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// After the last record, text[i] writes out[i] without moving the
 	// original alert.
 	text := map[int]func() Alert{}
+	ownAlarms := map[int]bool{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
 		if key := sell.key(account); !paged[key] {
 			paged[key] = true
@@ -616,13 +617,16 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			a.Lifecycle, a.OpenedAt = LifecycleOwn, i
 			if p.AccountID == account {
 				for j := range out {
-					if out[j].Kind == KindMarginAlarm && out[j].AccountID == account {
+					if ownAlarms[j] {
 						out[j].IncidentEnded = true
 					}
 				}
 				if p.Level == event.MarginAlarmClear {
 					a.Lifecycle = LifecycleNotice
 				}
+				// Every alert is stamped with the reader's account, so the
+				// record's own account marks which alarms this one may end.
+				ownAlarms[len(out)] = true
 			}
 			out = append(out, a)
 		case event.OrderPlannedEventType:
@@ -736,7 +740,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if sl := pending.lifecycle(p); sl != nil {
 				attempt := incident.adviceFor(sl.planned.Tag)
 				text[len(out)] = func() Alert { return sl.failureAlert(account, instance, e, p, attempt) }
-				out = append(out, Alert{})
+				// The placeholder carries the failure's position, so the
+				// written alert keeps the record that opened it
+				// (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+				out = append(out, Alert{OpenedAt: i})
 			}
 		case event.EngineStateEventType:
 			var p event.EngineStatePayload
@@ -826,7 +833,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	out = readings.settle(out, nil)
 	for i := range out {
 		if write, ok := text[i]; ok {
+			opened := out[i].OpenedAt
 			out[i] = write()
+			out[i].OpenedAt = opened
 		}
 		out[i].Acknowledged = acknowledged[out[i].Key]
 	}

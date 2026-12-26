@@ -376,3 +376,44 @@ func TestASellEndedUnsoldIsOpenUntilALaterSessionIsDecided(t *testing.T) {
 		t.Fatal("a later decided session did not end the sell")
 	}
 }
+
+// TestAFailedSaleFromTheLogEndsOnlyOnThisAccountsLaterAcknowledgement: a
+// failed sale keeps the position of the record that opened it, so only this
+// account's acknowledgement naming its key, recorded after it, ends it
+// (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+func TestAFailedSaleFromTheLogEndsOnlyOnThisAccountsLaterAcknowledgement(t *testing.T) {
+	s := newStream(t)
+	s.ack("ack:early", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{AccountID: "joint", AlertKey: "sale-failed:sale-a@joint", AcknowledgedBy: "owner", AcknowledgedAt: day(1)})
+	s.failedSale(2)
+	got := ofKind(alertsOf(t, s), report.KindSaleFailed)
+	if len(got) != 1 || got[0].Key != "sale-failed:sale-a@joint" || got[0].Lifecycle != report.LifecycleAcknowledge {
+		t.Fatalf("failed-sale alerts = %+v", got)
+	}
+	acks, err := report.Acknowledgements(s.out)
+	if err != nil || !report.IncidentOpen(got[0], acks) {
+		t.Fatalf("an acknowledgement before the failed sale ended it (err %v)", err)
+	}
+	s.ack("ack:other", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{AccountID: "ira", AlertKey: got[0].Key, AcknowledgedBy: "owner", AcknowledgedAt: day(3)})
+	if acks, _ = report.Acknowledgements(s.out); !report.IncidentOpen(got[0], acks) {
+		t.Fatal("another account's acknowledgement ended it")
+	}
+	s.ack("ack:late", event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{AccountID: "joint", AlertKey: got[0].Key, AcknowledgedBy: "owner", AcknowledgedAt: day(3)})
+	if acks, _ = report.Acknowledgements(s.out); report.IncidentOpen(got[0], acks) {
+		t.Fatal("this account's later acknowledgement did not end it")
+	}
+}
+
+// TestAnotherAccountsMarginAlarmIsNotEndedByThisAccountsLaterAlarm: this
+// account's alarm ends only alarms its own records opened.
+func TestAnotherAccountsMarginAlarmIsNotEndedByThisAccountsLaterAlarm(t *testing.T) {
+	s := newStream(t)
+	other := event.MarginAlarmPayload{AccountID: "ira", SnapshotID: "broker:x", AsOf: day(0), Level: event.MarginAlarmUrgent, Cause: event.MarginAlarmCauseRatio,
+		ExcessLiquidity: 2000, NetLiquidation: 4000, Ratio: 0.5, ReadingSet: true, LastReadingAt: day(0), LastReadingSet: true,
+		Warning: 0.4, Urgent: 0.2, StaleMinutes: 30, Detail: "excess liquidity 50% of net liquidation"}
+	s.add(event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, "alarm:other", day(0), other)
+	s.marginAlarm(1, "u", event.MarginAlarmUrgent)
+	got := ofKind(alertsOf(t, s), report.KindMarginAlarm)
+	if len(got) != 2 || !report.IncidentOpen(got[0], nil) || !report.IncidentOpen(got[1], nil) {
+		t.Fatalf("another account's alarm then this account's: open = %v, want both open", openFlags(got))
+	}
+}

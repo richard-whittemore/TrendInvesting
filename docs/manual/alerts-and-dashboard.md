@@ -743,9 +743,12 @@ Each alert carries a lifecycle class, and the fold reads it so:
   stopped or a replan withheld, a sale refused or to be done by hand, and a
   failed sale back to 98% are of this class. Open until you acknowledge it.
   A failed sale whose log shows it complete after IBKR reported is a notice.
-- **Repeat**: a repeating alert. Open until you acknowledge it.
-- **Standing**: open while the state at start names it. An acknowledgement
-  never ends it.
+- **Repeat**: a repeating alert, to be open until you acknowledge it. No
+  alert is of this class yet, so repeating alerts are unlisted and stay open
+  (fail closed).
+- **Standing**: to be open while the state at start names it, never ended by
+  an acknowledgement. No alert is of this class yet, so such alerts are
+  unlisted and stay open (fail closed).
 - **Notice** and **operational**: never open.
 
 An acknowledgement ends an incident only when it is an
