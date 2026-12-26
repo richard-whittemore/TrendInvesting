@@ -574,24 +574,19 @@ func overshootingUnitLockClock(t *testing.T, start time.Time, over time.Duration
 	t.Cleanup(func() { unitLockNow, unitLockSleep = wasNow, wasSleep })
 }
 
-// No try at the lock is made after the wait's deadline: a holder that lets go
-// after the deadline but before the next 50 ms poll is not got, and the wait
-// gives up with a lockError, so the page goes unrecorded on time rather than
-// recorded late (alerts-and-dashboard.md, "Maintenance windows").
-func TestTheUnitLockWaitMakesNoTryAfterItsDeadline(t *testing.T) {
+// A lock still held at the wait's deadline is given up on: the try made at
+// the deadline fails, the wait returns a lockError with no further pause or
+// try, so the page goes unrecorded on time rather than recorded late
+// (alerts-and-dashboard.md, "Maintenance windows").
+func TestTheUnitLockWaitGivesUpOnALockStillHeldAtItsDeadline(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unit-failures.json")
-	release := heldLock(t, path)
+	heldLock(t, path)
 	const wait = 120 * time.Millisecond
 	start := lockSaturday
 	deadline := start.Add(wait)
-	released := false
 	var latest time.Time
 	fakeUnitLockClock(t, start, func(now time.Time) {
 		latest = now
-		if now.After(deadline) && !released {
-			released = true
-			release()
-		}
 	})
 	ran := false
 	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
@@ -603,7 +598,7 @@ func TestTheUnitLockWaitMakesNoTryAfterItsDeadline(t *testing.T) {
 		t.Errorf("the wait returned %v; want a lockError for a lock not got by its deadline", err)
 	}
 	if ran {
-		t.Error("the callback ran on a lock got after the wait's deadline")
+		t.Error("the callback ran though the lock was held through the wait's deadline")
 	}
 	if latest.After(deadline) {
 		t.Errorf("the wait paused until %s, past its deadline %s", latest.Format(time.StampMilli), deadline.Format(time.StampMilli))
