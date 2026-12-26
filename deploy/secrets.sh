@@ -18,8 +18,11 @@
 #                                  on it, encrypt it again (a temporary file,
 #                                  checked by decrypting it, synced, renamed
 #                                  over the old one), replace the unlocked copy
-#                                  if the secrets are unlocked, and remove the
-#                                  plain text. An absent optional login
+#                                  (and for secrets.env the units' views) if
+#                                  the secrets are unlocked, and remove the
+#                                  plain text; unchanged, while unlocked, it
+#                                  makes them again from the encrypted file
+#                                  all the same. An absent optional login
 #                                  starts from a template only after verifying
 #                                  the passphrase against an existing secret;
 #                                  an unchanged template writes nothing.
@@ -72,7 +75,9 @@
 # Beside the unlocked secrets.env, unlock and edit write one view of it
 # per kind of unit, units/{data,flex,reporter}.env, holding only the keys
 # that unit's program reads; the units load their view, never the whole
-# file (refresh_views; docs/manual/server.md, "Where the secrets live").
+# file (stage_views; docs/manual/server.md, "Where the secrets live").
+# Every unlocked copy and view a command writes is made in full first, and
+# only then are they renamed into place (stage_unlocked, publish).
 #
 # NAME is a file's place under /etc/trend-investing: secrets.env,
 # ibkr-login-{joint,trad-ira,roth-ira,live}.env or accounts/<account>.env.
@@ -429,17 +434,47 @@ decrypt_all() {
   done
 }
 
-# place SOURCE NAME: SOURCE becomes the unlocked copy of NAME, in one rename
-# within the tmpfs, from a temporary file of this command's own.
-place() {
+# Staging (docs/manual/server.md, "Where the secrets live"): every unlocked
+# copy and every view a command writes is first made in full, as a
+# temporary file of this command's own beside the file it replaces, and
+# recorded in staged (pairs: temporary file, destination). Only once every
+# one is made does publish rename them into place, so one that cannot be
+# made stops the command with no unlocked copy and no view replaced. The
+# renames are one after another within the tmpfs, each one step, but not one
+# step as a set: a crash between two can leave some new and some old, which
+# the next unlock, or an edit quit without a change, makes whole again.
+staged=()
+
+# stage_file SOURCE DEST: a temporary file beside DEST (in the tmpfs),
+# root:root 0600, holding SOURCE, staged to become DEST.
+stage_file() {
   local dir tmp
-  dir=$(dirname "$run/$2")
-  install -d -o root -g root -m 0700 "$dir"
-  tmp=$(mktemp "$dir/.$(basename "$2").new.XXXXXX")
+  dir=$(dirname "$2")
+  install -d -o root -g root -m 0700 "$dir" || die "could not make $dir; nothing changed"
+  tmp=$(mktemp "$dir/.$(basename "$2").new.XXXXXX") || die "could not make a temporary file in $dir; nothing changed"
   tmps+=("$tmp")
-  install -o root -g root -m 0600 "$1" "$tmp"
-  mv -f -- "$tmp" "$run/$2"
-  if test "$2" = secrets.env; then refresh_views; fi
+  install -o root -g root -m 0600 "$1" "$tmp" || die "could not copy the unlocked $(basename "$2") into $dir; nothing changed"
+  staged+=("$tmp" "$2")
+}
+
+# stage_unlocked SOURCE NAME: SOURCE staged as the unlocked copy of NAME and,
+# for secrets.env, each view of it staged before it, so publish renames the
+# views first and the unlocked secrets.env last: a new unlocked secrets.env
+# means each of its views was already put in place from it.
+stage_unlocked() {
+  if test "$2" = secrets.env; then stage_views "$1"; fi
+  stage_file "$1" "$run/$2"
+}
+
+# publish: every staged file renamed over its destination, in the order
+# staged, each in one rename within the tmpfs.
+publish() {
+  local i
+  for ((i = 0; i < ${#staged[@]}; i += 2)); do
+    mv -f -- "${staged[i]}" "${staged[i + 1]}" ||
+      die "could not put ${staged[i + 1]} in place: the unlocked files renamed before it are new, and the rest may be old or missing; run sudo ti-unlock"
+  done
+  staged=()
 }
 
 # The units are never handed the whole of secrets.env: each is handed a view
@@ -467,9 +502,10 @@ view_keys() {
   esac
 }
 
-# refresh_views: the views made again from the unlocked secrets.env, each in
-# one rename from a temporary file of this command's own; with no unlocked
-# secrets.env, no view is left. A line is kept, unchanged, when the text
+# stage_views SOURCE: each view made from SOURCE (a secrets.env) into a
+# temporary file of this command's own in units/, and staged; one that
+# cannot be made stops the command with nothing replaced. A line is kept,
+# unchanged, when the text
 # before its first "=", stripped of blanks, is one of the view's keys:
 # comments, blank lines and every other key are left out. The reporter's
 # view keeps each line's number: a line it is not handed is blank, and a line
@@ -479,25 +515,34 @@ view_keys() {
 # text, so the reporter reports that line by its number at every firing and the other
 # programs run as before (docs/manual/alerts-and-dashboard.md, "What can go
 # wrong"). No value is printed.
-refresh_views() {
+stage_views() {
   local v tmp keys
-  if ! test -f "$run/secrets.env"; then
-    rm -rf -- "$run/units"
-    return 0
-  fi
-  install -d -o root -g root -m 0700 "$run/units"
+  install -d -o root -g root -m 0700 "$run/units" || die "could not make $run/units; nothing changed"
   for v in "${unit_views[@]}"; do
     keys=$(view_keys "$v" | tr '\n' ' ')
-    tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX")
+    tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX") || die "could not make a temporary file for the units' $v view; nothing changed"
     tmps+=("$tmp")
     awk -v keys="$keys" -v view="$v" 'BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
       { e = index($0, "="); key = substr($0, 1, e ? e - 1 : 0); gsub(/^[ \t]+|[ \t]+$/, "", key)
         if (e && (key in want)) { print; next }
         if (view != "reporter") next
-        if ($0 ~ /^[ \t\r]*(#.*)?$/ || key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print ""; else print "malformed" }' "$run/secrets.env" >"$tmp"
-    chmod 0600 "$tmp"
-    mv -f -- "$tmp" "$run/units/$v.env"
+        if ($0 ~ /^[ \t\r]*(#.*)?$/ || key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print ""; else print "malformed" }' "$1" >"$tmp" ||
+      die "could not make the units' $v view of secrets.env; nothing changed: no unlocked copy and no view was replaced"
+    chmod 0600 "$tmp" || die "could not make the units' $v view 0600; nothing changed"
+    staged+=("$tmp" "$run/units/$v.env")
   done
+}
+
+# refresh_views: the views made again from the unlocked secrets.env, all
+# staged before any is renamed in; with no unlocked secrets.env, no view is
+# left.
+refresh_views() {
+  if ! test -f "$run/secrets.env"; then
+    rm -rf -- "$run/units"
+    return 0
+  fi
+  stage_views "$run/secrets.env"
+  publish
 }
 
 # is_unlocked: the secrets are unlocked (an unlocked copy is in the tmpfs).
@@ -536,13 +581,16 @@ cmd_unlock() {
   read_secret phrase "Passphrase for the server's secrets: "
   new_work stage
   decrypt_all "$phrase" "$stage" "${names[@]}"
-  for n in "${names[@]}"; do place "$stage/$n" "$n"; done
+  # Every unlocked copy and view is made before any is renamed in.
+  for n in "${names[@]}"; do stage_unlocked "$stage/$n" "$n"; done
+  publish
   # An unlocked copy whose encrypted file is gone goes too.
   while IFS= read -r -d '' f; do
     n=${f#"$run"/}
     if ! printf '%s\n' "${names[@]}" | grep -qxF -- "$n"; then rm -f -- "$f"; fi
   done < <(find "$run" -mindepth 1 -type f -not -path "$run/.*" -not -path "$run/units/*" -print0)
-  refresh_views
+  # With no unlocked secrets.env, no view is left.
+  if ! test -f "$run/secrets.env"; then rm -rf -- "$run/units"; fi
   log "unlocked ${#names[@]} files into $run"
   if test -d /run/systemd/system && systemctl is-enabled --quiet ti-gateway.service 2>/dev/null; then
     if systemctl is-active --quiet ti-gateway.service; then
@@ -601,7 +649,7 @@ set_editor_args() {
 
 cmd_edit() {
   refuse_legacy_login
-  local name=$1 phrase work base editor tmp verify creating=0 unlocked=0
+  local name=$1 phrase work base editor tmp verify v creating=0 unlocked=0
   test "$name" != ibkr-login.env || die "ibkr-login.env was renamed to ibkr-login-joint.env; run sudo ti-secrets migrate, then sudo ti-secrets edit ibkr-login-joint.env"
   valid_name "$name" || die "'$name' is not one of the secret files (secrets.env, ibkr-login-joint.env, ibkr-login-trad-ira.env, ibkr-login-roth-ira.env, ibkr-login-live.env, accounts/<account>.env)"
   refuse_interrupted_change
@@ -676,30 +724,47 @@ TEMPLATE
   test -f "$work/$base" || die "the editor removed the file; nothing changed"
   if is_unlocked; then unlocked=1; fi
   if cmp -s "$work/.before" "$work/$base"; then
-    # An unlocked copy that differs from the encrypted file (an edit cut
-    # short before it was made again) is brought up to it.
-    if test "$creating" = 0 && test "$unlocked" = 1 && ! cmp -s "$work/.before" "$run/$name"; then
-      place "$work/.before" "$name"
-      log "$name is unchanged; nothing written, and its unlocked copy, which was not the encrypted one, is made again from it"
+    # Unchanged, while unlocked: the unlocked copy and, for secrets.env,
+    # every view are made again from the encrypted file all the same, so one
+    # that differs from it or is missing (an edit cut short, a damaged or
+    # removed view) is repaired (docs/manual/server.md, "Where the secrets
+    # live").
+    if test "$creating" = 0 && test "$unlocked" = 1; then
+      stage_unlocked "$work/.before" "$name"
+      publish
+      if test "$name" = secrets.env; then
+        log "$name is unchanged; nothing written, and its unlocked copy and the units' views are made again from the encrypted file"
+      else
+        log "$name is unchanged; nothing written, and its unlocked copy is made again from the encrypted file"
+      fi
     else
       log "$name is unchanged; nothing written"
     fi
     return 0
   fi
   encrypt_checked tmp "$phrase" "$work/$base" "$name"
-  # The unlocked copy is never older than the encrypted file: it is removed
-  # before the new encrypted file is renamed in, and made again from that
-  # file. Cut short between the two, the file is missing from the tmpfs (its
-  # units refuse to start) until sudo ti-unlock, or this edit run again.
+  # The new unlocked copy and, for secrets.env, every view of it are made
+  # before anything is replaced: one that cannot be made stops the edit
+  # with the encrypted file, the unlocked copy and the views as they were.
+  # The unlocked copy and the views are never older than the encrypted
+  # file: they are removed before the new encrypted file is renamed in, and
+  # renamed in only once that file decrypts to what was staged. Cut short
+  # between the two, they are missing from the tmpfs (their units refuse to
+  # start) until sudo ti-unlock, or this edit run again.
   if test "$unlocked" = 1; then
+    stage_unlocked "$work/$base" "$name"
     rm -f -- "$run/$name"
-    if test "$name" = secrets.env; then refresh_views; fi
+    if test "$name" = secrets.env; then
+      for v in "${unit_views[@]}"; do rm -f -- "$run/units/$v.env"; done
+    fi
   fi
   commit "$tmp" "$name"
   if test "$unlocked" = 1; then
     decrypt_to "$phrase" "$etc/$name.gpg" "$work/.after" ||
       die "$name was encrypted again, but its new encrypted file did not decrypt ($(gpg_said)); its unlocked copy is removed: run sudo ti-unlock"
-    place "$work/.after" "$name"
+    cmp -s "$work/.after" "$work/$base" ||
+      die "$name was encrypted again, but its new encrypted file does not decrypt to what was written; its unlocked copy is removed: run sudo ti-unlock"
+    publish
     log "$name encrypted again and its unlocked copy made from it; each unit reads it at its next start"
   else
     log "$name encrypted again; the secrets are locked, so it is read after sudo ti-unlock"

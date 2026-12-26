@@ -453,6 +453,37 @@ edit "$pass" secrets.env >/dev/null || fail "the unchanged edit after one cut sh
 cmp -s "$run/secrets.env" "$edits/content" || fail "an unchanged edit did not bring the unlocked copy up to the encrypted file"
 pass "an edit cut short leaves no unlocked copy older than the encrypted file; an unchanged edit brings it up to date"
 
+# --- An unchanged edit makes every view again from the encrypted file, so a
+# view removed or damaged since the unlock is repaired; and every view is
+# made before anything is replaced, so one that cannot be made (the stand-in
+# awk refuses the reporter's) stops an edit with nothing changed
+# (docs/manual/server.md, "Where the secrets live").
+# shellcheck disable=SC2086
+want=$(cd "$run" && sha256sum $views)
+rm -f "$run/units/data.env"
+echo "TI_IBKR_FLEX_TOKEN=tampered" >"$run/units/flex.env"
+cp "$run/secrets.env" "$edits/content"
+edit "$pass" secrets.env >/dev/null || fail "an unchanged edit with a removed and a damaged view failed"
+# shellcheck disable=SC2086
+test "$(cd "$run" && sha256sum $views)" = "$want" || fail "an unchanged edit did not repair a removed and a damaged view"
+awkdir=$(mktemp -d)
+cat >"$awkdir/awk" <<'AWK'
+#!/bin/bash
+case " $* " in *" view=reporter "*) echo "stand-in awk: refused" >&2; exit 1 ;; esac
+exec /usr/bin/awk "$@"
+AWK
+chmod 0755 "$awkdir/awk"
+before=$(sums)
+cp "$run/secrets.env" "$edits/content"
+echo "TI_VIEW_FAILS=1" >>"$edits/content"
+if EDITOR=/root/ti-editor.sh PATH="$awkdir:$PATH" with "$pass" ti-secrets edit secrets.env >/dev/null 2>"$err"; then fail "an edit went on when a view could not be made"; fi
+rm -rf "$awkdir"
+grep -qF 'nothing changed' "$err" || fail "an edit whose view could not be made does not say nothing changed: $(cat "$err")"
+test "$(sums)" = "$before" || fail "an edit whose view could not be made changed an encrypted file, the unlocked copy or a view"
+test -z "$(find "$run" -mindepth 1 -name '.*')" || fail "an edit whose view could not be made left a temporary file in the tmpfs: $(find "$run" -mindepth 1 -name '.*')"
+test -z "$(find "$etc" -name '*.tmp*')" || fail "an edit whose view could not be made left a temporary file beside the encrypted one"
+pass "an unchanged edit repairs a removed or damaged view; an edit whose view cannot be made replaces nothing and says so"
+
 # --- A migration conflict names a command that shows the difference, and it works.
 printf 'TI_CONFLICT=plain\n' >"$etc/secrets.env"
 if with "$pass" ti-secrets migrate >/dev/null 2>"$err"; then fail "migrate went on with two differing copies"; fi

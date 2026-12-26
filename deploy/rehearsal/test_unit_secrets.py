@@ -202,6 +202,70 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.ok(self.command("cmd_lock"))
         self.assertEqual(list(self.run.iterdir()), [])
 
+    def unlocked_state(self):
+        """Every encrypted file and every unlocked file, by its bytes."""
+        return {str(p.relative_to(self.folder)): p.read_bytes()
+                for p in self.folder.rglob("*")
+                if p.is_file() and (p.suffix == ".gpg" or self.run in p.parents)}
+
+    # A stand-in awk that fails while the reporter's view is made, the other
+    # views and every other awk run as before: a view that cannot be made.
+    failing_view = ('awk() { case " $* " in *" view=reporter "*) return 1 ;; esac; command awk "$@"; }\n')
+
+    def test_an_unchanged_edit_repairs_a_missing_and_a_damaged_view(self):
+        # An edit that leaves secrets.env as it was still makes every view
+        # again from it (docs/manual/server.md, "Where the secrets live"), so
+        # a view removed or changed since the unlock is repaired.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        (self.run / "units/data.env").unlink()
+        (self.run / "units/flex.env").write_text("TI_IBKR_FLEX_TOKEN=tampered\n")
+        gpg = (self.folder / "secrets.env.gpg").read_bytes()
+        self.editor.write_text("#!/bin/sh\n:\n")
+        result = self.ok(self.command("cmd_edit secrets.env", phrases=(self.phrase,)))
+        self.assertEqual(self.views(), self.expected)
+        self.assertEqual((self.run / "secrets.env").read_text(), self.content)
+        self.assertEqual((self.folder / "secrets.env.gpg").read_bytes(), gpg)
+        self.assertIn("unchanged", result.stdout)
+
+    def test_an_edit_whose_view_cannot_be_made_publishes_nothing(self):
+        # Every view is made into a temporary file first; one that fails
+        # stops the edit before the encrypted file, the unlocked copy or any
+        # view is replaced, and it says nothing changed.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        before = self.unlocked_state()
+        result = self.command(self.failing_view + "cmd_edit secrets.env", phrases=(self.phrase,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing changed", result.stderr)
+        self.assertIn("reporter", result.stderr)
+        self.assertEqual(self.unlocked_state(), before)
+        self.assertEqual(sorted(p.name for p in self.run.rglob(".*")), [])
+
+    def test_an_unchanged_edit_whose_view_cannot_be_made_publishes_nothing(self):
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        (self.run / "units/flex.env").write_text("TI_IBKR_FLEX_TOKEN=tampered\n")
+        before = self.unlocked_state()
+        self.editor.write_text("#!/bin/sh\n:\n")
+        result = self.command(self.failing_view + "cmd_edit secrets.env", phrases=(self.phrase,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing changed", result.stderr)
+        self.assertEqual(self.unlocked_state(), before)
+
+    def test_an_unlock_whose_view_cannot_be_made_unlocks_nothing(self):
+        result = self.command(self.failing_view + "cmd_unlock", phrases=(self.phrase,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing changed", result.stderr)
+        self.assertEqual([p for p in self.run.rglob("*") if not p.is_dir()], [])
+
+    def test_migrate_whose_view_cannot_be_made_replaces_no_view(self):
+        (self.run / "secrets.env").write_text(self.content)
+        self.ok(self.command("cmd_migrate"))
+        (self.run / "units/data.env").unlink()
+        before = self.unlocked_state()
+        result = self.command(self.failing_view + "cmd_migrate")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing changed", result.stderr)
+        self.assertEqual(self.unlocked_state(), before)
+
     def test_migrate_makes_the_views_from_an_unlocked_copy_without_a_passphrase(self):
         # A server unlocked before this ti-secrets was installed has
         # secrets.env in the tmpfs and no views: provision.sh services runs
