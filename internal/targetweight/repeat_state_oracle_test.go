@@ -149,38 +149,45 @@ func paperRun(t *testing.T, opts options) run {
 	return r
 }
 
-// finalSell is the Momentum run's report, of typ, that ends the
-// rebalance's last working sell and so releases its buys, with the inputs
-// before it and the instant the run decides from.
+// finalSell is a Momentum run's report, of typ, that ends the rebalance's
+// last working sell and so plans its buys, with the inputs before it and the
+// instant the run decides from. The venue is silent but for the reports
+// built here: each earlier sell is filled in full, and the last sell's only
+// venue report is the one returned (a full fill, or a cancellation with
+// nothing filled), so no venue has named it before that report.
 func finalSell(t *testing.T, typ string) (before []event.Envelope, in event.Envelope, from time.Time) {
 	t.Helper()
-	opts := momentumOptions{}
-	if typ == event.OrderLifecycleEventType {
-		// Each sell part-fills and its rest is cancelled, so a lifecycle
-		// report, not a fill, ends the last one.
-		opts.partial = map[string]int64{}
-		for _, o := range released(t, simulateMomentum(t, momentumOptions{}).decisions) {
-			if o.Side == event.OrderSideSell {
-				opts.partial[o.InstrumentID] = 1
-			}
-		}
-	}
-	r := simulateMomentum(t, opts)
+	r := simulateMomentum(t, momentumOptions{silentVenue: true, held: map[string]int64{"FFF": 100}, stopAfter: "2025-01-31"})
 	from = closeOf(momentumCalendar()[0])
-	h, _ := prefixHandler(t, r.inputs[:1], from)
-	for i, e := range r.inputs[1:] {
-		out := mustApply(t, h, e)
-		if e.Type != typ {
-			continue
+	var sells []event.OrderReleasedPayload
+	for _, o := range released(t, r.decisions) {
+		if o.Side != event.OrderSideSell {
+			t.Fatalf("setup: January released %s %s before its sells ended", o.Side, o.InstrumentID)
 		}
-		for _, o := range released(t, out) {
-			if o.Side == event.OrderSideBuy {
-				return r.inputs[:i+1], e, from
-			}
-		}
+		sells = append(sells, o)
 	}
-	t.Fatalf("setup: no %s ended the last working sell", typ)
-	return nil, event.Envelope{}, time.Time{}
+	if len(sells) == 0 {
+		t.Fatal("setup: January released no sell")
+	}
+	s := &stream{hash: r.hash, sequence: uint64(len(r.inputs))}
+	at := r.inputs[len(r.inputs)-1].EventTime
+	report := func(o event.OrderReleasedPayload, typ string) event.Envelope {
+		at = at.Add(time.Minute)
+		if typ == event.FillEventType {
+			return s.envelope(t, typ, event.FillTargetWeightVersion, "fill:"+o.ClientOrderID, at, event.TargetWeightFillPayload{
+				QuantityScale: o.QuantityScale, AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "fill:" + o.ClientOrderID,
+				InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, Price: o.LimitPrice, Commission: 0.5, FilledAt: at})
+		}
+		p := event.LimitOrderLifecyclePayload{
+			QuantityScale: o.QuantityScale, AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID,
+			InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at}
+		return s.envelope(t, typ, p.SchemaVersion(), "cancel:"+o.ClientOrderID, at, p)
+	}
+	before = r.inputs
+	for _, o := range sells[:len(sells)-1] {
+		before = append(before, report(o, event.FillEventType))
+	}
+	return before, report(sells[len(sells)-1], typ), from
 }
 
 // TestARepeatedReportOnTheLastWorkingSellIsTwinEqual: with one working sell
@@ -189,9 +196,10 @@ func finalSell(t *testing.T, typ string) (before []event.Envelope, in event.Enve
 // a real top-level field repeated is refused whole with one stopping mark,
 // no buy plan and no release, and leaves the state of its clean unknown-ID
 // refusal twin: terminal flags, quantities, fees, reservations and budget as
-// before it, and every released order named by a venue (case table row R5,
-// "Momentum final-sell pin"; ADR 0026, point 3; ADR 0027, "How it is read";
-// fail closed, AGENTS.md).
+// before it, and every released order named by a venue, the report's own
+// included, so none is retired as never sent (ADR 0026, point 2, "Boost",
+// amended 2026-10-22, read alike for Momentum, and point 3; ADR 0027, "How
+// it is read"; fail closed, AGENTS.md).
 func TestARepeatedReportOnTheLastWorkingSellIsTwinEqual(t *testing.T) {
 	for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
 		t.Run(typ, func(t *testing.T) {
@@ -203,6 +211,8 @@ func TestARepeatedReportOnTheLastWorkingSellIsTwinEqual(t *testing.T) {
 			clean, decisions := prefixHandler(t, inputs, from)
 			if o, _ := clean.MomentumOrder(p.ClientOrderID); o == nil || o.Terminal || o.Released.Side != event.OrderSideSell {
 				t.Fatalf("setup: %s is %+v before the clean report, want a working sell", p.ClientOrderID, o)
+			} else if o.Venue {
+				t.Fatalf("setup: %s is named by a venue before the report, want the report its only venue report", p.ClientOrderID)
 			}
 			var buys int
 			for _, o := range released(t, mustApply(t, clean, in)) {
@@ -234,34 +244,43 @@ func TestARepeatedReportOnTheLastWorkingSellIsTwinEqual(t *testing.T) {
 }
 
 // TestARepeatedBoostReportOnAnOpenOrderIsTwinEqual: a Boost paper run's
-// clean fill or lifecycle report on an order it holds open is counted; with
-// a real top-level field repeated it is refused whole with one stopping mark
-// and leaves the state of its clean unknown-ID refusal twin, every released
-// order named (case table row R5; ADR 0027, "How it is read"; fail closed,
-// AGENTS.md).
+// clean fill or lifecycle report on an order it released and no venue has
+// named yet, its adapter silent on it until then, is counted; with a real
+// top-level field repeated it is refused whole with one stopping mark and
+// leaves the state of its clean unknown-ID refusal twin, every released order
+// named, so none is retired as never sent (ADR 0026, point 2, "Boost",
+// amended 2026-10-22; ADR 0027, "How it is read"; fail closed, AGENTS.md).
 func TestARepeatedBoostReportOnAnOpenOrderIsTwinEqual(t *testing.T) {
-	r := paperRun(t, options{})
-	for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
+	closes := flippingCloses()[:20]
+	r := paperRun(t, options{closes: closes, hold: heldFrom(2), unsent: []int{16}})
+	got := paperReleasedBy(t, r.decisions, 16)
+	if len(got) != 1 {
+		t.Fatalf("setup: session 16 releases %+v, want one order", got)
+	}
+	o, at := got[0], sessionEnd(len(closes)-1).Add(time.Hour)
+	s := &stream{hash: r.hash, sequence: uint64(len(r.inputs))}
+	for typ, in := range map[string]event.Envelope{
+		event.FillEventType: s.envelope(t, event.FillEventType, event.FillTargetWeightVersion, "fill:late", at, (&account{}).fill(o, "fill:late", o.Quantity, o.LimitPrice, at)),
+		event.OrderLifecycleEventType: s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack:late", at, event.LimitOrderLifecyclePayload{
+			AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+			Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at}),
+	} {
 		t.Run(typ, func(t *testing.T) {
-			for i, in := range r.inputs {
-				if in.Type != typ {
-					continue
-				}
-				clean, decisions := prefixHandler(t, r.inputs[:i], sessionEnd(0))
-				was, _ := prefixHandler(t, r.inputs[:i], sessionEnd(0))
-				mustApply(t, clean, in)
-				if targetweight.SameBooksBesideNames(clean, was) {
-					t.Fatal("clean control: the report left the books as before it, want it counted")
-				}
-				repeated, _ := assertTwinEqual(t, r.inputs[:i], in, sessionEnd(0))
-				for _, o := range released(t, decisions) {
-					if !repeated.BoostNamed(o.ClientOrderID) {
-						t.Errorf("order %s is not named after the repeated report, want every released order named", o.ClientOrderID)
-					}
-				}
-				return
+			clean, _ := prefixHandler(t, r.inputs, sessionEnd(0))
+			was, _ := prefixHandler(t, r.inputs, sessionEnd(0))
+			if clean.BoostNamed(o.ClientOrderID) {
+				t.Fatalf("setup: %s is named before the report, want it named by no venue yet", o.ClientOrderID)
 			}
-			t.Fatalf("setup: the Boost run had no %s", typ)
+			mustApply(t, clean, in)
+			if targetweight.SameBooksBesideNames(clean, was) {
+				t.Fatal("clean control: the report left the books as before it, want it counted")
+			}
+			repeated, _ := assertTwinEqual(t, r.inputs, in, sessionEnd(0))
+			for _, d := range released(t, r.decisions) {
+				if !repeated.BoostNamed(d.ClientOrderID) {
+					t.Errorf("order %s is not named after the repeated report, want every released order named", d.ClientOrderID)
+				}
+			}
 		})
 	}
 }
@@ -278,8 +297,7 @@ func retirementOf(t *testing.T, hash string, inputs []event.Envelope, o event.Or
 // sell no venue received makes it terminal and retired and marks the
 // rebalance's sell retired; the same retirement with a real top-level field
 // repeated is refused whole with one stopping mark, retires nothing and
-// leaves the state of its clean unknown-ID refusal twin (case table rows R5
-// and R7b; ADR 0026, point 5, amended 2026-10-22; ADR 0027, "How it is
+// leaves the state of its clean unknown-ID refusal twin (ADR 0026, point 5, amended 2026-10-22; ADR 0027, "How it is
 // read"; fail closed, AGENTS.md).
 func TestARepeatedMomentumRetirementRetiresNothing(t *testing.T) {
 	r := simulateMomentum(t, momentumOptions{silentVenue: true, held: map[string]int64{"FFF": 100}, stopAfter: "2025-01-31"})
@@ -312,8 +330,7 @@ func TestARepeatedMomentumRetirementRetiresNothing(t *testing.T) {
 // with its tag and attempt, and ends a watched order as canceled at the
 // retirement; the same retirement with a real top-level field repeated is
 // refused whole with one stopping mark, does none of these, and leaves the
-// state of its clean unknown-ID refusal twin (case table rows R5 and R7b;
-// ADR 0026, point 2, "Boost", amended 2026-10-22; ADR 0027, "How it is
+// state of its clean unknown-ID refusal twin (ADR 0026, point 2, "Boost", amended 2026-10-22; ADR 0027, "How it is
 // read"; fail closed, AGENTS.md).
 func TestARepeatedBoostRetirementRetiresNothing(t *testing.T) {
 	closes := flippingCloses()[:20]
