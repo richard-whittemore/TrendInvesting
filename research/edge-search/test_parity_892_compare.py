@@ -21,14 +21,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 _REAL_GO_SETTINGS = c._go_settings
+_REAL_GO_VERSION = c._go_version
 
 
 def setUpModule():
     # The tests of source_check give it their own go; any other caller gets
     # no Go settings read from this machine.
-    patcher = mock.patch.object(c, "_go_settings", lambda clean: {})
-    patcher.start()
-    unittest.addModuleCleanup(patcher.stop)
+    for name, fake in (("_go_settings", lambda clean, environ=None: {}),
+                       ("_go_version", lambda environ=None: "go1.0 (GOROOT /synthetic/go)")):
+        patcher = mock.patch.object(c, name, fake)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
 
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
@@ -503,6 +506,71 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("GOTOOLCHAIN", calls[1][1])
         self.assertEqual(calls[1][1]["GOENV"], "off")
 
+    def test_every_go_setting_is_removed_from_the_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+        shell = {name: "x" for name in c._GO_SETTINGS}
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(True, shell)
+        self.assertEqual(len(c._GO_SETTINGS), 6)
+        for name in c._GO_SETTINGS:
+            self.assertNotIn(name, calls[0])
+
+    def test_go_settings_are_read_from_the_environment_given(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), mock.patch.dict(os.environ, {"GOTOOLCHAIN": "from-os"}):
+            _REAL_GO_SETTINGS(False, {"GOTOOLCHAIN": "from-caller"})
+            _REAL_GO_VERSION({"GOTOOLCHAIN": "from-caller"})
+        self.assertEqual(calls[0]["GOTOOLCHAIN"], "from-caller")
+        self.assertEqual(calls[1]["GOTOOLCHAIN"], "from-caller")
+
+    def test_source_check_hands_its_environment_to_the_default_go_readers(self):
+        got = []
+        with mock.patch.object(c, "_go_settings", lambda clean, environ=None: got.append(environ) or {}), \
+                mock.patch.object(c, "_go_version", lambda environ=None: got.append(environ) or "go1"):
+            env = {"GOTOOLCHAIN": "given"}
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ=env)
+        self.assertEqual(got, [env, env, env])
+
+    def test_go_readers_wait_as_long_as_the_build(self):
+        # A default machine may first download the go.mod toolchain.
+        seen = []
+
+        def run(args, **kw):
+            seen.append(kw.get("timeout"))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOVERSION": "go1", "GOROOT": "/g"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_VERSION()
+        self.assertEqual(seen, [c.BUILD_TIMEOUT, c.BUILD_TIMEOUT])
+
+    def test_the_report_names_the_go_version(self):
+        out = io.StringIO()
+        c.source_check(out, git=_clean_git("a" * 40), environ={}, version=lambda: "go1.99 (GOROOT /synthetic/go)")
+        self.assertIn("go1.99 (GOROOT /synthetic/go)", out.getvalue())
+
+    def test_a_go_version_that_cannot_be_read_is_an_input_error(self):
+        def unreadable():
+            raise c.InputError("go env -json could not be read")
+        with self.assertRaises(c.InputError):
+            c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, version=unreadable)
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="{}", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout='{"GOVERSION": "", "GOROOT": "/g"}', stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_VERSION()
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_VERSION()
+
     def test_go_settings_that_cannot_be_read_are_an_input_error(self):
         for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
                      subprocess.CompletedProcess([], 0, stdout="not json", stderr=""),
@@ -521,6 +589,13 @@ class CompareTest(unittest.TestCase):
         dirty = _clean_git("a" * 40, status=" M go.mod\n")
         with self.assertRaisesRegex(c.InputError, "local changes"):
             c.source_unchanged("a" * 40, git=dirty, environ={})
+
+    def test_a_go_setting_changed_during_the_build_is_an_input_error(self):
+        defaults = {"CGO_ENABLED": "1"}
+        c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={}, go=lambda clean: defaults)
+        with self.assertRaisesRegex(c.InputError, "CGO_ENABLED"):
+            c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={},
+                               go=lambda clean: defaults if clean else {"CGO_ENABLED": "0"})
 
     def test_a_source_change_during_the_build_is_an_input_error(self):
         self._pair()

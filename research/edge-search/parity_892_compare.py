@@ -60,6 +60,7 @@ GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits, and GOWORK=off.
 import argparse
 import ast
 import datetime
+import functools
 import io
 import json
 import os
@@ -593,13 +594,15 @@ _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
 _GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64")
 
 
-def source_check(out, git=_git, environ=None, go=None):
+def source_check(out, git=_git, environ=None, go=None, version=None):
     """Records and returns the commit cmd/parity is built from; an
     InputError when git cannot say, the tree has any local change (untracked
     files included), an ignored file go build would read (a .go file,
     go.mod, go.sum, go.work), an index entry marked assume-unchanged or
     skip-worktree, the caller sets GOFLAGS or GOEXPERIMENT, or go env -json
-    reports any of _GO_SETTINGS other than its default. The report
+    reports any of _GO_SETTINGS other than its default, or go cannot name
+    its version. The report also records the Go version and GOROOT, so the
+    compiler is part of the evidence. The report
     would then name a commit that is not the code compared, and the record
     of a run must be the evidence itself (AGENTS.md rule 6; the runbook,
     "Step 5"). The whole tree is checked: the build compiles packages beyond
@@ -610,12 +613,14 @@ def source_check(out, git=_git, environ=None, go=None):
     if set_env:
         raise InputError("unset {} before comparing: it changes what go build compiles".format(
             " and ".join(set_env)))
-    go = _go_settings if go is None else go
+    go = functools.partial(_go_settings, environ=environ) if go is None else go
+    version = functools.partial(_go_version, environ=environ) if version is None else version
     chosen, default = go(False), go(True)
     odd = [name for name in _GO_SETTINGS if chosen.get(name) != default.get(name)]
     if odd:
         raise InputError("go reports {} other than its default (a shell variable or go env -w): it changes "
                          "what go build compiles".format(" and ".join(odd)))
+    toolchain = version()
     try:
         status, sha = git(["rev-parse", "HEAD"])
         changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
@@ -638,22 +643,24 @@ def source_check(out, git=_git, environ=None, go=None):
         raise InputError("index entries marked assume-unchanged or skip-worktree:\n" + "\n".join(hidden))
     sha = sha.strip()
     print("cmd/parity source: commit {}".format(sha), file=out)
+    print("cmd/parity toolchain: {}".format(toolchain), file=out)
     return sha
 
 
-def _go_settings(clean):
-    """What go env -json says of the _GO_SETTINGS in this shell, or, with
-    clean, in an environment without them and without the go env -w file
-    (GOENV=off): the defaults. An InputError when go cannot say."""
-    env = dict(os.environ)
+def _go_env(names, environ, clean):
+    """go env -json of names, read in environ (default os.environ), or, with
+    clean, in it without the _GO_SETTINGS and without the go env -w file
+    (GOENV=off). The wait is the build's: the first go run may download the
+    go.mod toolchain. An InputError when go cannot say."""
+    env = dict(os.environ if environ is None else environ)
     if clean:
         for name in _GO_SETTINGS:
             env.pop(name, None)
         env["GOENV"] = "off"
     try:
-        p = subprocess.run(["go", "env", "-json"] + list(_GO_SETTINGS), cwd=ROOT, env=env,
+        p = subprocess.run(["go", "env", "-json"] + list(names), cwd=ROOT, env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="backslashreplace",
-                           timeout=60)
+                           timeout=BUILD_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         raise InputError("go could not be run to read its settings: {}".format(e))
     try:
@@ -665,11 +672,29 @@ def _go_settings(clean):
     return found
 
 
-def source_unchanged(sha, git=_git, environ=None):
+def _go_settings(clean, environ=None):
+    """What go env -json says of the _GO_SETTINGS in environ (default
+    os.environ), or, with clean, in an environment without them and without
+    the go env -w file: the defaults."""
+    return _go_env(_GO_SETTINGS, environ, clean)
+
+
+def _go_version(environ=None):
+    """The Go version and GOROOT go env -json reports in environ, as one
+    line for the report; an InputError when go cannot say."""
+    found = _go_env(("GOVERSION", "GOROOT"), environ, False)
+    version, root = found.get("GOVERSION"), found.get("GOROOT")
+    if not isinstance(version, str) or not version or not isinstance(root, str) or not root:
+        raise InputError("go env -json named no GOVERSION and GOROOT: {!a}".format(found))
+    return "{} (GOROOT {})".format(version, root)
+
+
+def source_unchanged(sha, git=_git, environ=None, go=None, version=None):
     """The check of source_check again, after the build: an InputError when
-    the tree is no longer clean or HEAD is no longer sha, as the build may
-    then have compiled code other than the commit recorded."""
-    now = source_check(io.StringIO(), git=git, environ=environ)
+    the tree is no longer clean, a Go setting is no longer its default or
+    HEAD is no longer sha, as the build may then have compiled code other
+    than the commit recorded."""
+    now = source_check(io.StringIO(), git=git, environ=environ, go=go, version=version)
     if now != sha:
         raise InputError("HEAD changed during the build: {} recorded, {} now".format(sha, now))
 

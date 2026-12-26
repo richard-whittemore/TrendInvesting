@@ -241,13 +241,13 @@ afterwards; at most 15 minutes for the build and 10 for each run) and runs
 with the months planned in October (`PARITY_MONTHS_IS` or `PARITY_MONTHS_OOS`
 in `research/edge-search/build_variants.py`) and the comparator's own
 thresholds, which the script never sets or changes. It first prints the
-commit `cmd/parity` is built from (`cmd/parity source: commit …`), and stops
+commit `cmd/parity` is built from (`cmd/parity source: commit …`) and the Go version and `GOROOT` of the compiler that builds it (`cmd/parity toolchain: …`; exit 2 if `go env -json` cannot name them), and stops
 with exit 2 if the checkout has any local change anywhere, untracked files
 included (`git status --porcelain --untracked-files=all` is not empty), an
 ignored file the build would read (a `.go` file, `go.mod`, `go.sum` or
 `go.work` that `git ls-files --others --ignored --exclude-standard` lists),
 or an index entry marked assume-unchanged or skip-worktree (`git ls-files -v`),
-or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first), or if `go env -json` reports any of `GOFLAGS`, `GOEXPERIMENT`, `GOTOOLCHAIN`, `CGO_ENABLED`, `GOAMD64` or `GOARM64` other than its default (whether set in the shell or by `go env -w`; the default is what `go env` says with `GOENV=off` and those variables unset),
+or if `GOFLAGS` or `GOEXPERIMENT` is set in your shell (unset them first), or if `go env -json` reports any of `GOFLAGS`, `GOEXPERIMENT`, `GOTOOLCHAIN`, `CGO_ENABLED`, `GOAMD64` or `GOARM64` other than its default (whether set in the shell or by `go env -w`; the default is what `go env` says with `GOENV=off` and those variables unset; the same check is repeated after the build; `go env` may wait as long as the build, 900 s, since a first run can download the `go.mod` toolchain),
 since the report would then name code that was not compared: the build
 compiles more than `cmd/parity` and `internal/parity`, and runs with
 `GOWORK=off`. It checks again once the build is done, and stops with exit 2
