@@ -358,4 +358,17 @@ func TestFollowChainNeverAdvisesRestoringOverAnEarlierLogThatRepeatsAKey(t *test
 			t.Errorf("reason says %q: %s", never, broken.Reason)
 		}
 	}
+	if !restart.RepeatsKey(broken) || !strings.HasPrefix(broken.Reason, restart.RepeatedKeyReason) {
+		t.Errorf("the break is not told as an earlier log that repeats a key: %+v", broken)
+	}
+	unreadable := func(name string) (journal.Recovery, error) {
+		if name == "a.log" {
+			return journal.Recovery{}, errors.New("journal: torn line")
+		}
+		return reader(logs)(name)
+	}
+	_, err = restart.FollowChain("c.log", unreadable)
+	if !errors.As(err, &broken) || broken.Cause != restart.CauseUnreadable || restart.RepeatsKey(broken) {
+		t.Errorf("an ordinary unreadable earlier log is told as one that repeats a key: %v", err)
+	}
 }

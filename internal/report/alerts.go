@@ -1871,19 +1871,53 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // broken, so the equity comparison runs over the intact runs alone. The key
 // is the account, the break's link and its cause, so one break is one
 // incident and the same link broken for another reason (a restored log that
-// is not the one approved) is another; the reporter forgets the account's
+// is not the one approved) is another. An earlier log that repeats a key
+// shares its cause with one that cannot be read but takes the opposite
+// remedy, so its key also carries historyRepeatsKeyMarker: a break whose
+// reason becomes a repeated key is a new alert, carrying only the leave-it
+// advice (AGENTS.md rule 6; restart.RepeatsKey). It does not withdraw an
+// earlier alert for the same link: that one stays until the chain is found
+// whole. The reporter forgets the account's
 // keys when a later firing finds the chain whole, so a break after a repair
 // alerts again. It is routine: no figure the engine trades by depends on
 // the history.
+//
+// The remedy's wording is fixed per kind of break. An earlier log that
+// repeats a key (restart.RepeatsKey) gets only the advice to leave it
+// exactly as it is, a stop for a person, and no restore advice at all
+// (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Any other break at an earlier log gets the remedy that first says
+// to read the reason for a repeated key, then the restore advice for any
+// other earlier log. A break at a log itself
+// (Previous empty) names no earlier log, so it gets no restore advice: keep
+// that log unchanged and stop for a person (docs/manual/restart.md), except
+// an IRA log whose run refused its approval and accepted none, which takes
+// restart.md's row for that refusal (alerts-and-dashboard.md, "The history
+// across restarts").
 func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	broken := h.Broken
+	remedy := fmt.Sprintf("The break is at %s itself, so no earlier log is named: keep %s unchanged and stop for a person (docs/manual/restart.md), unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal; no backup mends a break at a log itself, and a log is never edited, deleted or put back from quarantine.", broken.Run, broken.Run)
+	switch {
+	case restart.RepeatsKey(broken):
+		remedy = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\")."
+	case broken.Previous != "":
+		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
+	}
+	key := HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause
+	if restart.RepeatsKey(broken) {
+		key += historyRepeatsKeyMarker
+	}
 	return Alert{
-		Key: HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
+		Key: key, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the history of earlier runs is unavailable", account),
-		Body: fmt.Sprintf("%s (%v). The equity comparison, on the dashboard and in the daily summary, runs from %s, the first intact run it includes, until the chain is whole; the incident alerts, the engine state and the day's figures are the current run's and are unaffected. Restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine.",
-			HistoryUnavailable(broken), broken, historyStartsAt(h)),
+		Body: fmt.Sprintf("%s (%v). The equity comparison, on the dashboard and in the daily summary, runs from %s, the first intact run it includes, until the chain is whole; the incident alerts, the engine state and the day's figures are the current run's and are unaffected. %s",
+			HistoryUnavailable(broken), broken, historyStartsAt(h), remedy),
 	}
 }
+
+// historyRepeatsKeyMarker ends the key of a history-unavailable alert whose
+// break is an earlier log that repeats a key (restart.RepeatsKey).
+const historyRepeatsKeyMarker = ":repeats-key"
 
 // HistoryUnavailableKeyPrefix begins the key of every history-unavailable
 // alert of account, so the reporter can forget them once the chain is whole.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -48,6 +49,20 @@ const (
 	// CauseLoop is a chain of approvals that names a log twice.
 	CauseLoop = "loop"
 )
+
+// RepeatedKeyReason begins the reason of a break at an earlier log that
+// repeats a key. Its cause is CauseUnreadable, as for any log that does not
+// read, but its remedy is the opposite: the log is left exactly as it is and
+// never restored over (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log
+// that repeats a key"), so a reader that tells breaks apart tells this one
+// by RepeatsKey.
+const RepeatedKeyReason = "that log repeats a key"
+
+// RepeatsKey reports whether e is a break at an earlier log that repeats a
+// key (RepeatedKeyReason).
+func RepeatsKey(e *ChainError) bool {
+	return e != nil && e.Previous != "" && e.Cause == CauseUnreadable && strings.HasPrefix(e.Reason, RepeatedKeyReason)
+}
 
 // ChainError is a chain of runs that cannot be followed back to its first
 // run. Run is the log whose approval names the broken link, and Previous the
@@ -146,7 +161,7 @@ func FollowChain(current string, read LogReader) ([]Link, error) {
 			// by: it is left exactly as it is and never restored over
 			// (AGENTS.md rule 6; ADR 0027, "How it is read";
 			// docs/runbooks/durable-log.md, "A log that repeats a key").
-			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("that log repeats a key (line %d, at %s): it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (docs/runbooks/durable-log.md, \"A log that repeats a key\")", repeated.Line, repeated.Path)})
+			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("%s (line %d, at %s): it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (docs/runbooks/durable-log.md, \"A log that repeats a key\")", RepeatedKeyReason, repeated.Line, repeated.Path)})
 		}
 		if err != nil {
 			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("that log cannot be read (%v): restore it from a backup of the log as the engine wrote it, keeping its modification time (cp -p or rsync -a) so it stays older than the current log, owned by the engine's user; if it cannot be recovered, the history starts at the first intact run, and a log moved into quarantine is never put back", err)})
