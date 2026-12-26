@@ -326,3 +326,59 @@ func TestAFailedSetAsideCancelIsReportedKeptAndRetriedUnderTheOtherLabel(t *test
 		t.Fatalf("second refused count: %d set-aside pages, want 2: the failed cancel withheld the page", got)
 	}
 }
+
+// The set-aside emergency is cancelled only after every page of the firing
+// has been tried, the later steps' pages too (the host clock's page here), so
+// a cancel with no answer never leaves one of them not tried on Pushover
+// (ADR 0019, "Alerting": one channel's fault must not silence another;
+// alerts-and-dashboard.md, "Where alerts go").
+func TestAnUnansweredSetAsideCancelDoesNotStopALaterStepsPage(t *testing.T) {
+	withTestHost(t)
+	lb := newLabelBench(t, "ntfy,pushover,"+issuesChannel)
+	lb.withPushover()
+	posted := lb.warmUp()
+	check := newStandInCheck(t)
+	lb.args = append(lb.args, "-clock-check", check.path())
+	check.fail(clockFailure)
+	lb.setCount(-1)
+	if err := lb.fire(3); err == nil {
+		t.Fatal("want the firing under the refused count to fail")
+	}
+	if !lb.asideReceipt(false) {
+		t.Fatal("the set-aside page opened no Pushover emergency to cancel")
+	}
+	lb.setCount(posted)
+	lb.noCancel = true
+	if err := lb.fireAfter(3, time.Minute); err == nil {
+		t.Fatal("want the firing with an unanswered cancel to fail")
+	}
+	clockPages := func() int {
+		n := 0
+		for _, m := range lb.b.relay.to("api.pushover.net") {
+			if strings.Contains(m, "clock+failed+its+check") {
+				n++
+			}
+		}
+		return n
+	}
+	if got := clockPages(); got != 0 {
+		t.Fatalf("%d clock pages after one failed clock check, want 0", got)
+	}
+	lb.sentPaths()
+	err := lb.fireAfter(3, time.Minute+clockCheckFresh)
+	if err == nil {
+		t.Fatal("want the firing with the clock failed and an unanswered cancel to fail")
+	}
+	if strings.Contains(err.Error(), "not tried") {
+		t.Fatalf("an unanswered cancel stopped Pushover before the clock's page was tried: %v", err)
+	}
+	if got := clockPages(); got != 1 {
+		t.Fatalf("pushover requests %v: %d clock pages on Pushover, want 1: the unanswered cancel stopped it", lb.sentPaths(), got)
+	}
+	if paths := lb.sentPaths(); !slices.Contains(paths, "/1/receipts/r/cancel.json") {
+		t.Fatalf("pushover requests %v: the kept cancel was not retried", paths)
+	}
+	if !lb.asideReceipt(true) {
+		t.Fatal("the unanswered cancel dropped its cancel request")
+	}
+}

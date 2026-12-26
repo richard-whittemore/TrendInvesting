@@ -504,24 +504,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	if !trackerRefused {
-		// A firing that loads no refused tracker count ends the records
-		// set-aside incident, so the next refused count pages again (ADR 0019,
-		// "Alerting": once per incident, a page is never withheld). The page
-		// went out under whichever label its firing had (the journal's
-		// account, or the instance when the journal was refused), so every
-		// label's page ends, and its emergency is cancelled, not dropped
-		// (alerts-and-dashboard.md, "Paging invariant"). This firing raised no
-		// such page, so the cancel waits until its pages are delivered: an
-		// unanswered cancel must not delay a page or stop Pushover before the
-		// page is tried (ADR 0019, "Alerting": one channel's fault must not
-		// silence another).
-		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
-			if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
-				failures = append(failures, err)
-			}
-		}
-	}
 	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record)...)
 	// A repeating alert the owner has acknowledged closes its issue, as an
 	// alert for information that cleared does.
@@ -618,6 +600,27 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 			a.Body += report.OpenInformation(alerts) + notDelivering(setAside)
 			if err := deliver(senders, a, seen, sent, repeats, at, *repeat, record, policy); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	if !trackerRefused {
+		// A firing that loads no refused tracker count ends the records
+		// set-aside incident, so the next refused count pages again (ADR 0019,
+		// "Alerting": once per incident, a page is never withheld). The page
+		// went out under whichever label its firing had (the journal's
+		// account, or the instance when the journal was refused), so every
+		// label's page ends, and its emergency is cancelled, not dropped
+		// (alerts-and-dashboard.md, "Paging invariant"). This firing raised no
+		// such page, so the cancel comes after every page of the firing has
+		// been tried, the later steps' and the summary's too: an unanswered
+		// cancel stops Pushover for the rest of the firing, so it must not
+		// delay a page or stop Pushover before the page is tried (ADR 0019,
+		// "Alerting": one channel's fault must not silence another). The
+		// record() just below saves the forget and any receipt and cancel
+		// request kept for a cancel that failed.
+		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
+			if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 				failures = append(failures, err)
 			}
 		}
