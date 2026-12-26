@@ -116,10 +116,11 @@ class ParallelismTest(unittest.TestCase):
         self.assertEqual(run.rest_parallelism(8, 4), 4)
         self.assertEqual(run.rest_parallelism(10, 4), 6)
 
-    def test_at_least_one_package_runs_at_a_time(self):
-        self.assertEqual(run.rest_parallelism(4, 4), 1)
-        self.assertEqual(run.rest_parallelism(2, 4), 1)
-        self.assertEqual(run.rest_parallelism(None, 4), 1)
+    def test_at_least_two_build_or_test_actions_run_at_a_time(self):
+        # -p bounds build actions too: at one, every other package would compile and test one at a time.
+        self.assertEqual(run.rest_parallelism(4, 4), 2)
+        self.assertEqual(run.rest_parallelism(2, 4), 2)
+        self.assertEqual(run.rest_parallelism(None, 4), 2)
 
 
 class RunJobsTest(unittest.TestCase):
@@ -153,6 +154,30 @@ class RunJobsTest(unittest.TestCase):
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 run.run_jobs([failing], d)
             self.assertIn("ld: warning: something", out.getvalue())
+
+    def test_a_signal_recorded_after_the_last_sweep_still_fails_the_run(self):
+        self.addCleanup(run.INTERRUPTED.clear)
+        with tempfile.TemporaryDirectory() as d:
+            job = run.Job("last", None, [sys.executable, "-c", "pass"])
+
+            class Ended:  # ends, and a signal arrives in the same sweep, after its check
+                returncode = 0
+
+                def poll(self):
+                    run.interrupted(signal.SIGTERM, None)
+                    return 0
+
+            def start(folder, index):
+                job.path = Path(folder) / "job.log"
+                job.path.write_text("")
+                job.path.with_suffix(".err").write_text("")
+                job.process = Ended()
+
+            job.start = start
+            with mock.patch("sys.stdout", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    run.run_jobs([job], d)
+            self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
 
 
 # A stand-in for go, first on PATH in the runner's environment: it records each invocation's arguments as one
@@ -248,7 +273,7 @@ class MainTest(unittest.TestCase):
         self.run_main()
         rest = [args for args in self.invocations() if args[0] == "test" and "example.com/m/a" in args]
         self.assertEqual(len(rest), 1)
-        self.assertEqual(rest[0][rest[0].index("-p") + 1], str(max(1, (os.cpu_count() or 1) - 2)))
+        self.assertEqual(rest[0][rest[0].index("-p") + 1], str(max(2, (os.cpu_count() or 1) - 2)))
 
     def test_a_shard_that_writes_no_profile_fails_the_run(self):
         r = self.run_main(STANDIN_NO_PROFILE="TestB")

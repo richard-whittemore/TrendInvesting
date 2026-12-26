@@ -650,11 +650,14 @@ the tests run one at a time as before. Every invocation keeps the race
 detector, `-covermode=atomic` and the 20-minute timeout.
 
 The other-packages `go test` gets `-p` set to the processors the shards
-leave (`os.cpu_count()` minus the shard count, at least 1), rather than
+leave (`os.cpu_count()` minus the shard count, at least 2), rather than
 go's default of one package per processor: with the shards beside it, that
 default would run about twice as many race-built test binaries as there are
 processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
-2 s) that such contention can break.
+2 s) that such contention can break. `-p` bounds go's build actions as well
+as its test binaries, so the floor is 2, not 1: at 1, as on CI's 4
+processors with 4 shards, every other package would compile and test one at
+a time.
 
 The run fails closed: it stops before any test starts unless every line
 `go test -list` printed is a test, example, fuzz or benchmark name or the
@@ -665,7 +668,10 @@ fails, cannot start, or writes no coverage profile. A failing `go list`
 shows go's own error. Each invocation's output, stderr included, is
 printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
 it ends the `go test` processes it started ("Ending processes", below) and
-exits non-zero. The coverage profiles are merged into `coverage.out`, each
+exits non-zero. A test binary that a `go test` was running can outlive the
+interrupted run until its own `-timeout`: neither a TERM nor an INT sent to
+`go test` alone makes go end its test binary, and ending that binary as well
+would take a signal to a process group, which "Ending processes" rules out. The coverage profiles are merged into `coverage.out`, each
 block's counters summed, so `make coverage` reads it as one run's. Standard
 library only; `make go-test-shards-test` runs its tests.
 

@@ -108,10 +108,11 @@ def merge_profiles(paths, out):
 
 
 def rest_parallelism(cpus, shards):
-    """How many packages the other-packages run tests at once (its -p): the
-    processors the shards leave, at least one, so the race-built test binaries
-    running at once stay near one per processor."""
-    return max(1, (cpus or 1) - shards)
+    """The other-packages run's -p, which bounds its build actions and its
+    test binaries alike: the processors the shards leave, so the race-built
+    test binaries running at once stay near one per processor, but at least
+    two, so its packages never compile and test one at a time."""
+    return max(2, (cpus or 1) - shards)
 
 
 class Job:
@@ -186,6 +187,7 @@ def run_jobs(jobs, folder):
                 job.show("")
             if not ended:
                 time.sleep(0.05)
+        check_interrupted()  # a signal recorded after the last sweep's check
     finally:
         if running:  # interrupted: end each go test still held, by its own handle only
             for number in SIGNALS:
