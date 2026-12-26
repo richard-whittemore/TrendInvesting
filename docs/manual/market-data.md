@@ -2376,18 +2376,23 @@ Choose between them only with help.
   whether or not a folder of the running run's own name exists. After a
   crash resume, keep the logs and folders exactly as they are, stop every
   data timer and bring it to the owner, who finds the first run's log as
-  the engine wrote it; for an old run's log, once its run has ended, move
-  the folder out of `streams/boost/` and its log out of the engine's log
-  folder, beside the running log, keeping both as evidence. One whose first
+  the engine wrote it; for an old run's log, once its run has ended, the
+  owner (not the operator) moves the folder out of `streams/boost/` and its
+  log out of the engine's log folder, keeping both as evidence in a folder
+  outside both. One whose first
   records name this run but whose later records cannot be read stops the
   adapter ("names this run in its first records but cannot be read"), and
   one whose stated record hashes are not the ones its records give stops it
   too ("does not follow its record hash chain"): keep that log exactly as it
   is, stop every data timer and bring it to the owner. The market-data jobs
-  refuse the same logs, and the adapter's message gives the same remedy
-  ("A crash resume", above). Never restore a server snapshot for any of
-  these logs: the only backup is the whole server, and restoring it rolls
-  back both accounts ([server](server.md), "Backups").
+  refuse the same logs, and for the unmatched log the adapter's message
+  gives this same remedy ("A crash resume", above); its messages for the
+  other two cases may still say to restore the log from the backup. Never
+  restore a server snapshot for any of these logs: the only backup is the
+  whole server, and restoring it rolls back both accounts
+  ([server](server.md), "Backups"). If the adapter's message says to restore
+  a log from the backup, do not follow that part; stop for the owner as this
+  chapter says.
 
 ## Dividend currencies
 
