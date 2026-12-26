@@ -427,8 +427,24 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			if (e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion) && !p.AsOfClose {
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
-			out = unread.observe(out, e, p)
-			out = readings.observe(out, e, p)
+			// A snapshot the log marks (refused, failed in processing or
+			// damaged), or one whose mark cannot be ruled out because a mark
+			// in the log does not read, ends no page (fail toward paging;
+			// ADR 0027; docs/manual/alerts-and-dashboard.md, "What triggers
+			// an alert"). The marks are read as for a retirement below. On the
+			// journal path one mark anywhere in the log whose input ID does
+			// not read (unreadableID) counts every broker snapshot as marked,
+			// on purpose: no snapshot's refusal can then be ruled out, so no
+			// snapshot or close-reading page ends on that log and it repeats
+			// rather than withholds. A log written before target-weight
+			// rules 1.46.0 marks none.
+			refused := marks.names(e.ID)
+			if reports.accepted != nil {
+				_, refused = reports.refusals[i]
+				refused = refused || reports.misplaced[e.ID] != nil || reports.unreadableID != nil
+			}
+			out = unread.observe(out, e, p, refused)
+			out = readings.observe(out, e, p, refused)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {
