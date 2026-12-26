@@ -1071,8 +1071,10 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // difference still open earlier in the log, or standing out of order
 // (settlementInOrder), or breaking its repeat family (familyInOrder,
 // opensInFamily), and so does a reconciliation input with no result of its
-// own or more than one (ADR 0019, note of 2026-12-25). accountID is the
-// log's account, which every result names.
+// own or more than one (ADR 0019, note of 2026-12-25), and so does a snapshot
+// group's result outside the two shapes such a group holds
+// (inSnapshotShape). accountID is the account the approval names, which
+// every result names; a result naming another refuses (otherAccountResult).
 func pendingCashAtEnd(entries []journal.Entry, accountID, logName string) ([]PendingCashRead, error) {
 	// A committed reconciliation input has its own result after it, not only
 	// settlements; checked before any settlement applies (ADR 0019, note of
@@ -1237,7 +1239,7 @@ func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bo
 		return brokenGroup(logName, env.ID, fmt.Sprintf("a reconciliation result stands in the group of a %s input", in.Type))
 	}
 	if p.AccountID != accountID {
-		return brokenGroup(logName, env.ID, fmt.Sprintf("its account_id %s is not the log's account %s", p.AccountID, accountID))
+		return otherAccountResult(logName, env.ID, p.AccountID, accountID)
 	}
 	want := "reconciliation-result:" + p.AccountID + ":" + in.ID
 	if settles {
@@ -1290,9 +1292,9 @@ func inSnapshotShape(env event.Envelope, p event.ReconciliationResultPayload, se
 	if !slices.Contains(event.AccountCashSnapshotVersions(), in.SchemaVersion) {
 		return brokenGroup(logName, env.ID, fmt.Sprintf("its snapshot is not a cash snapshot (account.snapshot version %d)", in.SchemaVersion))
 	}
-	var r event.AccountCashSnapshotPayload
-	if err := json.Unmarshal(in.Payload, &r); err != nil {
-		return fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+	r, err := readDecision[event.AccountCashSnapshotPayload](in, event.AccountCashSnapshotVersions(), logName)
+	if err != nil {
+		return err
 	}
 	if r.SettledCash != nil {
 		return brokenGroup(logName, env.ID, "its snapshot states settled cash, which a snapshot-cash: result is never read from")
@@ -1389,7 +1391,8 @@ func settlementInOrder(env event.Envelope, o openPending, ownSeen map[string]boo
 
 // inputAsOf reads the reading time of a reconciliation group's causing input,
 // an account.reconciliation or an account.snapshot, at its recorded
-// version (ADR 0015); any other input type has none and refuses.
+// version (ADR 0015), a snapshot also validated at it as the engine reads
+// it; any other input type has none and refuses.
 func inputAsOf(in event.Envelope, logName string) (time.Time, error) {
 	switch in.Type {
 	case event.ReconciliationEventType:
@@ -1404,12 +1407,9 @@ func inputAsOf(in event.Envelope, logName string) (time.Time, error) {
 	case event.AccountSnapshotEventType:
 		// A Momentum settled-cash snapshot with no settled cash is
 		// reconciled as a reading (targetweight's snapshot-cash: result).
-		if err := checkVersion(in, event.AccountCashSnapshotVersions(), logName); err != nil {
+		r, err := readDecision[event.AccountCashSnapshotPayload](in, event.AccountCashSnapshotVersions(), logName)
+		if err != nil {
 			return time.Time{}, err
-		}
-		var r event.AccountCashSnapshotPayload
-		if err := json.Unmarshal(in.Payload, &r); err != nil {
-			return time.Time{}, fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
 		}
 		return r.AsOf, nil
 	}
@@ -1425,6 +1425,15 @@ const pendingCashSettlementMark = ":pending-cash:"
 // logName that does not validate whole, naming the result id and the check
 // it failed. A book stated beside it does not make it safe (ADR 0019, note
 // of 2026-12-25).
+// otherAccountResult refuses a fresh run's approval past reconciliation
+// result id in logName whose account_id is not accountID, the account the
+// approval names: for a log other than a Momentum one that is the caller's
+// stated account, so a mistyped -account is checked before the log is taken
+// as broken (ADR 0019, note of 2026-12-25).
+func otherAccountResult(logName, id, resultAccount, accountID string) error {
+	return fmt.Errorf("restart: %s holds reconciliation result %s: its account_id %s is not the account %s the approval names: check the -account value first; if it names this log's account, the log's group is broken and stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, resultAccount, accountID)
+}
+
 func brokenGroup(logName, id, failed string) error {
 	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
 }

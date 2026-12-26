@@ -384,12 +384,12 @@ func reconciliationInput(t *testing.T, id string, asOf time.Time) journal.Entry 
 }
 
 // snapshotInput is a journalled account.snapshot input id, read at asOf,
-// stating no settled cash (a Momentum settled-cash snapshot the engine
-// reconciles as a reading).
+// stating no settled cash at the version that states it unavailable (a
+// Momentum settled-cash snapshot the engine reconciles as a reading).
 func snapshotInput(t *testing.T, id string, asOf time.Time) journal.Entry {
 	t.Helper()
-	return recorded(t, journal.KindInput, id, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, event.AccountCashSnapshotPayload{
-		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: "joint", AsOf: asOf, NetLiquidation: 1000, Currency: "USD", Positions: []event.AccountPosition{}},
+	return recorded(t, journal.KindInput, id, event.AccountSnapshotEventType, event.AccountSnapshotFractionalUnavailableSettledCashVersion, event.AccountCashSnapshotPayload{
+		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: "joint", AsOf: asOf, NetLiquidation: 1000, Currency: "USD", Positions: []event.AccountPosition{}, QuantityScale: event.FractionalQuantityScale},
 		TotalCash:                       1000,
 	})
 }
@@ -750,7 +750,6 @@ func TestAResultOutsideItsGroupRefusesTheFreshRun(t *testing.T) {
 		"own result ID":            {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:9", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8"},
 		"own input_id":             {[]journal.Entry{pendingIn, pending, later, own("reconciliation-result:joint:reconciliation:8", "reconciliation:9")}, "it names input reconciliation:9, not its group's reconciliation:8"},
 		"settlement result ID":     {[]journal.Entry{pendingIn, pending, later, settle("reconciliation-result:joint:reconciliation:9"), own("reconciliation-result:joint:reconciliation:8", "reconciliation:8")}, "its ID is not reconciliation-result:joint:reconciliation:8:pending-cash:reconciliation:7"},
-		"account":                  {[]journal.Entry{later, caused(accountResultEntry(t, "ira", "reconciliation-result:ira:reconciliation:8", "reconciliation:8", event.ReconciliationExplained), later)}, "its account_id ira is not the log's account joint"},
 		"snapshot-cash prefix":     {[]journal.Entry{snap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "cash:snapshot:9", event.ReconciliationUnverifiable)}, "its reconciliation ID cash:snapshot:9 is neither snapshot-cash:snapshot:9 nor close-snapshot:snapshot:9"},
 		"snapshot-cash suffix":     {[]journal.Entry{snap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "snapshot-cash:snapshot:8", event.ReconciliationUnverifiable)}, "its reconciliation ID snapshot-cash:snapshot:8 is neither snapshot-cash:snapshot:9 nor close-snapshot:snapshot:9"},
 		"close-snapshot suffix":    {[]journal.Entry{snap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "close-snapshot:anchor-1", event.ReconciliationMatched)}, "its reconciliation ID close-snapshot:anchor-1 is neither snapshot-cash:snapshot:9 nor close-snapshot:snapshot:9"},
@@ -780,6 +779,32 @@ func TestAResultOutsideItsGroupRefusesTheFreshRun(t *testing.T) {
 	// looked at (ADR 0015).
 	if err := restart.CheckPendingCash([]journal.Entry{undecodableSnap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "snapshot-cash:snapshot:9", event.ReconciliationUnverifiable)}, boostApprovalPayload(false, false), log); err == nil || !strings.Contains(err.Error(), "decode snapshot:9 in run-1.log") {
 		t.Errorf("CheckPendingCash(snapshot undecodable) = %v, want a refusal decoding snapshot:9", err)
+	}
+	// A snapshot-cash: result's snapshot is validated at its version, as the
+	// engine reads it, so a cash-version snapshot stating nothing is refused,
+	// never read as one stating no settled cash (ADR 0015).
+	emptySnap := snapshotInput(t, "snapshot:9", settlementTime(11))
+	emptySnap.Envelope.Payload = []byte(`{}`)
+	if err := restart.CheckPendingCash([]journal.Entry{emptySnap, snapOwn("reconciliation-result:joint:snapshot:9", "snapshot:9", "snapshot-cash:snapshot:9", event.ReconciliationUnverifiable)}, boostApprovalPayload(false, false), log); err == nil || !strings.Contains(err.Error(), "snapshot:9 in run-1.log") {
+		t.Errorf("CheckPendingCash(snapshot {}) = %v, want a refusal validating snapshot:9", err)
+	}
+	// A result on another account than the approval names may be a
+	// mistyped -account, not a broken log, so its refusal says so first
+	// (ADR 0019, note of 2026-12-25).
+	other := []journal.Entry{later, caused(accountResultEntry(t, "ira", "reconciliation-result:ira:reconciliation:8", "reconciliation:8", event.ReconciliationExplained), later)}
+	for _, startingBook := range []*event.StartingBook{nil, book} {
+		proposal := boostApprovalPayload(false, false)
+		proposal.StartingBook = startingBook
+		err := restart.CheckPendingCash(other, proposal, log)
+		for _, part := range []string{log, "its account_id ira is not the account joint the approval names", "check the -account value", "stop for a person"} {
+			if err == nil || !strings.Contains(err.Error(), part) {
+				t.Errorf("CheckPendingCash(account, book=%t) = %v, want %q", startingBook != nil, err, part)
+				break
+			}
+		}
+		if err != nil && strings.Contains(err.Error(), "does not read whole") {
+			t.Errorf("CheckPendingCash(account, book=%t) = %v, want no broken-group cause", startingBook != nil, err)
+		}
 	}
 	// The same groups whole are no bar.
 	if err := restart.CheckPendingCash([]journal.Entry{pendingIn, pending, later, settle("reconciliation-result:joint:reconciliation:8"), own("reconciliation-result:joint:reconciliation:8", "reconciliation:8")}, boostApprovalPayload(false, false), log); err != nil {
