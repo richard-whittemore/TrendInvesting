@@ -72,8 +72,9 @@ layouts, spaces and tabs around a line and Windows line endings are dropped,
 and so is a UTF-8 byte-order mark. A carriage return that ends the last line
 of the file, with no newline after it, is dropped the same way and the key is
 accepted: it is the whole key, so nothing is cut short. Only a newline ends a
-line: a form feed, a Unicode line or paragraph separator or a no-break space inside the key is
-not a line end or padding, so the key is refused, never cut short. Anything
+line: a form feed, a Unicode line or paragraph separator or a no-break space
+inside the key is not a line end or padding, so the key is refused, never cut
+short. Anything
 else is refused, and nothing is fetched: a file that is not UTF-8 text; a
 file with any line, a comment line included, that holds a line break other
 than the newline (a carriage return not just before it, a form feed, a
@@ -2912,10 +2913,10 @@ including a file whose directory sync failed after the hard link.
   one `MASSIVE_API_KEY=` line, with no quotes or spaces. Two more refusals
   have their own remedies:
   - "has a line break other than a newline": some line, a comment included,
-    holds a carriage return not just before a newline, a form feed or a
-    Unicode line or paragraph separator. Rewrite the file with plain newlines
-    only (a Windows `\r\n` ending is fine), so no hidden break can swallow
-    the key line.
+    holds a carriage return anywhere but at a line's end, or another break
+    such as a form feed, a vertical tab or a Unicode line or paragraph
+    separator. Rewrite the file with plain newlines only (a Windows `\r\n`
+    ending is fine), so no hidden break can swallow the key line.
   - "has an empty entry right after the MASSIVE_API_KEY= line": the line after
     the key is an entry with nothing after its `=` (or only `=`), which is the
     shape of a key wrapped onto a second line. Put the whole key on its one
