@@ -544,8 +544,16 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     be read, or an earlier run's naming it (`run_chain`); a fill the walk
     reaches at a version this build does not read, one that is not a fill
     as the adapter records one, or one of another account than the
-    configured one (`_fill_of`); and a basis whose cash does not read,
-    missing, null, unpaired or not in USD (`_refuse`, `_currency_fault`). A kept file holding another account's fill does
+    configured one (`_fill_of`); a snapshot whose pairing is malformed or
+    that is unpaired (`_walk`); and a basis whose cash does not read
+    (`_refuse` from `_cash`): a reading that is not an object, an
+    ambiguous total_cash key, an invalid unreadable list, cash listed
+    unreadable (with or without a value), missing, null or not a number,
+    or a currency that is ambiguous, missing, not text, empty or not USD
+    (`_currency_fault`). A starting book in another currency is not
+    refused by the walk: `_book` carries the reason on `Basis.refused`,
+    and `AdapterLoop._check_book_basis` (`loop.py`) refuses it at start.
+    Keep that check too. A kept file holding another account's fill does
     not refuse: it does not read, and the runs are walked again (`_kept`).
     The walk does not remove repeats. `_walk` adds every fill input it
     passes, with no fill ID check. `_complete` skips only a fill ID it has
