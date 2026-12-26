@@ -804,8 +804,8 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 // one the engine reads counts (OrderLifecycles): any other leaves the line as
 // it was, and so does a log OrderLifecycles refuses, whose reason is then
 // RetirementsNotRead. A venue's report naming a retired order, read or not,
-// proves the retirement wrong, and one that names no order readably may be
-// about it (the lifecycle's venueReported, which the retirement notice reads
+// proves the retirement wrong, and one recorded after its release that names
+// no order readably may be about it (the lifecycle's venueReported, which the retirement notice reads
 // too), so that line stays released and its reason says both: no line
 // certifies non-delivery the notice withholds (fail closed, AGENTS.md).
 // envelopes before end are read, so a later event changes nothing.

@@ -426,6 +426,32 @@ func TestAMomentumRetirementIsCalledUnsentOnlyWithNoVenueReport(t *testing.T) {
 			t.Errorf("an order IBKR acknowledged is called unsent:\n%s", text)
 		}
 	})
+	// An unnamed report counts only from its order's release on: one the
+	// log holds from before the release cannot be about it, and one between
+	// the release and the retirement may be, so the order is never called
+	// unsent (docs/manual/alerts-and-dashboard.md).
+	unnamed := func(s *stream, id string, at time.Time) {
+		s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, id, at, json.RawMessage(`{"account_id":"joint","client_order_id":7}`))
+	}
+	t.Run("an unnamed report a day before its release", func(t *testing.T) {
+		s := momentumStream(t)
+		unnamed(s, "unnamed-before", day(0))
+		o := s.toSend(1, "tw-a")
+		s.retired(sessionOver(o, day(1).Add(time.Minute)))
+		if _, text := summaryText(t, s, "2024-01-03"); !contains(text, "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n") {
+			t.Errorf("an unnamed report recorded before the release changes the line:\n%s", text)
+		}
+	})
+	t.Run("an unnamed report between its release and its retirement", func(t *testing.T) {
+		s := momentumStream(t)
+		unnamed(s, "unnamed-before", day(0))
+		o := s.toSend(1, "tw-a")
+		unnamed(s, "unnamed-after", day(1).Add(30*time.Second))
+		s.retired(sessionOver(o, day(1).Add(time.Minute)))
+		if _, text := summaryText(t, s, "2024-01-03"); contains(text, "without being sent") || contains(text, "never sent") {
+			t.Errorf("an unnamed report after the release leaves the order called unsent:\n%s", text)
+		}
+	})
 	t.Run("no venue report", func(t *testing.T) {
 		s := momentumStream(t)
 		s.retired(sessionOver(s.toSend(0, "tw-a"), at))

@@ -80,7 +80,8 @@ type Order struct {
 	// pages, as they are.
 	cleared bool
 	// venueReported is set when a venue's report in the log, a lifecycle
-	// report or a fill, read or not, names the order. On a retired order it
+	// report or a fill, read or not, names the order, or names no order
+	// readably and was recorded after the order's release. On a retired order it
 	// proves the retirement's "never sent" wrong, so the retirement notice
 	// must not say no venue received it (fail closed, AGENTS.md; the day's
 	// summary reads the same evidence, Summary's markRetired).
@@ -176,7 +177,6 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	fills := newBoostFills()
 	var group string               // the input whose group the current record belongs to
 	reported := map[string]bool{}  // client order IDs a venue's report names
-	unnamedReport := false         // a venue's report that names no order readably
 	var boost *boostRejections     // the Boost engine's count, to judge a clearance as it does
 	var envelopes []event.Envelope // the log's records, kept for Boost's count alone
 	if isBoost(strategyID) {
@@ -276,10 +276,13 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				if id := reportNames(e); id != "" {
 					reported[id] = true
 				} else {
-					// It may be about any order, so none retired here can be
-					// said to have reached no venue (fail closed, AGENTS.md;
-					// docs/manual/order-lifecycle.md).
-					unnamedReport = true
+					// It may be about any order released before it, so none
+					// of those retired can be said to have reached no venue
+					// (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+					// An order released after it cannot be its subject.
+					for _, o := range orders {
+						o.venueReported = true
+					}
 				}
 			}
 			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
@@ -325,7 +328,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	}
 	out := make([]Order, len(orders))
 	for i, o := range orders {
-		o.venueReported = unnamedReport || reported[o.ClientOrderID]
+		o.venueReported = o.venueReported || reported[o.ClientOrderID]
 		out[i] = *o
 	}
 	return out, unread, nil

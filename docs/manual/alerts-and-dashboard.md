@@ -3054,12 +3054,14 @@ account or does not follow the last accepted snapshot replaces none of them.
   retirement recorded on an earlier day, say before a listing that could name
   the order, is only in that day's own daily summary.
 - If IBKR also reported on a retired order by the end of the day its
-  retirement was recorded, or sent that day a report that names no order
-  readably and so may be about it, the retirement was wrong or may have been:
+  retirement was recorded, or if the log holds a report from IBKR that names
+  no order readably, recorded after the order's release and by the end of
+  that day, and so may be about it, the retirement was wrong or may have been:
   the line then says "released (send requested)" and "retired as session
   over, but IBKR reported on it: check IBKR", for Momentum too. The urgent
   "venue report ... not read" page comes with it, whether or not the report
-  matches the order as released.
+  matches the order as released. Such a report recorded before the order's
+  release cannot be about it and leaves the line as it was.
   A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
   nothing: on the release's day the order still says "released (send
