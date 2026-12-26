@@ -654,11 +654,10 @@ def read_stream(path, name, run, configuration_hash, strategy_version, kinds, ca
                                 n, field, envelope[field], want))
                 closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
                 if closes:
-                    _check_close_instruments(n, envelope["payload"]["instrument_ids"])
+                    fault = _close_instant_fault(envelope, calendar)
+                    if fault is not None:
+                        raise StreamFault("line {} {}".format(n, fault))
                     previous, closed = closed, closed_session(envelope["payload"], calendar.NEW_YORK)
-                    if closed is None:
-                        raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
-                    _check_close_instant(n, envelope, closed, calendar)
                     # A file's sessions close strictly in order; a gap between closes is not refused here
                     # (docs/manual/market-data.md, "What happens to the file").
                     if previous is not None and closed <= previous:
@@ -714,49 +713,93 @@ def _exact(text):
     return _instant(text), int((fraction[1:] + "0" * 9)[:9]) if fraction else 0
 
 
-def _check_close_instruments(n, ids):
-    """StreamFault unless line n's close names a non-empty list of non-empty instrument IDs in strictly ascending
-    order, the engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate;
-    ADR 0015, fail closed). Each ID must be valid UTF-8 text: Go's decoder reads a lone surrogate escape as U+FFFD,
-    so two IDs distinct here could be one ID, or out of order, to the engine. Python orders valid text by code
-    point, as Go orders its UTF-8 bytes."""
-    if not isinstance(ids, list) or not ids:
-        raise StreamFault("line {} closes a session whose instrument_ids is not a non-empty list".format(n))
-    for k, instrument in enumerate(ids):
-        if not isinstance(instrument, str) or not instrument:
-            raise StreamFault("line {} closes a session whose instrument id {} is not a non-empty string".format(
-                n, k + 1))
-        try:
-            instrument.encode("utf-8")
-        except UnicodeEncodeError:
-            raise StreamFault("line {} closes a session whose instrument id {} is not valid UTF-8 text".format(
-                n, k + 1)) from None
-        if k and instrument <= ids[k - 1]:
-            raise StreamFault("line {} closes a session whose instrument ids are not strictly ascending: {!r} "
-                              "follows {!r}".format(n, instrument, ids[k - 1]))
+def close_fault(envelope, kinds, calendar, shown=repr):
+    """Why envelope, a session close saved outside a stream file, is not one read_stream accepts, else None.
+
+    envelope is any decoded JSON value; the close is judged on its type,
+    schema_version, event_time and payload. A reason is always given, never
+    another error, so a saved copy an earlier build or a hand edit wrote is
+    refused by name (ADR 0015, fail closed). The version must be the integer
+    1 the data job writes: a bool or a float that equals it is refused. The
+    reasons are read_stream's, without its line number; the order across
+    closes and the file name's session stay read_stream's own checks
+    (docs/manual/market-data.md, "What happens to the file"). calendar is
+    the nyse_calendar module. shown(name) quotes each instrument ID a reason
+    names; a caller whose reason can reach a stop the owner reads passes one
+    that masks and bounds it (ADR 0028).
+    """
+    if not isinstance(envelope, dict):
+        return "is not a JSON object"
+    version = envelope.get("schema_version")
+    if not is_count(version):
+        return "has no schema version"
+    if (envelope.get("type"), version) != kinds.SESSION_CLOSED:
+        # The version is cut to 64 characters, as each name is, so a stop the
+        # owner reads stays bounded (ADR 0028; docs/manual/market-data.md).
+        return "is {} version {!s:.64}, which the data job does not write".format(envelope.get("type"), version)
+    if not is_time(envelope.get("event_time"), TIME):
+        return "has an event time that is not an RFC 3339 time with its zone"
+    if not isinstance(envelope.get("payload"), dict):
+        return "has a payload that is not a JSON object"
+    return _close_fields_fault(envelope["payload"]) or _close_instant_fault(envelope, calendar, shown)
 
 
-def _check_close_instant(n, envelope, session, calendar):
-    """StreamFault unless line n's close, of New York session session, is at that session's NYSE close and its
-    event_time is that same instant (read_stream states the rule)."""
+def _close_fields_fault(payload):
+    """Why a session close's payload, an object, does not carry exactly CLOSE_FIELDS, spelled exactly, else None."""
+    if tuple(sorted(payload)) != CLOSE_FIELDS:
+        return "closes a session with a payload that does not carry exactly the fields {}".format(
+            ", ".join(CLOSE_FIELDS))
+    return None
+
+
+def _close_instant_fault(envelope, calendar, shown=repr):
+    """Why a session close is not at its New York session's NYSE close with that instant as its event_time, or does
+    not name its instruments as the engine requires, else None (read_stream states the rule). envelope's event_time
+    is an RFC 3339 time with its zone and its payload carries exactly CLOSE_FIELDS."""
+    fault = _close_instruments_fault(envelope["payload"]["instrument_ids"], shown)
+    if fault is not None:
+        return fault
+    session = closed_session(envelope["payload"], calendar.NEW_YORK)
+    if session is None:
+        return "closes a session with no period_end that can be read"
     try:
         close = calendar.session_close(session)
     except calendar.OutOfRange:
-        raise StreamFault("line {} closes session {}, in a year the NYSE calendar does not cover".format(
-            n, session)) from None
+        return "closes session {}, in a year the NYSE calendar does not cover".format(session)
     except ValueError:
-        raise StreamFault("line {} closes session {}, which is not an NYSE trading day".format(n, session)) from None
+        return "closes session {}, which is not an NYSE trading day".format(session)
     end = envelope["payload"]["period_end"]
     if _exact(end) != (close, 0):
-        raise StreamFault("line {} closes session {} at {}, which is not that session's NYSE close {}".format(
-            n, session, end, close.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+        return "closes session {} at {}, which is not that session's NYSE close {}".format(
+            session, end, close.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     at = envelope["event_time"]
     if _instant(at) is None:
-        raise StreamFault("line {} closes session {} with event time {}, which cannot be read as an instant".format(
-            n, session, at))
+        return "closes session {} with event time {}, which cannot be read as an instant".format(session, at)
     if _exact(at) != _exact(end):
-        raise StreamFault("line {} closes session {} with event time {}, which is not its period_end {} "
-                          "(ADR 0021)".format(n, session, envelope["event_time"], end))
+        return "closes session {} with event time {}, which is not its period_end {} (ADR 0021)".format(
+            session, at, end)
+    return None
+
+
+def _close_instruments_fault(ids, shown=repr):
+    """Why a close does not name a non-empty list of non-empty instrument IDs in strictly ascending order, the
+    engine's own rule for a session close (internal/event/session.go, SessionClosedPayload.Validate; ADR 0015, fail
+    closed), else None. Each ID must be valid UTF-8 text: Go's decoder reads a lone surrogate escape as U+FFFD, so
+    two IDs distinct here could be one ID, or out of order, to the engine. Python orders valid text by code point,
+    as Go orders its UTF-8 bytes. shown(name) quotes the IDs out of order (close_fault)."""
+    if not isinstance(ids, list) or not ids:
+        return "closes a session whose instrument_ids is not a non-empty list"
+    for k, instrument in enumerate(ids):
+        if not isinstance(instrument, str) or not instrument:
+            return "closes a session whose instrument id {} is not a non-empty string".format(k + 1)
+        try:
+            instrument.encode("utf-8")
+        except UnicodeEncodeError:
+            return "closes a session whose instrument id {} is not valid UTF-8 text".format(k + 1)
+        if k and instrument <= ids[k - 1]:
+            return "closes a session whose instrument ids are not strictly ascending: {} follows {}".format(
+                shown(instrument), shown(ids[k - 1]))
+    return None
 
 
 def _stream_envelope(raw, n, kinds):
@@ -798,9 +841,8 @@ def _stream_envelope(raw, n, kinds):
             n, envelope["sequence"]))
     if not isinstance(envelope["payload"], dict):
         raise StreamFault("line {} has a payload that is not a JSON object".format(n))
-    if kind == kinds.SESSION_CLOSED and tuple(sorted(envelope["payload"])) != CLOSE_FIELDS:
-        raise StreamFault("line {} closes a session with a payload that does not carry exactly the "
-                          "fields {}".format(n, ", ".join(CLOSE_FIELDS)))
+    if kind == kinds.SESSION_CLOSED and _close_fields_fault(envelope["payload"]) is not None:
+        raise StreamFault("line {} {}".format(n, _close_fields_fault(envelope["payload"])))
     if fault is not None:
         raise StreamFault("line {} {}".format(n, fault))
     try:

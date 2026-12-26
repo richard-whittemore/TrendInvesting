@@ -133,7 +133,7 @@ func TestTheStateAtReporterStartIsNothingWhenNothingIsInForce(t *testing.T) {
 		AccountID: "joint", AlertKey: alerts[0].Key, AcknowledgedBy: "owner", AcknowledgedAt: day(2)})
 	// The state is still Halted: acknowledging the alert does not leave it.
 	a, ok := stateAtStart(t, acknowledged)
-	if !ok || !strings.Contains(a.Body, "Halted") || strings.Contains(a.Body, "open alert") {
+	if !ok || !strings.Contains(a.Body, "Halted") || strings.Contains(a.Body, "open alert(s)") {
 		t.Errorf("an acknowledged halt still holds the account, with no open alert: %+v, %v", a, ok)
 	}
 }
@@ -798,5 +798,25 @@ func TestTheStateAtReporterStartNamesABlockedHistoryEvenWhenAcknowledged(t *test
 	}
 	if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Approval from this history is blocked: place no order and cancel nothing") {
 		t.Errorf("phone line %q", got)
+	}
+}
+
+// TestTheStandingEndingHoldsForANewAndACorrectedChannel: the standing is sent
+// to a channel that began after the log's earlier events and to one whose
+// start time was reset (server.md, "After a clock step"); the reset one is
+// offered the whole log, so the one ending must not say the earlier events
+// are never sent to it.
+func TestTheStandingEndingHoldsForANewAndACorrectedChannel(t *testing.T) {
+	halted := newStream(t)
+	halted.engineState(1, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+	a, ok := stateAtStart(t, halted)
+	if !ok {
+		t.Fatal("a Halted account has no standing")
+	}
+	const end = " This is the account's standing when the reporter began delivering to this channel, or began again after its start time was reset; its open alerts follow, and after a reset so may earlier alerts it has not taken. Check the account on the dashboard or with journal-query."
+	for name, text := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !strings.HasSuffix(text, end) || strings.Contains(text, "are not sent to it again") {
+			t.Errorf("the %s does not end with the one ending:\n%s", name, text)
+		}
 	}
 }

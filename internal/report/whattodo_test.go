@@ -1167,3 +1167,29 @@ func TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine(t *testing.T) {
 		}
 	}
 }
+
+// TestTheStateNotSavedPrefixKeepsTheInstruction: a page delivered after the
+// reporter's state folder could not be flushed starts with StateNotSavedTitle,
+// outside any StateAtStartTitle, and still takes its own row's instruction
+// (alerts-and-dashboard.md, the "Reporter state not saved." row). For the
+// form without StateAtStartTitle, a format that starts with the account or
+// host already takes the colon-free prefix into its lead (whatToDoMatchers);
+// the marked form is the one the trim is for.
+func TestTheStateNotSavedPrefixKeepsTheInstruction(t *testing.T) {
+	for _, format := range WhatToDoTitles() {
+		for _, fill := range []string{"joint", "x withheld", "98%"} {
+			title := titleVerb.ReplaceAllStringFunc(format, func(v string) string {
+				if v == "%%" {
+					return "%"
+				}
+				return fill
+			})
+			want := WhatToDo(title)
+			for _, prefixed := range []string{StateNotSavedTitle + title, StateNotSavedTitle + StateAtStartTitle + title} {
+				if got := WhatToDo(prefixed); got != want {
+					t.Errorf("%q takes %q, want %q", prefixed, got, want)
+				}
+			}
+		}
+	}
+}
