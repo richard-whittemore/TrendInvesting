@@ -82,6 +82,13 @@ func TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts(t *testing.T) {
 		ApprovedBy: "owner", ApprovedAt: at.Add(time.Hour), Boost: event.BoostStateInForce{Latched: new(false)},
 	})
 	refuse(t, "fresh run", fresh, "the run stopped for a person")
+	// `operator approve -log` reads the log's end state by
+	// restart.ReadEndState, which refuses the marked listing too, in its own
+	// wording: a Boost log has no rebalance in progress.
+	if _, err := restart.ReadEndState(log.Entries, cfg.AccountID, filepath.Base(opts.logPath)); err == nil ||
+		!strings.Contains(err.Error(), order.ClientOrderID) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "rebalance") {
+		t.Errorf("the end state of the marked log = %v, want a refusal naming %s as %s and no rebalance", err, order.ClientOrderID, want)
+	}
 
 	// A log holding the listing without its mark (a stop before the mark was
 	// written, or an older build's log) does not resume: this build refuses
@@ -100,8 +107,8 @@ func TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts(t *testing.T) {
 	// person, as on the marked log (ADR 0026, note of 2026-12-26).
 	unmarkedRecovery := recoverFile(t, unmarked)
 	if _, err := restart.ReadEndState(unmarkedRecovery.Entries, cfg.AccountID, filepath.Base(unmarked)); err == nil ||
-		!strings.Contains(err.Error(), order.ClientOrderID) || !strings.Contains(err.Error(), want) {
-		t.Errorf("the end state of the unmarked log = %v, want a refusal naming %s as %s", err, order.ClientOrderID, want)
+		!strings.Contains(err.Error(), order.ClientOrderID) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "rebalance") {
+		t.Errorf("the end state of the unmarked log = %v, want a refusal naming %s as %s and no rebalance", err, order.ClientOrderID, want)
 	}
 	freshAfter := boostOptions(t, filepath.Dir(unmarked))
 	freshAfter.mode, freshAfter.configPath, freshAfter.asOf = modePaper, opts.configPath, laterAsOf

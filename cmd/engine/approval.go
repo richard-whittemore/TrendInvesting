@@ -338,7 +338,7 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 		// The read-back refuses a Boost log listing an order it retired as
 		// never sent, even unmarked (ADR 0026, note of 2026-12-26).
 		if err := restart.CheckBoostListings(entries, stateLog); err != nil {
-			return nil, fmt.Errorf("engine: -approval refuses %s: %w", stateLog, err)
+			return nil, err
 		}
 		if err := restart.CheckApprovedLatch(entries, approval, stateLog); err != nil {
 			return nil, err

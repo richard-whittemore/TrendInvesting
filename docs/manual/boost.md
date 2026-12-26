@@ -535,6 +535,14 @@ unchanged, and open an issue; there is no route on from this log
 ([restart](restart.md), "When the engine refuses a broker snapshot or
 reconciliation").
 
+If the run stopped before the refusal mark was written, `operator approve
+-log` and a fresh run's `-approval` still refuse the log, with `engine: <log>
+cannot be read back: broker snapshot ... lists order <client order ID>, which
+was retired as never sent ...`. They read a retirement restored from a
+recovered decision the same way, and refuse a broker snapshot whose account
+or open-order rows cannot be read, since it may hide such a listing
+([restart](restart.md), the refusal table). The remedy is the one above.
+
 What it does not catch (stated limits, ADR 0026, note of 2026-12-26):
 
 - A retirement in one run's log and a listing in a later run's log are not
