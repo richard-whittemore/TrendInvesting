@@ -49,7 +49,7 @@ fi
 
 # FILE is relative to the repository root, wherever this is run from.
 if ! top="$(git rev-parse --show-toplevel)" || [ -z "$top" ]; then
-	echo "rule-surface-append-only: cannot find the repository's top level; refusing (Git error)." >&2
+	echo "rule-surface-append-only: cannot find the repository's top level; refusing." >&2
 	exit 2
 fi
 cd "$top"
