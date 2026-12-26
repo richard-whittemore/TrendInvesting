@@ -779,12 +779,12 @@ up, it can leave an encrypted temporary file beside the file, named
 `/etc/trend-investing/.secrets.env.gpg.tmp.Ab12Cd`): the next `ti-secrets`
 or `ti-unlock` removes it and names it, and `sudo ti-secrets passphrase`
 refuses while one is still there, so no copy under an old passphrase
-outlives a change. A command killed while it was writing the unlocked copies
-can also leave a plain-text file in memory beside one, named `.<name>.new.` and
-six characters (for example `/run/trend-investing/secrets/units/.data.env.new.Ab12Cd`):
-or a work folder named `.work.` and six characters (for example
+outlives a change. A command killed before its cleanup can also leave, in
+memory, a plain-text file named `.<name>.new.` and six characters (for example
+`/run/trend-investing/secrets/units/.data.env.new.Ab12Cd`), or a work folder
+named `.work.` and six characters (for example
 `/run/trend-investing/secrets/.work.Ab12Cd`, which can hold the decrypted text
-of every secret, or the file being edited): the next `ti-secrets` or
+of every secret, or the file being edited). The next `ti-secrets` or
 `ti-unlock` removes those too and names each, without printing what it held.
 If the secrets folder, or its `accounts` or `units` folder, is a link, it
 sweeps nothing through that link and says so. Only one `ti-secrets` or `ti-unlock` runs

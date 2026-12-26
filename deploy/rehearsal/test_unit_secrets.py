@@ -422,6 +422,24 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         # The rest of the tmpfs is still swept.
         self.assertFalse((self.run / ".secrets.env.new.KILLED").exists())
 
+    def test_the_sweep_skips_an_accounts_folder_that_is_a_link(self):
+        # Fail closed: an accounts/ that is a link is not swept through.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        outside = self.folder / "outside-accounts"
+        outside.mkdir()
+        (outside / ".boost.env.new.X").write_text("kept\n")
+        accounts = self.run / "accounts"
+        if accounts.is_dir() and not accounts.is_symlink():
+            for p in accounts.iterdir():
+                p.unlink()
+            accounts.rmdir()
+        accounts.symlink_to(outside)
+        (self.run / ".secrets.env.new.KILLED").write_text("x\n")
+        result = self.ok(self.command("sweep_stale_temps"))
+        self.assertEqual((outside / ".boost.env.new.X").read_text(), "kept\n")
+        self.assertIn(str(accounts) + " is a link", result.stderr)
+        self.assertFalse((self.run / ".secrets.env.new.KILLED").exists())
+
     def test_the_sweep_skips_everything_when_the_tmpfs_is_a_link(self):
         outside = self.folder / "outside"
         (outside / "units").mkdir(parents=True)
