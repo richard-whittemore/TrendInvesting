@@ -426,6 +426,27 @@ and after a crash.
     the relay records the order `at-broker` before it stops;
     `test_a_damaged_decision_line_stops_the_relay_as_an_invalid_record_naming_it`:
     a damaged decisions line stops the relay naming it.
+    `adapter/ibkr/tests/test_loop.py`,
+    `test_a_queued_retirement_is_checked_at_ibkr_before_it_is_sent`,
+    `test_an_urgent_named_retirement_queued_in_the_drain_of_its_extra_snapshot_is_checked_at_ibkr`,
+    `test_a_queued_retirement_stopped_part_way_through_its_check_is_never_sent`,
+    `test_a_queued_retirement_found_at_ibkr_stops_at_every_start_until_sent`,
+    `test_a_queued_retirement_found_at_ibkr_is_settled_by_sent_with_no_input_waiting`
+    and `test_a_queued_retirement_found_at_ibkr_stops_again_after_sent_stopped_part_way`:
+    a queued retirement IBKR shows is kept, unsent, and the adapter stops at
+    it at every start until `--sent`;
+    `test_a_queued_retirement_waits_until_ibkr_can_be_read_on_a_reconciled_link`,
+    `test_a_queued_retirement_whose_ibkr_read_is_cut_off_is_held_and_counted`,
+    `test_a_queued_retirement_whose_ibkr_read_fails_stops_with_it_kept`
+    and `test_a_queued_retirement_the_relay_cannot_name_stops_before_it_is_sent`:
+    it is never sent on a read not made in full on a reconciled link, nor
+    when the relay cannot match it to one order;
+    `test_a_pending_retirement_is_asked_for_again_byte_for_byte` and
+    `test_a_report_on_an_order_whose_retirement_was_delivered_reaches_the_engine_and_stops_the_adapter`
+    pin the stated limit and the adapter's side of the engine's backstop.
+    `adapter/ibkr/tests/test_relay.py`,
+    `test_check_queued_retirement_follows_the_closed_table_on_the_last_decision_and_the_mark`:
+    the relay's own record is matched before IBKR is read.
     `cmd/operator`, `TestTheApprovalReadsTheAdaptersSettlementOfANeverSentSale`,
     and `internal/restart`,
     `TestASaleTheAdapterNeverSentIsNotAttemptedOnceSettled`,

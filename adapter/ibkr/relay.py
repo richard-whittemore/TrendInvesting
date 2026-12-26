@@ -62,6 +62,18 @@ raises HandoverUnconfirmed (NeverSentAtBroker) and stops for a person, who
 marks it sent once IBKR is checked. The engine still holds a never-sent
 order as working: nothing at IBKR will ever report on it.
 
+A retirement queued in the outbox is checked at IBKR again just before it
+is sent, once the input that released it is no longer awaiting its reply
+(Relay.check_queued_retirement; ADR 0026, amended 2026-10-22, "The
+adapter", and its note of 2026-12-26). The relay's own record is read
+first; then IBKR's open orders and executions are read afresh, only on a
+link up and reconciled and unchanged through the read (ADR 0025 point 5).
+An order the record or IBKR shows is recorded at the broker, its
+retirement kept queued and unsent, and the relay stops at it at every start
+until the owner's `resolve ... --sent` strikes it off; a read that cannot
+be made in full holds it unsent; one the relay cannot match to one order and
+its retiring input stops for a person with nothing read, sent or struck.
+
 A sender whose send raises a HandoverUnconfirmed with handed_over False
 says nothing reached the broker (the real client's socket closed before
 placeOrder): the order stays marked about to be sent, and the relay records
@@ -1441,7 +1453,12 @@ class Relay:
     broker_orders returns IBKR's open orders and executions
     (orders.BrokerOrders, as orders.collect_broker_orders builds it); an
     open order or execution in either list carrying a released order's client
-    order ID means the broker already has that order. to_request maps a
+    order ID means the broker already has that order. It is also read
+    afresh for each queued retirement before it is sent
+    (check_queued_retirement), so it must raise NotConnected, NotReconciled
+    or BrokerOrdersIncomplete, never return, for a read not made in full on
+    a link reconciled and unchanged through it (ADR 0025 point 5; ADR 0026,
+    note of 2026-12-26). to_request maps a
     released order's payload and the session it was released in (its
     input's recorded_at as a New York date, None when that cannot be read;
     docs/manual/paper-trading.md, "A paper day")
@@ -2061,7 +2078,9 @@ def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=
     if mark in (NEVER_SENT, AT_BROKER) and decision == DECIDE_SENT:
         # IBKR shows the order after all (NeverSentAtBroker), so it was
         # sent. It is marked AT_BROKER durably first, the mark the relay
-        # stops at on every start (finishing the strike: _record_at_broker),
+        # stops at on every start (finishing the strike: _record_at_broker;
+        # or, for a retirement kept queued, at the check before it is sent:
+        # Relay.check_queued_retirement, ADR 0026, note of 2026-12-26),
         # so a stop or a failed write at any later step leaves no settlement
         # reading it as never sent and no retirement of it deliverable; then
         # the owner's finding is recorded; then any retirement of it a stop
@@ -2131,7 +2150,9 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     the decisions, then the order marked never sent, so a stop before the
     mark retires the order again with no second record, and the relay passes
     over an order marked never sent, as any other, only while IBKR shows
-    nothing under its tag. order is the release's payload; reason is
+    nothing under its tag. The queued refusal is checked at IBKR again
+    before it is sent (Relay.check_queued_retirement; ADR 0026, note of
+    2026-12-26). order is the release's payload; reason is
     RETIRED_SESSION_OVER (by the adapter) or RETIRED_BY_OWNER (by the owner,
     named); detail what refused it or why the owner retired it; at when;
     today the session it was judged in; input_id the input awaiting its
@@ -2244,7 +2265,10 @@ def _record_at_broker(pending, cid, input_id, now, today):
     failed write after any one of the three leaves the order readable as at
     the broker: no settlement of an ended run reads it as never sent
     (settle_ended_run, earlier_run), the relay stops at it on every start
-    until the owner marks it sent, and each such start, or the owner's
+    until the owner marks it sent (a retirement kept queued by
+    Relay.check_queued_retirement, which records with
+    _record_found_at_broker alone, brings each start to that stop before it
+    is sent), and each such start, or the owner's
     --sent (_resolve), finishes what the stop left: a write already made is
     not made again, and the strike is repeated. An order marked AT_BROKER
     whose last decision is the owner's --sent for input_id is one a stop
