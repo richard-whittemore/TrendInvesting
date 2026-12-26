@@ -316,11 +316,14 @@ def verify(path, key="rows"):
     exception and message. Used where a recording is checked and not used, as when a rerun or another job's
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
 
-    iter_rows refuses some files read accepts (a repeated field, say) and stops on some text read reports
-    as Corrupt (text that is not UTF-8, or nested too deeply), so any refusal of iter_rows is decided by
-    read itself: only a recording that fails the row-at-a-time check is ever read whole."""
+    iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
+    Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
+    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. Only a
+    recording that fails the row-at-a-time check is read whole: once by read here, and once more before
+    that, inside iter_rows, when its layout is not write's (or it holds no rows list) and no row was
+    yielded. The two reads follow one another, so the peak is one whole read."""
     try:
         for _ in iter_rows(path, {}, key):
             pass
-    except (Corrupt, ValueError, RecursionError):
+    except (Corrupt, ValueError, RecursionError, AttributeError):
         read(path)

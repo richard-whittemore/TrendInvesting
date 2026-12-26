@@ -1250,6 +1250,7 @@ class RecordVerifyTest(unittest.TestCase):
             tampered = json.loads(text)
             tampered["record"]["rows"][-1]["cash_amount"] = 9.0
             repeated = text.replace('"kind": "dividends"', '"kind": "splits", "kind": "dividends"', 1)
+            deep = "[" * 1000000 + "]" * 1000000   # past the decoder's stack limit: RecursionError
             cases = {
                 "intact": text,
                 "a row changed": json.dumps(tampered, sort_keys=True),
@@ -1262,7 +1263,13 @@ class RecordVerifyTest(unittest.TestCase):
                 "a repeated field": repeated,
                 "fields out of order": json.dumps(doc),
                 "too deeply nested": "[" * 100000 + "]" * 100000,
+                "nested too deeply in a row": text.replace('"rows": [', '"rows": [' + deep + ", ", 1),
+                "nested too deeply in a field": text.replace('"kind": "dividends"', '"kind": ' + deep, 1),
             }
+            for name, value in (("a list", [1, 2]), ("a string", "dividends"), ("null", None)):
+                cases["a record that is " + name] = json.dumps(
+                    {"record": value, "sha256": hashlib.sha256(record.canonical(value).encode()).hexdigest()},
+                    sort_keys=True)
             for name, body in cases.items():
                 with self.subTest(case=name):
                     with open(path, "w") as f:
