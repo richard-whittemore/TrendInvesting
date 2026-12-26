@@ -59,7 +59,7 @@ python3 research/edge-search/parity_892_compare.py render
 It prints `wrote .../data/parity-892/paste` and creates, for each of the
 four runs, a folder with two files. It never writes over a file already
 rendered: if `paste` already holds any of them, it stops with exit 2
-before writing anything, and you render into a new folder by naming it
+before writing anything (a write that fails part way, such as a full disk, also exits 2 and removes the files that render wrote), and you render into a new folder by naming it
 (`python3 research/edge-search/parity_892_compare.py render ~/Desktop/Trend_Investing/data/parity-892/paste-2`):
 
 ```

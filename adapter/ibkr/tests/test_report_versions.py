@@ -27,7 +27,7 @@ from test_book_basis import FILL as BOOK_FILL  # noqa: E402
 from test_book_basis import final_hash, run_approval  # noqa: E402
 from engine_double import LoggedEngine  # noqa: E402
 from test_delivery import commit  # noqa: E402
-from test_relay import chained, fill_payload, lifecycle_payload, log_group, log_header  # noqa: E402
+from test_relay import CONFIGURATION, chained, fill_payload, lifecycle_payload, log_group, log_header  # noqa: E402
 import book_basis  # noqa: E402
 import probe  # noqa: E402
 import relay  # noqa: E402
@@ -174,8 +174,11 @@ class ReadersTests(Logs):
 
         def fresh(previous_hash):
             path = self.root / "b.log"
-            path.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 2, {
-                "previous_log": "a.log", "previous_log_final_hash": previous_hash})])), encoding="utf-8")
+            # Placed as the engine places it: straight after the run's
+            # configuration (ADR 0027, amended 2026-10-17).
+            path.write_text(chained([log_header()] + log_group(1, [CONFIGURATION]) + log_group(
+                2, [("input", "operator.run.approved", 2, {
+                    "previous_log": "a.log", "previous_log_final_hash": previous_hash})])), encoding="utf-8")
             return str(path)
         self.assertEqual(len(relay.run_logs(fresh(final_hash(earlier)), today=TODAY)), 2)
         with self.assertRaises(relay.ResolveRefused) as raised:
@@ -290,8 +293,9 @@ class ResolveTests(Logs):
             ("decision", "risk.order.released", 1, {"client_order_id": "tw-1", "quantity": 9, "send": True})])),
             encoding="utf-8")
         fresh = self.root / "b.log"
-        fresh.write_text(chained([log_header()] + log_group(1, [("input", "operator.run.approved", 2, {
-            "previous_log": "a.log", "previous_log_final_hash": final_hash(path)})], at="2026-10-17T14:00:00Z")),
+        fresh.write_text(chained([log_header()] + log_group(1, [CONFIGURATION], at="2026-10-17T14:00:00Z") + log_group(
+            2, [("input", "operator.run.approved", 2, {
+                "previous_log": "a.log", "previous_log_final_hash": final_hash(path)})], at="2026-10-17T14:00:00Z")),
             encoding="utf-8")
         pending = relay.PendingInput(str(self.root / "pending.json"))
         at = "2026-10-17T13:30:00Z"
