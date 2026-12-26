@@ -275,7 +275,8 @@ write an instruction").
 A file the engine has settled (delivered, skipped as a copy or refused)
 stays in the folder. While the run lasts, the engine hashes each file that
 run settled again at every scan, before it delivers anything, and stops the
-run if one changed, is gone or cannot be read, naming it and its hash. The
+run if one changed, is gone, is no longer a regular file (a link is never
+followed) or cannot be read, naming it and its hash. The
 change is never applied. Follow [When a settled record fails its
 check](operator.md#when-a-settled-record-fails-its-check) before starting
 again; that section also says what the check does not cover yet (a restart

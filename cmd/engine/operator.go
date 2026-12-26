@@ -247,16 +247,72 @@ func hashOf(raw []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// rehash returns the hash of the regular file at path without decoding
+// it. It never follows a link (Lstat, then O_NOFOLLOW) and never blocks on
+// a named pipe (O_NONBLOCK), and Fstat on the open file must call it
+// regular, so what is hashed is the entry at that name and nothing it
+// points to (ADR 0026, note of 2026-12-26; docs/manual/operator.md, "When a
+// settled record fails its check"). kind names what stands there instead
+// when that is not a regular file; err is fs.ErrNotExist when nothing does,
+// and any other failure leaves the bytes unread.
+func rehash(path string) (hash, kind string, err error) {
+	if info, err := os.Lstat(path); err != nil {
+		return "", "", err
+	} else if !info.Mode().IsRegular() {
+		return "", entryKind(info.Mode()), nil
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a record in the inbox the operator named with -operator.
+	if errors.Is(err, syscall.ELOOP) {
+		return "", entryKind(fs.ModeSymlink), nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return "", "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", entryKind(info.Mode()), nil
+	}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return "", "", err
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), "", nil
+}
+
+// entryKind names a file type that is not a regular file, as the stop
+// message prints it.
+func entryKind(mode fs.FileMode) string {
+	switch {
+	case mode&fs.ModeSymlink != 0:
+		return "a symbolic link"
+	case mode.IsDir():
+		return "a directory"
+	case mode&fs.ModeNamedPipe != 0:
+		return "a named pipe"
+	case mode&fs.ModeSocket != 0:
+		return "a socket"
+	case mode&fs.ModeDevice != 0:
+		return "a device"
+	default:
+		return "type " + mode.Type().String()
+	}
+}
+
 // checkSettled hashes again every record this run settled, without
 // decoding it, and returns one error naming each that no longer holds the
 // bytes it was settled with; nothing in the scan is then delivered (ADR
 // 0026, note of 2026-12-26; docs/manual/operator.md, "When a settled record
-// fails its check"). A record that is missing or cannot be read cannot be
-// compared, so it stops the run too (fail closed, ADR 0019); since the
+// fails its check"). A record that is missing, is no longer a regular file
+// or cannot be read cannot be compared, so it stops the run too (fail
+// closed, ADR 0019), and a link is never followed (rehash); since the
 // hashes live only in this run, an unreadable record is never compared
 // later, so its refusal has the person compare it by hand. Each failure
-// names its own first step; a changed or unreadable record is then followed
-// by the recovery, which moves the record before its notes.
+// names its own first step; a changed, non-regular or unreadable record is
+// then followed by the recovery, which moves the record before its notes.
 func (b *operatorInbox) checkSettled() error {
 	names := make([]string, 0, len(b.hashes))
 	for name := range b.hashes {
@@ -267,19 +323,23 @@ func (b *operatorInbox) checkSettled() error {
 	moveFirst := false
 	for _, name := range names {
 		recorded := b.hashes[name]
-		raw, err := os.ReadFile(filepath.Join(b.dir, name)) // #nosec G304 -- a record in the inbox the operator named with -operator.
+		now, kind, err := rehash(filepath.Join(b.dir, name))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			failures = append(failures, b.missing(name, recorded))
+		case kind != "":
+			moveFirst = true
+			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s is no longer a regular file (%s) (recorded %s, now: not hashed). "+
+				"It was not followed or read. Move the entry itself, not what it points to (mv moves a link, not its target), as the recovery below says for it", name, kind, recorded))
 		case err != nil:
 			moveFirst = true
 			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s cannot be re-read to check it (%v) (recorded %s, now: unreadable). "+
 				"Its bytes were not compared, and the run stops for a person: nothing checks this record again, at a later scan or at the next start, so do not wait for a later check. "+
 				"First, as root, give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440); then run sha256sum %s and compare it with the recorded hash above (the hex after sha256:); "+
 				"if it differs, or the file still cannot be read, follow the recovery below for it", name, err, recorded, filepath.Join(filepath.Clean(b.dir), name)))
-		case hashOf(raw) != recorded:
+		case now != recorded:
 			moveFirst = true
-			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s changed since it settled (recorded %s, now %s). The change is never applied: if you meant it as an instruction, record it again with operator", name, recorded, hashOf(raw)))
+			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s changed since it settled (recorded %s, now %s). The change is never applied: if you meant it as an instruction, record it again with operator", name, recorded, now))
 		}
 	}
 	if len(failures) == 0 {
@@ -321,7 +381,7 @@ func (b *operatorInbox) notesRule() string {
 // not settled.
 func (b *operatorInbox) recovery() string {
 	old := filepath.Clean(b.dir) + "-old"
-	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed, or that cannot be read and does not match its recorded hash by hand, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
+	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed or is no longer a regular file, and each that could not be re-read and, compared by hand, differs from its recorded hash or still cannot be read, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
 		"Confirm the record is no longer in the inbox before you move its notes; if mv -n left it there because %s already holds that name, move nothing else and ask. "+
 		"Only then move its notes, %s/<file>%s and/or %s, into %s. ",
 		filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old) + b.notesRule()

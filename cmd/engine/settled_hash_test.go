@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -66,64 +67,158 @@ func TestASettledRecordEditedByHandStopsTheRun(t *testing.T) {
 	}
 }
 
-// A settled record that is gone from the inbox, or that the engine can no
-// longer read, cannot be compared, so the run stops before anything in that
-// scan is delivered (fail closed, ADR 0019), with a recovery worded for the
-// case (docs/manual/operator.md, "When a settled record fails its check"): a
-// missing record is already out of the inbox, so a copy renamed within it
-// moves first and then its notes; an unreadable one gets its owner and mode
-// back first, and the person compares its bytes with the recorded hash by
-// hand, since nothing checks it again, and moves it, record first, unless it
-// matches.
-func TestASettledRecordGoneOrUnreadableStopsTheRun(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		want []string
-		lose func(t *testing.T, path string)
-	}{
-		{"Removed", []string{"is missing", "now: missing", "the record is already out of the inbox",
-			"if it was renamed within the inbox, move that file into", "then move its notes"}, func(t *testing.T, path string) {
+// settledThenLost delivers a.json, lets lose change what stands at its
+// name, writes a new record 0.json that sorts before it, and sends the next
+// adapter input. It returns the stop, after checking the refusal names the
+// file, its recorded hash and the notes rule, and that nothing in that scan
+// was delivered (docs/manual/operator.md, "When a settled record fails its
+// check").
+func settledThenLost(t *testing.T, lose func(t *testing.T, d *deliveryRun, path string)) (*deliveryRun, error) {
+	t.Helper()
+	on := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
+	later := operatorRecord(t, on.At.Add(time.Hour))
+	d := startDeliveryRun(t, deliveryOptions(t))
+	path := filepath.Join(d.inbox.dir, "a.json")
+	writeFile(t, path, string(on.Encode()))
+	d.exchange(t, "first", on.ID, "first")
+	lose(t, d, path)
+	writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(later.Encode()))
+	d.exchange(t, "next")
+	err := d.guard.failure()
+	requireText(t, err, "a.json", sha(string(on.Encode())), "never decoded or applied again",
+		"Checking the switch", "Never move a note alone", "When a settled record fails its check")
+	if err != nil && (strings.Contains(err.Error(), "next check") || strings.Contains(err.Error(), "still fails its check")) {
+		t.Errorf("the refusal promises a later check of the record that this build never makes (fail closed, ADR 0019): %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "Do not move its notes") {
+		t.Errorf("the refusal leaves the notes in place, so a half-done recovery would stop for good: %v", err)
+	}
+	d.checkNotes(t, "0.json", false)
+	return d, err
+}
+
+// A settled record removed from the inbox, or renamed within it, cannot be
+// compared, so the run stops before anything in that scan is delivered
+// (fail closed, ADR 0019). The record is already out of the inbox, so the
+// recovery moves a copy renamed within it first and then the notes; the
+// renamed copy is never delivered (docs/manual/operator.md, "When a settled
+// record fails its check").
+func TestARemovedSettledRecordStopsTheRun(t *testing.T) {
+	want := []string{"is missing (recorded " + "sha256:", "now: missing)", "the record is already out of the inbox",
+		"if it was renamed within the inbox, move that file into", "then move its notes"}
+	t.Run("Removed", func(t *testing.T) {
+		_, err := settledThenLost(t, func(t *testing.T, _ *deliveryRun, path string) {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-		}},
-		{"Unreadable", append([]string{"cannot be re-read to check it", "now: unreadable",
-			"give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440)",
-			"the run stops for a person", "nothing checks this record again", "do not wait for a later check",
-			"sha256sum ", "compare it with the recorded hash above", "if it differs, or the file still cannot be read, follow the recovery below for it"},
-			recoveryPhrases...), func(t *testing.T, path string) {
-			if os.Geteuid() == 0 {
-				t.Skip("root reads any file")
-			}
-			if err := os.Chmod(path, 0o000); err != nil {
+		})
+		requireText(t, err, want...)
+	})
+	t.Run("RenamedWithinTheInbox", func(t *testing.T) {
+		d, err := settledThenLost(t, func(t *testing.T, _ *deliveryRun, path string) {
+			if err := os.Rename(path, filepath.Join(filepath.Dir(path), "b.json")); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		})
+		requireText(t, err, want...)
+		d.checkNotes(t, "b.json", false)
+	})
+}
+
+// A settled name that no longer holds a regular file (a symbolic link, even
+// to identical bytes, a directory or a named pipe) stops the run without
+// following the link or blocking on the pipe: the check opens the name with
+// O_NOFOLLOW|O_NONBLOCK and refuses what Fstat does not call regular (ADR
+// 0026, note of 2026-12-26; docs/manual/operator.md, "When a settled record
+// fails its check").
+func TestASettledRecordReplacedByALinkStopsTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		replace    func(t *testing.T, path string)
+	}{
+		{"SymlinkToIdenticalBytes", "a symbolic link", func(t *testing.T, path string) {
+			raw, err := os.ReadFile(path) // #nosec G304 -- a test file.
+			if err != nil {
+				t.Fatal(err)
+			}
+			twin := filepath.Join(t.TempDir(), "twin.json")
+			writeFile(t, twin, string(raw))
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(twin, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"Directory", "a directory", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"NamedPipe", "a named pipe", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			on := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
-			later := operatorRecord(t, on.At.Add(time.Hour))
 			d := startDeliveryRun(t, deliveryOptions(t))
 			path := filepath.Join(d.inbox.dir, "a.json")
 			writeFile(t, path, string(on.Encode()))
 			d.exchange(t, "first", on.ID, "first")
-			tc.lose(t, path)
-			writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(later.Encode()))
-			d.exchange(t, "next")
+			tc.replace(t, path)
+			input := adapterInput(t, "next", uint64(len(inputIDs(d.recorder)))+1, flexHash)
+			done := make(chan error, 1)
+			go func() {
+				_, err := d.decide(t.Context(), input)
+				done <- err
+			}()
+			select {
+			case decided := <-done:
+				if decided == nil {
+					t.Error("the adapter's input was answered past a settled name that is not a regular file")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the check blocked on the settled name instead of refusing it")
+			}
 			err := d.guard.failure()
-			requireText(t, err, "a.json", sha(string(on.Encode())), "never decoded or applied again",
-				"Checking the switch", "Never move a note alone", "When a settled record fails its check")
-			requireText(t, err, tc.want...)
-			if err != nil && (strings.Contains(err.Error(), "next check") || strings.Contains(err.Error(), "still fails its check")) {
-				t.Errorf("the refusal promises a later check of the record that this build never makes (fail closed, ADR 0019): %v", err)
-			}
-			if err != nil && strings.Contains(err.Error(), "Do not move its notes") {
-				t.Errorf("the refusal leaves the notes in place, so a half-done recovery would stop for good: %v", err)
-			}
-			d.checkNotes(t, "0.json", false)
+			requireText(t, err, "a.json", "is no longer a regular file ("+tc.kind+")",
+				"(recorded "+sha(string(on.Encode()))+", now: not hashed)",
+				"the entry itself, not what it points to", "never decoded or applied again", "When a settled record fails its check")
+			requireText(t, err, recoveryPhrases...)
 		})
 	}
+}
+
+// A settled record the engine can no longer open or read cannot be
+// compared, so the run stops (fail closed, ADR 0019). Its owner and mode
+// come back first; since nothing checks it again, the person compares its
+// bytes with the recorded hash by hand and, if they differ or it still
+// cannot be read, moves it, record first (docs/manual/operator.md, "When a
+// settled record fails its check").
+func TestAnUnreadableSettledRecordStopsTheRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	_, err := settledThenLost(t, func(t *testing.T, _ *deliveryRun, path string) {
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	})
+	requireText(t, err, "cannot be re-read to check it (", "now: unreadable)",
+		"give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440)",
+		"the run stops for a person", "nothing checks this record again", "do not wait for a later check",
+		"sha256sum ", "compare it with the recorded hash above", "if it differs, or the file still cannot be read, follow the recovery below for it",
+		"each that could not be re-read and, compared by hand, differs from its recorded hash or still cannot be read")
+	requireText(t, err, recoveryPhrases...)
 }
 
 // With several settled records, the stop names exactly those that changed,

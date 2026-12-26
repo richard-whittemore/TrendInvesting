@@ -295,7 +295,8 @@ settles is kept in its memory with the SHA-256 of the bytes it decoded. At
 every later scan of that run (the inbox read before an adapter input that
 continues the stream), before anything is delivered, the engine reads each
 of those files again and compares its hash, without decoding it (ADR 0026,
-note of 2026-12-26). When the check fails, nothing in that scan is
+note of 2026-12-26). It never follows a link at a settled name and never
+waits on a named pipe there: what it hashes must be a regular file. When the check fails, nothing in that scan is
 delivered, not even a new file that sorts before the settled one, and the
 run stops for a person. The stop message says `nothing was recorded in this
 exchange`, and nothing of the failed file is ever decoded or applied.
@@ -336,6 +337,14 @@ out of the inbox: if it was renamed within the inbox, move that file into
 To find a renamed copy, compare `sha256sum` of the inbox's `.json` files with
 the recorded hash the message prints. Then move its notes, `<file>.delivered`
 and `<file>.refused` (each one that exists), into `operator-old`.
+
+**A settled file that is no longer a regular file:** `engine: the settled
+operator record <file> is no longer a regular file (<type>) (recorded
+sha256:<a>, now: not hashed)`. Someone replaced it while the engine ran with
+a symbolic link (even one to identical bytes), a directory, a named pipe or
+another entry that is not a regular file. The engine did not follow or read
+it. Follow the recovery above for it, moving the entry itself, not what it
+points to (`mv` moves a link, not its target), and then its notes.
 
 **A settled file that cannot be read:** `engine: the settled operator record
 <file> cannot be re-read to check it (<error>) (recorded sha256:<a>, now:
@@ -1135,6 +1144,7 @@ nothing when it refuses.
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). Stop the adapter, then the engine, first: while the run is up, moving a file it settled stops the run ([When a settled record fails its check](#when-a-settled-record-fails-its-check)). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: the settled operator record <file> changed since it settled (recorded sha256:<a>, now sha256:<b>) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was edited. The change is never decoded or applied | If you meant it, record it again with the tool and [check which switch is in force](#checking-the-switch). Then stop the adapter and the engine, move the record into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: the settled operator record <file> is missing (recorded sha256:<a>, now: missing) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was removed or renamed while the engine ran | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). If the file was renamed within the inbox, move that file into `operator-old` first; then move its notes, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
+| `engine: the settled operator record <file> is no longer a regular file (<type>) (recorded sha256:<a>, now: not hashed) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was replaced by a link, a directory, a named pipe or another entry that is not a regular file. The engine does not follow or read it | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). Move the entry itself (not a link's target) into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: the settled operator record <file> cannot be re-read to check it (...) (recorded sha256:<a>, now: unreadable) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused can no longer be read | Stop the adapter and the engine. Give it back its owner and mode without changing its bytes (`ti-operator:ti-trader`, `0440`). Nothing checks it again, so run `sudo sha256sum <file>` and compare it with the recorded hash; if it differs or the file still cannot be read, move the record first and its notes after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |
 | The engine will not start: `engine: the operator inbox: ...` or `... is not a directory` | Nothing runs | The provisioner creates the folder and the engine's service file passes it as `-operator`: recreate it as "The operator inbox" says, or run `sudo deploy/provision.sh services` again. On a host the provisioner did not set up, correct the `-operator` path you pass |
