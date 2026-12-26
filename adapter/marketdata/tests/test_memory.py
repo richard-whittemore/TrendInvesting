@@ -496,5 +496,35 @@ class ActionsMemoryTest(unittest.TestCase):
         self.assertLess(crowded - quiet, ACTIONS_ALLOWANCE, "momentum peak {:.1f} MB".format(crowded / 1e6))
 
 
+# A recording written whole: about 20 MB of canonical JSON (200,000 synthetic
+# rows). write takes the digest over the canonical encoding and writes the
+# document as each is encoded, so it holds no whole copy of either: its peak
+# above the record itself stays under WRITE_ALLOWANCE, a small fraction of
+# one copy (three whole copies, the text, its bytes and the document, peaked
+# at about three times the record's text).
+WRITE_ROWS = 200000
+WRITE_ALLOWANCE = 2 * 1024 * 1024
+
+
+class RecordWriteMemoryTest(unittest.TestCase):
+    def test_writing_a_large_recording_holds_no_whole_copy_of_it(self):
+        bars = [{"T": "X{:06d}".format(n), "o": 10.0 + n, "h": 11.0 + n, "l": 9.0 + n, "c": 10.5 + n,
+                 "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": 1767225600000} for n in range(WRITE_ROWS)]
+        rec = {"kind": "grouped", "source": "synthetic", "session": "2026-01-02",
+               "fetched_at": "2026-01-02T21:05:00Z", "adjusted": False, "bars": bars}
+        size = len(record.canonical(rec))
+        self.assertGreater(size, 20 * 1000 * 1000)
+        with tempfile.TemporaryDirectory() as d:
+            tracemalloc.start()
+            try:
+                tracemalloc.reset_peak()
+                record.write(d, rec)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        print("record.write peak: {:.2f} MB for {:.1f} MB of text".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, WRITE_ALLOWANCE, "write peak {:.1f} MB".format(peak / 1e6))
+
+
 if __name__ == "__main__":
     unittest.main()
