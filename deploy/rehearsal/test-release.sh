@@ -3991,6 +3991,38 @@ for end in killed unflushed; do
     on "the rollback of an install $end at its end, after $next" v1.0.0 v1.0.0
   done
 done
+# When that finished install's moved.next is there but cannot be read, what it
+# moved is not known, so the older moved for the same two builds is not
+# trusted: it goes, the next rollback is refused and a repeat of the tag counts
+# every program. With no moved.next, moved is that install's own and stays.
+for list in unreadable absent; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  expect "a whole install not flushed at its end, moved.next $list" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+  park_original "a whole install not flushed at its end, moved.next $list"
+  if test "$list" = unreadable; then
+    : >"$TI_PREFIX/releases/moved.next"
+  else
+    mv "$TI_PREFIX/releases/moved.next" "$TI_PREFIX/releases/moved"
+  fi
+  expect "v1.2.0 put back, moved.next $list" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run v1.2.0)"
+  says "v1.2.0 put back, moved.next $list" "the previous build (v1.1.0) was put back"
+  on "v1.2.0 put back, moved.next $list" v1.1.0 v1.1.0
+  if test "$list" = unreadable; then
+    if test -e "$TI_PREFIX/releases/moved"; then fail "an older moved kept beside an unreadable moved.next"; fi
+    expect "the rollback, moved.next unreadable" 1 "$(run --rollback)"
+    says "the rollback, moved.next unreadable" "a rollback cannot tell what to put back; nothing changed"
+    on "the rollback, moved.next unreadable" v1.1.0 v1.1.0
+    expect "the tag again, moved.next unreadable" 0 "$(run v1.1.0)"
+    expect "the rollback after the tag again" 0 "$(run --rollback)"
+    on "the rollback after the tag again" v1.0.0 v1.0.0
+  else
+    expect "the rollback, moved.next absent" 0 "$(run --rollback)"
+    on "the rollback, moved.next absent" v1.0.0 v1.0.0
+  fi
+done
 # Nor does that older list make the rollback undo more: weekend programs
 # replaced by hand stay when the last install left them alone.
 for away in killed "put back"; do

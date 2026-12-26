@@ -2382,8 +2382,18 @@ if test "$mode" = release; then
   # repeat of $cur that never finished is not that install's: it names a program
   # $cur left on another build or, where moved is for the same two builds, one
   # that neither moved nor the mark names. A finished install's list never does:
-  # beyond its own mark it names only what moved already did.
+  # beyond its own mark it names only what moved already did. A moved.next that
+  # is there but cannot be read may be that install's list, so what it moved is
+  # not known: moved goes too, so the next rollback is refused and a repeat of
+  # $cur counts every program (fail closed, docs/manual/server.md, "Installing
+  # by class"). With no moved.next, moved is that install's own.
   from=$state_previous
+  if moved_toward "$releases/installing" "$from" "$cur" >/dev/null && test -e "$releases/moved.next" \
+    && ! moved_list "$releases/moved.next" >/dev/null && test -e "$releases/moved"; then
+    if ! rm -f "$releases/moved" || ! flush "$releases"; then
+      die "could not remove $releases/moved, which may not say what the last install replaced; nothing installed"
+    fi
+  fi
   if mark=$(moved_toward "$releases/installing" "$from" "$cur") && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
     finished=1
     last=$(moved_between "$releases/moved" "$from" "$cur") || last=
