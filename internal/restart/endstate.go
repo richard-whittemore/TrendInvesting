@@ -1425,6 +1425,10 @@ const pendingCashSettlementMark = ":pending-cash:"
 // logName that does not validate whole, naming the result id and the check
 // it failed. A book stated beside it does not make it safe (ADR 0019, note
 // of 2026-12-25).
+func brokenGroup(logName, id, failed string) error {
+	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
+}
+
 // otherAccountResult refuses a fresh run's approval past reconciliation
 // result id in logName whose account_id is not accountID, the account the
 // approval names: for a log other than a Momentum one that is the caller's
@@ -1432,10 +1436,6 @@ const pendingCashSettlementMark = ":pending-cash:"
 // as broken (ADR 0019, note of 2026-12-25).
 func otherAccountResult(logName, id, resultAccount, accountID string) error {
 	return fmt.Errorf("restart: %s holds reconciliation result %s: its account_id %s is not the account %s the approval names: check the -account value first; if it names this log's account, the log's group is broken and stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, resultAccount, accountID)
-}
-
-func brokenGroup(logName, id, failed string) error {
-	return fmt.Errorf("restart: %s holds a reconciliation group that does not read whole: %s: %s; stating the starting book does not get round it: stop for a person; keep the log and the adapter's pending input unchanged (ADR 0019, note of 2026-12-25)", logName, id, failed)
 }
 
 // pendingRefusal states why a fresh run's approval without a starting book
