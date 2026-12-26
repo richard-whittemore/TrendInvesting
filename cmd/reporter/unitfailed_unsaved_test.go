@@ -147,3 +147,28 @@ func TestUnitPagesAndRemindersCarryNoWarningWhenTheSaveWorked(t *testing.T) {
 		t.Errorf("an ntfy page carries the warning with no failed save:\n%s", got)
 	}
 }
+
+// A save that fails inside the firing, on the page's own record, marks the
+// reminder the same firing sends after it.
+func TestAReminderAfterThePagesOwnFailedSaveSaysSo(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	b.u.path = filepath.Join(filepath.Dir(b.u.path), "missing", "unit-failures.json")
+	if b.u.unsaved {
+		t.Fatal("the record was marked unsaved before any save")
+	}
+	b.page(t)
+	if !b.u.unsaved {
+		t.Fatal("the page's own failed save did not mark the record unsaved")
+	}
+	b.r.mu.Lock()
+	b.r.sent = map[string][]string{}
+	b.r.mu.Unlock()
+	b.remind(t, t0.Add(2*time.Hour))
+	form := b.pushover(t)
+	if title := form.Get("title"); !strings.HasPrefix(title, report.StateNotSavedTitle) {
+		t.Errorf("Pushover reminder title = %q, want the not-saved prefix", title)
+	}
+	if got := b.ntfy(); !strings.Contains(got, unsavedNote) {
+		t.Errorf("ntfy reminder does not say the record was not saved:\n%s", got)
+	}
+}
