@@ -826,7 +826,7 @@ when its transaction ID is the execution ID, or a correction of the
 execution, of a fill the chain's logs hold: any fill this run logged, any
 still waiting in the adapter's queue, and any fill an earlier run of the
 chain logged that is stamped at or after either book the check starts from (the previous close,
-and the book the cash was last explained at). It is one list for both
+and the book the cash was last explained at) and was logged after that book. It is one list for both
 comparisons, so a fill stamped between those two books, whose commission is
 already in one book's cash and in the fills counted since the other, is not
 charged a second time in either when IBKR posts its commission a day late
@@ -836,7 +836,9 @@ commission in both figures. A commission posting that names no fill in that
 list is still counted as a cost.
 
 Two cases are not covered yet, and both fail closed: they show a difference
-of the commission, never hide one.
+of the commission and stop the account for a person. (So does a fill logged
+before both books but stamped at or after one, for example one logged
+between the close and the post-close reading.)
 
 - **An earlier run's fill stamped before both books.** It is in neither
   window's fills, so it is not in the list, and a late posting of its
