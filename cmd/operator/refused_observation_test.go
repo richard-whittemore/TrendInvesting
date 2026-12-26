@@ -226,6 +226,19 @@ func TestALogWhoseLineRepeatsAKeyIsRefused(t *testing.T) {
 // cannot be fully validated also stops both starts for a person"; fail
 // closed, AGENTS.md).
 func TestALogOfOnlyARefusalMarkIsNotResumed(t *testing.T) {
+	for name, fragment := range map[string]string{"read in full": "", "behind an overlong fragment": strings.Repeat("x", 8<<20+1)} {
+		t.Run(name, func(t *testing.T) { refuseALoneRefusalMark(t, fragment) })
+	}
+}
+
+// refuseALoneRefusalMark writes a log whose only record is a refusal mark,
+// with no configuration input, followed by fragment, and wants approve to
+// stop for a person on it, never resume it and never refuse it for its
+// identity first: the damaged path rules out a start cut short before the
+// identity check, as the clean path does (docs/manual/restart.md, "A
+// previous run of another account"; ADR 0027, note of 2026-12-25, second).
+func refuseALoneRefusalMark(t *testing.T, fragment string) {
+	t.Helper()
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -244,12 +257,15 @@ func TestALogOfOnlyARefusalMarkIsNotResumed(t *testing.T) {
 	if err := log.Append([]journal.Entry{{Kind: journal.KindInput, Envelope: mark}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := file.WriteString(fragment); err != nil {
+		t.Fatal(err)
+	}
 	_ = file.Close()
 	said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
 	if err == nil {
 		t.Fatalf("approved from a log of only a refusal mark; printed %q", said)
 	}
-	if !strings.Contains(err.Error(), "Stop for a person") || strings.Contains(err.Error(), "resume") {
+	if !strings.Contains(err.Error(), "Stop for a person") || strings.Contains(err.Error(), "resume") || strings.Contains(err.Error(), "refused as the previous run") {
 		t.Errorf("refusal %q, want a stop for a person and no resume", err)
 	}
 	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {

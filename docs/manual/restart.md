@@ -146,7 +146,9 @@ answers: the engine says `<log> refuses a start: the run stopped for a person
 at ...` and stops, whichever log that is. Every start reads every log in the
 folder first, so the message ends `...; every log in the directory is read to
 find the latest run, so no start goes on`. An older log behind a newer run
-stops every start the same way, and is never set aside.
+stops every start the same way, and is never set aside. That stop answers
+ahead of any other log in the folder that cannot be read or is damaged, so
+no message advises setting either log aside.
 
 #### The stop sentence
 
@@ -921,7 +923,7 @@ refuse a fresh run and a resume alike.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: an older log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
+| `... refuses a start: the run stopped for a person at ...; every log in the directory is read to find the latest run, so no start goes on` | Refuses every start, even one from a newer run: a log's committed refusal stops for a person, and the damage after it (a final fragment past the 8 MiB line bound) does not change that, nor does another log in the folder that cannot be read or is damaged. | Stop for a person, as for that refusal above. Keep the log unchanged where it is; do not quarantine it. |
 | `...; every log in the directory is read to find the latest run, so move ..., unchanged, into .../quarantine and start again, never editing or deleting it` | Refuses every start: a log is damaged, or a stray file ends in `.log`. The engine reads only the folder's own logs to find the latest run; it lists `quarantine`'s entries to refuse a Boost start, and a `-resume` reads the start of each entry only to refuse ([A log set aside in quarantine](#a-log-set-aside-in-quarantine)). For Boost, a log left in `quarantine/` refuses every start, and for both strategies a later `-resume` refuses while it sits there, so moving it there and starting again is refused a second time: the message says so. The message also says which older log is never resumed after this: by name when the damaged log's start reads and another log in the folder shares it (a resume of that log), else in general words (if it continued or followed an older log, or you cannot tell). | Durable log runbook, "An unrecoverable log". Never resume a log the message names. Then move the log on to an evidence folder outside the state directory as [A log set aside in quarantine](#a-log-set-aside-in-quarantine) says, before the start. |
 | `... could not be read, as the engine is not permitted to read it` | Refuses every start; the engine never skips it. | Fix the file's owner or mode (it belongs to `ti-trader`) and start again, leaving the log where it is. |
 | `... could not be read, a fault in reading it, such as the disk, ... so it is or may be the latest run, an intact crashed run` | Refuses every start. This includes a stalled read (`multiple Read calls return no data or error`). | Fix the disk and start again, leaving the log where it is, never in `quarantine`. If the disk is written off, follow the give-up steps in the durable log runbook, "A log that cannot be read" (below). |

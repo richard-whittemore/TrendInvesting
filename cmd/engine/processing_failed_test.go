@@ -968,11 +968,13 @@ func TestAnOverlongFragmentWithNoRefusalIsUnrecoverable(t *testing.T) {
 }
 
 // An older log that cannot be read, modified before a log whose committed
-// refusal sits behind an overlong fragment, is superseded by it: that log
-// holds committed records, so the read fault is never described as the
-// latest run (restart.ClassifyReadFault; ADR 0027, note of 2026-12-25,
-// second; docs/runbooks/durable-log.md, "A log that cannot be read").
-func TestAnOlderReadFaultBeforeARefusedDamagedLogIsSuperseded(t *testing.T) {
+// refusal sits behind an overlong fragment, is never called superseded by
+// it: that log's file time dates its damage, not its records, so it proves
+// no order. The read stops for a person on the refusal, with no advice to
+// set either log aside, and hands back no log to replay (ADR 0027, note of
+// 2026-12-25, second; docs/runbooks/durable-log.md, "A log that cannot be
+// read"; fail closed, AGENTS.md).
+func TestAnOlderReadFaultBeforeARefusedDamagedLogStopsForAPerson(t *testing.T) {
 	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
 	log := recoverFile(t, first.logPath)
 	newer := rewriteLog(t, "second.log", log, log.Header, nil, nil)
@@ -990,11 +992,40 @@ func TestAnOlderReadFaultBeforeARefusedDamagedLogIsSuperseded(t *testing.T) {
 		t.Fatal(err)
 	}
 	faultLogRead(t, older, -1, errDiskFault)
-	_, _, err := readLogs(options{logPath: filepath.Join(dir, "next.log")})
+	names, recovered, err := readLogs(options{logPath: filepath.Join(dir, "next.log")})
 	if err == nil {
 		t.Fatal("readLogs went on past a read fault and a committed refusal")
 	}
-	if !errors.Is(err, errDiskFault) || strings.Contains(err.Error(), "is or may be the latest run") || !strings.Contains(err.Error(), "second.log, a log holding a record, was modified after it") {
-		t.Errorf("readLogs = %v, want the older log described as superseded by second.log", err)
+	if names != nil || recovered != nil {
+		t.Errorf("readLogs handed back logs %v (%d recovered) beside its error", names, len(recovered))
+	}
+	assertRefusalStop(t, "read", err)
+	for _, advice := range []string{"was modified after it", "move first.log", "move second.log", "set aside"} {
+		if strings.Contains(err.Error(), advice) {
+			t.Errorf("readLogs = %v, gives set-aside advice %q", err, advice)
+		}
+	}
+}
+
+// A log whose committed refusal sits behind an overlong fragment comes back
+// with no records beside its error, so no caller can take it for a run with
+// records, replay it or date the latest run by it (ADR 0027, note of
+// 2026-12-25, second; fail closed, AGENTS.md).
+func TestARefusedDamagedLogReturnsNoRecords(t *testing.T) {
+	first := refusedObservationLog(t, event.BrokerSnapshotEventType, json.RawMessage(`{}`))
+	log := recoverFile(t, first.logPath)
+	path := rewriteLog(t, "first.log", log, log.Header, nil, nil)
+	appendFragment(t, path, overlongFragments["plain bytes"](recoverFile(t, path)))
+	recovery, err := recoverLogFile(path)
+	var refused *refusedDamagedLogError
+	if !errors.As(err, &refused) {
+		t.Fatalf("recoverLogFile() error = %v, want a refused damaged log", err)
+	}
+	if len(recovery.Entries) != 0 || recovery.FinalRecordHash != "" {
+		t.Errorf("recoverLogFile() returned %d records beside its error", len(recovery.Entries))
+	}
+	names, recovered, err := readLogs(options{logPath: filepath.Join(filepath.Dir(path), "next.log")})
+	if !errors.As(err, &refused) || names != nil || recovered != nil {
+		t.Errorf("readLogs() = %v, %d recovered, %v; want no logs beside the refusal", names, len(recovered), err)
 	}
 }

@@ -429,8 +429,8 @@ whether it is the crashed run. The message says which case it is.
    and `sudo chmod 600` on it. Start again.
 2. **A disk fault on a log that is or may be the latest run** ("it is or may
    be the latest run", given when no log holding a record was modified after
-   it; a log whose committed records hold a refusal that stops both starts,
-   followed by damage, counts as one holding a record): fix the disk the error names and start again, leaving the log where
+   it; a log the engine refuses for any reason never counts as one): fix
+   the disk the error names and start again, leaving the log where
    it is. Never quarantine it while the disk may yet be fixed: it may be the
    intact crashed run. If the disk
    cannot be recovered, the crashed run cannot be resumed, and only then do
@@ -669,6 +669,9 @@ closed. When the log's committed groups hold a refusal that stops both starts
 for a person, that stop still comes first, from the engine and from `operator
 approve`, and the log is not set aside. That holds for an older log behind a
 newer run too: every log in the folder is read to find the latest run, so
-the older log's refusal stops every start. A partial
+the older log's refusal stops every start. It answers ahead of any other
+log's read fault or damage, so neither log is set aside; and such a log never
+counts as a later log holding a record when another log cannot be read,
+since its file time may date the damage, not its records. A partial
 line anywhere but the end is not a torn tail: it is damage, refused as in
 "An unrecoverable log".
