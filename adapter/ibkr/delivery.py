@@ -117,7 +117,8 @@ import re
 from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
-from relay import (LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
+from relay import (_ReadsAsZero, _StatedTwice, _envelope_fault, _stated_float, _stated_once,
+                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
                    _same_json, _shown_id, _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
@@ -462,11 +463,20 @@ class StagedBatch:
                     if wanted(lines):
                         try:
                             text = line.decode("utf-8")
-                            entry = json.loads(text)
+                            entry = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
+                        except _StatedTwice as err:
+                            raise self._invalid("line {} states the field {} twice in one object".format(
+                                lines + 1, err.name)) from None
+                        except _ReadsAsZero as err:
+                            raise self._invalid("line {} states the number {}, which reads as zero".format(
+                                lines + 1, err.token)) from None
                         except ValueError:
                             raise self._invalid("line {} is not JSON".format(lines + 1)) from None
                         if not _is_outbox_entry(entry) or _entry_run(entry) != run:
                             raise self._invalid("line {} is not an outbox entry".format(lines + 1))
+                        fault = _envelope_fault(entry)
+                        if fault is not None:
+                            raise self._invalid("line {}'s envelope {}".format(lines + 1, fault))
                         try:
                             _text(entry)
                         except ValueError:

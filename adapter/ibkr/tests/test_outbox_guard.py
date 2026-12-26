@@ -1963,3 +1963,155 @@ class StagedShapeAtStartTests(unittest.TestCase):
                 stage(loop, [snapshot(), entry], 1, encode=lambda e: json.dumps(e).replace('"TOKEN"', token))
                 self.refused(loop.delivery.staged.path, "line 2 holds a number the adapter never writes",
                              exception=delivery.DeliveryRecordInvalid)
+
+
+
+def with_token(value, token):
+    """value's JSON with each "TOKEN" string written as the bare number token."""
+    return json.dumps(value).replace('"TOKEN"', token)
+
+
+def unreadable_snapshot(component, fields, ident="daily"):
+    """A broker snapshot listing component unreadable, its balance fields holding TOKEN (ADR 0019)."""
+    entry = snapshot(ident)
+    entry["payload"]["unreadable"] = [component]
+    entry["payload"].update({field: "TOKEN" for field in fields})
+    return entry
+
+
+class RawNumberGuardTests(unittest.TestCase):
+    """A saved nonzero number that reads as zero stops the start and the turn for a person, through the guard.
+
+    The loaders refuse it before anything judges, strikes, records or sends,
+    so the stop names the file and the token, never the zero rule, and the
+    next start stops on the same files (fail closed, AGENTS.md; ADR 0019;
+    docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+
+    fresh = StartTests.fresh
+    waiting = StartTests.waiting
+    refused = StartTests.refused
+    started = RunningTests.started
+    stopped = RunningTests.stopped
+
+    def write(self, location, entry, token):
+        """Save entry with its "TOKEN" values written as token, in the outbox or as the pending input."""
+        if location == "outbox":
+            Path(self.loop.outbox.path).write_text(with_token([entry], token))
+            return self.loop.outbox.path
+        envelope = self.waiting(entry)
+        Path(self.loop.pending.path).write_text(with_token(envelope, token))
+        return self.loop.pending.path
+
+    def refused_at_start_and_running(self, location, entry, token):
+        """Each stops loader-first naming the file and the token; after the running stop a restart stops too."""
+        self.fresh()
+        said = f"{self.write(location, entry, token)} states the number {token}, which reads as zero"
+        message = self.refused(said)
+        self.assertTrue(message.startswith(said), message)
+        self.assertNotIn("zero rule", message)
+        if location == "pending":
+            # The handover check cannot read the input either, so the stop
+            # sends the person to IBKR for any order it released.
+            self.assertIn(f"pending input could not be read to check released orders: {said}; "
+                          + outbox_guard._CHECK_ANY, message)
+        self.loop.close()
+        self.started()
+        said = f"{self.write(location, entry, token)} states the number {token}, which reads as zero"
+        # stopped() restarts on the same files and requires the same stop, files unchanged.
+        message = self.stopped(said, "could not be read")
+        self.assertNotIn("zero rule", message)
+
+    def test_underflowing_amount_in_outbox_refused_at_start_and_while_running(self):
+        # A readable amount of a reading or a snapshot, either sign.
+        for token in ("1e-400", "-1e-400"):
+            for entry in (reading(excess="TOKEN"), snapshot(excess="TOKEN")):
+                with self.subTest(token=token, kind=entry["event_type"]):
+                    self.refused_at_start_and_running("outbox", entry, token)
+
+    def test_underflowing_amount_in_pending_refused_with_check_ibkr_line(self):
+        for token in ("1e-400", "-1e-400"):
+            for entry in (reading(nl="TOKEN"), snapshot(nl="TOKEN")):
+                with self.subTest(token=token, kind=entry["event_type"]):
+                    self.refused_at_start_and_running("pending", entry, token)
+
+    def test_underflowing_placeholder_in_outbox_refused_before_urgent_strike(self):
+        # An urgent snapshot is struck by its cleanup (urgent_snapshot.UrgentSnapshots.drop_unsent),
+        # which no_effects spies on, as it does every strike.
+        for token in ("1e-400", "-1e-400"):
+            for urgent in (True, False):
+                with self.subTest(token=token, urgent=urgent):
+                    entry = unreadable_snapshot("excess-liquidity", ["excess_liquidity"])
+                    if urgent:
+                        entry.pop("run")
+                        entry["id"] += ID_SUFFIX
+                    self.refused_at_start_and_running("outbox", entry, token)
+
+    def test_underflowing_placeholder_in_pending_refused(self):
+        for token in ("1e-400", "-1e-400"):
+            for close in (False, True):
+                with self.subTest(token=token, close=close):
+                    entry = unreadable_snapshot("net-liquidation", ["net_liquidation", "read_net_liquidation"])
+                    entry["payload"]["as_of_close"] = close
+                    self.refused_at_start_and_running("pending", entry, token)
+
+    def test_underflowing_account_figure_refused(self):
+        # A true zero is a balance for an account snapshot, so no zero rule could catch it.
+        for location in ("outbox", "pending"):
+            for field in ("net_liquidation", "settled_cash", "total_cash"):
+                with self.subTest(location=location, field=field):
+                    self.refused_at_start_and_running(location, account(version=4, **{field: "TOKEN"}), "1e-400")
+
+    def test_subnormal_overflow_and_nan_keep_their_named_refusals(self):
+        # Not numbers that read as zero: the loaders keep them and the guard names the entry.
+        for token in ("1e-320", "1e400", "NaN"):
+            for location in ("outbox", "pending"):
+                with self.subTest(token=token, location=location):
+                    entry = snapshot(excess="TOKEN")
+                    self.fresh()
+                    self.write(location, entry, token)
+                    message = self.refused("daily", location, "cannot be judged", "excess_liquidity")
+                    self.assertNotIn("reads as zero", message)
+                    self.loop.close()
+                    self.started()
+                    self.write(location, entry, token)
+                    message = self.stopped("daily", location, "cannot be judged", "excess_liquidity")
+                    self.assertNotIn("reads as zero", message)
+
+    def test_payload_case_variants_refused_in_each_file_kind(self):
+        variants = (("excess_liquidity", "Excess_Liquidity"), ("unreadable", "Unreadable"),
+                    ("excess_liquidity", "exce\u017f\u017f_liquidity"), ("as_of_close", "AS_OF_CLOSE"))
+        for name, variant in variants:
+            for location in ("outbox", "pending", "staged"):
+                with self.subTest(variant=variant, location=location):
+                    entry = snapshot()
+                    entry["payload"][variant] = entry["payload"].pop(name)
+                    said = f"{name} is stated in another case"
+                    self.fresh()
+                    if location == "staged":
+                        stage(self.loop, [entry])
+                    else:
+                        self.write(location, entry, "0")
+                    self.refused("daily", said)
+                    if location == "staged":
+                        # The running check reads the pending input and the outbox only.
+                        continue
+                    self.loop.close()
+                    self.started()
+                    self.write(location, entry, "0")
+                    self.stopped("daily", said)
+
+    def test_folded_envelope_names_stop_the_turn_and_the_restart(self):
+        # The engine matches a frame's names case-insensitively, so two envelope
+        # names that fold together are read as one field (relay._envelope_fault).
+        for name, variant in (("type", "Type"), ("payload", "Payload")):
+            with self.subTest(variant=variant):
+                entry = snapshot("stream")
+                entry.pop("run")
+                payload = json.loads(json.dumps(entry["payload"]))
+                entry["envelope"] = fixtures._envelope(BROKER_SNAPSHOT_TYPE, 2, entry["id"], AT, payload, 1)
+                entry["envelope"][variant] = entry["envelope"][name]
+                self.started()
+                Path(self.loop.outbox.path).write_text(json.dumps([entry]))
+                self.stopped("element 1's envelope states", "more than once under the engine's case-insensitive "
+                             "match", "could not be read")

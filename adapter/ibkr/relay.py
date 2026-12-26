@@ -706,6 +706,46 @@ def _stated_once(pairs):
     return entry
 
 
+class _ReadsAsZero(ValueError):
+    """A number token states a nonzero digit but reads as zero; token is the text, cut to 40 characters and marked with its full length when longer."""
+
+    def __init__(self, token):
+        super().__init__(token)
+        self.token = token if len(token) <= 40 else "{}\u2026 ({} characters)".format(token[:40], len(token))
+
+
+def _stated_float(text):
+    """json's parse_float for saved inputs: the float text states, unless a nonzero number reads as zero.
+
+    1e-400 reads as 0.0, and every check after the load would judge it a
+    stated zero, or a zero placeholder for a balance that could not be read
+    (fail closed, AGENTS.md; ADR 0019, "An unavailable balance is not zero";
+    docs/manual/ibkr-adapter.md, "The margin ratio"). No writer of these files
+    writes such a token: json.dumps writes a float's shortest text.
+    """
+    value = float(text)
+    if value == 0 and any(c in "123456789" for c in re.split("[eE]", text, maxsplit=1)[0]):
+        raise _ReadsAsZero(text)
+    return value
+
+
+def _reads_as_zero(path, err):
+    return "{} states the number {}, which reads as zero".format(path, err.token)
+
+
+def _envelope_fault(entry):
+    """Why a stream entry's envelope names could be read as other fields by the engine, else None.
+
+    The engine matches a frame's field names case-insensitively and refuses
+    a frame stating one name twice under that match, which stops the run;
+    the adapter refuses the entry first (fail closed, AGENTS.md; ADR 0015).
+    """
+    envelope = entry.get("envelope") if isinstance(entry, dict) else None
+    if not isinstance(envelope, dict):
+        return None
+    return engine_log._key_fault(list(envelope.items()), _shown_name)
+
+
 def _strict_loads(text):
     """json.loads with every object read by _stated_once."""
     return json.loads(text, object_pairs_hook=_stated_once)
@@ -762,13 +802,16 @@ class Outbox:
             return [], None
         try:
             text = data.decode("utf-8")
-            entries = _strict_loads(text)
+            entries = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.path, err)) from None
         if not isinstance(entries, list) or not all(_is_outbox_entry(e) for e in entries):
             raise OutboxInvalid("{} is not a list of inputs as the adapter records them".format(self.path))
+        _refuse_folded_envelopes(self.path, entries)
         if len({e["id"] for e in entries}) != len(entries):
             raise OutboxInvalid("{} names one input twice".format(self.path))
         return entries, text
@@ -784,10 +827,16 @@ class Outbox:
         with is never recorded.
         """
         with self._locked():
-            merged = self.load() + list(entries)
+            new = list(entries)
+            merged = self.load() + new
             if not all(_is_outbox_entry(e) for e in merged):
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
+            for entry in new:
+                fault = _envelope_fault(entry)
+                if fault is not None:
+                    raise OutboxInvalid("an input for {} has an envelope that {}; nothing was recorded".format(
+                        self.path, fault))
             if len({e["id"] for e in merged}) != len(merged):
                 raise OutboxInvalid("an input for {} names an input the outbox or the same write already names; "
                                     "nothing was recorded".format(self.path))
@@ -803,7 +852,7 @@ class Outbox:
             entries = self.load()
             if any(e["id"] == entry["id"] for e in entries):
                 return False
-            if not _is_outbox_entry(entry):
+            if not _is_outbox_entry(entry) or _envelope_fault(entry) is not None:
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
             self._write(entries + [entry])
@@ -929,9 +978,11 @@ class PendingInput:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                return json.load(f, parse_float=_stated_float)
         except FileNotFoundError:
             return None
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
     def save(self, envelope):
         # No fallback encoder: the input is asked for again exactly as it was
@@ -3885,6 +3936,14 @@ def _is_outbox_entry(entry):
         k in envelope and _same_json(envelope[k], entry[f]) for k, f in (
             ("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
             ("event_time", "event_time"), ("payload", "payload")))
+
+
+def _refuse_folded_envelopes(path, entries):
+    """OutboxInvalid naming the first of entries (element N, from 1) whose envelope names fold (_envelope_fault)."""
+    for n, entry in enumerate(entries, 1):
+        fault = _envelope_fault(entry)
+        if fault is not None:
+            raise OutboxInvalid("{} element {}'s envelope {}".format(path, n, fault))
 
 
 def _same_json(a, b):
