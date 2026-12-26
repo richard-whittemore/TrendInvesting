@@ -635,6 +635,27 @@ seconds (10) after the first interrupting signal. The runner itself stays
 blocked until the reader drains or closes, and its temporary folders linger
 until then. `make parallel-tests-test` runs its tests.
 
+### Sharded Go tests
+
+`make test` runs the Go tests through `scripts/go-test-shards/run.py`.
+`cmd/engine`'s tests, one package, took most of `go test`'s 20-minute
+per-package timeout on CI's amd64 runner, all in one process. So the runner
+lists that package's top-level tests (`go test -list .`), splits them
+round-robin in name order into `ENGINE_TEST_SHARDS` groups (4 by default;
+set it on make's command line), and runs each group as its own
+`go test -run '^(...)$'` process, at the same time as one `go test` of every
+other package. Each shard is a process of its own, so a test that swaps a
+package-level hook shares it with no test of another shard; within a shard
+the tests run one at a time as before. Every invocation keeps the race
+detector, `-covermode=atomic` and the 20-minute timeout.
+
+The run fails closed: it stops before any test starts unless every listed
+test is in exactly one shard and no shard is empty or names a test the
+listing does not hold, and it fails if any invocation fails. The coverage
+profiles are merged into `coverage.out`, each block's counters summed, so
+`make coverage` reads it as one run's. Standard library only;
+`make go-test-shards-test` runs its tests.
+
 ## The uncovered-branch audit
 
 A coverage percentage cannot detect a branch that has become unreachable: dead code raises the denominator and moves the score by a fraction of a point, so a defect that makes a path impossible to execute — and any second defect sitting on that path — passes a coverage floor unremarked. That has happened here twice.
