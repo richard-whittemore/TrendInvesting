@@ -33,6 +33,8 @@ type labelBench struct {
 	paths   []string
 	env     map[string]string
 	through http.RoundTripper
+	// noCancel makes every Pushover cancel go unanswered.
+	noCancel bool
 }
 
 func newLabelBench(t *testing.T, channels string) *labelBench {
@@ -57,13 +59,21 @@ func (lb *labelBench) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Host == "api.pushover.net" {
 		lb.mu.Lock()
 		lb.paths = append(lb.paths, req.URL.Path)
+		noCancel := lb.noCancel
 		lb.mu.Unlock()
+		if noCancel && strings.HasSuffix(req.URL.Path, "/cancel.json") {
+			return nil, errors.New("synthetic: the cancel got no answer")
+		}
 	}
 	return lb.through.RoundTrip(req)
 }
 
-func (lb *labelBench) fire(n int) error {
-	at := t0.Add(time.Duration(n) * defaultRepeatInterval)
+func (lb *labelBench) fire(n int) error { return lb.fireAfter(n, 0) }
+
+// fireAfter fires late by extra, so a firing can fall within the life of an
+// emergency opened two firings before.
+func (lb *labelBench) fireAfter(n int, extra time.Duration) error {
+	at := t0.Add(time.Duration(n)*defaultRepeatInterval + extra)
 	return run(lb.args, env(lb.env), func() time.Time { return at }, io.Discard, &http.Client{Transport: lb})
 }
 
@@ -206,5 +216,113 @@ func TestACorrectedTrackerCountCancelsTheSetAsideEmergency(t *testing.T) {
 	}
 	if receipt() {
 		t.Fatal("the set-aside emergency's receipt is still kept after its cancel")
+	}
+}
+
+// withPushover adds Pushover to the bench's channels.
+func (lb *labelBench) withPushover() {
+	lb.env["TI_PUSHOVER_APP_TOKEN"], lb.env["TI_PUSHOVER_USER_KEY"] = "synthetic", "synthetic"
+}
+
+// sentPaths are the Pushover request paths since the last call.
+func (lb *labelBench) sentPaths() []string {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	paths := lb.paths
+	lb.paths = nil
+	return paths
+}
+
+// asideReceipt is whether the set-aside page's Pushover receipt, and if
+// pending, its cancel request, is kept in the state file.
+func (lb *labelBench) asideReceipt(pending bool) bool {
+	return slices.ContainsFunc(lb.state().Keys, func(k string) bool {
+		ch, key, _ := strings.Cut(k, "|")
+		if pending {
+			ch, pending = strings.CutPrefix(ch, "cancel:")
+			if !pending {
+				return false
+			}
+		}
+		return strings.HasPrefix(ch, "receipt:pushover:") && strings.HasPrefix(key, "channel-refused:")
+	})
+}
+
+// The set-aside emergency is cancelled after the firing's incident pages are
+// delivered, so a cancel with no answer neither delays a page nor stops
+// Pushover before the page is tried (ADR 0019, "Alerting": one channel's
+// fault must not silence another; alerts-and-dashboard.md, "Where alerts
+// go").
+func TestAnUnansweredSetAsideCancelDoesNotStopTheFiringsIncidentPage(t *testing.T) {
+	lb := newLabelBench(t, "ntfy,pushover,"+issuesChannel)
+	lb.withPushover()
+	posted := lb.warmUp()
+	lb.setCount(-1)
+	if err := lb.fire(3); err == nil {
+		t.Fatal("want the firing under the refused count to fail")
+	}
+	if !lb.asideReceipt(false) {
+		t.Fatal("the set-aside page opened no Pushover emergency to cancel")
+	}
+	lb.sentPaths()
+	lb.setCount(posted)
+	lb.refuse, lb.noCancel = true, true
+	err := lb.fire(4)
+	if err == nil {
+		t.Fatal("want the firing with a refused journal and an unanswered cancel to fail")
+	}
+	if strings.Contains(err.Error(), "not tried") {
+		t.Fatalf("an unanswered cancel stopped Pushover before the incident page was tried: %v", err)
+	}
+	paths := lb.sentPaths()
+	if i := slices.Index(paths, "/1/messages.json"); i < 0 || i > slices.Index(paths, "/1/receipts/r/cancel.json") {
+		t.Fatalf("pushover requests %v: want the refused journal's page, then the set-aside cancel", paths)
+	}
+}
+
+// A cancel that fails is reported, and its receipt and cancel request are
+// kept and retried at the next firing, whose label may differ from the
+// page's; the next refused count still pages (alerts-and-dashboard.md,
+// "Paging invariant"; ADR 0019, "Alerting": once per incident, a page is
+// never withheld).
+func TestAFailedSetAsideCancelIsReportedKeptAndRetriedUnderTheOtherLabel(t *testing.T) {
+	lb := newLabelBench(t, "ntfy,pushover,"+issuesChannel)
+	lb.withPushover()
+	posted := lb.warmUp()
+	lb.setCount(-1)
+	lb.refuse = true
+	if err := lb.fire(3); err == nil {
+		t.Fatal("want the firing under the refused count and journal to fail")
+	}
+	if !lb.asideReceipt(false) {
+		t.Fatal("the set-aside page under the instance label opened no Pushover emergency to cancel")
+	}
+	lb.sentPaths()
+	lb.setCount(posted)
+	lb.refuse, lb.noCancel = false, true
+	err := lb.fireAfter(3, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "pushover: cancel the page of channel-refused:boost:") {
+		t.Fatalf("firing with the cancel unanswered: %v, want the failed cancel reported", err)
+	}
+	if !lb.asideReceipt(false) || !lb.asideReceipt(true) {
+		t.Fatal("the failed cancel dropped the set-aside emergency's receipt or its cancel request")
+	}
+	lb.sentPaths()
+	lb.noCancel = false
+	if err := lb.fireAfter(3, 2*time.Minute); err != nil {
+		t.Fatalf("firing with the cancel answered: %v", err)
+	}
+	if paths := lb.sentPaths(); !slices.Contains(paths, "/1/receipts/r/cancel.json") {
+		t.Fatalf("pushover requests %v: the failed cancel was not retried", paths)
+	}
+	if lb.asideReceipt(false) {
+		t.Fatal("the set-aside emergency's receipt is still kept after its retried cancel")
+	}
+	lb.setCount(-1)
+	if err := lb.fire(4); err == nil {
+		t.Fatal("want the firing under the second refused count to fail")
+	}
+	if got := lb.pages(); got != 2 {
+		t.Fatalf("second refused count: %d set-aside pages, want 2: the failed cancel withheld the page", got)
 	}
 }

@@ -358,20 +358,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	if !trackerRefused {
-		// A firing that loads no refused tracker count ends the records
-		// set-aside incident, so the next refused count pages again (ADR 0019,
-		// "Alerting": once per incident, a page is never withheld). The page
-		// went out under whichever label its firing had (the journal's
-		// account, or the instance when the journal was refused), so every
-		// label's page ends, and its emergency is cancelled, not dropped
-		// (alerts-and-dashboard.md, "Paging invariant").
-		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
-			if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, now()); err != nil {
-				failures = append(failures, err)
-			}
-		}
-	}
 	examined := false
 	var forgotten []string
 	withIssueEvidence(senders, *journalPath)
@@ -515,6 +501,24 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				if err := deliver(starting, marked, seen, sent, repeats, at, *repeat, record, policy); err != nil {
 					failures = append(failures, err)
 				}
+			}
+		}
+	}
+	if !trackerRefused {
+		// A firing that loads no refused tracker count ends the records
+		// set-aside incident, so the next refused count pages again (ADR 0019,
+		// "Alerting": once per incident, a page is never withheld). The page
+		// went out under whichever label its firing had (the journal's
+		// account, or the instance when the journal was refused), so every
+		// label's page ends, and its emergency is cancelled, not dropped
+		// (alerts-and-dashboard.md, "Paging invariant"). This firing raised no
+		// such page, so the cancel waits until its pages are delivered: an
+		// unanswered cancel must not delay a page or stop Pushover before the
+		// page is tried (ADR 0019, "Alerting": one channel's fault must not
+		// silence another).
+		for _, key := range recordsAsideKeys(seen, sent, recordsErr) {
+			if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
+				failures = append(failures, err)
 			}
 		}
 	}
