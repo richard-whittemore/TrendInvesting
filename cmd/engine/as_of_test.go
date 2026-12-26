@@ -48,7 +48,7 @@ func TestAsOfMakesJournalDeterministic(t *testing.T) {
 				t.Fatal(err)
 			}
 			hash := event.TargetWeightConfigurationHash(cfg)
-			version := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build")
+			version := event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build")
 			var previous journal.Verification
 			var previousBytes []byte
 			for attempt := range 2 {

@@ -40,7 +40,7 @@ func sessionInputs(t *testing.T, day int, strategyVersion, configurationHash str
 func testIdentity(t *testing.T) (strategyVersion, configurationHash string) {
 	t.Helper()
 	cfg := boostConfiguration(t, boostConfigPath)
-	return event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg)
+	return event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg)
 }
 
 // driveSessions sends days [from, to) over one connection. When logPath is
@@ -663,8 +663,8 @@ func TestAnInstanceLockTheFilesystemCannotTakeRefusesTheStartAndLeavesNoLog(t *t
 func TestAResumeAcrossBuildsNamesTheUpgradeProcedure(t *testing.T) {
 	cfg := boostConfiguration(t, momentumConfigPath)
 	hash := event.TargetWeightConfigurationHash(cfg)
-	old := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "build-1"))
-	next := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "build-2"))
+	old := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "build-1"))
+	next := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "build-2"))
 	err := checkResumable(journal.Recovery{Header: old}, next, event.Envelope{})
 	if err == nil {
 		t.Fatal("checkResumable accepted a log from another build")
@@ -690,8 +690,8 @@ func TestAResumeAcrossBuildsNamesTheUpgradeProcedure(t *testing.T) {
 func TestAChangedStartOutranksABuildChange(t *testing.T) {
 	cfg := boostConfiguration(t, momentumConfigPath)
 	hash := event.TargetWeightConfigurationHash(cfg)
-	old := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "build-1"))
-	next := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "build-2"))
+	old := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "build-1"))
+	next := journal.NewLogHeader(hash, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "build-2"))
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	logged := event.Envelope{EventTime: start, RecordedAt: start}
 	composed := event.Envelope{EventTime: start.Add(time.Second), RecordedAt: start.Add(time.Second)}

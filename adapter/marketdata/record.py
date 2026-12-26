@@ -79,6 +79,12 @@ def canonical(record):
     return json.dumps(record, sort_keys=True, separators=(",", ":"))
 
 
+# The encoder of canonical's text, used by write to encode it a chunk at a
+# time: json.dumps's defaults (ASCII escapes, NaN and Infinity allowed) with
+# canonical's sorted keys and separators.
+_CANONICAL = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+
+
 def filename(record):
     """kind_session.json; a record covering a window (``from``) is named
     kind_from_session.json. FX fetches append their UTC timestamp, per the
@@ -101,16 +107,23 @@ def write(directory, record):
     could not be removed either), and a failure to remove the temporary
     file, with every sync done, raises NotCleanedUp.
     """
-    text = canonical(record)   # fails before any file exists
-    doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},
-                     sort_keys=True)
+    # The digest is taken over the canonical text chunk by chunk, so that
+    # text is never held whole, as a string or as bytes. Encoding the whole
+    # record here fails before any file or directory exists, and so does a
+    # record nested deeper than the interpreter's recursion limit (about
+    # 1,000 levels; recordings are a few levels deep), which raises
+    # RecursionError.
+    digest = hashlib.sha256()
+    for chunk in _CANONICAL.iterencode(record):
+        digest.update(chunk.encode())
+    doc = {"sha256": digest.hexdigest(), "record": record}
     created = _missing_dirs(directory)
     os.makedirs(directory, exist_ok=True)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(doc)
+            json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
             f.flush()
             os.fsync(f.fileno())
         try:
@@ -295,3 +308,29 @@ def iter_rows(path, header, key="rows"):
         yield from rows
         fields = {k: v for k, v in whole.items() if k != key}
     header.update(fields)
+
+
+def verify(path, key="rows"):
+    """Checks the recording at ``path`` against its digest, as read does, holding one row of its ``key`` list
+    and CHUNK characters, never the whole file: it accepts and refuses exactly what read does, with the same
+    exception and message. Used where a recording is checked and not used, as when a rerun or another job's
+    write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
+
+    iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
+    Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
+    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. A valid
+    recording not laid out as write lays it out is read whole once, inside iter_rows, and accepted, except
+    one whose record comes first with its fields out of order and a rows list that is not empty: iter_rows
+    streams its rows, refuses it as Corrupt once it finds the order, and it is read whole once, here. A
+    recording is read whole a second time, here, only when the read inside iter_rows refuses it, it holds no
+    rows list, or its record is not an object. The second read follows the first once its exception is
+    dropped, so where iter_rows refused the peak is about one whole read; where a record in write's layout
+    has no rows list it is more, as iter_rows holds the other fields while it reads the file whole."""
+    refused = False
+    try:
+        for _ in iter_rows(path, {}, key):
+            pass
+    except (Corrupt, ValueError, RecursionError, AttributeError):
+        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
+    if refused:
+        read(path)

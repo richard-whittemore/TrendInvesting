@@ -153,6 +153,8 @@ var whatToDo = []whatToDoEntry{
 		"Record the expiry date from this account's paper login in reporter.env as YYYY-MM-DD.", nil, nil},
 	{"%s: Flex token %s on %s",
 		"Generate a new token with this account's paper login and update the expiry date in reporter.env.", nil, nil},
+	{"%s: no Flex reading began on the last trading morning (ti-flex@%s.service)",
+		"Read journalctl -u ti-flex@<instance>: if the reader failed before it began, its failed-unit page says why; otherwise unlock the secrets if a boot left them locked, enable the reader's timer again if systemctl list-timers does not list it, then sudo systemctl start ti-flex@<instance> and check it read.", nil, nil},
 	{"%s: the history of earlier runs is unavailable",
 		everyAlertFirst("If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the full text says otherwise; otherwise restore the earlier log as the full text says, before any restart."), nil, nil},
 	{"%s: a restored log looks newer than the current run",
@@ -357,6 +359,14 @@ var whatToDoMatchers = func() []titleMatcher {
 // reporter writes it (server.md, "The Traditional IRA's Gateway").
 var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
 
+// StateNotSavedTitle is how the title of a page begins when the reporter
+// delivered it after its state could not be saved (a write of its state file
+// failed, or its folder could not be flushed to disk) (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
+// outermost part of the title, since Pushover sends no body; it holds no
+// colon, so a format whose account or host leads still reads the title
+// (whatToDoMatchers).
+const StateNotSavedTitle = "Reporter state not saved. "
+
 // WhatToDo returns what the owner does now about an alert with this title:
 // the first sentence of its manual row (whatToDo), or the instructions through the
 // developer hand-off for the IBKR-unreachable notice ("Pushover details").
@@ -364,8 +374,11 @@ var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)
 // A per-instance Gateway uses its own unit, healer journal and login-failures
 // file. An open alert re-sent at the reporter's start (StateAtStartTitle)
 // keeps its own instructions (alerts-and-dashboard.md, the state at reporter
-// start row). The result is never empty.
+// start row), and so does a page that says the reporter's state was not saved
+// (StateNotSavedTitle), which is trimmed first since it is outermost. The
+// result is never empty.
 func WhatToDo(title string) string {
+	title = strings.TrimPrefix(title, StateNotSavedTitle)
 	title = strings.TrimPrefix(title, StateAtStartTitle)
 	instance := ""
 	if m := gatewayInstanceTitle.FindStringSubmatch(title); m != nil {

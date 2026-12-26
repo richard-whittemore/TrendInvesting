@@ -51,7 +51,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The Python [data job](docs/manual/market-data.md#recording)
   (`adapter/marketdata/`) checks every page of Massive's bars, ticker listings,
   splits and dividends before recording them. A malformed page or a request
-  for more than 300 pages leaves the session or action window open for retry.
+  for more than 300 pages or 256 MiB of pages leaves the session or action
+  window open for retry.
   Request diagnostics identify the endpoint without printing URLs or query
   strings. If a directory sync fails after installation, the complete file
   is already in place. Check that it reads before retrying.
@@ -112,6 +113,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   broker snapshot if an open-order row repeats a field or lists a `tw-`
   ID this run never released. Before a [Momentum fresh run](docs/manual/momentum.md#ibkr-lists-an-order-and-its-retirement),
   check IBKR and cancel working `tw-` orders or let them finish first.
+  From Boost rules 1.53.0 (built, not yet installed) the engine also
+  refuses a joint-account broker snapshot that lists an order it retired
+  as never sent, and stops ([boost](docs/manual/boost.md#ibkr-lists-a-retired-order)).
   From Boost rules 1.50.0 and Momentum rules 1.51.0 (built, not yet
   installed) the engine refuses, before reading it, any broker snapshot,
   reconciliation, fill, order status, retirement or clearance that repeats
@@ -164,8 +168,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   checks the pending input, the entire outbox and this run's whole staged
   batch if any part remains to queue. A zero in a readable margin balance,
   an unsafe margin ratio, IBKR's unset marker in a saved figure (an account
-  snapshot's net liquidation, settled cash or total cash included) or a
-  reading it cannot judge stops the adapter with the files intact. Every
+  snapshot's net liquidation, settled cash or total cash included), a
+  reading it cannot judge, or an input whose ID ends as the extra full
+  snapshot's do but which is not one of its two inputs as the adapter writes
+  them (nor a retirement as the adapter queues one) stops the adapter with
+  the files intact. Every
   turn while running checks the pending input and the outbox as saved
   before that turn the same way, except that a zero is not refused, before
   any cleanup or send; what the turn itself records is checked at the top
@@ -334,6 +341,18 @@ window" and fail, so `ti-release` says the window could not be closed instead
 of reporting success. No marker, or no marker folder, still means nothing to
 close ([server](docs/manual/server.md), "Installing a release").
 
+**A failed release prints its final line last (built, not yet installed on
+the server).** When a release fails and the build is put back, `ti-release`
+first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25,
+or 5 seconds more if the close ignores the stop) and removes its lock, then prints one final line that names a close that
+failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
+(`ALERT: the release lock could not be removed`). Output that is closed or
+has no reader during that close and removal does not cut them short, and a
+hang-up or stop signal during the close does not cut the cleanup or the final
+line. `ti-release` now needs `timeout`, which the
+server has; without it nothing is installed ([server](docs/manual/server.md),
+"If a release fails part way").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under
@@ -365,7 +384,14 @@ to acknowledge it.
 A watchdog that restarts networking when the primary network interface fails
 and a page when CPU steal stays high also await installation. So does the
 reporter update that pages when a broker listing blocks approval from Boost's
-history. So does the
+history. So does the reporter update that saves a clock-step correction of
+a channel's start time when every channel is unavailable or `run.env` can't
+be read, and flushes a zero start time to disk again before delivery
+([server](docs/manual/server.md), "After a clock step"). So does the
+reporter update that still delivers every alert, marked "Reporter state not
+saved.", when a clock-step correction or another write of its state file
+before delivery fails, instead of sending nothing (built, not installed;
+[server](docs/manual/server.md), "After a clock step"). So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
@@ -478,8 +504,9 @@ refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. On `main` and non-draft pull requests,
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
-the Go and adapter suites on arm64. A draft runs `make check-main` on amd64,
-workflow and shell lint and the rule-surface check. Marking it ready for
+the Go suite (with `cmd/engine`'s tests in four shards) and the adapter
+suite on arm64. A draft runs `make check-main` on amd64, workflow and shell
+lint and the rule-surface check. Marking it ready for
 review runs the rest (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 

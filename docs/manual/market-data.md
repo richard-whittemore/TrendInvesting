@@ -135,7 +135,9 @@ before making any folder: create that folder, then run it again.
 If any of these directory syncs fails, the command reports `NotDurable`
 and exits 1. The file is already installed but its name may not survive
 a power cut. Check that it reads, keep it in place and resolve the disk
-fault. A second write to that name will be refused.
+fault. A second write to that name will be refused. A Momentum stream left
+this way is not in the run's manifest yet; the next firing takes it in and
+lists it before it links another stream ("A job for the IRAs", step 4).
 
 If all syncs succeed but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
@@ -195,6 +197,11 @@ Whole-market bars come in one page. For other requests a `next_url` must
 lead back to the same Massive endpoint over HTTPS with one nonblank cursor
 that has not appeared before. Only the last page omits `next_url`. If
 page 300 still points to another page, the job refuses the whole answer.
+It refuses it the same way, before asking for another page, once the pages
+of one request add up to more than 256 MiB as downloaded ("exceeded
+268435456 bytes"). That bounds one answer's downloads; the pages kept in
+memory once read are a few times larger, so the bound is on the order of a
+gigabyte, not 256 MiB.
 It checks ticker symbols and types on listings and the requested adjustment
 on each instrument's daily bars.
 
@@ -930,7 +937,29 @@ may add under 2 MiB on Boost's daily firing, its rerun and the momentum
 stream. The price is time: each firing reads every action recording a row
 at a time three times (once for its windows, and twice for each kind's
 actions: the ids it needs, then their rows), so a firing takes longer than
-before, about 1.5 times as long to read the actions. Measured on synthetic
+before, about 1.5 times as long to read the actions. Writing a recording
+holds no whole copy of its text either: the job takes the digest and writes
+the file as the record is encoded, so writing a synthetic 22.9 MB recording
+peaks at about 0.2 MB beyond the record itself (holding three whole copies,
+as before 2026-12-26, it peaked at about 76 MB). The price is time again:
+the file is encoded twice by Python's slower step-by-step encoder, so that
+write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
+recording, about 1 MB, takes about 0.2 s. A window's split and dividend
+recordings found already recorded, on a rerun or when another job records
+one first, are checked against their digests a row at a time too, so a
+rerun's check of a synthetic 29.4 MB dividend recording peaks at about
+0.5 MB (read whole, as before 2026-12-26, about 144 MB). The sectors job's
+rerun check of the screener recording is a row at a time too (the iShares
+recording is one text with no list of rows, so it is always read whole). Of
+the recordings checked a row at a time, only one that fails that check is
+read whole, so it is accepted or refused exactly as before, with the same
+message. A valid recording not laid out as the job
+writes it is read whole once and accepted; it is read whole a second time
+only when that first read refuses it, it holds no list of rows, or its
+record is not an object. The second read starts once the first is freed,
+so a refused recording peaks at about one whole read; one in the job's
+layout with no list of rows peaks higher, as its other fields are held
+while it is read whole. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
@@ -1357,8 +1386,18 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    changed or gone (the newest included) stops the job; it is never written
    again from today's recordings and holdings. The files must form one
    unbroken chain from the warm-up. A newest file that the manifest does not
-   list yet (the job stopped between the two writes) is taken in only if it
-   encodes again byte for byte. One run of the instance's job at a time
+   list yet (the job stopped between the two writes, or a directory sync
+   after its link failed with `NotDurable`) is taken in only if it
+   encodes again byte for byte. Its folders are then synced and its entry
+   written to the manifest before the firing links any other file, so a
+   second sync failure still leaves only one file unlisted. If the sync of
+   the file's folders fails, the firing stops with `NotDurable`. If the
+   manifest write fails, it stops with the operating system's own error
+   (not `NotDurable`). Either way nothing more is linked. If the write
+   failed before the manifest was replaced, the next firing takes the file
+   in again. If the manifest was replaced and only the sync of its folder
+   failed, the file is already listed and the next firing reads it as
+   listed. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
    held writes nothing. It succeeds quietly until 08:00 New York on the
    trading day after the latest settled session, even if you asked for an
@@ -2330,9 +2369,21 @@ Choose between them only with help.
   margin check, as one that cannot be classified: [the IBKR
   adapter](ibkr-adapter.md), "The margin ratio"). It checks the
   pending input, every outbox entry and every line of the staged file this
-  run could resume. The data job never writes such an input, so a refusal
-  means an earlier build or a hand edit saved it. The stop names each
-  location, the input and the field, each name shown as the margin stops
+  run could resume. Each saved session close in them is also held to the
+  close rule a stream line is held to (above, "What happens to the file";
+  a pending input is judged on its own type and payload, whatever else it
+  carries, and an outbox or staged entry on its envelope, or on its own
+  fields when it has none):
+  schema version exactly 1, an event time that is a time with its zone, a
+  payload of exactly `period_end` and `instrument_ids`, its `period_end`
+  its session's NYSE close (early closes included) with its event time the
+  same instant (ADR 0021), and its instrument IDs a non-empty, strictly
+  ascending list. A close the engine already committed is refused too. Each
+  line of the stop gives the rule it breaks. The data job never writes such
+  an input, so a refusal means an earlier build or a hand edit saved it. The
+  stop names each location, the input and the field or the close's fault,
+  each name (an instrument ID a close's fault quotes included) shown as
+  the margin stops
   show an ID (quoted, account numbers masked, control characters escaped,
   cut to 64 characters), and nothing is resumed, rewritten or sent. With a
   pending file there, its last line, the one a failed-unit page shows, says
@@ -2859,7 +2910,7 @@ for the recording and encoding steps.
 | `the grouped and universe recordings of <date> hold different bars` | On replay the two files disagree. During `--refetch` the new answer disagrees with the universe and is not installed. Neither publishes a new stream. | Keep both files unchanged (the quarantined grouped file and the universe in a re-fetch). Stop for a person. Keep both jobs stopped after a refused re-fetch. |
 | `expected adjusted=false`, `bar N timestamp t is <date> in New York, expected <date>`, `bar N has a timestamp t that is not an integer`, `bar N has an out-of-range timestamp t (expected Unix milliseconds)`, `expected kind ...`, `expected session ...`, `Malformed: <file> has fetch time ...` or `Malformed: <file>: bar N has a missing or repeated ticker T (expected unique nonblank text)` naming a recording | The job refuses the recording on disk. No new stream is published. Recordings already made stay. `marketdata retract` can record a closure while bars exist. The jobs refuse the conflict when they reach it. | Never retract a day to bypass bad bars. Run [`marketdata verify`](#checking-recordings-before-an-upgrade). For a bad grouped file see [Re-fetching one grouped file](#re-fetching-one-grouped-file). Leave a bad universe in place and stop for a person. For a `retraction_` file see [A recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time). |
 | `ti-data refused: Malformed: universe <date> has fetch time ...` or `ti-data refused: Refused: the run's file <file> cannot be encoded again from its recordings (Malformed: universe <date> has fetch time ...)` | The grouped file supplies the bars. Boost can continue. Only the IRA job reads this fetch time, and only when encoding that session's snapshot in a new file or checking a published one that included it. No new stream is published at that firing. A later firing may go on. | Stop the IRA's job yourself. Leave the universe file unchanged and stop for a person. `marketdata verify` checks both files. |
-| `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination or "exceeded 300 pages" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. For `--refetch`, keep both jobs stopped and retry the re-fetch later. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
+| `ti-data refused:` The job reports an unusable Massive response, invalid results, a missing or inconsistent count, bad pagination, "exceeded 300 pages" or "exceeded 268435456 bytes" ("Recording") | The job discards the whole answer, including earlier pages. It writes no partial universe, no new action files for a failed window and no new stream. Earlier recordings remain in place. | Let the next firing retry. For `--refetch`, keep both jobs stopped and retry the re-fetch later. If the refusal repeats, give the orchestrator the endpoint and message. Preserve existing recordings. They do not retain the original status, counts or page links. |
 | `Conflict: dividends row with invalid <field> in the window <from> to <to> (ticker <ticker>)` or the same for splits | The job kept the whole-market recording but cannot use the named field for a requested action, or cannot tell which ticker the row belongs to. No new stream is written. | Check the named window and field. Preserve the original recording and follow "Two recordings give different figures for one dividend" to quarantine and fetch the window again once the feed is correct. |
 | `ti-data refused: Malformed: universe <date> has conflicting reference types for <ticker> at reference rows N and M (expected one type per ticker)`, or the same reason inside "the run's file ... cannot be encoded again from its recordings (Malformed: ...)" | No new stream is published. Earlier recordings stay. For the session being published, the universe recording is on disk and is read again at every firing, so the refusal repeats. For an older published file, the job re-checks it only when it is the requested file, a split or dividend recording reaching it changed, or manifest recovery takes it in (an unlisted newest file after a stopped run, or every file under `--rebuild-manifest`). That re-check gives the second form and writes no stream file at that firing. After a changed split or dividend or a manifest recovery, the manifest is not updated, so later firings keep refusing. A file checked only because it was requested is different: a later firing that does not request it goes on publishing, so that refusal alone does not keep the run stopped. Recordings ask Massive for common stocks only, so this means Massive's feed broke its own filter. `marketdata verify` names such a file before an upgrade ("Checking recordings before an upgrade") | Leave the recording in place and unchanged, and stop for a person: stop the IRA's job (and the adapter if a decision may be affected) yourself, since a later firing may go on. Tell the orchestrator with the date and ticker. A fresh warm-up reads the same recording and cannot clear the failure. Preserve it for all runs that share it. [Re-fetching one grouped file](#re-fetching-one-grouped-file) explains why a past universe cannot be replaced with a new listing. |
 | `ti-data refused:` "no secrets file", "cannot read MASSIVE_API_KEY from the secrets file" or "MASSIVE_API_KEY is not set in the secrets file" | No file is written; the unit shows as failed. The key is never printed | Put the key on the `MASSIVE_API_KEY=` line of `secrets.env` (`sudo ti-secrets edit secrets.env`; the file is stored encrypted), then `sudo systemctl start ti-data` ("What can go wrong" under "The daily data job") |
@@ -2892,7 +2943,7 @@ including a file whose directory sync failed after the hard link.
   holiday; nothing is recorded and the next run tries again. Closed days come
   only from the NYSE calendar.
 - **Massive repeatedly returns HTTP 429, repeats a cursor, exceeds 300 pages or
-  redirects somewhere other than Massive.** Refused. A redirect elsewhere
+  256 MiB of pages ("exceeded 268435456 bytes"), or redirects somewhere other than Massive.** Refused. A redirect elsewhere
   would carry the key, so it is never followed.
 - **A Massive, ECB or sector-source response is too large or too slow.** All
   three clients read a body in chunks under a byte cap and an overall deadline

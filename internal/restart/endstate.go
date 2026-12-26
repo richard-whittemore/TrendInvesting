@@ -106,7 +106,11 @@ type PendingCashRead struct {
 // open-order listing after the release of an incident sale or a settled
 // order that does not identify every row refuses the reading, naming
 // logName, even if the owner will clear the incident (ADR 0019, amended
-// 2026-10-17, reading 4).
+// 2026-10-17, reading 4). A Boost log is also refused by CheckBoostListings,
+// with no incident or settlement needed: for a listing of an order it retired
+// as never sent, or for a release, recovered decision or broker snapshot's
+// rows that do not decode (ADR 0026, note of 2026-12-26 and its
+// clarification of 2026-12-26).
 func ReadEndState(entries []journal.Entry, accountID, logName string, settlements ...event.NeverSentSettlement) (EndState, error) {
 	var end EndState
 	var err error
@@ -166,6 +170,16 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		// (risklimit.Gate.SetKillSwitch).
 		if p.AccountID == accountID && p.Validate() == nil && !p.AsOf.Before(lastKillAt) {
 			end.KillSwitchEngaged, lastKillAt = p.Engaged, p.AsOf
+		}
+	}
+	// A Boost log is read back for its listings too, after every other
+	// refusal: one that lists an order it retired as never sent, unmarked
+	// because the run stopped before the mark was written, is refused as
+	// the engine refuses it, so no fresh run is approved from it (ADR 0026,
+	// note of 2026-12-26; fail closed, AGENTS.md).
+	if !end.Momentum {
+		if err := CheckBoostListings(entries, logName); err != nil {
+			return EndState{}, err
 		}
 	}
 	return end, nil
@@ -583,7 +597,7 @@ func (a *saleAttempt) refuse(id string) {
 // earlier sale whose recorded retirement the log or this build refuses.
 // The next attempt requires a retirement (ADR 0019, amended 2026-10-17,
 // reading 4). Rules 1.41.0 and earlier could apply one after a refused
-// venue report (targetweight.RulesVersion). Even if a mark contradicts
+// venue report (targetweight.BoostRulesVersion). Even if a mark contradicts
 // the later plan, reserve the earlier client order ID against reuse
 // (ADR 0026, point 2, "Order identity").
 //

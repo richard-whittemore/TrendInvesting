@@ -216,7 +216,7 @@ from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
 from limits import LimitCheck
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
-from book_basis import cash_change, fills_since, holdings_after, previous_close
+from book_basis import cash_change, execution_base, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
 import flex
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS,
@@ -817,9 +817,10 @@ class AdapterLoop:
         # entry, cleanup can drop it or the relay can retry it (ADR 0019,
         # ADR 0027, docs/manual/ibkr-adapter.md, "The margin ratio").
         check_at_start(self.pending, self.outbox, self.delivery, self._engine_log_path)
-        # A saved data-job input is held to its stream line's field-name rule
-        # before anything is resumed or sent (docs/manual/market-data.md,
-        # "What happens to the file"; ADR 0015, fail closed).
+        # A saved data-job input is held to its stream line's field-name rule,
+        # and a saved session close to its close rule (ADR 0021), before
+        # anything is resumed or sent (docs/manual/market-data.md, "What
+        # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
@@ -1057,7 +1058,8 @@ class AdapterLoop:
 
         Invariant: the running check's refusal (WhileRunningRefused) raised
         inside any of these reads is never counted as an order due or as
-        none. It propagates out of _order_due, and its callers add no
+        none, nor named as a delivery waiting by _waiting_deliveries, which
+        keeps the same rule. It propagates out of _order_due, and its callers add no
         handler, so it stops the adapter for a person with no try counted
         and every file kept as it was, except that run() ends the open
         incomplete-read episode record, as at every stop for a person. A
@@ -1176,18 +1178,29 @@ class AdapterLoop:
         with the link ready (a reconciliation owed), it is sent at once.
         Anything unreadable is named as waiting (fail toward a page).
 
-        Its broad excepts name the running check's refusal
-        (outbox_guard.WhileRunningRefused) as a delivery waiting; the rule
-        that a refusal propagates is _order_due's.
+        Invariant: the running check's refusal (WhileRunningRefused) raised
+        inside either read is never named as a delivery waiting, the same
+        rule as _order_due's. It propagates out of _waiting_deliveries, and
+        no caller catches it (_owed_cut_off's handler takes OSError only),
+        so it stops the adapter for a person with
+        no try counted and nothing written from the refusal on, except that
+        run() ends the open incomplete-read episode record, as at every stop
+        for a person. A loader's own error, relay.OutboxInvalid included, is
+        still named as waiting (docs/manual/ibkr-adapter.md, "What can go
+        wrong").
         """
         names = []
         if self.delivery is not None:
             try:
                 names += self.delivery.waiting()
+            except WhileRunningRefused:  # a stop for a person, never a delivery waiting
+                raise
             except Exception as err:  # unreadable: page (fail toward a page)
                 names.append("the stream delivery (unreadable: {})".format(type(err).__name__))
         try:
             entries = self.outbox.load()
+        except WhileRunningRefused:  # a stop for a person, never a delivery waiting
+            raise
         except Exception:  # an unreadable outbox is a delivery waiting: page (fail toward a page)
             return names + ["the outbox (unreadable)"]
         held = not self.ready()
@@ -2617,6 +2630,11 @@ class AdapterLoop:
     def _book_bases(self, inputs=None):
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
 
+        pending leaves out a queued fill whose execution a basis's booked list
+        holds: the book basis lets it pass only as the very input a log of the
+        chain commits under its ID, so it is counted once, as that logged copy
+        (book_basis._refuse_duplicates).
+
         inputs, the engine log's committed inputs, are read here when not
         given. Each fill in the outbox is checked before any is used, a copy
         of a committed input as well, so the start and every reading take
@@ -2709,7 +2727,7 @@ class AdapterLoop:
         for ident, execution, where in copies:
             # An execution with no base, which the reporter never records
             # (reports._exec_base), is compared whole.
-            base = execution.rpartition(".")[0] or execution
+            base = execution_base(execution)
             held = holders.setdefault(base, (ident, where, execution))
             if held[0] != ident:
                 raise ResolveRefused(
@@ -2721,7 +2739,14 @@ class AdapterLoop:
         # is read again each time (book_basis.previous_close, fresh).
         daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
                                            {fill["client_order_id"] for fill in pending}, fresh=True,
-                                           account_id=self.config.account_id)
+                                           account_id=self.config.account_id,
+                                           pending=[e for e in fills if e["id"] not in committed])
+        # A queued fill whose execution the booked list holds passed the
+        # book basis's check only as the very input a log commits, so it is
+        # counted once, as that logged copy (book_basis._refuse_duplicates).
+        booked = {execution_base(fill["fill_id"]) for basis in (daily, cumulative) if basis is not None
+                  for fill in basis.booked}
+        pending = [fill for fill in pending if execution_base(fill["fill_id"]) not in booked]
         return daily, cumulative, pending
 
     def _check_book_basis(self):
@@ -2776,7 +2801,14 @@ class AdapterLoop:
         # A commission posting is a fill's own when it names any fill the
         # engine holds: every fill this run has journalled, and those still in
         # the outbox, which reach it first; not only those since a basis
-        # (_transfers; the engine's reconcile.fillCommissions).
+        # (_transfers; the engine's reconcile.fillCommissions). A queued fill
+        # left out of pending as an earlier run's logged copy, stamped before
+        # both bases, names none here: its commission is counted as a cost, a
+        # false difference in the drift and the unexplained cash, as for a
+        # fill that was never queued. So does one this run's log committed
+        # after its inputs were read and that no basis counts among its fills,
+        # until the next reading reads it from that log (ADR 0019, amendment of 2026-12-04,
+        # "Commissions"; AGENTS.md: fail closed).
         executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
         if daily is None:
             reasons.append("no account snapshot of a previous close is committed in this run or the runs its Run "

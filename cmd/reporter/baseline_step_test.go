@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +27,9 @@ const (
 
 type baselineRun struct {
 	log, state, channels string
-	getenv               func(string) string
+	// args are added to every firing's flags.
+	args   []string
+	getenv func(string) string
 	*relay
 	out bytes.Buffer
 }
@@ -47,7 +51,7 @@ func newBaselineRun(t *testing.T, entries []journal.Entry, d delivered) *baselin
 }
 
 func (b *baselineRun) fire(now func() time.Time, transport http.RoundTripper) error {
-	args := []string{"-journal", b.log, "-state", b.state, "-channel", b.channels}
+	args := append([]string{"-journal", b.log, "-state", b.state, "-channel", b.channels}, b.args...)
 	return run(args, b.getenv, now, &b.out, &http.Client{Transport: transport})
 }
 
@@ -220,89 +224,227 @@ func TestFutureBaselineRetriesFailedStanding(t *testing.T) {
 	}
 }
 
-func TestCorrectionSyncFailureStopsAllDelivery(t *testing.T) {
-	for _, stage := range []string{"file", "directory"} {
-		t.Run(stage, func(t *testing.T) {
-			future, sample := t0.Add(time.Hour), t0.Add(time.Minute)
-			original := delivered{Baselines: map[string]time.Time{"ntfy": future, "incidents": sample}}
-			channels := "ntfy,incidents"
-			if stage == "directory" {
-				delete(original.Baselines, "incidents")
-				original.Keys = []string{channelKey(receiptChannel("pushover", "expired", t0.Add(-24*time.Hour)), "old")}
-				channels += ",pushover" // Also accumulate a missing-secret error.
-			}
-			b := newBaselineRun(t, withKillSwitch(t, haltedEntries(t)[:4]), original)
-			b.channels = channels
-			b.getenv = func(key string) string {
-				if key == "TI_HEARTBEAT_URL" {
-					return "https://heartbeat.test"
-				}
-				return twoChannels()(key)
-			}
-			withDurableSync(t)
-			failure := errors.New("sync failed")
-			var writes int
-			syncFile = func(f *os.File) error {
-				dir := f.Name() == filepath.Dir(b.state)
-				if !dir {
-					writes++
-					if writes == 1 {
-						d := baselineState(t, f.Name())
-						checkCorrected(t, d, "ntfy")
-						if len(d.Keys) != 0 || !d.Baselines["incidents"].Equal(sample) {
-							t.Errorf("first write must include pruning and additions: %+v", d)
-						}
-					}
-				}
-				if dir == (stage == "directory") {
-					return failure
-				}
-				return durableSync(f)
-			}
-			err := b.fire(func() time.Time { return sample }, b.relay)
-			if !errors.Is(err, failure) || (stage == "directory" && !strings.Contains(err.Error(), "pushover")) {
-				t.Errorf("want the sync error and any earlier channel fault, got %v", err)
-			}
-			if writes != 1 || len(b.sent) != 0 {
-				t.Errorf("want one attempted write and no delivery or heartbeat, got %d and %v", writes, b.sent)
-			}
-			d := baselineState(t, b.state)
-			if stage == "file" {
-				if !d.Baselines["ntfy"].Equal(future) || !d.Baselines["incidents"].Equal(sample) || len(d.Keys) != 0 {
-					t.Fatalf("original state changed: %+v", d)
-				}
-				// Restart while the old start time is still ahead.
-				syncFile = durableSync
-				b.channels, b.getenv = "ntfy", twoChannels()
-				b.fireAt(t, sample)
-				checkCorrected(t, baselineState(t, b.state), "ntfy")
-				if count(b.to(ntfyHost), "order refused") != 1 {
-					t.Error("retry lost the refusal")
-				}
-			} else {
-				checkCorrected(t, d, "ntfy")
-				if len(d.Keys) != 0 || !d.Baselines["incidents"].Equal(sample) {
-					t.Errorf("unexpected replacement after rename: %+v", d)
-				}
-			}
-		})
-	}
-}
-
 func TestLoadedZeroDeliversStandingBeforeAnyRewrite(t *testing.T) {
 	b := newBaselineRun(t, withKillSwitch(t, haltedEntries(t)[:3]), delivered{
 		Baselines: map[string]time.Time{"ntfy": {}}})
+	dir := filepath.Dir(b.state)
 	saved := syncFile
 	t.Cleanup(func() { syncFile = saved })
 	syncFile = func(f *os.File) error {
+		// The folder may be flushed again before delivery; no state file
+		// may be written before the standing is sent.
 		if count(b.to(ntfyHost), "kill switch is engaged") == 0 {
-			t.Fatal("loaded zero triggered a save before delivery")
+			if f.Name() != dir {
+				t.Fatal("loaded zero triggered a save before delivery")
+			}
+			checkNoTemp(t, b.state)
 		}
 		return saved(f)
 	}
 	b.fireAt(t, t0)
 	if !slices.Contains(baselineState(t, b.state).Keys, standingKey) {
 		t.Error("standing key missing")
+	}
+}
+
+func TestLoadedZeroFlushesDirectoryBeforeDelivery(t *testing.T) {
+	b := newBaselineRun(t, withKillSwitch(t, haltedEntries(t)[:4]), delivered{
+		Baselines: map[string]time.Time{"ntfy": {}}})
+	raw := readBytes(t, b.state)
+	dir := filepath.Dir(b.state)
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	before := false
+	syncFile = func(f *os.File) error {
+		if f.Name() == dir && len(b.to(ntfyHost)) == 0 {
+			before = true
+			if !bytes.Equal(raw, readBytes(t, b.state)) {
+				t.Errorf("the state file was rewritten before the folder flush: %s", readBytes(t, b.state))
+			}
+		}
+		return saved(f)
+	}
+	b.fireAt(t, t0)
+	if !before {
+		t.Error("the loaded zero's folder was not flushed before the first send")
+	}
+	if got := b.to(ntfyHost); len(got) != 2 || count(got, "kill switch is engaged") != 1 || count(got, "order refused") != 1 {
+		t.Errorf("want the standing and refusal once each, got %q", got)
+	}
+}
+
+// githubApart sends the fake GitHub's requests to it and every other
+// request to rest.
+type githubApart struct {
+	github string
+	rest   http.RoundTripper
+}
+
+func (g githubApart) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == g.github {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	return g.rest.RoundTrip(req)
+}
+
+// zeroFiring is a firing whose ntfy and issue tracker start times are a
+// loaded present zero and whose Pushover start time follows the log, so
+// Pushover is sent the open halt marked as the state at reporter start. On
+// the public relay, ntfy is the only channel. failFirst fails the firing's
+// first folder flush, and checks no send came before it.
+func zeroFiring(t *testing.T, public, failFirst bool) (b *baselineRun, gh *fakeGitHub, err error) {
+	t.Helper()
+	b = newBaselineRun(t, haltedEntries(t), delivered{Baselines: map[string]time.Time{
+		"ntfy": {}, "github-issues": {}, "pushover": t0.Add(time.Minute)}})
+	gh = &fakeGitHub{}
+	api := fakeGitHubServer(t, gh)
+	vars := issuesEnv(api)
+	maps.Copy(vars, map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost,
+		"TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic", "TI_HEARTBEAT_URL": "https://heartbeat.test"})
+	b.channels = "ntfy,pushover,github-issues"
+	if public {
+		vars["TI_NTFY_SERVER"], b.channels = "", "ntfy"
+	}
+	b.getenv = env(vars)
+	dir := filepath.Dir(b.state)
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	flushes := 0
+	syncFile = func(f *os.File) error {
+		if f.Name() != dir || !failFirst {
+			return saved(f)
+		}
+		flushes++
+		if flushes == 1 {
+			if len(b.sent) != 0 || len(gh.snapshot()) != 0 {
+				t.Errorf("a send came before the folder flush: %v", b.sent)
+			}
+			return errors.New("folder flush failed")
+		}
+		return saved(f)
+	}
+	err = b.fire(func() time.Time { return t0.Add(2 * time.Minute) }, githubApart{strings.TrimPrefix(api, "http://"), b.relay})
+	return b, gh, err
+}
+
+// pushoverForms are the Pushover messages the relay took, decoded.
+func pushoverForms(t *testing.T, r *relay) []url.Values {
+	t.Helper()
+	var forms []url.Values
+	for _, m := range r.to("api.pushover.net") {
+		form, err := url.ParseQuery(strings.TrimPrefix(m, "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms = append(forms, form)
+	}
+	return forms
+}
+
+// titlesOf are the titles of the ntfy messages the relay took.
+func titlesOf(messages []string) []string {
+	titles := make([]string, 0, len(messages))
+	for _, m := range messages {
+		title, _, _ := strings.Cut(m, "\n")
+		titles = append(titles, title)
+	}
+	return titles
+}
+
+func TestLoadedZeroFlushFailureStillDeliversAndSaysSo(t *testing.T) {
+	const prefix, note = "Reporter state not saved. ", "state could not be saved"
+	t.Run("private ntfy, Pushover and the issue tracker", func(t *testing.T) {
+		// Without the failure the firing passes and reaches the ping, which
+		// it withholds only for want of a clock check; with it, the firing
+		// fails before the ping.
+		const atPing = "heartbeat withheld: no clock check is configured"
+		control, _, err := zeroFiring(t, false, false)
+		if err != nil || !strings.Contains(control.out.String(), atPing) {
+			t.Fatalf("the control firing must pass and reach the ping: %v\n%s", err, control.out.String())
+		}
+		b, gh, err := zeroFiring(t, false, true)
+		if err == nil || !strings.Contains(err.Error(), "write state") {
+			t.Errorf("want the folder flush error, got %v", err)
+		}
+		if got := b.to("heartbeat.test"); len(got) != 0 || strings.Contains(b.out.String(), atPing) {
+			t.Errorf("a firing whose state was not saved reached the heartbeat: %q\n%s", got, b.out.String())
+		}
+		got := b.to(ntfyHost)
+		if titles := titlesOf(got); len(got) != len(control.to(ntfyHost)) || count(titles, "engine halted") != 1 || count(titles, "order refused") != 1 || count(titles, "state at reporter start") != 1 {
+			t.Errorf("want each ntfy page once, as without the failure, got %q", got)
+		}
+		for _, m := range got {
+			if !strings.HasPrefix(m, prefix) || !strings.Contains(m, note) {
+				t.Errorf("an ntfy page does not say the state was not saved: %q", m)
+			}
+		}
+		// Only the folder flush failed, so each page carries the flush's
+		// note and not the failed write's.
+		checkNoted(t, got, stateNotFlushed)
+		// Pushover sends no body: the title says it, and the instruction is
+		// the one the page takes without the failure.
+		do := map[string]string{}
+		for _, f := range pushoverForms(t, control.relay) {
+			parts := strings.Split(f.Get("message"), "\n\n")
+			do[parts[len(parts)-1]] = parts[1]
+		}
+		forms := pushoverForms(t, b.relay)
+		if len(forms) == 0 || len(forms) != len(do) {
+			t.Fatalf("want each Pushover page once, as without the failure: %v", forms)
+		}
+		marked := 0
+		for _, f := range forms {
+			parts := strings.Split(f.Get("message"), "\n\n")
+			if !strings.HasPrefix(f.Get("title"), prefix) || !strings.HasPrefix(parts[0], prefix) {
+				t.Errorf("a Pushover page does not say the state was not saved: %q", f.Get("message"))
+			}
+			if strings.HasPrefix(f.Get("title"), prefix+report.StateAtStartTitle) {
+				marked++
+			}
+			if want := do[parts[len(parts)-1]]; parts[1] != want || want == report.WhatToDo("") {
+				t.Errorf("the Pushover instruction changed: %q, want %q", parts[1], want)
+			}
+		}
+		if marked == 0 {
+			t.Errorf("no Pushover page was marked as the state at reporter start: %v", forms)
+		}
+		issues := gh.snapshot()
+		if len(issues) == 0 {
+			t.Fatal("no issue was opened")
+		}
+		for _, i := range issues {
+			if !strings.HasPrefix(i.title, prefix) || !strings.Contains(i.body, note) {
+				t.Errorf("an issue does not say the state was not saved: %q\n%s", i.title, i.body)
+			}
+		}
+	})
+	t.Run("public relay", func(t *testing.T) {
+		b, _, err := zeroFiring(t, true, true)
+		if err == nil || !strings.Contains(err.Error(), "write state") {
+			t.Errorf("want the folder flush error, got %v", err)
+		}
+		got := b.to("ntfy.sh")
+		if titles := titlesOf(got); count(titles, "engine halted") != 1 || count(titles, "order refused") != 1 || count(titles, "state at reporter start") != 1 {
+			t.Errorf("want each public page once, got %q", got)
+		}
+		for _, m := range got {
+			if !strings.HasPrefix(m, prefix) || !strings.Contains(m, note) {
+				t.Errorf("a public page does not say the state was not saved: %q", m)
+			}
+		}
+	})
+}
+
+func TestCorrectedChannelStandingSaysEarlierAlertsMayFollow(t *testing.T) {
+	b := newBaselineRun(t, withKillSwitch(t, haltedEntries(t)[:4]), delivered{
+		Baselines: map[string]time.Time{"ntfy": t0.Add(time.Hour)}})
+	b.fireAt(t, t0.Add(time.Minute))
+	standing := slices.IndexFunc(b.to(ntfyHost), func(m string) bool { return strings.Contains(m, "kill switch is engaged") })
+	if standing < 0 {
+		t.Fatalf("no standing was sent: %q", b.to(ntfyHost))
+	}
+	if m := b.to(ntfyHost)[standing]; !strings.Contains(m, "start time was reset") || strings.Contains(m, "not sent to it again") {
+		t.Errorf("the corrected channel's standing does not say earlier alerts may follow: %q", m)
 	}
 }
 

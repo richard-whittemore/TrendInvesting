@@ -14,14 +14,20 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// Each firing reloads the reporter settings and the same delivery record.
+// Each firing reloads the reporter settings and the same delivery record,
+// with the Flex reader's status showing a reading began that day.
 // The relay answers both phone channels without contacting either service.
 func flexFiring(t *testing.T, instance string) func(time.Time, string) *relay {
 	t.Helper()
 	withBaseline(t)
 	dir := t.TempDir()
+	// The ledger sits in the flex/<instance> folder, as on the server.
+	ledger := dir + "/flex/" + instance + "/cash-movements.jsonl"
+	if err := os.MkdirAll(dir+"/flex/"+instance, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", dir + "/state.json",
-		"-channel", "ntfy,pushover", "-account", instance, "-cash-ledger", dir + "/cash-movements.jsonl"}
+		"-channel", "ntfy,pushover", "-account", instance, "-cash-ledger", ledger}
 	config := dir + "/reporter.env"
 	get := env(map[string]string{
 		"TI_REPORTER_CONFIG": config, "TI_ESCALATE_AFTER": "session",
@@ -31,6 +37,8 @@ func flexFiring(t *testing.T, instance string) func(time.Time, string) *relay {
 	return func(at time.Time, settings string) *relay {
 		t.Helper()
 		writeFileT(t, config, settings)
+		// A reading began at each firing, so only the token is tested here.
+		writeFileT(t, ledger+".status.json", readStatus(at.Truncate(time.Second), "20200101"))
 		r := &relay{sent: map[string][]string{}}
 		if err := run(args, get, func() time.Time { return at }, io.Discard, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)

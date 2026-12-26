@@ -657,6 +657,12 @@ func TestASupersededForgetThatCannotBeSavedStillPages(t *testing.T) {
 	if !strings.Contains(out.String(), "final record hash") || !strings.Contains(out.String(), historyStateNotSaved) {
 		t.Fatalf("the new kind was not told, or did not say the state was not saved:\n%s", out.String())
 	}
+	// The failed save marks the account's pages too: each marked page holds
+	// the fixed note once, beside the history alert's own sentence, which
+	// also says the state could not be saved.
+	if marked := strings.Count(out.String(), report.StateNotSavedTitle); marked == 0 || strings.Count(out.String(), stateNotWritten) != marked {
+		t.Errorf("want each marked page to hold the fixed note once, got %d titles and %d notes:\n%s", marked, strings.Count(out.String(), stateNotWritten), out.String())
+	}
 }
 
 // TestABreakThatBecomesARepeatedKeyClosesOnlyTheEarlierKind: an unreadable

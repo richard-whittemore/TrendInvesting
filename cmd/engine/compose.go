@@ -159,7 +159,7 @@ func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigu
 	if err := cfg.Validate(); err != nil {
 		return composition{}, fmt.Errorf("engine: the configuration in %s is invalid: %w", path, err)
 	}
-	rules := targetweight.RulesVersion
+	rules := targetweight.BoostRulesVersion
 	if cfg.StrategyID == event.TargetWeightStrategyMomentum {
 		rules = targetweight.MomentumRulesVersion
 	}

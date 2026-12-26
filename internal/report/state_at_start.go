@@ -13,7 +13,9 @@ import (
 )
 
 // KindStateAtStart is the account's standing told to a delivery channel that
-// begins after the log's earlier events, which it is not sent as history.
+// begins after the log's earlier events, which it is not sent as history, or
+// whose start time was reset, which may be sent them (server.md, "After a
+// clock step").
 const KindStateAtStart Kind = "state-at-start"
 
 // StateAtStartTitle is how the title of a delivery to such a channel begins,
@@ -25,8 +27,9 @@ var killSwitchVersions = []uint32{event.KillSwitchSchemaVersion}
 
 // StateAtStartAlert is the account's standing at the end of its log, for a
 // delivery channel that begins after the log's earlier events and so is sent
-// none of them as history: an incident still in force must still reach the
-// owner (ADR 0019, "Alerting": an alert is a safety requirement). It names
+// none of them as history, or whose start time was reset and so may be sent
+// earlier alerts it has not taken (server.md, "After a clock step"): an
+// incident still in force must still reach the owner (ADR 0019, "Alerting": an alert is a safety requirement). It names
 // the engine state in force when it is Degraded or Halted, with its scope
 // (from the latest engine-state record, or the incident a fresh run's
 // approval carried in force, taken only from the approval the engine applies,
@@ -244,7 +247,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		line := fmt.Sprintf("%d open alert(s) follow, each repeating until you acknowledge it: %s.", len(open), strings.Join(open, "; "))
 		body, public = append(body, line), append(public, line)
 	}
-	end := " This is the account's standing when the reporter began delivering to this channel; the log's earlier events are not sent to it again. Check the account on the dashboard or with journal-query."
+	end := " This is the account's standing when the reporter began delivering to this channel, or began again after its start time was reset; its open alerts follow, and after a reset so may earlier alerts it has not taken. Check the account on the dashboard or with journal-query."
 	if blocked != nil {
 		return Alert{
 			Key: key, Kind: KindStateAtStart, Severity: Urgent, AccountID: account,

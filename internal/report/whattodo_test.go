@@ -836,6 +836,8 @@ var fallbackLines = []string{"%s: margin cushion %s|synthetic"}
 type namedActLine struct{ words, reason string }
 
 var namedActLines = map[string]namedActLine{
+	"%s: no Flex reading began on the last trading morning (ti-flex@%s.service)": {"start",
+		"it starts the Flex reader, which reads IBKR's statement, never a run or an order"},
 	"%s: order %s retired (%s)": {"approv,fresh run,order,orders",
 		"it opens with the IBKR check by orderRef and names the fresh run only to forbid it"},
 	"%s: order %s not acknowledged": {"by hand,order,placing",
@@ -1163,6 +1165,32 @@ func TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine(t *testing.T) {
 			}
 			if got := WhatToDo(shown); got != want {
 				t.Errorf("%q: phone line\n%s\nwant\n%s", shown, got, want)
+			}
+		}
+	}
+}
+
+// TestTheStateNotSavedPrefixKeepsTheInstruction: a page delivered after the
+// reporter's state could not be saved starts with StateNotSavedTitle,
+// outside any StateAtStartTitle, and still takes its own row's instruction
+// (alerts-and-dashboard.md, the "Reporter state not saved." row). For the
+// form without StateAtStartTitle, a format that starts with the account or
+// host already takes the colon-free prefix into its lead (whatToDoMatchers);
+// the marked form is the one the trim is for.
+func TestTheStateNotSavedPrefixKeepsTheInstruction(t *testing.T) {
+	for _, format := range WhatToDoTitles() {
+		for _, fill := range []string{"joint", "x withheld", "98%"} {
+			title := titleVerb.ReplaceAllStringFunc(format, func(v string) string {
+				if v == "%%" {
+					return "%"
+				}
+				return fill
+			})
+			want := WhatToDo(title)
+			for _, prefixed := range []string{StateNotSavedTitle + title, StateNotSavedTitle + StateAtStartTitle + title} {
+				if got := WhatToDo(prefixed); got != want {
+					t.Errorf("%q takes %q, want %q", prefixed, got, want)
+				}
 			}
 		}
 	}

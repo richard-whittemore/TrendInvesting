@@ -346,7 +346,7 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 
 **When a release fails.** If the "Release" run on a tag ends in anything but success (a failed step, the run's 30-minute limit, or a cancelled run), it opens an issue in this public repository titled "Release run failed", naming the tag, the result and the run; while that issue is open, every later failure adds a comment to it instead of opening another. GitHub notifies you of it as it does of any issue here; it does not page, and it is not in the private alerts repository, which the workflow has no credential for (the weekly mutation run's issue takes the same route). In the repository's Actions tab the "Release" run on the tag is red (or grey if it was cancelled, and perhaps if it hit its time limit), while the "Release tag" run that started it is green (it only starts the build and does not wait for it), and `sudo ti-release <tag>` on the server says the tag has no release; nothing is installed. What you do: open the "Release" run and read which step failed. If it was a passing fault (a download or GitHub error), choose "Re-run all jobs" on it, or just wait for the next merge. If the build itself is broken, re-running fails the same way (and each docs merge starts one more red run): merge a fix, which gets the next tag and its own release ("Tagging a release" above names the files whose change alone you tag by hand). If the failed step is "Shadow-replay the engine it built", the replay hung, its result could not be written, or the program list does not have `ti-engine` exactly once with the class `engine` (the step's log says which; a wrong list needs a merged fix, not a re-run, and then a tag made by hand if nothing else in the merge tags it: see "Tagging a release"): a replay that says FAIL does not fail the run, it blocks only the engine (below). Close the issue once a later release is published; nothing closes it for you. Releases run one at a time for each tag, and a newer run never cancels one in progress; runs on two tags can overlap, since they share no tag and no release. No issue is opened when GitHub never starts the run or its alert job, when a waiting run is cancelled (a newer run on the same tag takes its place), or for a tag made before this alert was merged; a failed "Release tag" run opens none either, and shows only as a red run in the Actions tab.
 
-**Installing a release** is quiet by design. Once the release is fetched and checked, `ti-release` opens a maintenance window sized to its own worst case (the wait below plus 5 minutes, never more than about 7), waits until it is 1 to 3 minutes past a 5-minute mark on the clock (the reporter fires at the marks, up to a minute late, and a firing can run for minutes, so no time is certain to be clear of one; it asks the time, divides the seconds since the epoch by 300 and waits for the 60th second of the next 5-minute cycle if it is not already between the 60th and the 239th, which makes a collision unlikely, and the window makes one harmless), installs the programs, restarts the dashboard, checks that it stays up, and closes the window as it exits, whether the release worked or not. If you have already opened a window by hand (`ti-maintenance start`), `ti-release` uses it as it is: it neither replaces, extends nor ends it, and says so. While the window is open an operational unit failure the install causes is recorded and not paged and does not stop the heartbeat; an engine, adapter or Gateway service that fails while a session is near is capital-safety, is never held, pages at once and stops the heartbeat, and every other capital-safety alert still pages ([alerts and dashboard](alerts-and-dashboard.md), "Maintenance windows"). If verification fails after the swap, the installer tries to restore the previous build and closes its window even if recovery fails, so a service the reporter monitors that is still broken pages at its next firing, at most 5 minutes later. The dashboard is not one of them and nothing pages for it: after a recovery that ends `could NOT be put back` (the dashboard is not restarted then), or one that ends `recovery is unfinished` and lists `the dashboard could not be confirmed active`, check it yourself with `journalctl -u ti-dashboard` (“If a release fails part way”, below). You will see "ti-release: waiting N seconds for a quiet moment after a 5-minute mark" and the window's end time in its output; the dashboard says "Maintenance until ..." meanwhile. `ti-release` needs `ti-maintenance` beside it: `sudo deploy/release.sh --install` puts both in `/usr/local/sbin`, and a `ti-release` older than this change must be installed again that way once before its next run; without `ti-maintenance` it installs nothing and says so. The marker is `/run/ti-maintenance/maintenance.json`, in a folder that only root can write: the reporter, the failed-unit hook and the dashboard only read it, so none of them can be made to follow a path that another user swapped, and no unit file or permission changes. It is on `/run`, so a reboot ends any window. It has one fixed layout that `ti-maintenance` writes and the reporter and `ti-maintenance status` both insist on; a file in any other layout (a typo, a damaged copy) counts as no window, and the reporter says so once in its output, never as a page. Each window has an id that `ti-maintenance start` prints; `ti-release` ends only the window with the id it opened (`ti-maintenance end --id <id>`), and only when it can confirm the marker: no marker, or no marker folder, means there is nothing to close, but a symlink, folder, FIFO or anything else that is not a regular file at the marker's path, or a lookup that fails for any other reason, makes `end --id` refuse with "could not look up ... to close window", exit 1 and leave the path as it is, and `ti-release` then logs "ALERT: the maintenance window could not be closed" (the window still ends by itself at its expiry); and just before it replaces anything it needs at least 120 seconds of window left: if there is less (a window you opened, or its own), it waits for that one to end and then opens one of its own for 300 seconds, so it never installs with none and never has two. `ti-maintenance start` refuses while a window is open (`start --replace` replaces it), and every `ti-maintenance` command takes a lock (`flock`, which the server has; the command refuses without it), waiting at most 10 seconds and then failing with "maintenance lock busy", so a start that arrives while another command is closing a window is not undone by it and a stalled command never blocks `ti-release` for ever. A window's length counts from when the lock was got. If `start` is refused because someone opened a window meanwhile, `ti-release` looks at how much of it is left and waits it out or opens its own, up to four times, and refuses to install if none holds; it checks that no engine unit is restarting again after any wait, right before the swap. To cut a window short, `sudo ti-maintenance end`; `ti-maintenance status` says whether one is open, judging the marker as the reporter does.
+**Installing a release** is quiet by design. Once the release is fetched and checked, `ti-release` opens a maintenance window sized to its own worst case (the wait below plus 5 minutes, never more than about 7), waits until it is 1 to 3 minutes past a 5-minute mark on the clock (the reporter fires at the marks, up to a minute late, and a firing can run for minutes, so no time is certain to be clear of one; it asks the time, divides the seconds since the epoch by 300 and waits for the 60th second of the next 5-minute cycle if it is not already between the 60th and the 239th, which makes a collision unlikely, and the window makes one harmless), installs the programs, restarts the dashboard, checks that it stays up, and closes the window as it exits, whether the release worked or not, giving the close at most `TI_RELEASE_CLOSE_WAIT` seconds (default 25), or 5 seconds more if the close ignores the stop. If you have already opened a window by hand (`ti-maintenance start`), `ti-release` uses it as it is: it neither replaces, extends nor ends it, and says so. While the window is open an operational unit failure the install causes is recorded and not paged and does not stop the heartbeat; an engine, adapter or Gateway service that fails while a session is near is capital-safety, is never held, pages at once and stops the heartbeat, and every other capital-safety alert still pages ([alerts and dashboard](alerts-and-dashboard.md), "Maintenance windows"). If verification fails after the swap, the installer tries to restore the previous build and closes its window even if recovery fails, so a service the reporter monitors that is still broken pages at its next firing, at most 5 minutes later. The dashboard is not one of them and nothing pages for it: after a recovery that ends `could NOT be put back` (the dashboard is not restarted then), or one that ends `recovery is unfinished` and lists `the dashboard could not be confirmed active`, check it yourself with `journalctl -u ti-dashboard` (“If a release fails part way”, below). You will see "ti-release: waiting N seconds for a quiet moment after a 5-minute mark" and the window's end time in its output; the dashboard says "Maintenance until ..." meanwhile. `ti-release` needs `ti-maintenance` beside it: `sudo deploy/release.sh --install` puts both in `/usr/local/sbin`, and a `ti-release` older than this change must be installed again that way once before its next run; without `ti-maintenance` it installs nothing and says so. The marker is `/run/ti-maintenance/maintenance.json`, in a folder that only root can write: the reporter, the failed-unit hook and the dashboard only read it, so none of them can be made to follow a path that another user swapped, and no unit file or permission changes. It is on `/run`, so a reboot ends any window. It has one fixed layout that `ti-maintenance` writes and the reporter and `ti-maintenance status` both insist on; a file in any other layout (a typo, a damaged copy) counts as no window, and the reporter says so once in its output, never as a page. Each window has an id that `ti-maintenance start` prints; `ti-release` ends only the window with the id it opened (`ti-maintenance end --id <id>`), and only when it can confirm the marker: no marker, or no marker folder, means there is nothing to close, but a symlink, folder, FIFO or anything else that is not a regular file at the marker's path, or a lookup that fails for any other reason, makes `end --id` refuse with "could not look up ... to close window", exit 1 and leave the path as it is, and `ti-release` then logs "ALERT: the maintenance window could not be closed" (the window still ends by itself at its expiry); and just before it replaces anything it needs at least 120 seconds of window left: if there is less (a window you opened, or its own), it waits for that one to end and then opens one of its own for 300 seconds, so it never installs with none and never has two. `ti-maintenance start` refuses while a window is open (`start --replace` replaces it), and every `ti-maintenance` command takes a lock (`flock`, which the server has; the command refuses without it), waiting at most 10 seconds and then failing with "maintenance lock busy", so a start that arrives while another command is closing a window is not undone by it and a stalled command never blocks `ti-release` for ever. A window's length counts from when the lock was got. If `start` is refused because someone opened a window meanwhile, `ti-release` looks at how much of it is left and waits it out or opens its own, up to four times, and refuses to install if none holds; it checks that no engine unit is restarting again after any wait, right before the swap. To cut a window short, `sudo ti-maintenance end`; `ti-maintenance status` says whether one is open, judging the marker as the reporter does.
 
 **`operator` stays on the engine's build.** `operator` writes the fresh-run approval that the engine reads. A newer `operator` can write an approval an older engine cannot read, and a recovery fresh run would then fail. So without `--engine`, `ti-release` leaves `operator` as it is and says what it can show about it (the table below), for example `operator was held back on the engine's build (<build>), not <tag>'s`. With `--engine`, the engine and `operator` move together. A rollback follows the same rule: `--rollback` leaves both, `--engine --rollback` moves both. `ti-release` takes a build's engine to be the installed one only when `bin/BUILD` is valid, names that build, and the two `ti-engine` files are byte for byte the same. Then a release's `operator` is the right one, and it is installed even without `--engine`. The hand-installed build (`initial`) is only a copy of what was there, so its `operator` is installed only when the build stamps inside it and the engine are the same and match `BUILD`. If the identity is missing, invalid or different, `operator` is held back. A server with no engine gets no `operator` until `--engine` installs both. `ti-release --status` has an `operator:` line:
 
@@ -533,7 +533,9 @@ Each record, including the first `current`, is written to a fresh file and flush
 
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If installing the programs or restarting the dashboard fails, it tries to put the current build back. For a failure recording or flushing an installed build, follow “Release state” above.
 
-**If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases. Read the whole final message.
+**If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases. It closes its maintenance window and removes its release lock before it prints the final message, so that message is the last line; output that is closed or that nothing reads during that close and removal does not stop them, and a hang-up, Ctrl-C or stop signal (HUP, INT, TERM) that arrives during that close and removal is ignored by `ti-release`, so both finish and the final message is still printed. `timeout` gives the close it runs (`ti-maintenance end`) those signals back, so a stalled close that honours the stop ends at `TI_RELEASE_CLOSE_WAIT` seconds. Read the whole final message.
+
+- The final message can end with one or two ALERTs, after any `ALERT: the kept build is at ...` note. `; ALERT: the maintenance window could not be closed` means the close failed or did not finish within `TI_RELEASE_CLOSE_WAIT` seconds (1 to 25, default 25; `timeout` stops it 5 seconds later if it ignores the stop); the window ends by itself at its expiry, and whatever is still broken pages then. `; ALERT: the release lock could not be removed` means `releases/.lock` was kept: its pid file or folder could not be removed, scratch under `releases/` could not be removed, or the lock no longer names this run. The next `ti-release` refuses while it is there: check both installers with `sudo ti-release --status` and clear a stale lock as `docs/runbooks/lightsail-deployment.md`, "Upgrading", says. `ti-release` needs `timeout` (the server has it); without it, or with `TI_RELEASE_CLOSE_WAIT` outside 1 to 25, it installs nothing and says so.
 
 - `was put back` on its own means recovery succeeded. The requested install or rollback still failed.
 - `could NOT be put back` means the programs in `/opt/trend-investing/bin` may be a mix of builds. Read the `ALERT` above it. Check `sudo ti-release --status` and resolve any problem with the saved build under “Release state” before running the printed `sudo ti-release <a good tag>` command. Choose a release you know is good. Keep any `--auto-only` or `--engine` flag shown. Use `--engine` only at an approved fresh run with all engines stopped. The dashboard is not restarted or checked after such a recovery and nothing pages for it: check `systemctl status ti-dashboard` and `journalctl -u ti-dashboard` yourself.
@@ -665,9 +667,23 @@ recognise another unit's key (the Massive key, the Flex token) by its value:
 those programs never print theirs, and addresses and account numbers are
 still taken out of a page by their shape. The
 views are made at `sudo ti-unlock`, again at every `sudo ti-secrets edit
-secrets.env`, and by `sudo ti-secrets migrate` (which `provision.sh services`
-runs) from an already unlocked copy, asking for nothing; `sudo ti-secrets
-lock` removes them with the rest. A unit asserts its view, so while it is
+secrets.env` (quitting without a change too, so a view removed or damaged
+since the unlock is made whole again), and by `sudo ti-secrets migrate`
+(which `provision.sh services` runs) from an already unlocked copy, asking
+for nothing; `sudo ti-secrets lock` removes them with the rest. Each of
+these commands first makes every file it will put in the in-memory folder
+(the unlocked copies and every view) in full, as a temporary file of its
+own; if any one cannot be made, it stops, says "nothing changed", and the
+unlocked copies and the views stay exactly as they were. (`migrate` first
+renames a legacy `ibkr-login.env` to `ibkr-login-joint.env`, so when it
+stops there it says instead that no view was replaced and that rename is
+kept.) Only then does it
+rename them into place, the views first and the unlocked `secrets.env`
+last, so a new unlocked `secrets.env` means its views were already put in
+place from it. Each rename is one step, but the renames happen one after
+another, not all at once: a crash in the moment between two can leave some
+views new and some old. `sudo ti-unlock` again, or the same edit quit
+without a change, makes them whole. A unit asserts its view, so while it is
 missing systemd refuses the start, as it does while locked. The engines read
 no secret and are handed none; they still wait for the unlock. A new key a
 program reads must be added to its view in `deploy/secrets.sh`
@@ -733,8 +749,10 @@ value at its next start: the reporter at its next firing, the Gateway after
 `sudo systemctl restart ti-gateway`. A wrong passphrase writes nothing, and
 quitting without a change writes nothing for an existing file. Closing an
 unchanged first-edit template creates nothing. Save an actual change to
-create an optional login. An unlocked copy that differs from the encrypted
-file is made again from it. `sudo ti-secrets
+create an optional login. Quitting without a change while the secrets are
+unlocked still makes the file's unlocked copy (and, for `secrets.env`,
+every unit's view) again from the encrypted file, so one that differs from
+it or is missing is repaired. `sudo ti-secrets
 status` lists each file as encrypted or not and unlocked or locked, and shows
 no secret.
 
@@ -751,15 +769,25 @@ folder, its temporary folder or beside the file: do not point it at a folder
 of your own for backups. Core dumps are off for the command and the editor.
 
 If an edit is cut short after the new encrypted file is written (a crash, a
-lost connection), the file's unlocked copy is missing, never the old value:
-its units refuse to start until `sudo ti-unlock`, or the same edit quit
-without a change, makes it again. If a command is killed before it cleans
+lost connection), the file's unlocked copy (and, for `secrets.env`, the
+units' views) is missing, never the old value: its units refuse to start
+until `sudo ti-unlock`, or the same edit quit without a change, makes it
+again. An edit whose new unlocked copy or view cannot be made in memory
+stops before the encrypted file is replaced, and says nothing changed. If a command is killed before it cleans
 up, it can leave an encrypted temporary file beside the file, named
 `.<name>.gpg.tmp.` and six characters (for example
 `/etc/trend-investing/.secrets.env.gpg.tmp.Ab12Cd`): the next `ti-secrets`
 or `ti-unlock` removes it and names it, and `sudo ti-secrets passphrase`
 refuses while one is still there, so no copy under an old passphrase
-outlives a change. Only one `ti-secrets` or `ti-unlock` runs
+outlives a change. A command killed before its cleanup can also leave, in
+memory, a plain-text file named `.<name>.new.` and six characters (for example
+`/run/trend-investing/secrets/units/.data.env.new.Ab12Cd`), or a work folder
+named `.work.` and six characters (for example
+`/run/trend-investing/secrets/.work.Ab12Cd`, which can hold the decrypted text
+of every secret, or the file being edited). The next `ti-secrets` or
+`ti-unlock` removes those too and names each, without printing what it held.
+If the secrets folder, or its `accounts` or `units` folder, is a link, it
+sweeps nothing through that link and says so. Only one `ti-secrets` or `ti-unlock` runs
 at a time; a second says "another ti-secrets or ti-unlock is running" and
 changes nothing (an edit holds that lock until you quit the editor).
 
@@ -2124,8 +2152,8 @@ notice: the body says an adapter reports a lost link that has not been
 restored and names the adapters, without the three-hour sentence, since
 nothing then shows a completed login. With no current loss evidence (a
 restoration, a rotated journal), it says only that the incident is still open,
-that IBKR's servers were reported unreachable earlier in it and that this check
-shows no IBC logout, plus any continuing failure to start; no adapter is named.
+that IBKR's servers were reported unreachable, or treated as unreachable while
+the Gateway was starting, earlier in it and that this check shows no IBC logout, plus any continuing failure to start; no adapter is named.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
@@ -2164,6 +2192,21 @@ state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
 `Login has completed`, `login retries stopped`, `gateway-start: starting IBC`,
 `gateway-start: cannot start IBC` and `gateway-start: reset wait:`.
 Unrelated `gateway-start:` diagnostics do not change the state.
+Only IBC's own lines are logout evidence: `Unrecognized Username or Password`,
+`login retries stopped`, a `gateway-start: reset wait: login refused at` record,
+and `LoginState is LOGGED_OUT` outside a start cycle (with no
+`gateway-start: starting IBC` since the last completed login or IBC's last
+refusal or stopped-retries line). When the newest
+login event is instead a start line, the login screen of a restart still
+waiting for its login, a `Login has completed` line that is not a login (below)
+or the start script's `gateway-start: reset wait: interrupted by stop`, the outage still opens and pages, titled “IB Gateway:
+IBKR's servers treated as unreachable (login status unknown)”, which refuses a
+hand restart: the journals do not establish whether the Gateway is logged in.
+An unreadable adapter journal does not suppress that page; the firing still
+fails. A failing start keeps paging through the
+unit-failure rule too. The logged-out page dates the outage from when it was
+first observed, and says the logout itself may be newer than that: a refusal that
+arrives inside an outage opened earlier is not dated from the outage's start.
 The reporter reads every line that holds `Login has completed`, but counts
 one as a completed login only by the healer's rule ("Gateway healer", above):
 after the journal's `<time> <host> <name>[<pid>]: ` prefix, the whole message
@@ -2171,8 +2214,9 @@ is `IBC: Login has completed`, with IBC's own date and time stamp allowed in
 front. Any other line holding the phrase, such as a quoted or negated
 mention, or a line with no `<name>[<pid>]: ` before its message, is an IBC
 login event that is not a completed login. As IBC's newest login event it
-raises the logged-out page or keeps it open, and it never resolves the page
-or supersedes a reset wait.
+opens or keeps open the outage, paged as starting (login status unknown, above)
+rather than logged out, and it never resolves the page or supersedes a reset
+wait.
 The reporter reads these lines in one go, in the order the journal wrote them,
 so a clock change cannot reorder them. A reset-wait record is superseded by
 any completed login written after it, whatever their dates say. It
@@ -2246,23 +2290,63 @@ channel still needs its state-at-start page, the reporter sends it when
 there is something in force. See "The delivery rules" in
 [Where alerts go](alerts-and-dashboard.md#where-alerts-go).
 
-The firing that detects this must save the correction before sending
-anything. If the write or either disk flush fails, the firing fails without
-sending alerts or pinging the outside heartbeat. Check the reporter's
-output and the state folder's free space and permissions. The unit's
-failure hook can page separately, subject to maintenance, an earlier page
-for the same failure and a working channel.
+The firing that detects this saves the correction before sending
+anything. If that write or either disk flush fails, no alert is held back:
+the firing sends from the corrected start time, so a refusal logged before
+the old start time still reaches you. The same holds when any other write of
+the reporter file before or between the account's alerts fails (an expired
+receipt pruned, a channel added, a records set-aside ended, a history
+forget, a paging-delay clock, a delivery record), even one between two
+channels of the same alert. From then on, the account's alerts and the
+state-at-start page of that firing, on every channel sent them after the
+failure, have titles starting "Reporter state not
+saved." and bodies that say a write to the state file failed. The firing
+fails without pinging the outside heartbeat, and the unit's failure hook
+pages separately, subject to maintenance, an earlier page for the same
+failure and a working channel. Check the reporter's output and the state
+folder's free space and permissions. An alert sent by such a firing may
+arrive again at the next one, since its delivery was not recorded.
 
-There are two limits to recovery.
+A firing that stops early because every delivery channel is unavailable,
+or because `run.env` is there but cannot be read, still loads an existing
+reporter file, resets a start time ahead of its clock reading and saves the
+correction. It sends nothing, records no delivery and never creates a
+missing file; a correction it cannot save, or a file it cannot read, is
+named in its error. A zero already in the file has its folder flushed to
+disk again, both at such an early stop and before the first delivery of a
+normal firing, so that a power cut does not bring back the start time it
+replaced. This is a known limit, not a guarantee: a flush that succeeds is
+the best evidence the reporter has, and a disk that misreports a flush can
+still lose the rename and bring the old start time back. If that flush
+fails before delivery, every alert still goes; the account's alerts and the
+state-at-start page have titles starting "Reporter state not saved." and bodies
+that say why, while the Flex-expiry, unit, clock, Gateway and daily-summary
+pages of the same firing are not marked. The firing fails without pinging
+the outside heartbeat.
 
-- If every delivery channel is unavailable or `run.env` cannot be read,
-  the reporter can exit before loading the file. If no correction reaches
-  disk before the clock catches up, including after a stop before the
-  first save, the old start time looks valid again. Check the log for
-  missed alerts.
-- If the directory flush fails after the rename, the replacement may be
-  visible yet still be lost on a power cut. A later firing that reads zero
-  uses it without forcing another write to confirm the directory entry.
+Run the reporter by hand only as `ti-trader`. Any run may now rewrite the
+reporter file, and a file owned by another user stops every later firing
+with "read state" before it sends anything.
+
+What can still undo a correction:
+
+- A stop before the first save, a flag or configuration error that ends
+  the firing before it loads the file, or a stop during the unit checks
+  leaves the old start time. Once the clock catches up it looks valid
+  again. Check the log for missed alerts.
+- A folder flush that fails, followed by a power cut, can still undo the
+  zero.
+- A flush that hangs (a stalled disk) holds every page, at every firing
+  while a zero is on record, until the unit's 4-minute stop, the same as
+  the reporter's other writes before delivery. The failure hook's record is
+  on the same disk and may hang too; then the outside heartbeat, with no
+  ping, is what pages.
+- A correction that cannot be saved leaves the old start time on disk;
+  the alerts still go, marked, but once the clock passes that time an event
+  logged after the failed firing and before it is hidden. Check the log.
+- A channel added at a firing whose first save fails gets no start time on
+  disk, so the next firing gives it a later one. Events logged between the
+  two firings are history for that channel only. Check the log.
 
 **Gateway journals and outage timers** have separate rules. After a
 backward step the journals can hold lines dated later than the time now.
@@ -2505,7 +2589,9 @@ from the window's or night's end: a refused login at 23:50, inside the nightly
 restart window, pages at 00:40, and a reminder of an evening hand-over that
 falls due inside that window also waits until 00:40. A
 scheduled IBKR window open at the hand-over, or one that opens later, brings
-the escalation delay back, counted from the window's end. An
+the escalation delay back, counted from the window's end, for Pushover's first
+page and also for its reminders when the hand-over's page already reached
+Pushover (ntfy and the alerts repository resume when the window closes). An
 outage the journal evidenced from its first observation (a refused login, a
 login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If
@@ -2513,7 +2599,8 @@ even when the journal takes nothing; a single restart pages nothing. If
 failure is the firing's error.
 Each such start logs "cannot start IBC", as does every exit that leaves the
 unit down without contacting IBKR (the renderer's 64, 65 and 78); the health
-check reads that line as logged out when the journal works. The reporter also
+check reads that line as an outage when the journal works, paged as starting
+(login status unknown), not as logged out ("The Gateway is logged out"). The reporter also
 samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").
@@ -2898,8 +2985,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   state-at-start page is separate: it can still name a failed unit whose
   answer was usable. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
-  keeps its page, and holds back nothing. The log line names the unit and,
-  for a page or a resolve that could not be delivered, which of the two:
+  keeps its page, and holds back nothing. The log line names the unit and
+  the step that failed: `page` covers the unit's page, `resolve` the resolve
+  of a recovered one, and the close of an episode that has ended is logged as
+  `page` when it happens with a page and as `resolve` otherwise (always so for
+  the port guard's retry at each firing):
   `reporter: a resolve-only unit's (a job's or the Gateway port guard's)
   page or resolve could not be completed and is retried at the next firing:
   <unit>: page: ...`. The page of a unit that was not

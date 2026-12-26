@@ -232,7 +232,7 @@ func writeHeader(t *testing.T, configPath string, edit func(*journal.LogHeader))
 		t.Fatal(err)
 	}
 	header := journal.NewLogHeader(event.TargetWeightConfigurationHash(cfg),
-		event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "demo-test"))
+		event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "demo-test"))
 	edit(&header)
 	line, err := json.Marshal(header)
 	if err != nil {
@@ -283,7 +283,7 @@ func TestDemoRefusesAConfigurationThatIsNotTheLogsBoostDryRunBeforeConnecting(t 
 			}), "strategy version"},
 		{"a log of another strategy at this rules version", demoConfig,
 			writeHeader(t, demoConfig, func(h *journal.LogHeader) {
-				h.StrategyVersion = event.ComposeStrategyVersion("momentum", targetweight.RulesVersion, "demo-test")
+				h.StrategyVersion = event.ComposeStrategyVersion("momentum", targetweight.BoostRulesVersion, "demo-test")
 			}), "strategy version"},
 		{"a configuration with a field this build does not know", unknownField, writeHeader(t, demoConfig, keep), "not_a_field"},
 		{"a log header with no format version or chain algorithm", demoConfig,

@@ -1560,6 +1560,89 @@ class TakeInRefusalTest(unittest.TestCase):
         self.refused("does not list", "trad-ira-2026-11-26.jsonl")
 
 
+class UnlistedAfterSyncFailureTest(unittest.TestCase):
+    """A stream installed but not made durable (NotDurable, ADR 0018) is left out of the manifest; the next firing
+    takes it in and writes its entry before it links another stream, so a second sync failure still leaves only
+    one unlisted file (docs/manual/market-data.md, "When a file is installed")."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.job = warmed(self.tmp.name)
+        self.job.client = FakeMassive({d: bars_for(d) for d in (D(2026, 12, 1), D(2026, 12, 2))})
+        self.manifest = self.job.stream_dir() / "manifest.json"
+
+    def listed(self):
+        return [f["name"] for f in json.loads(self.manifest.read_text())["files"]]
+
+    def fire(self, day, fail_when=None):
+        """The firing for ``day``; with ``fail_when`` a path, the stream folder's first sync once it exists fails."""
+        sync_dir = record._sync_dir
+        failed = []
+
+        def sync(path):
+            if fail_when is not None and not failed and Path(path) == self.job.stream_dir() and fail_when.exists():
+                failed.append(path)
+                raise OSError("sync failed")
+            sync_dir(path)
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            return self.job.main(after_settle(day))
+
+    def test_two_firings_with_sync_failures_leave_one_unlisted_file_and_a_healthy_retry_carries_on(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        status, _, err = self.fire(D(2026, 12, 1), fail_when=first)
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertTrue(first.exists())
+        self.assertNotIn(first.name, self.listed())
+        status, _, err = self.fire(D(2026, 12, 2), fail_when=second)
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertTrue(second.exists())
+        self.assertEqual(self.listed()[-1], first.name)   # written before the next stream was linked
+        status, out, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(out.strip(), str(second))
+        names = self.listed()
+        self.assertEqual(names[-2:], [first.name, second.name])
+        self.assertEqual(len(names), len(set(names)))   # the recovered file is listed once
+
+    def test_a_failed_sync_of_the_recovered_entry_lists_nothing_new_and_a_later_firing_recovers_it(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        self.assertEqual(self.fire(D(2026, 12, 1), fail_when=first)[0], 1)
+        before = self.listed()
+        status, _, err = self.fire(D(2026, 12, 2), fail_when=first)   # the recovery's own sync fails
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable: {} is recorded".format(first), err)
+        self.assertFalse(second.exists())
+        self.assertEqual(self.listed(), before)
+        status, _, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-2:], [first.name, second.name])
+
+    def test_a_failed_manifest_write_of_the_recovered_entry_links_nothing_and_a_later_firing_recovers_it(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        self.assertEqual(self.fire(D(2026, 12, 1), fail_when=first)[0], 1)
+        before, on_disk = self.listed(), self.manifest.read_bytes()
+        replace = os.replace
+
+        def replace_or_fail(src, dst, *args, **kw):
+            if os.path.basename(dst) == self.manifest.name:
+                raise OSError("manifest write failed")
+            return replace(src, dst, *args, **kw)
+        with mock.patch.object(os, "replace", side_effect=replace_or_fail):
+            status, out, err = self.job.main(after_settle(D(2026, 12, 2)))
+        self.assertEqual(status, 1, err)
+        self.assertIn("manifest write failed", err)
+        self.assertEqual(out.strip(), "")
+        self.assertFalse(second.exists())
+        self.assertEqual(self.manifest.read_bytes(), on_disk)
+        self.assertEqual(self.listed(), before)
+        status, _, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-2:], [first.name, second.name])
+
+
 class ManifestRecoveryTest(unittest.TestCase):
     """The manifest is written before the run's first file, so a stop between the two leaves a file the next
     firing takes in by the same rule; a manifest lost or damaged is rebuilt only by hand

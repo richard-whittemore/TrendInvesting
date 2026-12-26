@@ -15,6 +15,11 @@ func TestGatewayLoggedOutAlertIsUrgentRepeatsAndSaysWhatToDo(t *testing.T) {
 	if strings.Contains(a.Body, "its unit still shows active") || strings.Contains(a.Body, "IBC stops retrying") {
 		t.Errorf("body makes claims that are false once the retry bound stopped the unit: %s", a.Body)
 	}
+	// The page also covers outages IBC's journal never showed (a long
+	// adapter loss, an incident held open after the evidence rotated).
+	if strings.Contains(a.Body, "IBC shows") || strings.Contains(a.Body, "IBC's logout may be newer") || !strings.Contains(a.Body, "the logout itself may be newer than that") {
+		t.Errorf("body attributes the logout to IBC: %s", a.Body)
+	}
 	if a.Title != "srv: IB Gateway is logged out" {
 		t.Errorf("title %q", a.Title)
 	}
