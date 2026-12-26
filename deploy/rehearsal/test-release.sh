@@ -236,7 +236,7 @@ fresh_server() {
   for p in $programs; do fake_program "$TI_PREFIX/bin/$p" "echo $p hand"; chmod 0755 "$TI_PREFIX/bin/$p"; done
   printf 'hand-build\n' >"$TI_PREFIX/bin/BUILD"
   : >"$work/ctl.log"
-  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy"
+  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy" "$work/ctl.log.hang"
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
@@ -267,7 +267,25 @@ case $1 in
     echo open >"$state"
     echo "id 0123456789abcdef"
     echo "ti-maintenance: maintenance window open until later" ;;
-  end) rm -f "$state" ;;
+  end)
+    # FAKE_MAINT_TRACE: also say so on stderr, so the order of the close and
+    # the final line can be read from the run's output. FAKE_MAINT_TAKEOVER:
+    # during the close, another installer takes the lock (pid) or leaves a
+    # file in it (stray). FAKE_MAINT_HANG: the close ignores TERM and stalls;
+    # FAKE_MAINT_HANG=term: it stalls but a TERM it has not been told to
+    # ignore ends it.
+    test -z "${FAKE_MAINT_TRACE:-}" || echo "MAINT $*" >&2
+    case ${FAKE_MAINT_TAKEOVER:-} in
+      pid) echo 99999 >"$TI_PREFIX/releases/.lock/pid" ;;
+      stray) : >"$TI_PREFIX/releases/.lock/stray" ;;
+    esac
+    test "${FAKE_MAINT_FAIL:-}" != end || { echo "ti-maintenance: refused" >&2; exit 1; }
+    if test -n "${FAKE_MAINT_HANG:-}"; then
+      date +%s >"$FAKE_CTL_LOG.hang"
+      test "$FAKE_MAINT_HANG" = term || trap '' TERM
+      exec sleep 20
+    fi
+    rm -f "$state" ;;
   status) echo "maintenance window open until later" ;;
   left)
     if test -e "$state"; then echo 300; elif test -e "$FAKE_CTL_LOG.other"; then cat "$FAKE_CTL_LOG.other"; else
@@ -2365,6 +2383,264 @@ done
 fresh_server
 expect "a failed release is nonzero" nonzero "$(nonzero "$(run --engine v1.2.0)")"
 expect "a failed release closes the window" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+# The put-back path: the final line comes after the window's close and the
+# lock's removal, and names a close or a removal that failed
+# (docs/manual/server.md, "If a release fails part way").
+out_line="ti-release: release v1.2.0 not installed; the previous build (initial) was put back"
+w_alert="; ALERT: the maintenance window could not be closed"
+k_alert="; ALERT: the release lock could not be removed"
+lockd() { test -e "$TI_PREFIX/releases/.lock" && echo kept || echo removed; }
+last_is() { # description want file
+  expect "$1: the last line" "$2" "$(tail -1 "$3")"
+}
+no_owner_alert() { if grep -Fq "cannot confirm ownership" "$1"; then fail "$2 gives a false ownership ALERT: $(cat "$1")"; fi; }
+fresh_server
+expect "put-back outcome follows the window close" 1 "$(FAKE_MAINT_TRACE=1 run --engine v1.2.0)"
+last_is "put-back outcome follows the window close" "$out_line" "$work/out"
+end_at=$(grep -n -m1 '^MAINT end' "$work/out" | cut -d: -f1)
+out_at=$(grep -n -Fx -m1 "$out_line" "$work/out" | cut -d: -f1)
+if test -z "$end_at" || test -z "$out_at" || test "$end_at" -ge "$out_at"; then fail "the outcome came before the window close: $(cat "$work/out")"; fi
+expect "put-back outcome follows the window close: the lock" removed "$(lockd)"
+no_owner_alert "$work/out" "a plain put-back"
+# after_close WHAT: the window's close is logged before the last line.
+after_close() {
+  local end_at last_at
+  end_at=$(grep -n -m1 '^MAINT end' "$work/out" | cut -d: -f1)
+  last_at=$(wc -l <"$work/out" | tr -d ' ')
+  if test -z "$end_at" || test "$end_at" -ge "$last_at"; then fail "$1: the outcome came before the window close: $(cat "$work/out")"; fi
+}
+# An unfinished recovery and a failed one also end on the outcome, after the
+# close and the lock's removal.
+fresh_server
+fake_program "$TI_PREFIX/bin/ti-dashboard" "echo BAD"
+expect "put-back outcome (unfinished) follows cleanup" 1 "$(FAKE_MAINT_TRACE=1 run v1.2.0)"
+last_is "put-back outcome (unfinished) follows cleanup" "ti-release: release v1.2.0 not installed; the previous build (initial) was not fully put back: recovery is unfinished: the dashboard could not be confirmed active; the programs in $TI_PREFIX/bin may not all be the previous build's. See the WARNING or ALERT above" "$work/out"
+after_close "put-back outcome (unfinished) follows cleanup"
+expect "put-back outcome (unfinished) follows cleanup: the lock" removed "$(lockd)"
+# lose_setup: a six-program build whose kept healer copy is lost during the
+# run, so the put-back fails (docs/manual/server.md, "Upgrading from the
+# six-program ti-release").
+lose_setup() {
+  fresh_server
+  run --engine v1.0.0 >/dev/null
+  make_six v1.0.0
+  fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+  cat >"$work/stub/systemctl-lose" <<STUB
+#!/bin/bash
+if test "\$1" = restart; then rm -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed"; fi
+exec "$work/stub/systemctl" "\$@"
+STUB
+  chmod +x "$work/stub/systemctl-lose"
+}
+lose_line="ti-release: release v1.2.0 not installed; the previous build (v1.0.0) could NOT be put back"
+lose_setup
+expect "put-back outcome (could NOT) follows cleanup" 1 "$(FAKE_MAINT_TRACE=1 TI_SYSTEMCTL=$work/stub/systemctl-lose run v1.2.0)"
+case $(tail -1 "$work/out") in
+  "$lose_line; the programs in $TI_PREFIX/bin may be a mix of builds. See the ALERT above and run sudo ti-release"*"<a good tag>") ;;
+  *) fail "put-back outcome (could NOT) follows cleanup: the last line is not the outcome: $(cat "$work/out")" ;;
+esac
+after_close "put-back outcome (could NOT) follows cleanup"
+expect "put-back outcome (could NOT) follows cleanup: the lock" removed "$(lockd)"
+lose_setup
+expect "could NOT with stalled close and stuck lock: both named" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid TI_SYSTEMCTL=$work/stub/systemctl-lose run v1.2.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 15; then fail "could NOT with a stalled close: not stopped within 15 seconds"; fi
+case $(tail -1 "$work/out") in
+  "$lose_line; "*"<a good tag>$w_alert$k_alert") ;;
+  *) fail "could NOT with stalled close and stuck lock: both are not named last: $(cat "$work/out")" ;;
+esac
+expect "could NOT with stalled close and stuck lock: the lock" kept "$(lockd)"
+# The kept-build note comes before the window ALERT.
+fresh_server
+expect "note: v1.0.0 installs" 0 "$(run --engine v1.0.0)"
+expect "note: v1.1.0 installs" 0 "$(run --engine v1.1.0)"
+expect "put-back outcome keeps the kept-build note first" 1 "$(FAKE_MAINT_FAIL=end FAKE_MV_FAIL=$TI_PREFIX/releases/v1.0.0 FAKE_MV_FAIL_N=2 run --engine v1.0.0)"
+last_is "put-back outcome keeps the kept-build note first" "ti-release: release v1.0.0 not recorded; the previous build (v1.1.0) was put back; ALERT: the kept build is at $TI_PREFIX/releases/.rescue-v1.0.0$w_alert" "$work/out"
+test -f "$TI_PREFIX/releases/.rescue-v1.0.0/checksums.txt" || fail "the kept build was deleted"
+rm -f "$TI_PREFIX/releases/v1.0.0.failed-once"
+# A borrowed window is not closed and names no close.
+fresh_server
+expect "put-back in a borrowed window names no close" 1 "$(FAKE_MAINT_OPEN=1 run --engine v1.2.0)"
+last_is "put-back in a borrowed window names no close" "$out_line" "$work/out"
+expect "put-back in a borrowed window: no close" 0 "$(grep -c '^MAINT end' "$work/ctl.log" || true)"
+fresh_server
+expect "maintenance end fails: the outcome names it" 1 "$(FAKE_MAINT_FAIL=end run --engine v1.2.0)"
+last_is "maintenance end fails: the outcome names it" "$out_line$w_alert" "$work/out"
+expect "maintenance end fails: tried once" 1 "$(grep -c '^MAINT end' "$work/ctl.log" || true)"
+expect "maintenance end fails: the lock" removed "$(lockd)"
+fresh_server
+expect "stalled close is stopped and counts as failed" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 run --engine v1.2.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 15; then fail "a stalled close was not stopped within 15 seconds"; fi
+last_is "stalled close is stopped and counts as failed" "$out_line$w_alert" "$work/out"
+expect "stalled close: tried once" 1 "$(grep -c '^MAINT end' "$work/ctl.log" || true)"
+fresh_server
+expect "lock removal fails (stuck lock): the outcome names it" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid run --engine v1.2.0)"
+last_is "lock removal fails (stuck lock): the outcome names it" "$out_line$k_alert" "$work/out"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "the stuck lock's pid file is gone"
+no_owner_alert "$work/out" "a stuck lock"
+fresh_server
+expect "scratch removal fails: prepare" 0 "$(run v1.0.0)"
+expect "scratch removal fails: lock kept and named" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard FAKE_RM_FAIL=$TI_PREFIX/releases/.staging run --rollback)"
+last_is "scratch removal fails: lock kept and named" "ti-release: not rolled back: initial did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build (v1.0.0) was put back$k_alert" "$work/out"
+expect "scratch removal fails: the lock" kept "$(lockd)"
+rm -f "$TI_PREFIX/bin/ti-dashboard.failed-once"
+fresh_server
+expect "ownership unconfirmed at cleanup: named once" 1 "$(FAKE_MAINT_TAKEOVER=pid run --engine v1.2.0)"
+last_is "ownership unconfirmed at cleanup: named once" "$out_line$k_alert" "$work/out"
+expect "ownership unconfirmed at cleanup: one ALERT" 1 "$(grep -c 'ALERT: cannot confirm ownership' "$work/out" || true)"
+expect "ownership unconfirmed at cleanup: the lock left as found" 99999 "$(cat "$TI_PREFIX/releases/.lock/pid")"
+fresh_server
+expect "close fails and scratch removal fails" 1 "$(FAKE_MAINT_FAIL=end FAKE_RM_FAIL=$TI_PREFIX/releases/.replaced run --engine v1.2.0)"
+last_is "close fails and scratch removal fails" "$out_line$w_alert$k_alert" "$work/out"
+expect "close fails and scratch removal fails: the lock" kept "$(lockd)"
+fresh_server
+expect "lock folder cannot be removed: the outcome names it" 1 "$(FAKE_MAINT_TAKEOVER=stray run --engine v1.2.0)"
+last_is "lock folder cannot be removed: the outcome names it" "$out_line$k_alert" "$work/out"
+test ! -e "$TI_PREFIX/releases/.lock/pid" || fail "the pid file of a lock folder that cannot be removed is still there"
+no_owner_alert "$work/out" "a lock folder that cannot be removed"
+expect "a lock folder left behind refuses the next run" 1 "$(run --engine v1.0.0)"
+says "a lock folder left behind refuses the next run" "another ti-release is running"
+expect "a lock folder left behind: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
+# Broken streams after the put-back: a wrapper breaks stdout or stderr when
+# the exit trap is cleared, and logs STREAM; no signal is sent by the test.
+# A pipe with no reader is fd 7 of a launcher that first checks SIGPIPE is not
+# ignored (a canary), so the case cannot pass vacuously.
+cat >"$work/stream-release" <<'WRAP'
+#!/bin/bash
+/bin/bash -c '
+  trap() {
+    if test "$#" = 2 && test "$1" = - && test "$2" = EXIT; then
+      echo "STREAM $FAKE_STREAM" >>"$FAKE_CTL_LOG"
+      case $FAKE_STREAM in
+        stdout-closed) exec 1>&- ;;
+        stderr-closed) exec 2>&- ;;
+        stdout-nopipe) exec 1>&7 ;;
+        stderr-nopipe) exec 2>&7 ;;
+      esac
+    fi
+    builtin trap "$@"
+  }
+  source "$0"
+' "$@"
+WRAP
+chmod +x "$work/stream-release"
+stream_run() { # MODE ARGS...: the status; stdout in out.1, stderr in out.2
+  local mode=$1 s=0
+  shift
+  case $mode in
+    *nopipe) FAKE_STREAM=$mode python3 -I -c '
+import os, signal, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+os.dup2(w, 7)
+os.close(w)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+c = subprocess.run(["/bin/bash", "-c", "printf x >&7"], pass_fds=(7,), restore_signals=False, stdout=subprocess.DEVNULL)
+if c.returncode != -13:
+    sys.exit("SIGPIPE is ignored here; the case would pass vacuously")
+os.execv(sys.argv[1], sys.argv[1:])
+' "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
+    *) FAKE_STREAM=$mode "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
+  esac
+  if grep -Fq "SIGPIPE is ignored here" "$work/out.2"; then fail "SIGPIPE is ignored here; the case would pass vacuously"; fi
+  echo "$s"
+}
+streamed() { grep -Fxq "STREAM $1" "$work/ctl.log" || fail "$2: the case did not break the stream"; }
+fresh_server
+expect "closed stdout: cleanup still runs and the outcome names the close" 1 "$(FAKE_MAINT_FAIL=end stream_run stdout-closed --engine v1.2.0)"
+streamed stdout-closed "closed stdout"
+last_is "closed stdout" "$out_line$w_alert" "$work/out.2"
+expect "closed stdout: the lock" removed "$(lockd)"
+if grep -Fq "maintenance window could not be closed; it ends" "$work/out.1"; then fail "the close ALERT reached a closed stdout"; fi
+no_owner_alert "$work/out.2" "closed stdout"
+fresh_server
+expect "closed stderr: lock still removed, exit 1" 1 "$(stream_run stderr-closed --engine v1.2.0)"
+streamed stderr-closed "closed stderr"
+expect "closed stderr: the lock" removed "$(lockd)"
+expect "closed stderr: one close" 1 "$(grep -c '^MAINT end' "$work/ctl.log" || true)"
+if grep -Fq "$out_line" "$work/out.2"; then fail "the outcome reached a closed stderr"; fi
+fresh_server
+expect "closed stderr with a stuck lock: lock kept, exit 1" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid stream_run stderr-closed --engine v1.2.0)"
+streamed stderr-closed "closed stderr with a stuck lock"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "closed stderr with a stuck lock: the pid file is gone"
+test ! -e "$TI_PREFIX/releases/.staging" || fail "closed stderr with a stuck lock: cleanup was skipped"
+fresh_server
+expect "stdout with no reader during the close: lock still removed" 1 "$(FAKE_MAINT_FAIL=end stream_run stdout-nopipe --engine v1.2.0)"
+streamed stdout-nopipe "stdout with no reader during the close"
+last_is "stdout with no reader during the close" "$out_line$w_alert" "$work/out.2"
+expect "stdout with no reader during the close: the lock" removed "$(lockd)"
+no_owner_alert "$work/out.2" "stdout with no reader during the close"
+fresh_server
+expect "stdout with no reader during the lock check: outcome still printed" 1 "$(FAKE_MAINT_TAKEOVER=pid stream_run stdout-nopipe --engine v1.2.0)"
+streamed stdout-nopipe "stdout with no reader during the lock check"
+last_is "stdout with no reader during the lock check" "$out_line$k_alert" "$work/out.2"
+expect "stdout with no reader during the lock check: the lock left as found" 99999 "$(cat "$TI_PREFIX/releases/.lock/pid")"
+fresh_server
+expect "stderr with no reader: outcome attempted once, exit 1" 1 "$(FAKE_MAINT_FAIL=end FAKE_RM_FAIL=$TI_PREFIX/releases/.lock/pid stream_run stderr-nopipe --engine v1.2.0)"
+streamed stderr-nopipe "stderr with no reader"
+grep -Fq "ALERT: the maintenance window could not be closed; it ends" "$work/out.1" || fail "stderr with no reader: no close ALERT on stdout: $(cat "$work/out.1")"
+test -f "$TI_PREFIX/releases/.lock/pid" || fail "stderr with no reader: the stuck pid file is gone"
+# A stalled close that honours TERM is stopped at TI_RELEASE_CLOSE_WAIT, not
+# 5 seconds later by KILL, although the put-back path ignores TERM: timeout
+# gives the close it runs its own TERM back.
+fresh_server
+expect "a close that honours TERM is stopped at the wait" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=term run --engine v1.2.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close that honours TERM ran past TI_RELEASE_CLOSE_WAIT=1 to the KILL"; fi
+last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
+# A TERM during a stalled close does not cut the cleanup or the final line;
+# the test signals only the pid of the run it started.
+fresh_server
+TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
+pid=$!
+for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
+test -e "$work/ctl.log.hang" || fail "TERM during a stalled close: the close never stalled"
+kill -TERM "$pid" 2>/dev/null || true
+s=0
+wait "$pid" || s=$?
+expect "TERM during a stalled close: exit 1" 1 "$s"
+last_is "TERM during a stalled close" "$out_line$w_alert" "$work/out"
+expect "TERM during a stalled close: the lock" removed "$(lockd)"
+# The normal exit trap: a failed or stalled close still removes the lock.
+fresh_server
+expect "success with a failed close still removes the lock" 0 "$(FAKE_MAINT_FAIL=end run --engine v1.0.0)"
+expect "success with a failed close: the lock" removed "$(lockd)"
+fresh_server
+expect "success with a stalled close still removes the lock" 0 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=1 run --engine v1.0.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 15; then fail "a stalled close after a success was not stopped within 15 seconds"; fi
+says "success with a stalled close" "ALERT: the maintenance window could not be closed"
+expect "success with a stalled close: the lock" removed "$(lockd)"
+# The close's deadline is checked before anything is locked or opened.
+for bad in 0 26 01 -1 --help 1x 1.5 ""; do
+  fresh_server
+  expect "TI_RELEASE_CLOSE_WAIT out of range refuses before anything is installed ('$bad')" 1 "$(TI_RELEASE_CLOSE_WAIT=$bad run --engine v1.0.0)"
+  says "TI_RELEASE_CLOSE_WAIT='$bad'" "TI_RELEASE_CLOSE_WAIT must be 1 to 25 seconds in decimal without leading zeros; nothing installed"
+  expect "TI_RELEASE_CLOSE_WAIT='$bad': no window" "" "$(lines_of '^MAINT start')"
+  expect "TI_RELEASE_CLOSE_WAIT='$bad': no lock" removed "$(lockd)"
+  expect "TI_RELEASE_CLOSE_WAIT='$bad': nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
+done
+for good in 1 25; do
+  fresh_server
+  expect "TI_RELEASE_CLOSE_WAIT=$good is accepted" 0 "$(TI_RELEASE_CLOSE_WAIT=$good run --engine v1.0.0)"
+done
+# Without timeout(1) nothing is installed: PATH in its order, but each folder
+# that holds a timeout is replaced by links to everything else in it.
+fresh_server
+farm_path='' i=0
+IFS=: read -r -a dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  if test -e "$d/timeout"; then
+    i=$((i + 1))
+    rm -rf "$work/farm$i"
+    mkdir "$work/farm$i"
+    for f in "$d"/*; do test "${f##*/}" = timeout || ln -s "$f" "$work/farm$i/${f##*/}"; done
+    d=$work/farm$i
+  fi
+  farm_path+="${farm_path:+:}$d"
+done
+expect "no timeout, no install" 1 "$(PATH=$farm_path run --engine v1.0.0)"
+says "no timeout" "timeout is required to bound the maintenance window's close and is not installed; nothing installed"
+expect "no timeout: no lock" removed "$(lockd)"
+expect "no timeout: no window" "" "$(lines_of '^MAINT start')"
+expect "no timeout: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
 # A refusal after the window opened closes it too (an engine goes mid-restart
 # just before the swap).
 fresh_server

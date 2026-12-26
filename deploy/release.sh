@@ -108,7 +108,8 @@
 # TI_PROC (the process table --status reads; default /proc), TI_RELEASE_NO_ROOT, TI_RELEASE_ANY_ARCH, TI_RELEASE_WAIT (seconds to wait
 # for the dashboard), TI_RELEASE_SETTLE (seconds between the settle checks),
 # TI_RELEASE_MAX_BYTES (the size cap of each download), TI_RELEASE_CONFIRM_WAIT
-# (whole seconds --confirm's program may take).
+# (whole seconds --confirm's program may take), TI_RELEASE_CLOSE_WAIT (whole
+# seconds the maintenance window's close may take, 1 to 25; default 25).
 set -euo pipefail
 
 repo_slug=richard-whittemore/TrendInvesting
@@ -125,6 +126,7 @@ settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
 confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
+close_wait=${TI_RELEASE_CLOSE_WAIT-25}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -1108,12 +1110,22 @@ ensure_window() {
 
 # close_window: runs as ti-release exits, on every path, and ends only the
 # window this run opened, by its id; a window that cannot be closed ends by
-# itself at its expiry, and says so.
+# itself at its expiry, and says so. The close is given close_wait seconds
+# (then KILL 5 seconds later), so a stalled one cannot hold the run. timeout
+# sets its own handlers for HUP, INT and TERM, so the close it runs gets them
+# back even where the put-back path ignores them, and a close that honours
+# TERM stops at close_wait. A close that fails or overruns returns 1 so the
+# final line can name it
+# (docs/manual/server.md, "If a release fails part way"). With no window of
+# this run's own it returns 0.
 close_window() {
   if test -n "$window_id"; then
     local id=$window_id
     window_id=
-    "$maint" end --id "$id" >/dev/null || log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
+    if ! timeout -k 5 "$close_wait" "$maint" end --id "$id" >/dev/null; then
+      log "ALERT: the maintenance window could not be closed; it ends by itself within 7 minutes, and whatever is still broken pages then"
+      return 1
+    fi
   fi
 }
 
@@ -1207,17 +1219,24 @@ sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {
 }
 
 if test "$asks" = 2; then check_confirm; fi
+# The close's deadline must leave the install's 120 seconds of window; reject
+# anything but plain decimal before timeout(1) reads it.
+if ! [[ $close_wait =~ ^[1-9][0-9]?$ ]] || test "$close_wait" -gt 25; then
+  die "TI_RELEASE_CLOSE_WAIT must be 1 to 25 seconds in decimal without leading zeros; nothing installed"
+fi
+command -v timeout >/dev/null 2>&1 || die "timeout is required to bound the maintenance window's close and is not installed; nothing installed"
 refuse_if_engine_busy
 
 # Shared scratch is safe to remove only while the pid still names this
-# installer (server.md, Installing a build). Drop the lock last.
+# installer (server.md, Installing a build). Drop the lock last, and only
+# after the scratch is gone; any failure returns 1 and keeps the lock.
 cleanup_release() {
   require_install_lock || return 1
   if test "${1:-}" = full; then
-    rm -rf "$releases/.staging"
+    rm -rf "$releases/.staging" || return 1
     if test "$keep_replaced" != 1; then
       require_install_lock || return 1
-      rm -rf "$releases/.replaced"
+      rm -rf "$releases/.replaced" || return 1
     fi
   fi
   require_install_lock || return 1
@@ -1226,8 +1245,17 @@ cleanup_release() {
 
 # Check before touching scratch and again before unlinking the pid. A
 # manual takeover can happen during cleanup (server.md, Installing a build).
+# The pid file is read with the read builtin, in this shell: a pipe from
+# printf, a command substitution or a here-string would fail the check of a
+# lock this run does own, since on bash 3.2 a failed stdout write stays in the
+# shell's buffer and is flushed into a subshell's output, and a here-string
+# needs a temporary file, which a full disk refuses. The file must be exactly
+# the pid and one newline.
 require_install_lock() {
-  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" || ! printf '%s\n' "$$" | cmp -s - "$lock/pid"; then
+  local owner='' extra=''
+  if test -L "$lock" || test ! -f "$lock/pid" || test -L "$lock/pid" \
+    || ! { { IFS= read -r owner && ! IFS= read -r extra && test -z "$extra"; } <"$lock/pid"; } 2>/dev/null \
+    || test "$owner" != "$$"; then
     log "ALERT: cannot confirm ownership of $lock; leaving it in place. Check both installers with sudo ti-release --status"
     return 1
   fi
@@ -1288,7 +1316,7 @@ if test -n "$state_replaced"; then
   die "ALERT: a kept build (tag $(kept_tag)) is at $releases/.replaced. Stop and ask the owner to check it. Do not move .replaced onto an existing $releases/<tag>. Keep both folders (docs/manual/server.md, Release state). Nothing installed"
 fi
 keep_replaced=0
-trap 'close_window; cleanup_release full' EXIT
+trap 'close_window || true; cleanup_release full' EXIT
 
 # Publish a fresh regular file under the lock. Each rename must reach disk
 # before the next state change (docs/manual/server.md, "Release state").
@@ -2103,12 +2131,25 @@ die_after_put_back() {
   local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
   remedy="sudo ti-release$(finish_flag) <a good tag>"
   if ! put_back "$1" "$remedy"; then
-    die "$message could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+    message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+  elif test -n "$put_back_unfinished"; then
+    message+=" was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above${4:-}"
+  else
+    message+=" was put back${4:-}"
   fi
-  if test -n "$put_back_unfinished"; then
-    die "$message was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above${4:-}"
-  fi
-  die "$message was put back${4:-}"
+  # The window is closed and the lock removed before the final line, which
+  # names what failed. After the two traps, every command up to die is an
+  # assignment or the left side of ||, so a log that fails to write on a
+  # closed or readerless stdout or stderr cannot stop the cleanup. SIGPIPE is
+  # ignored from here to the exit, in what it runs too. HUP, INT and TERM are
+  # ignored here for the close (bounded by close_wait; timeout gives the close
+  # it runs them back) and the cleanup, so a signal cannot leave the lock
+  # behind or lose the final line.
+  trap '' PIPE HUP INT TERM
+  trap - EXIT
+  close_window || message+="; ALERT: the maintenance window could not be closed"
+  cleanup_release full || message+="; ALERT: the release lock could not be removed"
+  die "$message"
 }
 
 # snapshot_installed: keep the build now in bin, with its checksums, as
