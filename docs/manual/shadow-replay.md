@@ -309,8 +309,10 @@ name the real accounts and hold real prices, which never go into the
 repository. So CI replays logs the real engine recorded from invented
 inputs, for accounts named `joint` and `trad-ira`, committed in
 `cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`,
-with Boost's long run as `boost-<rules version>-long.log` and each
-strategy's run from a held book as `<strategy>-<rules version>-held.log`:
+with Boost's long run as `boost-<rules version>-long.log`, each
+strategy's run from a held book as `<strategy>-<rules version>-held.log`
+and each strategy's run whose order the risk gate refuses as
+`<strategy>-<rules version>-refused.log`:
 
 - **Boost, 30 sessions** (dry run): the 200-session trend is never ready,
   so every decision is the 98% weight; one buy planned and released with
@@ -331,12 +333,48 @@ strategy's run from a held book as `<strategy>-<rules version>-held.log`:
   holding with no target and leaves alone one inside the 25% rebalance
   band; February also trims two holdings above their weights. Both months'
   buys are planned after the sells end.
+- **Boost refused, 3 sessions** (dry run, Boost rules 1.50.0 on): the
+  first session's mark is recorded 10% above its close, outside the 5%
+  price band, so the gate refuses the buy (`price-band`) and the account
+  moves to Degraded (`risk-limit-breached`, SPY in its scope). The next
+  two sessions decide the same 98% target and plan nothing: a buy refused
+  while the account is not Normal is not planned again
+  ([states and kill switch](states-and-kill-switch.md), "The three
+  states"; [boost](boost.md), "A refused or unfilled order is planned
+  again (re-plan)").
+- **Momentum refused, one month** (dry run, Momentum rules 1.52.0 on):
+  the one-month run above, with AAA's month-end mark recorded 10% above
+  its close. The gate refuses the buy of AAA (`price-band`), the account
+  moves to Degraded with AAA in its scope, and the buy of CCC that follows
+  is refused because a Degraded account allows no buy
+  (`engine-degraded`). Nothing is released.
+
+What the committed logs cover, by log:
+
+| Covered | Log |
+|---|---|
+| A risk-gate refusal for the price band (`risk.order.refused`, `price-band`) | `boost-1.50.0-refused.log` (SPY), `momentum-1.52.0-refused.log` (AAA) |
+| A safety-state change: Normal to Degraded (`strategy.engine.state`, `risk-limit-breached`, the refused instrument as its scope) | `boost-1.50.0-refused.log`, `momentum-1.52.0-refused.log` |
+| A buy refused because the account is Degraded (`engine-degraded`) | `momentum-1.52.0-refused.log` (CCC) |
+| No re-plan of a buy refused while the account is not Normal | `boost-1.50.0-refused.log` (sessions 2 and 3) |
+| A sale from a held book | `boost-1.50.0-held.log`, `momentum-1.52.0-held.log` |
 
 All are dry runs, so no order is sent and none fills: the logs hold no
-fill, no sale proceeds, no book that changes after a trade, no risk-gate
-refusal and no Degraded or Halted state, and Boost's sale is only to the
-98% weight, not its exit from a held 147%. A change to those decides no committed log differently; the engine's own
-tests are what cover them. Each log's SHA-256 is pinned in
+fill, no partial fill and the re-plan after it, no sale proceeds, no book
+that changes after a trade, no refusal other than `price-band` and
+`engine-degraded`, and no Halted state, and Boost's sale is only to the
+98% weight, not its exit from a held 147%. A change to those decides no
+committed log differently; the engine's own tests are what cover them. A
+log with fills would have to be a paper run, and a paper run must name a
+paper account (its ID begins `DU`), which no committed log does. A build
+that no longer refuses a price 9.1% from its mark, or moves a hard-limit
+breach to Halted instead of Degraded, fails the committed replay on the two
+refused logs, and only on them. The one price deviation either log records
+is 9.1%, and every other committed mark equals its close, so a price band
+widened past 9.1% is caught, but a narrowed band, or one widened to under
+9.1%, replays identically; the gate's own limit tests cover those. `TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay` in
+`cmd/engine` shows a candidate refusing for another reason, or moving to
+another state, failing it, naming the record. Each log's SHA-256 is pinned in
 `cmd/engine/testdata/shadow-replay/SHA256SUMS`. The replay script checks
 every `*.log` entry the engine will read in that folder, including hidden
 logs and names beginning with `-`. `make check` fails, and
@@ -872,7 +910,8 @@ checks the final instruction for each cause and for combined failures.
 `cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
 with the build under test, and fails when a live strategy has no committed
 log under its current rules version, or when one of its further logs
-(Boost's long and held, Momentum's held) is missing under it.
+(Boost's long, held and refused, Momentum's held and refused) is missing
+under it.
 `TestEveryCommittedLogIsWholeAsRecorded` checks every committed log against the SHA-256 pinned for it in `SHA256SUMS`, and
 `TestTheSumsCheckRefusesALogNotAsRecorded` proves that check fails on a log
 cut short or edited, a log the list does not name, a listed log that is
@@ -884,6 +923,14 @@ part of the book it opened with, and
 `TestTheCommittedLogsReachMomentumsRules` that Momentum's held log decides a
 risk-on and a risk-off month, each with a glide share, sells a whole
 holding, trims another and leaves one inside the rebalance band alone.
+`TestTheCommittedLogsReachARiskRefusalAndADegradedState` and
+`TestTheCommittedLogsReachMomentumsRefusalAndDegradedState` check that each
+refused log holds the price-band refusal, the one move to Degraded with the
+refused instrument as its scope, and what Degraded then does (Boost plans
+nothing more; Momentum's next buy is refused `engine-degraded`), and
+`TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay` that a build
+refusing for another reason, or moving to another state, fails the replay
+of each, naming the record.
 `scripts/shadow-replay/test-replay-committed-logs.sh`
 (`make shadow-replay-test`) checks that the script refuses, before the
 engine runs, a log that does not match `SHA256SUMS` (cut, edited, unlisted,

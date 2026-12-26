@@ -552,8 +552,8 @@ func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
 }
 
 // TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh: only a later
-// decided month-end rebalance of the same account, under a rebalance ID other
-// than the sell's own, makes an ended sell history; anything else may leave
+// decided month-end rebalance of the same account, of a decision session
+// later than the sell's own, makes an ended sell history; anything else may leave
 // the shares still held, so the sell stays current (fail closed). The
 // owner's clearance supersedes nothing (docs/manual/alerts-and-dashboard.md,
 // the sell-ended row), nor does the sell's own decision recorded again, a
@@ -611,6 +611,237 @@ func TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh(t *testing.T) {
 	}
 }
 
+// TestAnEndedSellStaysCurrentThroughItsOwnRebalancesWithheldPicksRecord: the
+// buy phase of the sell's own rebalance records a copy of its decision under
+// "<decision ID>:withheld-picks" when a buy has no mark, after the sells have
+// ended. That copy is of the same decision session, so nothing has decided
+// afresh and the shares may still be held: the sell stays current. Only a
+// decision of a later session ends the card (docs/manual/alerts-and-dashboard.md,
+// the sell-ended row).
+func TestAnEndedSellStaysCurrentThroughItsOwnRebalancesWithheldPicksRecord(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.momentumDecision(sell.Tag+":withheld-picks", 1, event.TargetsOutcomeDecided)
+	if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+		t.Fatalf("after its own rebalance's withheld-picks record pages = %+v, want the ended sell still current", got)
+	}
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	if got := sellEnded(t, run); len(got) != 1 || !got[0].History {
+		t.Fatalf("after a later decided rebalance pages = %+v, want the ended sell marked history", got)
+	}
+}
+
+// TestAnEndedSellStaysCurrentWhenItsOwnDecisionSessionCannotBeTold: a sell
+// whose own decision the reporter cannot read, or finds recorded with two
+// sessions, has no session to compare a later decision with, so no decision can be shown to be later and the sell
+// stays current (fail closed; docs/manual/alerts-and-dashboard.md, the
+// sell-ended row). The rule holds whatever the order of the records: the
+// sell's own decision recorded again with another session after the later
+// decision leaves it current too.
+func TestAnEndedSellStaysCurrentWhenItsOwnDecisionSessionCannotBeTold(t *testing.T) {
+	none := func(*logRun, string) {}
+	cases := map[string]struct{ before, after func(r *logRun, tag string) }{
+		"own decision unreadable": {func(r *logRun, tag string) {
+			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion+99, tag, monthEnd(1), iraDecision(1))
+		}, none},
+		"own decision absent": {none, none},
+		"own decision recorded with two sessions": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
+		}, none},
+		"own decision recorded again with another session after the later decision": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, tag string) {
+			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
+		}},
+	}
+	for name, own := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			own.before(run, sell.Tag)
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+			run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			own.after(run, sell.Tag)
+			if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want the ended sell still current", got)
+			}
+		})
+	}
+}
+
+// TestAnEndedSellStaysCurrentWhenALaterDecisionsSessionCannotBeTold: the
+// fail-closed rule holds for the later decision's side too. A later decision
+// ID recorded with two different sessions tells none, whether its other
+// record comes after it or before the sell ended, since the sessions are
+// compared only once every record is read, so the sell stays current
+// (docs/manual/alerts-and-dashboard.md, the sell-ended row). A later
+// decision the reporter cannot read, the only way its session can be unread
+// (a session that is not a date fails the record's validation), is
+// TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh's "unknown
+// schema version" case.
+func TestAnEndedSellStaysCurrentWhenALaterDecisionsSessionCannotBeTold(t *testing.T) {
+	none := func(*logRun) {}
+	cases := map[string]struct{ beforeEnd, afterEnd func(r *logRun) }{
+		"later decision recorded again with an earlier session after it": {none, func(r *logRun) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			r.momentumDecision("targets:next", 1, event.TargetsOutcomeDecided)
+		}},
+		"later decision recorded with another session before the sell ended": {func(r *logRun) {
+			r.momentumDecision("targets:next", 2, event.TargetsOutcomeDecided)
+		}, func(r *logRun) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}},
+		"later decision recorded twice with later sessions": {none, func(r *logRun) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			r.momentumDecision("targets:next", 4, event.TargetsOutcomeDecided)
+		}},
+	}
+	for name, next := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+			run.session(0)
+			run.release(0, sell)
+			next.beforeEnd(run)
+			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+			next.afterEnd(run)
+			if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want the ended sell still current", got)
+			}
+		})
+	}
+}
+
+// TestAnEndedSellWhoseSupersessionCannotBeToldIsNotWordedAsHeldNow: once a
+// decided record of the account under another rebalance ID follows the
+// sell's end, but its session cannot be compared with the sell's own, the
+// card stays current (fail closed) yet no longer states the shares as held
+// now: that record may be a later month-end rebalance, decided from IBKR's
+// holdings, that already sold them (ADR 0026, point 5, amended 2026-10-22;
+// docs/manual/alerts-and-dashboard.md, the sell-ended row). With no such
+// record, or one whose session is told and is not later, the card keeps
+// the current wording.
+func TestAnEndedSellWhoseSupersessionCannotBeToldIsNotWordedAsHeldNow(t *testing.T) {
+	type tc struct {
+		own, after func(r *logRun, tag string)
+		untold     bool
+	}
+	none := func(*logRun, string) {}
+	cases := map[string]tc{
+		"own decision absent, a later decision recorded": {none, func(r *logRun, tag string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, true},
+		"own decision recorded with two sessions, a later decision recorded": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
+		}, func(r *logRun, tag string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, true},
+		"later decision recorded with two sessions": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, tag string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			r.momentumDecision("targets:next", 4, event.TargetsOutcomeDecided)
+		}, true},
+		"own decision absent, no later decision": {none, none, false},
+		"own rebalance's withheld-picks copy": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, tag string) {
+			r.momentumDecision(tag+":withheld-picks", 1, event.TargetsOutcomeDecided)
+		}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			c.own(run, sell.Tag)
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+			c.after(run, sell.Tag)
+			got := sellEnded(t, run)
+			if len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want the ended sell still current", got)
+			}
+			a := got[0]
+			if !c.untold {
+				if !strings.HasSuffix(a.Title, "10 shares still held") || !strings.Contains(a.Body, "of its 10 shares are still held") {
+					t.Fatalf("page = %+v, want the current wording", a)
+				}
+				return
+			}
+			if want := iraInstance + ": sell of AAA ended cancelled, 10 shares unsold at its end; a later decision's session cannot be told"; a.Title != want {
+				t.Fatalf("title = %q, want %q", a.Title, want)
+			}
+			for _, want := range []string{
+				"10 of its 10 shares were unsold when it ended",
+				"A later decided record of this account follows the sell's end, but the reporter cannot tell whether it is of a later decision session than this rebalance's, so it may be a later month-end rebalance, decided from IBKR's holdings, that has already sold them: the share count is as of the sell's end, not now.",
+				"First check the actual position in IBKR. Either leave any shares that remain to a later rebalance",
+			} {
+				if !strings.Contains(a.Body, want) {
+					t.Fatalf("body = %q, want it to contain %q", a.Body, want)
+				}
+			}
+			if strings.Contains(a.Body, "shares are still held") {
+				t.Fatalf("body = %q, must not state the shares as held now", a.Body)
+			}
+			// The record may be a later rebalance that decided to keep or
+			// re-buy the instrument, so neither the hand-sale size from the
+			// sell's own rebalance, its buy phase nor the wait for the next
+			// month-end is stated as current; the choice is the history
+			// page's (ADR 0026, point 5, amended 2026-10-22).
+			for _, banned := range []string{"Sell by hand only what the rebalance still needs", "buy phase", "The buys wait", "next month-end decides afresh"} {
+				if strings.Contains(a.Body, banned) {
+					t.Fatalf("body = %q, must not contain %q", a.Body, banned)
+				}
+			}
+			for _, want := range []string{
+				"Either leave any shares that remain to a later rebalance, or, if you do not want them, sell them by hand",
+				"(3) only then sell the shares by hand;",
+			} {
+				if !strings.Contains(a.Body, want) {
+					t.Fatalf("body = %q, want it to contain %q", a.Body, want)
+				}
+			}
+			if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Check the account's actual position at IBKR first: a later decision may already have sold the shares;") {
+				t.Fatalf("WhatToDo(%q) = %q, want the IBKR position checked first", a.Title, got)
+			}
+		})
+	}
+}
+
+// TestAnUntoldSellBecomesHistoryOnATellableLaterDecision: when only a later
+// decision's session cannot be told, the sell's own session still is, so a
+// following decision of a told later session ends the card, and the history
+// wording takes precedence over the untold one
+// (docs/manual/alerts-and-dashboard.md, the sell-ended row).
+func TestAnUntoldSellBecomesHistoryOnATellableLaterDecision(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:next", 4, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:m5", 5, event.TargetsOutcomeDecided)
+	got := sellEnded(t, run)
+	if len(got) != 1 || !got[0].History {
+		t.Fatalf("pages = %+v, want the ended sell made history", got)
+	}
+	if !strings.HasSuffix(got[0].Title, "a later rebalance has since been decided") {
+		t.Fatalf("title = %q, want the history title", got[0].Title)
+	}
+}
+
 // TestEverySellOfARebalanceThatEndedBecomesHistoryTogether: with several
 // sells of one rebalance ended unsold, each pages once and each stays current
 // until the account's next decided rebalance, which makes them all history.
@@ -659,6 +890,7 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run := &logRun{t: t}
 			sell := iraSell("tw-sell-a")
+			run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
 			run.session(0)
 			run.release(0, sell)
 			c.end(run, sell)
@@ -693,6 +925,83 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 				t.Errorf("the phone's what to do = %q, want the position checked first", do)
 			}
 		})
+	}
+}
+
+// TestAnUntoldOrHistoryPageSaysTheEngineStopped: an untold or history page
+// still tells the owner, at step (4), to start a fresh run, so when the
+// engine counted a report and then failed, or a report carries more than one
+// mark, it says the engine has stopped and that no run starts from the log
+// until the cause is found, as the current page does (docs/manual/engine.md,
+// "A report counted before the engine failed" and "A report marked more than
+// once"; ADR 0027, note of 2026-12-17). It still states no buy phase of the
+// sell's own rebalance as current (ADR 0026, point 5, amended 2026-10-22).
+func TestAnUntoldOrHistoryPageSaysTheEngineStopped(t *testing.T) {
+	// The report counted is the cancellation of the rebalance's other sell,
+	// recorded after the later decision, so that sell's page is current.
+	countedCancel := func(r *logRun, o event.OrderReleasedPayload) {
+		at := monthEnd(3).Add(time.Hour)
+		r.failedOn("end:"+o.ClientOrderID, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, at, event.LimitOrderLifecyclePayload{AccountID: o.AccountID,
+			ClientOrderID: o.ClientOrderID, OrderID: "8", InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+	}
+	stops := map[string]struct {
+		stop func(r *logRun, o event.OrderReleasedPayload)
+		says string
+	}{
+		"counted then failed": {countedCancel, "then failed and stopped"},
+		"marked twice": {func(r *logRun, o event.OrderReleasedPayload) {
+			countedCancel(r, o)
+			r.markRefused("end:"+o.ClientOrderID, event.OrderLifecycleEventType, monthEnd(3).Add(time.Hour))
+		}, "more than one mark"},
+	}
+	pages := map[string]struct {
+		own, later func(r *logRun, tag string)
+		history    bool
+	}{
+		"untold": {func(*logRun, string) {}, func(r *logRun, _ string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, false},
+		"history": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, _ string) {
+			r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+		}, true},
+	}
+	for stopName, s := range stops {
+		for pageName, p := range pages {
+			t.Run(stopName+", "+pageName, func(t *testing.T) {
+				run := &logRun{t: t}
+				sell, other := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+				other.InstrumentID = "BBB"
+				p.own(run, sell.Tag)
+				run.session(0)
+				run.release(0, sell)
+				run.release(0, other)
+				run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+				p.later(run, sell.Tag)
+				s.stop(run, other)
+				got := sellEnded(t, run)
+				if len(got) != 2 || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID || got[0].History != p.history || got[1].History {
+					t.Fatalf("pages = %+v, want tw-sell-a's with history %v, then tw-sell-b's current", got, p.history)
+				}
+				a := got[0]
+				if p.history != strings.HasSuffix(a.Title, "a later rebalance has since been decided") ||
+					!p.history != strings.HasSuffix(a.Title, "a later decision's session cannot be told") {
+					t.Fatalf("title = %q, want the %s title", a.Title, pageName)
+				}
+				for _, want := range []string{s.says, "Start no run from this log, step (4) below included, until the cause is found", "start a fresh run"} {
+					if !strings.Contains(a.Body, want) {
+						t.Errorf("body = %q, want it to contain %q", a.Body, want)
+					}
+				}
+				for _, banned := range []string{"Sell by hand only what the rebalance still needs", "buy phase", "The buys wait", "next month-end decides afresh", "still held"} {
+					if strings.Contains(a.Body, banned) {
+						t.Errorf("body = %q, must not contain %q", a.Body, banned)
+					}
+				}
+			})
+		}
 	}
 }
 

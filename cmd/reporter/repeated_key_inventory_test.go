@@ -19,11 +19,18 @@ import (
 // states its id twice, a nested repeat in a committed line, modified at.
 func plantRepeatedKey(t *testing.T, path string, at time.Time) {
 	t.Helper()
+	plantKey(t, path, `"envelope":{"id":"planted","id":`, at)
+}
+
+// plantKey rewrites the log at path so its first record's envelope opens
+// with opening in place of its id key, modified at.
+func plantKey(t *testing.T, path, opening string, at time.Time) {
+	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	planted := bytes.Replace(raw, []byte(`"envelope":{"id":`), []byte(`"envelope":{"id":"planted","id":`), 1)
+	planted := bytes.Replace(raw, []byte(`"envelope":{"id":`), []byte(opening), 1)
 	if bytes.Equal(planted, raw) {
 		t.Fatal("no envelope to plant a repeat in")
 	}

@@ -379,7 +379,7 @@ func approvalOnlyGroups(t *testing.T, path, strategy string, groups ...[]journal
 			raw := encoded(t, event.RunApprovalAcceptedPayload{AccountID: "joint", ApprovalID: env.ID, ApprovalSequence: env.Sequence})
 			accepted := env
 			accepted.ID, accepted.Type, accepted.SchemaVersion, accepted.Sequence = "accepted", event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, 1
-			accepted.Payload, accepted.PayloadHash = raw, event.HashPayload(raw)
+			accepted.Payload, accepted.PayloadHash, accepted.CausationID = raw, event.HashPayload(raw), env.ID
 			group = append(group, journal.Entry{Kind: journal.KindDecision, Envelope: accepted})
 		}
 		if err := log.Append(group); err != nil {

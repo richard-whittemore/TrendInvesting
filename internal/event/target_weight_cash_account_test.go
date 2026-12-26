@@ -10,11 +10,13 @@ import (
 )
 
 // cashAccountConfiguration is the permitted Cash combination (ADR 0026,
-// amendment of 2026-12-25): account type cash with the cash-account rule.
+// amendment of 2026-12-25): account type cash with the cash-account rule,
+// under D7-F, the only share rule it is accepted with.
 func cashAccountConfiguration() event.TargetWeightConfigurationPayload {
 	p := validMomentumConfiguration()
 	p.Execution.AccountType = event.AccountTypeCash
 	p.Execution.CashRule = event.CashRuleCashAccount
+	p.Execution.ShareQuantity = event.ShareQuantityFractional
 	return p
 }
 
@@ -24,7 +26,7 @@ func TestCashAccountConfigAccepted(t *testing.T) {
 		t.Fatalf("cash + cash-account is the permitted Cash combination: %v", err)
 	}
 	// Pinned golden: the adapter's engine_config derives the same hash.
-	const want = "sha256:a37e3ac03ecbd1898f911cce355d0b708da8b7d53cf69bb0e74f1ff1f9e19416"
+	const want = "sha256:d0b22cc5220d16fc067eae73ea4560fba00cffec51ade5c4e27e48af2daad62f"
 	if got := event.TargetWeightConfigurationHash(p); got != want {
 		t.Errorf("cash-account hash = %s; want %s", got, want)
 	}
@@ -51,6 +53,10 @@ func TestAccountTypeCombinationsRefused(t *testing.T) {
 	expectInvalid(t, "margin with cash-account", v, func(p *P) {
 		p.Execution.AccountType, p.Execution.CashRule = event.AccountTypeMargin, event.CashRuleCashAccount
 	}, `cash rule "cash-account" with account type "margin"`)
+	expectInvalid(t, "cash-account with minimum-lot", v, func(p *P) {
+		p.Execution.AccountType, p.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
+		p.Execution.ShareQuantity = event.ShareQuantityMinimumLot
+	}, `cash rule "cash-account" with share quantity "minimum-lot" is refused: a cash-account configuration is D7-F ("fractional") only`)
 	expectInvalid(t, "account type on boost", validTargetWeightConfiguration(), func(p *P) { p.Execution.AccountType = event.AccountTypeMargin }, "no momentum or execution")
 
 	for _, rule := range []string{event.CashRuleTotal, event.CashRuleSettled} {

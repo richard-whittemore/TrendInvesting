@@ -136,7 +136,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: Flex token %s on %s",
 		"Generate a new token with this account's paper login and update the expiry date in reporter.env.", nil, nil},
 	{"%s: the history of earlier runs is unavailable",
-		"Before any restart, restore the earlier log the full text names from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil, nil},
+		"If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal (docs/manual/restart.md); otherwise, before any restart, restore the earlier log the full text names from a backup as the engine wrote it, keeping its modification time and owned by ti-trader, and check that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: a restored log looks newer than the current run",
 		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: rebalance withheld (%s)",
@@ -222,6 +222,10 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
 		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
+		}}},
+	{"%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told",
+		"Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+			"": {"it tells that a later decision may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
 		}}},
 	{"%s: sell of %s held back, %s of its %s shares counted as already being sold",
 		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, &byHand{exempt: map[string]allowance{

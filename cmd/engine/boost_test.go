@@ -69,6 +69,9 @@ type boostFeed struct {
 	released []event.OrderReleasedPayload
 	// beforeClose, when set, runs before session i's close is sent.
 	beforeClose func(i int)
+	// markPrice, when set, is the price of session i's mark, in place of the
+	// session's close.
+	markPrice func(i int, sessionClose float64) float64
 	// last and lastReply are the latest input sent and the reply it got, so
 	// a test can ask for that input's committed reply again.
 	last      event.Envelope
@@ -208,8 +211,12 @@ func (f *boostFeed) sessions(from, to int) {
 				Adjusted:            view(event.ViewAdjusted), AdjustedBase: "2024-01-02",
 			})
 		f.send(event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, fmt.Sprintf("snapshot:%d", i), at, snapshot)
+		mark := price
+		if f.markPrice != nil {
+			mark = f.markPrice(i, price)
+		}
 		f.send(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, fmt.Sprintf("mark:%d", i), at,
-			event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: price, Source: event.AdapterIBKR})
+			event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: mark, Source: event.AdapterIBKR})
 		if f.beforeClose != nil {
 			f.beforeClose(i)
 		}

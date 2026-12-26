@@ -34,7 +34,7 @@ func TestCheckExactKeysRefusesMalformedJSON(t *testing.T) {
 		A int `json:"a"`
 	}
 	for _, raw := range []string{``, `{"a":1`, `{1:2}`} {
-		if err := checkExactKeys([]byte(raw), reflect.TypeFor[sample]()); err == nil {
+		if err := checkExactKeys([]byte(raw), reflect.TypeFor[sample](), "the approval"); err == nil {
 			t.Errorf("checkExactKeys(%q) = nil, want an error", raw)
 		}
 	}
@@ -50,7 +50,7 @@ func TestCheckExactKeysSkipsValuesNoFieldReads(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	if err := checkExactKeys(raw, reflect.TypeFor[OperatorRunApprovedPayload]()); err != nil {
+	if err := checkExactKeys(raw, reflect.TypeFor[OperatorRunApprovedPayload](), "the approval"); err != nil {
 		t.Fatalf("checkExactKeys = %v, want nil: the strict decoder refuses this input", err)
 	}
 	runtime.ReadMemStats(&after)

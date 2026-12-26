@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
@@ -97,11 +100,13 @@ func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 
 // A strategy's further committed logs under a rules version are named by
 // these suffixes: a run long enough to reach the rules the short run never
-// does, and a run that opens with a held book
+// does, a run that opens with a held book, and a run whose order the risk
+// gate refuses, moving the account to Degraded
 // (docs/manual/shadow-replay.md, "In the release and nightly on main").
 const (
-	longShadowLogSuffix = "-long.log"
-	heldShadowLogSuffix = "-held.log"
+	longShadowLogSuffix    = "-long.log"
+	heldShadowLogSuffix    = "-held.log"
+	refusedShadowLogSuffix = "-refused.log"
 )
 
 // shadowRun is one synthetic run of a strategy that is committed as a log:
@@ -118,9 +123,11 @@ var furtherShadowRuns = map[string][]shadowRun{
 	event.TargetWeightStrategyBoost: {
 		{longShadowLogSuffix, boostLongDryRunLog},
 		{heldShadowLogSuffix, boostHeldDryRunLog},
+		{refusedShadowLogSuffix, boostRefusedDryRunLog},
 	},
 	event.TargetWeightStrategyMomentum: {
 		{heldShadowLogSuffix, momentumHeldDryRunLog},
+		{refusedShadowLogSuffix, momentumRefusedDryRunLog},
 	},
 }
 
@@ -153,6 +160,82 @@ func boostHeldDryRunLog(t *testing.T) string {
 	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
 	feed.held, feed.cash = 15, 4000-float64(15*boostClose(0))
 	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// refusedMarkAbove is how far above its close the refused runs record one
+// mark: 10%, outside the 5% price band both configurations set.
+const refusedMarkAbove = 1.10
+
+// boostRefusedDryRunLog records a synthetic Boost dry run of three sessions
+// from cash whose first mark is 10% above the session's close. The gate
+// refuses the first decision's buy of SPY for the price band, a hard-limit
+// breach that moves the account to Degraded with SPY in its scope; the next
+// two sessions decide the same target and plan nothing, since a buy refused
+// while the account is not Normal is not planned again, and nothing returns
+// it to Normal by itself (ADR 0026, points 3 and 4; ADR 0019, amended
+// 2026-09-24; docs/manual/states-and-kill-switch.md, "The three states";
+// docs/manual/boost.md, "A refused or unfilled order is planned again
+// (re-plan)"). The mark is invented.
+func boostRefusedDryRunLog(t *testing.T) string {
+	t.Helper()
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.markPrice = func(i int, sessionClose float64) float64 {
+		if i == 0 {
+			return math.Round(sessionClose*refusedMarkAbove*100) / 100
+		}
+		return sessionClose
+	}
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// momentumRefusedMark is the mark of the refused Momentum run that is
+// recorded above its close: AAA's at the month end the run decides.
+const momentumRefusedMark = "mark:AAA:2025-01-31"
+
+// momentumRefusedDryRunLog records a synthetic Momentum dry run of the
+// committed month (momentumMonthPath) whose mark for AAA at its month end is
+// 10% above AAA's close. The month's decision plans buys of AAA and CCC; the
+// gate refuses AAA's for the price band, a hard-limit breach that moves the
+// account to Degraded with AAA in its scope, and then refuses CCC's because
+// a Degraded account allows no buy (ADR 0026, points 3 and 4; ADR 0019,
+// amended 2026-09-24; docs/manual/states-and-kill-switch.md, "The three
+// states"). The mark is invented.
+func momentumRefusedDryRunLog(t *testing.T) string {
+	t.Helper()
+	opts := momentumOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, boostConfiguration(t, momentumConfigPath), "test-build", 2)
+	marked := false
+	for _, in := range readMonth(t, momentumMonthPath) {
+		if in.ID == momentumRefusedMark {
+			var mark event.MarkRecordedPayload
+			if err := json.Unmarshal(in.Payload, &mark); err != nil {
+				t.Fatal(err)
+			}
+			mark.Price = math.Round(mark.Price*refusedMarkAbove*100) / 100
+			raw, err := json.Marshal(mark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Payload, marked = raw, true
+		}
+		feed.send(in)
+	}
+	if !marked {
+		t.Fatalf("the month %s holds no input %s", momentumMonthPath, momentumRefusedMark)
+	}
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the engine: %v", err)
@@ -623,6 +706,177 @@ func TestTheCommittedLogsReachBoostsSale(t *testing.T) {
 	if len(released) == 0 || released[0].Side != event.OrderSideSell || released[0].Send {
 		t.Errorf("released %+v, want the first a sale with send false", released)
 	}
+}
+
+// TestTheCommittedLogsReachARiskRefusalAndADegradedState: the refused Boost
+// log holds a buy of SPY the risk gate refuses for the price band, the move
+// to Degraded that refusal makes, for risk-limit-breached with SPY in its
+// scope, and later decided sessions that plan nothing, since a buy refused
+// while the account is not Normal is not planned again. So a build that
+// no longer refuses a price 9.1% from its mark (the one deviation the log
+// records, so only a band widened past that), that moves a hard-limit
+// breach to another state, or that plans the refused buy again decides a
+// committed log differently; a narrowed band, or one widened to under
+// 9.1%, does not (ADR 0026, points 3 and 4; ADR 0019, amended 2026-09-24; docs/manual/states-and-kill-switch.md, "The
+// three states"; docs/manual/boost.md, "A refused or unfilled order is
+// planned again (re-plan)").
+func TestTheCommittedLogsReachARiskRefusalAndADegradedState(t *testing.T) {
+	id := event.TargetWeightStrategyBoost
+	refused, states := committedSafetyRecords(t, id, refusedShadowLogSuffix)
+	targets, planned, released := committedDecisions(t, id, refusedShadowLogSuffix)
+	if len(refused) != 1 || refused[0].Reason != event.RefusedPriceBand || refused[0].InstrumentID != "SPY" || refused[0].Side != event.OrderSideBuy {
+		t.Errorf("refused %+v, want one buy of SPY refused for the price band", refused)
+	}
+	if len(states) != 1 || states[0].State != event.EngineStateDegraded || states[0].Reason != event.EngineStateReasonRiskLimitBreached ||
+		len(states[0].ScopeInstrumentIDs) != 1 || states[0].ScopeInstrumentIDs[0] != "SPY" {
+		t.Errorf("engine states %+v, want one: Degraded for risk-limit-breached with SPY in its scope", states)
+	}
+	if len(targets) != 3 {
+		t.Fatalf("%d targets decisions, want three: the session of the refusal and two after it", len(targets))
+	}
+	for i, d := range targets[1:] {
+		if d.Outcome != event.TargetsOutcomeDecided || len(d.Targets) != 1 || d.Targets[0].InstrumentID != "SPY" ||
+			d.Targets[0].Weight != 0.98 || d.Boost.ReplanPending {
+			t.Errorf("targets decision %d after the refusal = %+v, want decided at SPY 0.98 with no re-plan pending", i+1, d)
+		}
+	}
+	if len(planned) != 1 || len(released) != 0 {
+		t.Errorf("planned %+v and released %+v, want only the refused buy planned and nothing released", planned, released)
+	}
+}
+
+// TestTheCommittedLogsReachMomentumsRefusalAndDegradedState: the refused
+// Momentum log holds, at its month end, a buy of AAA the risk gate refuses
+// for the price band, the move to Degraded that refusal makes, for
+// risk-limit-breached with AAA in its scope, and then the buy of CCC
+// refused because the account is Degraded, which allows no buy, with nothing
+// released. So a change to the price band, to the state a hard-limit breach
+// moves to or to what Degraded lets through decides a committed log
+// differently; of the price band, only a widening past the 9.1% mark
+// deviation the log records is seen (ADR 0026, points 3 and 4; ADR 0019, amended 2026-09-24;
+// docs/manual/states-and-kill-switch.md, "The three states").
+func TestTheCommittedLogsReachMomentumsRefusalAndDegradedState(t *testing.T) {
+	id := event.TargetWeightStrategyMomentum
+	refused, states := committedSafetyRecords(t, id, refusedShadowLogSuffix)
+	_, planned, released := committedDecisions(t, id, refusedShadowLogSuffix)
+	if len(refused) != 2 ||
+		refused[0].Reason != event.RefusedPriceBand || refused[0].InstrumentID != "AAA" || refused[0].Side != event.OrderSideBuy ||
+		refused[1].Reason != event.RefusedEngineDegraded || refused[1].InstrumentID != "CCC" || refused[1].Side != event.OrderSideBuy {
+		t.Errorf("refused %+v, want a buy of AAA refused for the price band, then a buy of CCC refused because the account is Degraded", refused)
+	}
+	if len(states) != 1 || states[0].State != event.EngineStateDegraded || states[0].Reason != event.EngineStateReasonRiskLimitBreached ||
+		len(states[0].ScopeInstrumentIDs) != 1 || states[0].ScopeInstrumentIDs[0] != "AAA" {
+		t.Errorf("engine states %+v, want one: Degraded for risk-limit-breached with AAA in its scope", states)
+	}
+	if len(planned) != 2 || len(released) != 0 {
+		t.Errorf("planned %+v and released %+v, want the two refused buys planned and nothing released", planned, released)
+	}
+}
+
+// TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay: a build
+// whose gate refuses a refused log's first refused order for another reason,
+// or whose refusal moves the account to another state, fails the replay of
+// that committed log, naming the session, the record and the field that
+// differs, while this build passes it. So a refusal decided for another
+// reason, or a hard-limit breach moved to another state, cannot reach a
+// release unseen. It covers those, and a band widened past
+// the 9.1% mark deviation the refused logs record; a narrowed band, or one
+// widened to under 9.1%, replays identically and is left to the gate's own
+// limit tests (ADR 0026, points 3 and 4; docs/manual/shadow-replay.md, "In the release
+// and nightly on main").
+func TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay(t *testing.T) {
+	for _, s := range []struct{ id, account string }{
+		{event.TargetWeightStrategyBoost, "joint"},
+		{event.TargetWeightStrategyMomentum, "trad-ira"},
+	} {
+		log := filepath.Join(shadowLogsDir, s.id+"-"+currentRulesOf(t, s.id)+refusedShadowLogSuffix)
+		if report, err := shadowReplayOf(t, log); err != nil || !strings.Contains(report, "PASS") {
+			t.Fatalf("this build's replay of %s = %v, want a pass before any change:\n%s", log, err, report)
+		}
+		for _, c := range []struct {
+			eventType, field, recorded, candidate string
+		}{
+			{event.OrderRefusedEventType, "reason", event.RefusedPriceBand, event.RefusedOrderSize},
+			{event.EngineStateEventType, "state", event.EngineStateDegraded, event.EngineStateHalted},
+		} {
+			t.Run(s.id+"/"+c.eventType, func(t *testing.T) {
+				record, session := firstRecordOf(t, log, c.eventType)
+				decideFirstDifferently(t, c.eventType, c.field, c.candidate)
+				report, err := shadowReplayOf(t, log)
+				if err == nil {
+					t.Fatalf("a candidate deciding %s %s %q passed:\n%s", c.eventType, c.field, c.candidate, report)
+				}
+				for _, want := range []string{
+					"difference: account " + s.account + ", session " + session + ", record " + strconv.Itoa(record) + " (" + c.eventType,
+					fmt.Sprintf("payload.%s: recorded %q", c.field, c.recorded), fmt.Sprintf("candidate %q", c.candidate),
+					"FAIL: 1 undeclared difference(s)",
+				} {
+					if !strings.Contains(report, want) {
+						t.Errorf("the report does not state %q:\n%s", want, report)
+					}
+				}
+			})
+		}
+	}
+}
+
+// decideFirstDifferently makes the shadow candidate set field to value in
+// the first decision of eventType it makes, as a build deciding that record
+// differently would, until t ends.
+func decideFirstDifferently(t *testing.T, eventType, field, value string) {
+	t.Helper()
+	original := shadowCandidate
+	t.Cleanup(func() { shadowCandidate = original })
+	shadowCandidate = func(c composition) replay.Handler {
+		handler, changed := original(c), false
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := handler.Apply(ctx, in)
+			for i := range out {
+				if changed || out[i].Type != eventType {
+					continue
+				}
+				var payload map[string]any
+				if decodeErr := json.Unmarshal(out[i].Payload, &payload); decodeErr != nil {
+					t.Fatal(decodeErr)
+				}
+				payload[field] = value
+				raw, encodeErr := json.Marshal(payload)
+				if encodeErr != nil {
+					t.Fatal(encodeErr)
+				}
+				out[i].Payload, out[i].PayloadHash = raw, event.HashPayload(raw)
+				changed = true
+			}
+			return out, err
+		})
+	}
+}
+
+// committedSafetyRecords reads the order refusals and engine-state records
+// of strategy id's committed log under the current rules whose name ends in
+// suffix, in recorded order.
+func committedSafetyRecords(t *testing.T, id, suffix string) (refused []event.OrderRefusedPayload, states []event.EngineStatePayload) {
+	t.Helper()
+	for _, e := range recoverFile(t, filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+suffix)).Entries {
+		if e.Kind != journal.KindDecision {
+			continue
+		}
+		var err error
+		switch e.Envelope.Type {
+		case event.OrderRefusedEventType:
+			var p event.OrderRefusedPayload
+			err = json.Unmarshal(e.Envelope.Payload, &p)
+			refused = append(refused, p)
+		case event.EngineStateEventType:
+			var p event.EngineStatePayload
+			err = json.Unmarshal(e.Envelope.Payload, &p)
+			states = append(states, p)
+		}
+		if err != nil {
+			t.Fatalf("decode %s: %v", e.Envelope.ID, err)
+		}
+	}
+	return refused, states
 }
 
 // TestTheCommittedLogsReachMomentumsRules: the gated Momentum logs hold a

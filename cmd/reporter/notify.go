@@ -603,11 +603,16 @@ const spanFiller byte = 0
 // the text a second time with every literal occurrence blanked, so each
 // occurrence also ends a word, as the redaction marker would, and an account
 // written right against it is masked. Every occurrence of each configured
-// account and each extra literal is found in the original text. Overlapping
+// account and each extra literal is found in the original text. Each
+// literal occurrence's start, end and every offset inside it are also word
+// edges independently of the other occurrences: an account between any two
+// edges, a parsed escape's end or ordinary word boundaries is masked
+// (accountid.Bounded), so one that starts anywhere inside one occurrence and
+// ends at the next is read whole. Overlapping
 // spans merge into one redaction, so none cuts another short.
 // Last, a run with an account-shaped tail beside a span is masked
 // (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
-// that last sweep and merging are linear in the length of text.
+// the bounded pass, that last sweep and merging are linear in the length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
@@ -623,12 +628,14 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// a running count of the occurrences covering each byte.
 	if len(extra) > 0 {
 		cover := make([]int, len(text)+1)
+		edge := wordEdges(text)
 		for _, literal := range extra {
 			if literal != "" && len(literal) <= len(text) {
 				matchAccountLiteral(text, literal, func(start, end int) {
 					record(start, end)
 					cover[start]++
 					cover[end]--
+					edge[start], edge[end] = true, true
 				})
 			}
 		}
@@ -658,7 +665,13 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				overlap = false
 			}
 		}
-		recordBetweenLiterals(text, covered, record)
+		// Every byte inside an occurrence is masked anyway, so an account may
+		// start or end at any of them, word edge or not, and still not cut
+		// the redaction short ("Account numbers on the phone").
+		for i, inside := range covered {
+			edge[i] = edge[i] || inside
+		}
+		accountid.Bounded(text, edge, record)
 		accountPasses(bounded, record)
 	}
 	for _, id := range accounts {
@@ -706,27 +719,31 @@ func recordAccountsBesideSpans(text string, ends []int, record func(start, end i
 	}
 }
 
-// recordBetweenLiterals records each run of letters and digits that holds a
-// digit and lies right between two literal occurrences, touching both. Such a
-// run can be the rest of an account that starts inside one occurrence and
-// ends at the next, which no pass may read whole, so it is masked rather than
-// shown: masking fails closed (docs/manual/alerts-and-dashboard.md, "Account
-// numbers on the phone").
-// covered marks the bytes of text inside an occurrence.
-func recordBetweenLiterals(text string, covered []bool, record func(start, end int)) {
-	for i := 1; i < len(text); {
-		if covered[i] || !covered[i-1] || !isWordByte(text[i]) {
-			i++
-			continue
-		}
-		start, digit := i, false
-		for ; i < len(text) && !covered[i] && isWordByte(text[i]); i++ {
-			digit = digit || (text[i] >= '0' && text[i] <= '9')
-		}
-		if digit && i < len(text) && covered[i] {
-			record(start, i)
+// wordEdges marks, for each offset 0 to len(text), whether a word starts or
+// ends there: the ends of text, a letter or digit beside any other byte, and
+// the end of each parsed Go escape (internal/accountid;
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+func wordEdges(text string) []bool {
+	edge := make([]bool, len(text)+1)
+	for i := range edge {
+		edge[i] = i == 0 || i == len(text) || !isWordByte(text[i-1]) || !isWordByte(text[i])
+	}
+	for _, loc := range escapedToken.FindAllStringIndex(text, -1) {
+		if end := parsedEscapeEnd(text[loc[0]:loc[1]]); end > 0 {
+			edge[loc[0]+end] = true
 		}
 	}
+	return edge
+}
+
+// parsedEscapeEnd returns the length of the Go escape strconv parses at the
+// start of token, a backslash and the run of letters and digits after it, or
+// -1 when it cannot be parsed.
+func parsedEscapeEnd(token string) int {
+	if _, _, tail, err := strconv.UnquoteChar(token, 0); err == nil {
+		return len(token) - len(tail)
+	}
+	return -1
 }
 
 // isWordByte reports whether c is an ASCII letter or digit, the bytes that
@@ -738,8 +755,10 @@ func isWordByte(c byte) bool {
 // accountPasses records the whole-token, escape-tail and in-word account
 // spans of seen, blanking it in place as it goes: each pass reads seen with
 // the earlier passes' spans blanked, so no in-word match starts inside an
-// escape tail already masked; one can still start in an escape left readable
-// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone";
+// escape tail already masked. A parsed escape's own bytes are not part of an
+// in-word account: a match starting inside one is masked from the escape's
+// end, unless the bytes cut off hold a digit, which then stay masked, failing
+// closed (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone";
 // internal/accountid). Whole tokens are disjoint, and so are escapes, so the
 // blanking is linear.
 func accountPasses(seen []byte, record func(start, end int)) {
@@ -752,15 +771,32 @@ func accountPasses(seen []byte, record func(start, end int)) {
 	for _, loc := range accountid.Index(string(seen)) {
 		blank(loc[0], loc[1])
 	}
+	// escapeEnd[i], when above i, is the end of the parsed escape holding byte i.
+	var escapeEnd []int
 	for _, loc := range escapedToken.FindAllIndex(seen, -1) {
-		if cut := escapedAccountTail(string(seen[loc[0]:loc[1]])); cut >= 0 {
+		token := string(seen[loc[0]:loc[1]])
+		if end := parsedEscapeEnd(token); end > 0 {
+			if escapeEnd == nil {
+				escapeEnd = make([]int, len(seen))
+			}
+			for i := loc[0]; i < loc[0]+end; i++ {
+				escapeEnd[i] = loc[0] + end
+			}
+		}
+		if cut := escapedAccountTail(token); cut >= 0 {
 			blank(loc[0]+cut, loc[1])
 		}
 	}
 	for _, loc := range inWordAccount.FindAllIndex(seen, -1) {
-		if accountid.Is(string(seen[loc[0]:loc[1]])) {
-			record(loc[0], loc[1])
+		if !accountid.Is(string(seen[loc[0]:loc[1]])) {
+			continue
 		}
+		start := loc[0]
+		if start < len(escapeEnd) && escapeEnd[start] > start && escapeEnd[start] < loc[1] &&
+			!bytes.ContainsAny(seen[start:escapeEnd[start]], "0123456789") {
+			start = escapeEnd[start]
+		}
+		record(start, loc[1])
 	}
 }
 
@@ -773,9 +809,9 @@ func accountPasses(seen []byte, record func(start, end int)) {
 // shorter account is left beside the redaction. The tail is found in one
 // pass, so a long malformed token cannot spend the service deadline.
 func escapedAccountTail(token string) int {
-	if _, _, tail, err := strconv.UnquoteChar(token, 0); err == nil {
-		if accountid.Is(tail) {
-			return len(token) - len(tail)
+	if end := parsedEscapeEnd(token); end > 0 {
+		if accountid.Is(token[end:]) {
+			return end
 		}
 		return -1
 	}

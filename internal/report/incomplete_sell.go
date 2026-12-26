@@ -99,16 +99,26 @@ type sellLog struct {
 	// owner's clearance and a dry-run's synthetic cancel are not recorded.
 	ended map[string]sellEnd
 	// history holds each ended sell superseded by a decided momentum record
-	// recorded after the sell ended, of the sell's own account and under a
-	// rebalance ID other than the sell's own, by client order ID: the page
+	// recorded after the sell ended, of the sell's own account and of a
+	// decision session later than its own rebalance's, both as read once
+	// every record is read, by client order ID: the page
 	// says "the next month-end decides afresh from IBKR's holdings"
 	// (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026,
 	// point 5, amended 2026-10-22, "once the rebalance's orders are all
 	// terminal the next decision decides afresh"), so from then on it is no
 	// longer current. A withheld decision, the owner's clearance, the sell's
 	// own decision recorded again and a record that cannot be read supersede
-	// none: the shares may still be held.
+	// none, and so does any record when either session is unread or was
+	// recorded twice with different sessions: the shares may still be held.
 	history map[string]bool
+	// untold holds each ended sell, by client order ID, with such a decided
+	// record after its end whose session, or its own rebalance's, cannot be
+	// told: unless history, it stays current (fail closed), but that record
+	// may be a later rebalance that already sold the shares, so its page no
+	// longer states them as held now (ADR 0026, point 5, amended 2026-10-22;
+	// docs/manual/alerts-and-dashboard.md, the sell-ended row). A history
+	// page's wording takes precedence (sellEndedAlert).
+	untold map[string]bool
 	// retiredTags are the rebalances (released orders' Tag) with a sell
 	// retired as never sent: their buy phase is never started (ADR 0026,
 	// point 5, amended 2026-10-22).
@@ -141,6 +151,11 @@ type sellLog struct {
 	buysSent        map[string]bool
 	buysRetired     map[string]int
 	buysRetiredLate map[string]int
+	// decisionSessions holds, by envelope ID, the decision session of each
+	// readable Momentum decision, so an ended sell is superseded only by a
+	// decision of a later session than its own rebalance's; "" marks an ID
+	// recorded with two sessions, which tells no session (fail closed).
+	decisionSessions map[string]string
 }
 
 // sellEnd is how a sell ended with shares unsold and the record that ended it.
@@ -158,10 +173,11 @@ type sellEnd struct {
 // so is a report carrying more than one mark, whose count is unknown.
 // OrderLifecycles refuses that log too (ADR 0027, note of 2026-12-17).
 func readSells(entries []journal.Entry) sellLog {
-	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
-		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, untold: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
+		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}, decisionSessions: map[string]string{}}
 	log.unplaced = placementProblem(entries)
 	refusals := journal.Refusals(entries)
+	var supersessions []supersession
 	for i, entry := range entries {
 		e := entry.Envelope
 		if mark, marked := refusals[i]; marked && errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
@@ -243,11 +259,20 @@ func readSells(entries []journal.Entry) sellLog {
 			}
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
-			if read(e, decidedVersions, &p) == nil && isMomentum(p.StrategyID) && p.Outcome == event.TargetsOutcomeDecided {
-				for id := range log.ended {
-					if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID {
-						log.history[id] = true
-					}
+			if read(e, decidedVersions, &p) != nil || !isMomentum(p.StrategyID) {
+				continue
+			}
+			session := momentumDecisionSession(p)
+			if seen, ok := log.decisionSessions[e.ID]; ok && seen != session {
+				session = ""
+			}
+			log.decisionSessions[e.ID] = session
+			if p.Outcome != event.TargetsOutcomeDecided {
+				continue
+			}
+			for id := range log.ended {
+				if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID {
+					supersessions = append(supersessions, supersession{sell: id, own: o.Released.Tag, next: e.ID})
 				}
 			}
 		case event.RebalanceClearedEventType:
@@ -256,7 +281,38 @@ func readSells(entries []journal.Entry) sellLog {
 			}
 		}
 	}
+	// The sessions are compared only once every record is read, so a
+	// decision ID recorded with two sessions tells none whatever the order
+	// of its records (docs/manual/alerts-and-dashboard.md, the sell-ended
+	// row).
+	for _, s := range supersessions {
+		switch later, told := laterSession(log.decisionSessions[s.next], log.decisionSessions[s.own]); {
+		case later:
+			log.history[s.sell] = true
+		case !told:
+			log.untold[s.sell] = true
+		}
+	}
 	return log
+}
+
+// supersession is a decided Momentum record, by envelope ID (next), of an
+// ended sell's account recorded after the sell ended under a rebalance ID
+// other than the sell's own (own): it makes the sell history if its decision
+// session, as finally read, is later than its own rebalance's.
+type supersession struct{ sell, own, next string }
+
+// laterSession reports whether decision session next is after own, and
+// whether both sessions could be told at all. The buy phase of a rebalance
+// records a copy of its own decision when a buy has no mark, so only a later
+// session's decision ends a sell-ended card (docs/manual/alerts-and-dashboard.md,
+// the sell-ended row); a session that is missing or unreadable on either side
+// is never later (fail closed), and told is then false.
+func laterSession(next, own string) (later, told bool) {
+	n, errNext := time.Parse(time.DateOnly, next)
+	o, errOwn := time.Parse(time.DateOnly, own)
+	told = errNext == nil && errOwn == nil
+	return told && n.After(o), told
 }
 
 // refused reads a venue report e the engine refused in both order books: it
