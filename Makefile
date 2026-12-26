@@ -192,6 +192,7 @@ deploy-test-1: deploy-shards-check
 	./deploy/rehearsal/test-provision-arch.sh
 	./deploy/rehearsal/test-installer-override.sh
 	./deploy/rehearsal/test-provision-programs.sh
+	./deploy/rehearsal/test-rehearse-cleanup.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
 	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_network_watchdog test_ira_drills test_paper_diagnostic test_gate test_gateway_login test_unit_secrets test_auto_install test_massive_standin

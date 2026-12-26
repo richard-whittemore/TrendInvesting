@@ -1,5 +1,10 @@
 [Unit]
 Description=Trend Investing engine for account %i (own adapter client ID, config, durable log)
+# Start order: this unit waits for the joint login's Gateway
+# (ti-gateway.service) for every account instance. The Traditional IRA's
+# Gateway is the separate ti-gateway@trad-ira.service, which that account's
+# adapter waits for (ti-adapter@.service), not this unit (README.md, "IB
+# Gateway").
 After=ti-gateway.service
 Wants=ti-gateway.service
 # When this unit fails, ti-unit-failed@%n sends one urgent page through the
