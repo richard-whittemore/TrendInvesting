@@ -12,16 +12,40 @@ approve.
 
 ## First, in every case
 
-1. **Do not trade by hand while a sale of the program's is working.** If you
+1. **Check whether approval from this history is blocked, before you cancel,
+   sell or approve anything.** Read each urgent alert of this account's in
+   full, on your private ntfy server or the dashboard: Pushover shows only
+   the title ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
+   "Selling by hand safely"). It is blocked if the alert's text says
+   approval from this history is blocked, or its title says "check IBKR by
+   orderRef first", as in
+   `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)`
+   or `<account>: sale back to 98% refused, check IBKR by orderRef first (<instrument>)`
+   ([alerts and dashboard](../manual/alerts-and-dashboard.md)). If you cannot
+   read the alert, treat it as blocked, as `reconciliation.md`, "First, in
+   every case", step 5 does. **If it is blocked, the rest of this runbook is
+   not for it: follow the page alone.** A broker listing could name an
+   earlier sale of the program's, which may have reached IBKR
+   ([restart](../manual/restart.md), "A listing that could name the sale").
+   Cancel nothing, sell nothing by hand, write no approval and start no fresh
+   run. Where the program will not make the sale, stop the adapter, then the
+   engine, and keep both stopped; where it can still make its sale, take no
+   stop or sale step. In both, check IBKR open orders and executions by
+   orderRef for the earlier sales the alert names, and raise it. No fresh
+   run can be approved from this log
+   ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
+   "Selling by hand safely", step 6).
+2. **Do not trade by hand while a sale of the program's is working.** If you
    must sell at IBKR, stop the adapter, then the engine, first, as the manual's
    "Selling by hand safely" says (`docs/manual/states-and-kill-switch.md`):
    the kill switch does not stop the sale back to 98%. To investigate
    without trading, use [the switch command for this
    account](../manual/states-and-kill-switch.md#the-kill-switch) and
    [check acceptance](../manual/operator.md#checking-the-switch). If unsure,
-   stop the adapter first, then the engine, then check and cancel working
-   orders in IBKR's own app.
-2. **Read what happened.** On the server:
+   and only once step 1 found the history not blocked, stop the adapter
+   first, then the engine, then check and cancel working orders in IBKR's
+   own app.
+3. **Read what happened.** On the server:
    - `journal-query refusals <durable log>`: the refusal that moved the
      account, its reason and detail, and the `engine-state` row naming the
      state and its scope;
@@ -30,10 +54,10 @@ approve.
      is not proof the order stayed off IBKR: check IBKR by orderRef);
    - `journal-query operator <durable log>`: the kill switch and any approval
      the run started from.
-3. **Note the incident's ID**: the ID of the first `strategy.engine.state`
+4. **Note the incident's ID**: the ID of the first `strategy.engine.state`
    record out of Normal in this run, or the incident the run's own approval
    carried in force. `operator approve` reads it for you (below).
-4. **Check the sale back to 98%** (margin account only): whether it was
+5. **Check the sale back to 98%** (margin account only): whether it was
    planned and released (an order with sale figures in `journal-query
    orders`), or withheld (`sale-withheld` in `journal-query refusals`). A
    withhold with reason `broker-values-unreadable` or `unknown-working-sell`
@@ -48,8 +72,8 @@ approve.
    back to 98%"); sell as "Selling by hand safely" in that chapter says. If
    approval from this history is blocked, the alert is
    `<account>: sale of <instrument> withheld, check IBKR by orderRef first (<reason>)`
-   instead: sell nothing, check IBKR by orderRef as its full text says, and
-   raise it.
+   instead: step 1 applies. Sell nothing, check IBKR by orderRef as its full
+   text says, and raise it.
 
 ## Find the cause
 
