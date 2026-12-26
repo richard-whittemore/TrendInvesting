@@ -116,7 +116,8 @@ func boostFilledPaperLog(t *testing.T) string {
 // rounded to the cent (ADR 0019, amendment 2026-12-02, "The booking
 // rule"), while subtracting the float product leaves a value no broker
 // states. It models only a buy with no commission, whose price is a whole
-// number of cents, and refuses any other fill rather than state wrong cash.
+// number of cents, from cash that is a whole number of cents, and refuses
+// any other fill or cash rather than state wrong cash.
 func lessCost(t *testing.T, cash float64, p event.TargetWeightFillPayload) float64 {
 	t.Helper()
 	if p.Side != event.OrderSideBuy || p.Commission != 0 {
@@ -126,7 +127,11 @@ func lessCost(t *testing.T, cash float64, p event.TargetWeightFillPayload) float
 	if float64(price)/100 != p.Price {
 		t.Fatalf("fill price %v is not a whole number of cents", p.Price)
 	}
-	return float64(int64(math.Round(cash*100))-p.Quantity*price) / 100
+	cents := int64(math.Round(cash * 100))
+	if float64(cents)/100 != cash {
+		t.Fatalf("cash %v is not a whole number of cents", cash)
+	}
+	return float64(cents-p.Quantity*price) / 100
 }
 
 // haltedSession is the session of the halted run before whose close the
@@ -199,7 +204,10 @@ func TestTheCommittedLogsReachAFillCountedOnce(t *testing.T) {
 			fills = append(fills, p)
 		}
 	}
-	if len(fills) != 3 || fills[0] != fills[1] || fills[0].ClientOrderID != order.ClientOrderID || fills[2].ClientOrderID != order.ClientOrderID ||
+	if len(fills) != 3 {
+		t.Fatalf("fills %+v of order %s, want three: a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID)
+	}
+	if fills[0] != fills[1] || fills[0].ClientOrderID != order.ClientOrderID || fills[2].ClientOrderID != order.ClientOrderID ||
 		fills[0].FillID == fills[2].FillID || fills[0].Quantity <= 0 || fills[0].Quantity >= order.Quantity ||
 		fills[0].Quantity+fills[2].Quantity != order.Quantity {
 		t.Errorf("fills %+v of order %s (%d shares), want a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID, order.Quantity)
