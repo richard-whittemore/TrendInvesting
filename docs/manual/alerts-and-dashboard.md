@@ -1012,7 +1012,7 @@ service. The reporter records each hold with the window's end (`held:<end of win
 `unit-failures.json`, `held_in_maintenance_until` in `host-gateway.json` or `host-gateway-<instance>.json`), so
 you can see what a window held. The window is judged at each decision, not
 once per firing: one that closes while a firing is under way holds nothing
-from then on. A marker file that is there but is not a window in the one layout `ti-maintenance` writes is reported once in the reporter's output (once for each different content) and counts as no window; it is never a page and is never removed.
+from then on. A marker file that is there but is not a window in the one layout `ti-maintenance` writes is reported once in the reporter's output (once for each different content) and counts as no window; it is never a page and is never removed. A marker that contains a NUL byte, or that cannot be read to the end, is not trusted either and reads as no window. Both readers accept one object followed by at most one newline; a missing final newline is accepted, a second line (even a blank one) is not.
 
 All other alerts follow their usual delivery rules. An install cannot cause
 a reconciliation alert, and a cash decrease is a money signal. The reporter checks
