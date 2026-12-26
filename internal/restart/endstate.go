@@ -13,6 +13,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -140,7 +141,7 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		return EndState{}, err
 	}
 	end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, end.SaleSettlements = sale.attempted, sale.clientOrderID, sale.retired, sale.settled
-	if end.PendingCash, err = pendingCashAtEnd(entries, logName); err != nil {
+	if end.PendingCash, err = pendingCashAtEnd(entries, accountID, logName); err != nil {
 		return EndState{}, err
 	}
 	if end.LatestSnapshotMissingCash, err = latestSnapshotMissingCash(entries, logName); err != nil {
@@ -1070,8 +1071,9 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // difference still open earlier in the log, or standing out of order
 // (settlementInOrder), or breaking its repeat family (familyInOrder,
 // opensInFamily), and so does a reconciliation input with no result of its
-// own or more than one (ADR 0019, note of 2026-12-25).
-func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
+// own or more than one (ADR 0019, note of 2026-12-25). accountID is the
+// log's account, which every result names.
+func pendingCashAtEnd(entries []journal.Entry, accountID, logName string) ([]PendingCashRead, error) {
 	// A committed reconciliation input has its own result after it, not only
 	// settlements; checked before any settlement applies (ADR 0019, note of
 	// 2026-12-25).
@@ -1104,6 +1106,30 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 			inputs[entry.Envelope.ID] = entry.Envelope
 		}
 	}
+	// shapes holds, by group, the snapshot shapes its own results name
+	// (snapshot-cash: or close-snapshot:), read before any of them applies.
+	shapes := map[string]map[string]bool{}
+	for _, entry := range entries {
+		env := entry.Envelope
+		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType || strings.Contains(env.ID, pendingCashSettlementMark) {
+			continue
+		}
+		var p struct {
+			ReconciliationID string `json:"reconciliation_id"`
+		}
+		if json.Unmarshal(env.Payload, &p) != nil {
+			// readDecision refuses it in log order.
+			continue
+		}
+		for _, prefix := range []string{snapshotCashPrefix, reconcile.CloseSnapshotPrefix} {
+			if strings.HasPrefix(p.ReconciliationID, prefix) {
+				if shapes[env.CausationID] == nil {
+					shapes[env.CausationID] = map[string]bool{}
+				}
+				shapes[env.CausationID][prefix] = true
+			}
+		}
+	}
 	var pending []PendingCashRead
 	// open holds, by pending input, the group each open pending difference
 	// stands in and its family original's reading time; ownSeen the groups
@@ -1122,7 +1148,10 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 			return nil, err
 		}
 		settles := strings.Contains(env.ID, pendingCashSettlementMark)
-		if err := inGroup(env, p, settles, inputs, logName); err != nil {
+		if err := inGroup(env, p, settles, inputs, accountID, logName); err != nil {
+			return nil, err
+		}
+		if err := inSnapshotShape(env, p, settles, inputs[env.CausationID], shapes[env.CausationID], logName); err != nil {
 			return nil, err
 		}
 		// One result of its own per reconciliation input, whatever its group:
@@ -1190,12 +1219,13 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 }
 
 // inGroup refuses a reconciliation result env (payload p) that names no
-// causing input, or one not in the log, or that, in the group of an
-// account.reconciliation, carries another ID than risklimit gives it there
-// (reconciliation-result:<account>:<input>, and for a settlement that ID,
-// ":pending-cash:" and the pending input) or, as the group's own result,
-// names another input (ADR 0019, note of 2026-12-25).
-func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bool, inputs map[string]event.Envelope, logName string) error {
+// causing input, or one not in the log, or one neither an
+// account.reconciliation nor an account.snapshot, or that names another
+// account than the log's, accountID, or carries another ID than risklimit
+// gives it in its group (reconciliation-result:<account>:<input>, and for a
+// settlement that ID, ":pending-cash:" and the pending input) or, as the
+// group's own result, names another input (ADR 0019, note of 2026-12-25).
+func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bool, inputs map[string]event.Envelope, accountID, logName string) error {
 	if env.CausationID == "" {
 		return brokenGroup(logName, env.ID, "it names no reconciliation input that caused it")
 	}
@@ -1203,8 +1233,11 @@ func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bo
 	if !ok {
 		return brokenGroup(logName, env.ID, fmt.Sprintf("its group's input %s is not in this log", env.CausationID))
 	}
-	if in.Type != event.ReconciliationEventType {
-		return nil
+	if in.Type != event.ReconciliationEventType && in.Type != event.AccountSnapshotEventType {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("a reconciliation result stands in the group of a %s input", in.Type))
+	}
+	if p.AccountID != accountID {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its account_id %s is not the log's account %s", p.AccountID, accountID))
 	}
 	want := "reconciliation-result:" + p.AccountID + ":" + in.ID
 	if settles {
@@ -1215,6 +1248,54 @@ func inGroup(env event.Envelope, p event.ReconciliationResultPayload, settles bo
 	}
 	if !settles && p.InputID != in.ID {
 		return brokenGroup(logName, env.ID, fmt.Sprintf("it names input %s, not its group's %s", p.InputID, in.ID))
+	}
+	return nil
+}
+
+// snapshotCashPrefix begins the reconciliation ID of targetweight's reading
+// of a Momentum settled-cash snapshot stating no settled cash, followed by
+// the snapshot's ID.
+const snapshotCashPrefix = "snapshot-cash:"
+
+// inSnapshotShape refuses a reconciliation result env (payload p) in the
+// group of the account.snapshot in, whose own results name shapes, unless it
+// stands in one of the two shapes a snapshot group holds: a snapshot-cash:
+// reading of a cash snapshot stating no settled cash, never pending, with
+// settlements allowed before it; or a close-snapshot: holdings check, never
+// pending and with no settlement; never both in one group (ADR 0019, note
+// of 2026-12-25).
+func inSnapshotShape(env event.Envelope, p event.ReconciliationResultPayload, settles bool, in event.Envelope, shapes map[string]bool, logName string) error {
+	if in.Type != event.AccountSnapshotEventType {
+		return nil
+	}
+	if shapes[snapshotCashPrefix] && shapes[reconcile.CloseSnapshotPrefix] {
+		return brokenGroup(logName, env.ID, "its snapshot group holds both a snapshot-cash: and a close-snapshot: result")
+	}
+	if settles {
+		if shapes[reconcile.CloseSnapshotPrefix] {
+			return brokenGroup(logName, env.ID, "it settles a pending cash difference in a close-snapshot: group, which settles none")
+		}
+		return nil
+	}
+	cash, check := snapshotCashPrefix+in.ID, reconcile.CloseSnapshotPrefix+in.ID
+	if p.ReconciliationID != cash && p.ReconciliationID != check {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its reconciliation ID %s is neither %s nor %s", p.ReconciliationID, cash, check))
+	}
+	if p.Classification == event.ReconciliationPendingCashRead {
+		return brokenGroup(logName, env.ID, "a snapshot-cash: or close-snapshot: result is never pending-cash-read")
+	}
+	if p.ReconciliationID == check {
+		return nil
+	}
+	if !slices.Contains(event.AccountCashSnapshotVersions(), in.SchemaVersion) {
+		return brokenGroup(logName, env.ID, fmt.Sprintf("its snapshot is not a cash snapshot (account.snapshot version %d)", in.SchemaVersion))
+	}
+	var r event.AccountCashSnapshotPayload
+	if err := json.Unmarshal(in.Payload, &r); err != nil {
+		return fmt.Errorf("engine: decode %s in %s: %w", in.ID, logName, err)
+	}
+	if r.SettledCash != nil {
+		return brokenGroup(logName, env.ID, "its snapshot states settled cash, which a snapshot-cash: result is never read from")
 	}
 	return nil
 }
@@ -1374,7 +1455,7 @@ func CheckPendingCash(entries []journal.Entry, approval event.OperatorRunApprove
 	if _, _, err := approvalIndex(entries, logName); err != nil {
 		return err
 	}
-	pending, err := pendingCashAtEnd(entries, logName)
+	pending, err := pendingCashAtEnd(entries, approval.AccountID, logName)
 	if err != nil || len(pending) == 0 || approval.StartingBook != nil {
 		return err
 	}
