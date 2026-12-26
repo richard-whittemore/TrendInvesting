@@ -378,6 +378,15 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			return err
 		}
 	}
+	// A resume refuses while quarantine/ holds a log a later run recorded,
+	// before Boost's presence check, so the person learns the resumed log is
+	// never resumed before the procedure moves the evidence out (ADR 0027,
+	// "An unrecoverable log is set aside", note of 2026-12-26).
+	if opts.resumePath != "" {
+		if err := refuseSetAsideContinuation(opts.logPath, opts.resumePath, recovery, comp.strategyID == event.TargetWeightStrategyMomentum); err != nil {
+			return err
+		}
+	}
 	if comp.strategyID != event.TargetWeightStrategyMomentum {
 		if err := admitBoostStart(opts.logPath); err != nil {
 			return err

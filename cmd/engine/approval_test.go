@@ -596,8 +596,8 @@ func TestAFreshRunCannotRepeatTheStartOfAnEarlierRun(t *testing.T) {
 // state directory's root is read to find the latest run, so one the engine
 // cannot recover (ADR 0027 §5) refuses every start, naming the step: move
 // it, unchanged, into the quarantine folder beside it, never editing or
-// deleting it (ADR 0018). The engine reads only the directory's root, so a
-// log in the quarantine folder is never a run.
+// deleting it (ADR 0018). The engine reads only the directory's root to
+// find the latest run, so a log in the quarantine folder is never a run.
 func TestAnUnrecoverableLogIsSetAsideInTheQuarantineFolder(t *testing.T) {
 	dir := t.TempDir()
 	damaged := filepath.Join(dir, "run-1.log")

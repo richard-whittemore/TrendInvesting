@@ -434,7 +434,9 @@ engine prints `listening on <socket>` and waits for the adapter; stop it then.
      start a fresh run from a starting book you have checked, as
      [restart](restart.md) says. For Boost, a log left in `quarantine/`
      refuses every start: follow [A log set aside in quarantine](restart.md#a-log-set-aside-in-quarantine)
-     (its inbox precautions above still stand) before the start. Never edit
+     (its inbox precautions above still stand) before the start. For an IRA
+     too, a `-resume` refuses while `quarantine/` holds any entry not shown to
+     hold nothing beyond the resumed log ([restart](restart.md#a-log-set-aside-in-quarantine)). Never edit
      or delete a log. If the
      remaining evidence cannot establish a safe restart, keep the account
      stopped for the owner.

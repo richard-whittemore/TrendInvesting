@@ -18,6 +18,10 @@
 // logs in OlderLog order, and QuarantineBlockers reads the quarantine
 // folder's entries, never their contents, to refuse a Boost start while a
 // log sits there (docs/manual/restart.md "A log set aside in quarantine").
+// OfStart and ContinuesStart decide, over a quarantine entry's start the
+// composition root has read, whether a -resume must refuse because a log
+// set aside continued the resumed run (ADR 0027, "An unrecoverable log is
+// set aside", note of 2026-12-26).
 // Every other function here is pure over records
 // already recovered from the durable logs (internal/journal); reading the
 // logs belongs to the composition root.
