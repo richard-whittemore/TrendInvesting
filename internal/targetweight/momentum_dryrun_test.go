@@ -21,6 +21,8 @@ func dryRun(mode string) momentumOptions {
 			c.Mode = mode
 			if mode == event.TradingModeLive {
 				c.AccountID = "U1234567" // a live account: not a paper "DU" one
+				// ADR 0026, amendment of 2026-12-25: a live IRA states its type.
+				c.Execution.AccountType = event.AccountTypeMargin
 			}
 		},
 		silentVenue: true,

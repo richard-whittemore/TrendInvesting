@@ -210,6 +210,26 @@ section 5; ADR 0026, point 2):
    error is never invested (ADR 0019, point 3, amended 2026-10-21).
    `settled-cash` is the alternative: buys use settled cash only, excluding
    the rebalance's unsettled sale proceeds (plan decision D5; ADR 0026, point 2).
+   `cash-account` is a third choice for a Cash-type account, from Momentum
+   rules 1.52.0 (ADR 0026, amendment of 2026-12-25). It is built but no
+   configuration uses it: the paper Traditional IRA and the Roth example
+   stay on `total-cash`, unchanged, until the slices that cover unseen sales
+   and the settlement calendar land. It needs `execution.account_type: cash`.
+   Only these pairs load: `cash` with `cash-account`; `margin` or no
+   `account_type` with `total-cash` or `settled-cash`. Under it, a month
+   that sells anything buys nothing: each planned buy is recorded skipped
+   as `cash-account-sold`, and its weight waits in cash for the next
+   month. Two selling months in a row both buy nothing, a cash drag no
+   backtest models. A month with no sells buys from total cash minus the
+   gross of every sale this run filled in the 7 calendar days before the
+   snapshot (rounded up to the cent, no commission taken off), and never
+   more than the settled cash when IBKR sends it. A snapshot with negative
+   cash buys nothing (`negative-cash`). Sells are never held back. A
+   `mode: live` Momentum configuration must state `account_type`, and
+   `mode: live` with `cash-account` is refused at load until sales this run
+   cannot see (a previous run's, a hand sale, a Flex-only sale) are covered.
+   Until a later slice, the adapter's cash limit refuses every buy under
+   `cash-account`.
    IBKR sends no `SettledCash` for the paper Traditional IRA, in either
    account updates or a one-shot summary. An ended download without that
    row records **settled cash unavailable** in account snapshot **version 7**
