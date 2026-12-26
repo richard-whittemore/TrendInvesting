@@ -701,10 +701,11 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 // the reporter refuses the log, the dashboard shows the urgent warning that
 // the orders cannot be read, and a fresh run's approval cannot read the
 // rebalance back (journal.Refusals' invariant; ADR 0027, note of 2026-12-17;
-// fail closed, AGENTS.md). Known limit, not pinned here: the dashboard still
-// lists the log's Momentum sell cards beside that warning, counting the
-// marked close, with share counts and fresh-run steps and no stopped-engine
-// sentence.
+// fail closed, AGENTS.md). The placement check cannot place the mark either,
+// so the dashboard's Momentum sell cards are withheld, stating no quantity
+// and naming the latest session read, which may be the marked close, and no
+// sell-ended page goes out (docs/manual/alerts-and-dashboard.md, the
+// paragraph on a mark the reader cannot place).
 func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
 	log, _ := twoSellLog(t)
 	closed := february.Add(6 * time.Hour)
@@ -745,6 +746,7 @@ func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
 	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil {
 		t.Error("a fresh run's approval read the rebalance back from a log with a damaged mark")
 	}
+	checkNoVerdict(t, log.out, bothSells...)
 }
 
 // TestASellEndedByACountedReportPagesThatTheEngineStopped: the engine counted
@@ -1017,9 +1019,10 @@ func TestAMarkTheCheckCannotPlaceLeavesTheOrdersUnreadable(t *testing.T) {
 // Every placement problem refuses the order read, through the exported
 // reader too: a mark naming an input no record carries, cased, repeated or
 // folded field names, a field its version does not declare, a record naming
-// no cause or another input as its cause (in either mark version), and a
-// refusal record filed as an input (fail closed, AGENTS.md; ADR 0027, note
-// of 2026-12-17).
+// no cause or another input as its cause (in either mark version), a mark
+// of any version beside a session close, an input whose outcome no run
+// records (event.RecordsRefusal), and a refusal record filed as an input
+// (fail closed, AGENTS.md; ADR 0027, note of 2026-12-17).
 func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 	marked := func(raw string) func(*stream) {
 		return func(s *stream) {
@@ -1035,9 +1038,17 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 			s.out[len(s.out)-1].CausationID = ""
 		}
 	}
+	besideAClose := func(version uint32, payload any) func(*stream) {
+		return func(s *stream) {
+			s.add(event.SessionClosedEventType, event.SessionClosedSchemaVersion, "close", day(3), event.SessionClosedPayload{PeriodEnd: day(3), InstrumentIDs: []string{"SPY"}})
+			s.add(event.InputRefusedEventType, version, "input-refused:close", day(3), payload)
+			s.out[len(s.out)-1].CausationID = "close"
+		}
+	}
 	cases := map[string]struct {
 		mark  func(*stream)
 		input bool // the mark is filed as an input
+		close bool // the record before the mark, a session close, is filed as an input
 	}{
 		"an absent input beside a cased ID":               {mark: marked(`{"input_id":"ghost","INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
 		"a cased ID":                                      {mark: marked(`{"INPUT_ID":"end","input_type":"` + event.OrderLifecycleEventType + `","reason":"r"}`)},
@@ -1063,6 +1074,12 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 				event.InputRefusedPayload{InputID: "end", InputType: event.OrderLifecycleEventType, Reason: markedReason})
 			s.out[len(s.out)-1].CausationID = "first"
 		}},
+		"a version 1 mark beside a session close": {mark: besideAClose(event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: "close", InputType: event.SessionClosedEventType, Reason: markedReason}), close: true},
+		"a version 2 mark beside a session close": {mark: besideAClose(event.InputProcessingFailedVersion,
+			event.InputProcessingFailedPayload{InputID: "close", InputType: event.SessionClosedEventType, Outcome: event.OutcomeProcessingFailed, Reason: "r"}), close: true},
+		"an unknown version beside a session close": {mark: besideAClose(99,
+			event.InputRefusedPayload{InputID: "close", InputType: event.SessionClosedEventType, Reason: markedReason}), close: true},
 		"a mark filed as an input": {mark: func(s *stream) {
 			s.add(event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:first", day(2),
 				event.InputRefusedPayload{InputID: "first", InputType: event.FillEventType, Reason: markedReason})
@@ -1079,6 +1096,12 @@ func TestEveryPlacementProblemRefusesTheOrderRead(t *testing.T) {
 			entries := entriesOf(s)
 			if tc.input {
 				entries[len(entries)-1].Kind = journal.KindInput
+			}
+			if tc.close {
+				entries[len(entries)-2].Kind = journal.KindInput
+			}
+			if report.PlacementProblem(entries) == nil {
+				t.Error("the placement check places the mark")
 			}
 			if _, _, err := report.OrderLifecycles(entries, event.TargetWeightStrategyBoost); err == nil {
 				t.Error("the exported reader read the orders")
