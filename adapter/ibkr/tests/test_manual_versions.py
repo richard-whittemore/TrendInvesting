@@ -107,7 +107,7 @@ class ManualVersionsTable(unittest.TestCase):
         return row(self.rows, prefix).split()[0]
 
     def test_rules_version(self):
-        self.assertEqual(go_const("internal/targetweight/handler.go", "RulesVersion"),
+        self.assertEqual(go_const("internal/targetweight/handler.go", "BoostRulesVersion"),
                          self.first_token("Target-weight rules"))
         # Momentum has its own rules version (ADR 0016); the same row names it.
         momentum = go_const("internal/targetweight/handler.go", "MomentumRulesVersion")

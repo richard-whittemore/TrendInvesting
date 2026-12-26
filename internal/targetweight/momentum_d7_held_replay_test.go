@@ -24,7 +24,7 @@ var updateHeldReplay = flag.Bool("update", false, "rewrite internal/targetweight
 // amended 2026-10-18) and the run stays Normal. It holds no market data and
 // is committed, so the decision is pinned byte for byte on every machine that
 // runs the tests. The fixture was written under rules version 1.17.0
-// (targetweight.RulesVersion); a rules bump changes what the handler decides,
+// (targetweight.BoostRulesVersion); a rules bump changes what the handler decides,
 // so regenerate it with -update and read the diff before committing it.
 const heldReplayFixture = "testdata/held-one-lot-short.journal.jsonl"
 

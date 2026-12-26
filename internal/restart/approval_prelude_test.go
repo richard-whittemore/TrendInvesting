@@ -76,7 +76,7 @@ func TestARefusedApprovalNeverChangesTheRecoveredState(t *testing.T) {
 	checkCashOutcomes(t, entries, stated, "operator-run-approved:first", "every key is required")
 }
 
-const boostVersion = "boost/" + targetweight.RulesVersion + "+test"
+const boostVersion = "boost/" + targetweight.BoostRulesVersion + "+test"
 
 // A refused Boost input is still committed (ADR 0027, amended 2026-10-17).
 // Compare recovery with the handler's verdict, using a separate valid Boost
@@ -157,9 +157,9 @@ func TestRecoveryRequiresCurrentBoostRules(t *testing.T) {
 	for name, stamp := range map[string]string{
 		"older":          "boost/1.45.0+test",
 		"newer":          "boost/999.0.0+test",
-		"missing build":  "boost/" + targetweight.RulesVersion + "+",
+		"missing build":  "boost/" + targetweight.BoostRulesVersion + "+",
 		"missing stamp":  "",
-		"other strategy": "momentum/" + targetweight.RulesVersion + "+test",
+		"other strategy": "momentum/" + targetweight.BoostRulesVersion + "+test",
 	} {
 		t.Run(name, func(t *testing.T) {
 			approval := boostApproval(t, "approval:stamp", true, true)
@@ -174,8 +174,8 @@ func TestRecoveryRequiresCurrentBoostRules(t *testing.T) {
 func TestRecoveryRequiresMatchingBoostStrategyVersions(t *testing.T) {
 	for name, stamp := range map[string]string{
 		"older rules":     "boost/1.45.0+test",
-		"different build": "boost/" + targetweight.RulesVersion + "+other",
-		"missing build":   "boost/" + targetweight.RulesVersion + "+",
+		"different build": "boost/" + targetweight.BoostRulesVersion + "+other",
+		"missing build":   "boost/" + targetweight.BoostRulesVersion + "+",
 	} {
 		t.Run(name, func(t *testing.T) {
 			approval := boostApproval(t, "approval:current", true, true)
