@@ -234,8 +234,10 @@ stopping refusal are stated only in the code (`event.RecordsRefusal` and
 `event.RefusalStopsRun` in `internal/event/input_refused.go`,
 `internal/targetweight/input_refused.go`) and in
 [the restart manual](../manual/restart.md), "When the engine refuses a
-broker snapshot or reconciliation". No ADR records the stopping refusal
-yet, so this ADR records it (§8).
+broker snapshot or reconciliation". ADR 0026's two notes of 2026-12-24
+record the stop only for the two Momentum listing refusals. No ADR records
+the general rule, that every refused broker snapshot or reconciliation
+stops the run (rules 1.46.0), so this ADR records it (§8).
 
 - **Refused, the run goes on.** A refused fill, lifecycle report,
   retirement or clearance keeps its version 1 mark and reason. Record the
@@ -419,9 +421,12 @@ failed call as an empty result or proceed with a send or acknowledgement.
      `OrderReports.CheckListings` for a Boost log. It does so even for
      snapshots under earlier rules and with no refusal mark (ADR 0026,
      note of 2026-12-24, "Momentum requires a release in this run"). A
-     failure leaves the log unreadable for any start. That check stays,
-     run against the recorded release set. It is never read from the
-     final state, and a state record never stands in for it.
+     failure leaves the log unreadable for any start. That check stays as
+     it is, for both strategies: it keeps walking the log's own releases,
+     reports and retirements in log order (`event.OrderReports`), and
+     checks each snapshot against only what precedes it. It never reads
+     the record's final state, its `releases` field included, and a
+     state record never stands in for it.
    - `previous_run.go`, `PreviousRun`, binds a previous log to its account
      and strategy from its configuration and header. It runs before any
      state is read, and a state record never names another account's log.
@@ -534,10 +539,13 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     executions and booked cents across verified links. Keep the exact
     fill history needed when an outbox fill changes the rounding.
     The kept bases file is at `CACHE_VERSION = 7` today. A reader built
-    on the record bumps it, so every older file is walked again. Keep its
-    refusals: a fill of another account than the configured one in the
-    walk (`_fill_of`), and a basis whose cash is not in USD
-    (`_currency_fault`). A kept file holding another account's fill does
+    on the record bumps it, so every older file is walked again. Keep all
+    the refusals the walk has today (`ResolveRefused`): a log that cannot
+    be read, or an earlier run's naming it (`run_chain`); a fill the walk
+    reaches at a version this build does not read, one that is not a fill
+    as the adapter records one, or one of another account than the
+    configured one (`_fill_of`); and a basis whose cash does not read,
+    missing, null, unpaired or not in USD (`_refuse`, `_currency_fault`). A kept file holding another account's fill does
     not refuse: it does not read, and the runs are walked again (`_kept`).
     The walk does not remove repeats. `_walk` adds every fill input it
     passes, with no fill ID check. `_complete` skips only a fill ID it has
@@ -566,9 +574,12 @@ Files here are in `adapter/ibkr/` unless stated otherwise.
     window. Keep `_journal_fills` checking **all** possible executions
     around the close, refused ones included. Preserve the holdings,
     currency, transfer, cash bound and Flex checks. Keep
-    `AdapterLoop._book_bases`' refusals (`ResolveRefused`), which stop the
+    all of `AdapterLoop._book_bases`' refusals today, which stop the
     reading and the start for a person:
 
+    - a committed or queued fill at a version this build does not read
+      (`ReportRecordInvalid`), checked first. The rest are
+      `ResolveRefused`:
     - one execution, compared by its base so that a correction of it
       counts too, under two different input IDs, whether both are
       committed in this run's log, one committed and one queued, or both
@@ -797,8 +808,12 @@ Each needs the owner's yes or no. Each has a recommendation.
    Boost and the IRA, with or without a stated book
    ([the restart manual](../manual/restart.md), "When the engine refuses
    a broker snapshot or reconciliation"; `cmd/engine/durable.go`,
-   `refusalStop`). That stays as it is. The only change is for Boost after
-   a processing failure that touches no incident sale or settlement:
+   `refusalStop`; `cmd/operator/refused_reports.go`, `refusedObservation`),
+   and so does a processing failure on a broker snapshot or reconciliation
+   ([the operator manual](../manual/operator.md)). That stays as it is. The
+   only change is for Boost after a processing failure on a fill, an order
+   status, a retirement or a clearance that touches no incident sale or
+   settlement:
    today a warning and a stated book let the owner approve a fresh Boost
    run ([the engine manual](../manual/engine.md), "A report counted before
    the engine failed"). This ADR refuses that approval, so that remedy
