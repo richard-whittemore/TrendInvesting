@@ -1406,6 +1406,9 @@ with os.fdopen(fd, "wb") as f:
 # programs replaced and the put-back or the records.
 unfinished_before=0
 begin_moves() {
+  # One line is always written before the swap begins, so a stdout that cannot
+  # be written stops every mode here with nothing replaced (see log).
+  if test "$swapping" = 0; then log "replacing ${3% }" || die "could not write to stdout; nothing replaced"; fi
   trap '' PIPE
   swapping=1
   # The first guarded release record after the waits for a window and an answer,

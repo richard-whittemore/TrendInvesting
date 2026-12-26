@@ -2644,6 +2644,19 @@ expect "closed stdout before the swap: the run stops" nonzero "$(nonzero "$s")"
 expect "closed stdout before the swap: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
 test ! -e "$TI_PREFIX/releases/installing" || fail "closed stdout before the swap: installing was written"
 expect "closed stdout before the swap: the lock" removed "$(lockd)"
+# The same holds for --rollback, whose usual path logs nothing before the swap
+# when the clock is in the quiet range (here 120 s past a mark): the line the
+# swap writes first stops it with nothing replaced.
+fresh_server
+expect "closed stdout before a rollback: a release to roll back" 0 "$(run --engine v1.0.0)"
+expect "closed stdout before a rollback: a second release" 0 "$(run --engine v1.1.0)"
+s=0
+TI_RELEASE_NOW=$((1000 * 300 + 120)) "$script" --rollback >&- 2>"$work/out.2" || s=$?
+expect "closed stdout before a rollback: the run stops" nonzero "$(nonzero "$s")"
+expect "closed stdout before a rollback: nothing replaced" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+expect "closed stdout before a rollback: the current build" v1.1.0 "$(state current)"
+test ! -e "$TI_PREFIX/releases/installing" || fail "closed stdout before a rollback: installing was written"
+expect "closed stdout before a rollback: the lock" removed "$(lockd)"
 # A stalled close that honours TERM is stopped at TI_RELEASE_CLOSE_WAIT, not
 # 5 seconds later by KILL, although the put-back path ignores TERM: timeout
 # gives the close it runs its own TERM back.
