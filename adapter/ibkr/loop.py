@@ -204,7 +204,7 @@ from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, Incomplete
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
-from outbox_guard import check_at_start, check_while_running
+from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -1045,14 +1045,25 @@ class AdapterLoop:
         known to have ended (_sent_unaccounted). Anything that cannot be read counts
         as an order due. Positions or cash missing do not by themselves make
         an order due.
+
+        Invariant: the running check's refusal (WhileRunningRefused) raised
+        inside any of these reads is never counted as an order due or as
+        none. It propagates out of _order_due, and its callers add no
+        handler, so it stops for a person with nothing written; a loader's
+        own error, relay.OutboxInvalid included, still counts as due
+        (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
             if self.pending.load() is not None:
                 return "an input awaits the engine's reply, which may release an order"
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the input awaiting its reply could not be read ({})".format(type(err).__name__)
         try:
             marks = self.pending.handovers()
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the hand-over record could not be read ({})".format(type(err).__name__)
         for cid, mark in sorted(marks.items()):
@@ -1070,6 +1081,8 @@ class AdapterLoop:
             return "IBKR's last open-order list shows {} working or pending order(s)".format(len(broker.open_orders))
         try:
             unaccounted = self._sent_unaccounted(marks, broker)
+        except WhileRunningRefused:  # a stop for a person, never an order due
+            raise
         except Exception as err:  # unreadable counts as due (fail closed)
             return "the adapter's sent orders and their reports could not be read ({})".format(type(err).__name__)
         if unaccounted:
