@@ -1325,7 +1325,7 @@ func (r *momentumRun) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, 
 			return nil, refusal(in, err)
 		}
 	}
-	out, err := r.h.applyBrokerSnapshot(in)
+	out, err := r.h.applyBrokerSnapshot(in, p)
 	if err != nil {
 		return out, err
 	}
