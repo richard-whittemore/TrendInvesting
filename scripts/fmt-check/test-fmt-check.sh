@@ -53,4 +53,16 @@ mkdir -p "$work/w/a dir"
 printf '%s' "$bad" >"$work/w/a dir/a b.go"
 "$here/gofmt.sh" write "$work/w" >"$work/out" 2>&1 || fail "write: failed"
 [ "$(cat "$work/w/a dir/a b.go")" = "${good%$'\n'}" ] || fail "write: file not formatted"
+
+# make fmt fails on a file gofmt cannot parse.
+mkdir "$work/wb"
+printf '%s' "$broken" >"$work/wb/a.go"
+if "$here/gofmt.sh" write "$work/wb" >"$work/out" 2>&1; then fail "write: expected a failure on an unparsable file"; fi
+
+# make fmt fails when gofmt is not on the PATH (a folder of links to the tools the script uses).
+mkdir "$work/nobin"
+for tool in bash env find xargs mktemp rm cat dirname; do
+  ln -s "$(command -v "$tool")" "$work/nobin/$tool"
+done
+if PATH="$work/nobin" "$here/gofmt.sh" write "$work/w" >"$work/out" 2>&1; then fail "write: expected a failure without gofmt"; fi
 echo "test-fmt-check: ok"

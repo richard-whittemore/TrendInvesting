@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# gofmt over every tracked-style Go file (docs/development.md, "Local checks"):
+# gofmt over every .go file under the folder, untracked and git-ignored ones
+# included and vendor/ excluded (docs/development.md, "Local checks"):
 #   gofmt.sh check [dir]   fails, naming the files, on a file gofmt would change
 #                          and on a file gofmt cannot parse; changes nothing
 #   gofmt.sh write [dir]   rewrites the files in place
