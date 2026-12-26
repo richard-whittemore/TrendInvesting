@@ -389,9 +389,10 @@ owner decided (#365, above); it changes no owner decision. The sentence
   its start, name or type, because a fresh run that followed X may have been
   set aside. Nothing read there is used as recovery evidence. The way on is
   a fresh run from a reconciled baseline (ADR 0019) after every entry is
-  moved to an evidence folder outside the state directory; moving it does
-  not make X resumable, and the engine cannot see a log moved out (a stated
-  limit). For `-resume`, this note supersedes "it never reads the quarantine
+  moved to an evidence folder outside the state directory; beside an entry
+  that repeats a key, the move-out and the fresh run wait for the owner's
+  decision and the engine stays stopped. Moving an entry does not make X
+  resumable, and the engine cannot see a log moved out (a stated limit). For `-resume`, this note supersedes "it never reads the quarantine
   folder", "never reads their contents" and "IRA starts are unchanged"
   above; IRA fresh starts are still unchanged.
 
