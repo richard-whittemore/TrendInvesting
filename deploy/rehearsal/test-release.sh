@@ -187,6 +187,12 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
   echo "mv: No space left on device" >&2
   exit 1
 fi
+# FAKE_MV_NOPIPE: before the first rename onto that path, the early_reader's
+# reader is told to close stdout, and the rename waits until it has.
+if test -n "\${FAKE_MV_NOPIPE:-}" && test "\$last" = "\$FAKE_MV_NOPIPE" && test ! -e "$work/nopipe.closed"; then
+  : >"$work/nopipe.flag"
+  for _ in \$(seq 100); do test -e "$work/nopipe.closed" && break; "$(command -v sleep)" 0.1; done
+fi
 exec "$real_mv" "\$@"
 STUB
 # The stand-in rm fails for a path matching FAKE_RM_FAIL. For a path matching
@@ -271,14 +277,20 @@ case $1 in
     # FAKE_MAINT_TRACE: also say so on stderr, so the order of the close and
     # the final line can be read from the run's output. FAKE_MAINT_TAKEOVER:
     # during the close, another installer takes the lock (pid) or leaves a
-    # file in it (stray). FAKE_MAINT_HANG: the close ignores TERM and stalls.
+    # file in it (stray). FAKE_MAINT_HANG: the close ignores TERM and stalls;
+    # FAKE_MAINT_HANG=term: it stalls but a TERM it has not been told to
+    # ignore ends it.
     test -z "${FAKE_MAINT_TRACE:-}" || echo "MAINT $*" >&2
     case ${FAKE_MAINT_TAKEOVER:-} in
       pid) echo 99999 >"$TI_PREFIX/releases/.lock/pid" ;;
       stray) : >"$TI_PREFIX/releases/.lock/stray" ;;
     esac
     test "${FAKE_MAINT_FAIL:-}" != end || { echo "ti-maintenance: refused" >&2; exit 1; }
-    if test -n "${FAKE_MAINT_HANG:-}"; then date +%s >"$FAKE_CTL_LOG.hang"; trap '' TERM; exec sleep 20; fi
+    if test -n "${FAKE_MAINT_HANG:-}"; then
+      date +%s >"$FAKE_CTL_LOG.hang"
+      test "$FAKE_MAINT_HANG" = term || trap '' TERM
+      exec sleep 20
+    fi
     rm -f "$state" ;;
   status) echo "maintenance window open until later" ;;
   left)
@@ -350,6 +362,33 @@ run() {
   echo "$s"
 }
 installed() { tail -1 "$TI_PREFIX/bin/$1"; }
+# early_reader ARGS...: the script's status. Its stdout is a pipe whose only
+# reader reads and drops what comes until $work/nopipe.flag appears, then
+# closes it and leaves $work/nopipe.closed, so every later write to stdout has
+# no reader; SIGPIPE is not ignored in the script. Stderr is in $work/out.2.
+early_reader() {
+  local s=0
+  rm -f "$work/nopipe.flag" "$work/nopipe.closed"
+  python3 -I -c '
+import os, select, signal, sys
+flag, closed = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(w)
+    while not os.path.exists(flag):
+        if select.select([r], [], [], 0.05)[0] and not os.read(r, 65536):
+            break
+    os.close(r)
+    open(closed, "w").close()
+    os._exit(0)
+os.close(r)
+os.dup2(w, 1)
+os.close(w)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.execv(sys.argv[3], sys.argv[3:])
+' "$work/nopipe.flag" "$work/nopipe.closed" "$script" "$@" 2>"$work/out.2" || s=$?
+  echo "$s"
+}
 state() { cat "$TI_PREFIX/releases/$1" 2>/dev/null || echo none; }
 nonzero() { test "$1" -ne 0 && echo nonzero || echo "$1"; }
 not_current() { if test "$(state current)" = "$2"; then fail "$1: current is $2"; fi; }
@@ -2590,31 +2629,28 @@ chmod +x "$work/stub/systemctl-nopipe"
 fresh_server
 rm -f "$work/nopipe.flag" "$work/nopipe.closed"
 before=$(installed ti-reporter)
-s=0
-TI_SYSTEMCTL=$work/stub/systemctl-nopipe python3 -I -c '
-import os, select, signal, sys, time
-flag, closed = sys.argv[1], sys.argv[2]
-r, w = os.pipe()
-if os.fork() == 0:
-    os.close(w)
-    while not os.path.exists(flag):
-        if select.select([r], [], [], 0.05)[0] and not os.read(r, 65536):
-            break
-    os.close(r)
-    open(closed, "w").close()
-    os._exit(0)
-os.close(r)
-os.dup2(w, 1)
-os.close(w)
-signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-os.execv(sys.argv[3], sys.argv[3:])
-' "$work/nopipe.flag" "$work/nopipe.closed" "$script" --engine v1.2.0 2>"$work/out.2" || s=$?
-expect "stdout with no reader before the put-back: exit 1" 1 "$s"
+expect "stdout with no reader before the put-back: exit 1" 1 "$(TI_SYSTEMCTL=$work/stub/systemctl-nopipe early_reader --engine v1.2.0)"
 streamed stdout-early "stdout with no reader before the put-back"
 test -e "$work/nopipe.closed" || fail "stdout with no reader before the put-back: the reader never closed"
 last_is "stdout with no reader before the put-back" "$out_line" "$work/out.2"
 expect "stdout with no reader before the put-back: the build put back" "$before" "$(installed ti-reporter)"
 expect "stdout with no reader before the put-back: the lock" removed "$(lockd)"
+# A log that cannot be written before the swap has begun stops the run with
+# nothing installed: only the put-back path tolerates a lost stdout.
+fresh_server
+s=0
+"$script" --engine v1.0.0 >&- 2>"$work/out.2" || s=$?
+expect "closed stdout before the swap: the run stops" nonzero "$(nonzero "$s")"
+expect "closed stdout before the swap: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
+test ! -e "$TI_PREFIX/releases/installing" || fail "closed stdout before the swap: installing was written"
+expect "closed stdout before the swap: the lock" removed "$(lockd)"
+# A stalled close that honours TERM is stopped at TI_RELEASE_CLOSE_WAIT, not
+# 5 seconds later by KILL, although the put-back path ignores TERM: timeout
+# gives the close it runs its own TERM back.
+fresh_server
+expect "a close that honours TERM is stopped at the wait" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=term run --engine v1.2.0)"
+if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close that honours TERM ran past TI_RELEASE_CLOSE_WAIT=1 to the KILL"; fi
+last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
 # A TERM during a stalled close does not cut the cleanup or the final line;
 # the test signals only the pid of the run it started.
 fresh_server
@@ -4996,6 +5032,21 @@ expect "all six are replaced and operator already matches" "v1.1.0 $auto_names $
 asker 'echo changed >"$TI_PREFIX/bin/operator"'
 expect "no unasked repair" 1 "$(run --auto-only --confirm "$confirm" v1.3.0)"
 expect "operator was not replaced" changed "$(installed operator)"
+# Stdout loses its reader once the swap has begun, before match_operator logs
+# that operator needs replacing: the run still puts the build back, finishes
+# its records and exits 1 with the outcome last on stderr. operator first
+# matches the engine again, so only the asker makes it differ.
+cp "$work/rel/v1.0.0/operator" "$TI_PREFIX/bin/operator"
+before=$(installed ti-reporter)
+expect "no reader before match_operator: exit 1" 1 "$(FAKE_MV_NOPIPE=$TI_PREFIX/bin/ti-reporter early_reader --auto-only --confirm "$confirm" v1.3.0)"
+test -e "$work/nopipe.closed" || fail "no reader before match_operator: the reader never closed"
+expect "no reader before match_operator: the build put back" "$before" "$(installed ti-reporter)"
+case $(tail -1 "$work/out.2") in
+  "ti-release: release v1.3.0 not installed; the previous build ("*") was put back"*) ;;
+  *) fail "no reader before match_operator: the outcome is not last on stderr: $(cat "$work/out.2")" ;;
+esac
+test ! -e "$TI_PREFIX/releases/installing" || fail "no reader before match_operator: installing was left"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "no reader before match_operator: the lock was left"
 
 # An invalid wait must not reach shell arithmetic or fall through to rollback.
 confirm_server v1.1.0

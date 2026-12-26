@@ -163,13 +163,16 @@ lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
 lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
-# A log that cannot be written (stdout closed, or a pipe with no reader once
-# SIGPIPE is ignored on the put-back path) returns 0, so it neither stops the
-# run nor turns a step's result into a failure (docs/manual/server.md, "If a
+# Before the swap has begun (begin_moves), a log that cannot be written fails,
+# which stops the run with nothing replaced. From begin_moves on, SIGPIPE is
+# ignored and a log that cannot be written (stdout closed, or a pipe with no
+# reader) returns 0, so it neither stops the swap, the put-back or the cleanup
+# nor turns a step's result into a failure (docs/manual/server.md, "If a
 # release fails part way"). Stdout then goes to /dev/null, and the next write
 # drains what bash 3.2 keeps buffered after a failed write, which every later
 # subshell would otherwise flush into its own output.
-log() { printf 'ti-release: %s\n' "$*" || { exec >/dev/null; printf '\n' || true; }; }
+swapping=0
+log() { printf 'ti-release: %s\n' "$*" || { test "$swapping" = 1 || return 1; exec >/dev/null; printf '\n' || true; }; }
 usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs [DIR] | --install" >&2; exit 1; }
 
 sha() {
@@ -1117,8 +1120,11 @@ ensure_window() {
 # close_window: runs as ti-release exits, on every path, and ends only the
 # window this run opened, by its id; a window that cannot be closed ends by
 # itself at its expiry, and says so. The close is given close_wait seconds
-# (then KILL 5 seconds later), so a stalled one cannot hold the run; a close
-# that fails or overruns returns 1 so the final line can name it
+# (then KILL 5 seconds later), so a stalled one cannot hold the run. timeout
+# sets its own handlers for HUP, INT and TERM, so the close it runs gets them
+# back even where the put-back path ignores them, and a close that honours
+# TERM stops at close_wait. A close that fails or overruns returns 1 so the
+# final line can name it
 # (docs/manual/server.md, "If a release fails part way"). With no window of
 # this run's own it returns 0.
 close_window() {
@@ -1394,9 +1400,14 @@ with os.fdopen(fd, "wb") as f:
 # and releases/moved.next for UNDO (PROGRAMS when not given). It comes before the
 # copies keep_uncarried makes, so a run that died leaves no copy without it, and
 # it is on disk before anything is replaced, so a power cut leaves no replaced
-# program without it. A refusal leaves only a mark that was there before.
+# program without it. A refusal leaves only a mark that was there before. From
+# here to the exit SIGPIPE is ignored and a log that cannot be written is
+# tolerated (see log), so a reader that goes away cannot end the run between
+# programs replaced and the put-back or the records.
 unfinished_before=0
 begin_moves() {
+  trap '' PIPE
+  swapping=1
   # The first guarded release record after the waits for a window and an answer,
   # bar the removal of a moved that cannot be trusted. The earlier rename of
   # moved.next onto moved, after the answer, is not checked.
@@ -2141,13 +2152,13 @@ die_after_put_back() {
     message+=" was put back${4:-}"
   fi
   # The window is closed and the lock removed before the final line, which
-  # names what failed. From here to die every command is an assignment or the
-  # left side of ||, so a log that fails to write on a closed or readerless
-  # stdout or stderr cannot stop the cleanup. SIGPIPE is ignored from the
-  # caller's 'putting ... back' line to the exit, in timeout, ti-maintenance
-  # and rm too. HUP, INT and TERM are ignored for the close (bounded by
-  # close_wait) and the cleanup, so a signal cannot leave the lock behind or
-  # lose the final line.
+  # names what failed. After the two traps, every command up to die is an
+  # assignment or the left side of ||, so a log that fails to write on a
+  # closed or readerless stdout or stderr cannot stop the cleanup. SIGPIPE is
+  # ignored from begin_moves to the exit, in what it runs too. HUP, INT and
+  # TERM are ignored here for the close (bounded by close_wait; timeout gives
+  # the close it runs them back) and the cleanup, so a signal cannot leave the
+  # lock behind or lose the final line.
   trap '' HUP INT TERM
   trap - EXIT
   close_window || message+="; ALERT: the maintenance window could not be closed"
@@ -2495,7 +2506,6 @@ if test "$mode" = release; then
   begin_moves "$from" "$tag" "$moving" "$undo"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
-    trap '' PIPE
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
     die_after_put_back "$cur" "release $tag not installed" previous
   fi
@@ -2534,7 +2544,6 @@ if test "$mode" = release; then
     fi
   fi
   if test "$kept" = 0; then
-    trap '' PIPE
     log "$tag was installed but could not be kept under $releases; putting $cur back"
     die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
@@ -2635,7 +2644,6 @@ refuse_if_engine_busy
 begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
-  trap '' PIPE
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   die_after_put_back "$cur" "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard)" current
 fi
