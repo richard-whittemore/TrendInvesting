@@ -507,6 +507,18 @@ func setAsideUnprovenWayOn(resumePath string) string {
 	return fmt.Sprintf(`Stop for a person and keep every log unchanged. If an entry may be a run that continued or followed %s (a fresh run approved from it, or a resume of it), or you cannot tell, never resume %s: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3). Only once a person has established, from its records, that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") and resume.`, resumePath, resumePath, resumePath)
 }
 
+// beforeSetAsideOpen runs between classifySetAside's Lstat of a quarantine
+// entry and its open, and afterSetAsideOpen between the open and the check
+// of the handle. They are the seams a test swaps the entry through: for a
+// FIFO or a link after the Lstat has passed it, so the open's own guards (no
+// link followed, no blocking) are seen to hold, and back to a regular file
+// after the open, so the check is seen to be made on the handle, not again
+// by name. Production leaves both no-ops.
+var (
+	beforeSetAsideOpen = func(path string) {}
+	afterSetAsideOpen  = func(path string) {}
+)
+
 // classifySetAside reads the start of the quarantine entry at path against
 // resumed. It opens only a regular file: Lstat first, so a link, folder or
 // special file is never opened, then an open that follows no link and never
@@ -521,11 +533,13 @@ func classifySetAside(path string, resumed journal.Recovery) (class setAsideClas
 	} else if !info.Mode().IsRegular() {
 		return setAsideUnproven, "not a regular file, not opened"
 	}
+	beforeSetAsideOpen(path)
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- an entry of the quarantine folder of the directory the operator names with -log.
 	if err != nil {
 		return setAsideUnproven, err.Error()
 	}
 	defer func() { _ = file.Close() }()
+	afterSetAsideOpen(path)
 	if info, err := file.Stat(); err != nil {
 		return setAsideUnproven, err.Error()
 	} else if !info.Mode().IsRegular() {

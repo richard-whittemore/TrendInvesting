@@ -31,10 +31,16 @@ demo-boost-dry-run:
 	./scripts/demo-boost-dry-run.sh
 
 fmt:
-	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+	./scripts/fmt-check/gofmt.sh write
 
 fmt-check:
-	test -z "$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*'))"
+	./scripts/fmt-check/gofmt.sh check
+
+# fmt-check's own tests: a file gofmt cannot parse fails it, and a path with
+# a space in it is checked (scripts/fmt-check).
+.PHONY: fmt-check-test
+fmt-check-test:
+	./scripts/fmt-check/test-fmt-check.sh
 
 # The per-package timeout is set here, not left at go test's default of 10
 # minutes, so a package that slows down fails at a stated bound.
@@ -100,7 +106,7 @@ shellcheck:
 shellcheck-test:
 	./scripts/shellcheck/test-shellcheck.sh
 
-lint: fmt-check vet staticcheck golangci comment-refs shellcheck shellcheck-test
+lint: fmt-check fmt-check-test vet staticcheck golangci comment-refs shellcheck shellcheck-test
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
 # (file:///...), for a check with no network: the triage job's gate

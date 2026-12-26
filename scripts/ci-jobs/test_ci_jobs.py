@@ -28,7 +28,7 @@ if re.findall(r"(?m)^ruamel\.yaml==([\d.]+)\s", requirements) != [ruamel.yaml.__
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
-CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
+CHECKS = ("deps", "fmt-check", "fmt-check-test", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
           "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
           "research-test", "deploy-test", "deploy-shards-check", "mutation-test", "release-tag-test",
           "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test",
@@ -467,6 +467,20 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn(SHARD_TEST_STEP.splitlines(), [step.lines for step in found["deploy-amd64-shard"]["steps"]])
         for step in found["go-amd64"]["steps"]:
             self.assertEqual(step.prefix, "      - ")
+
+    def test_go_arm64_runs_the_engine_tests_in_shards(self):
+        # One unsplit run of cmd/engine under one 20-minute timeout is the risk the shard runner removes
+        # (docs/development.md, "Sharded Go tests").
+        commands = [step.get("run", "") for step in jobs(self.workflow)["go-arm64"]["steps"]]
+        sharded = [c for c in commands if "scripts/go-test-shards/run.py" in c]
+        self.assertEqual(len(sharded), 1, commands)
+        self.assertIn("--shard-package ./cmd/engine", sharded[0])
+        self.assertIn("-race", sharded[0])
+        self.assertIn("-timeout 20m", sharded[0])
+        makefile_shards = re.search(r"^ENGINE_TEST_SHARDS \?= (\d+)$", self.makefile, re.M)
+        self.assertIsNotNone(makefile_shards)
+        self.assertIn(f"--shards {makefile_shards.group(1)} ", sharded[0])
+        self.assertFalse([c for c in commands if re.search(r"go test\b.*\./\.\.\.", c)], commands)
 
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
