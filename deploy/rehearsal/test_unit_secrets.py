@@ -282,6 +282,23 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.assertEqual(self.views(), {})
         self.assertFalse((self.run / "secrets.env").exists())
 
+    def test_an_edit_removes_the_old_views_before_its_commit(self):
+        # The same rule from the other side: when the new encrypted file is
+        # renamed in, the unlocked copy and every old view are already gone.
+        # A stand-in for commit looks first, then runs the real one.
+        self.ok(self.command("cmd_unlock", phrases=(self.phrase,)))
+        looking = ('eval "real_$(declare -f commit)"\n'
+                   'commit() {\n'
+                   '  if test -e "$run/secrets.env" || compgen -G "$run/units/*.env" >/dev/null; then\n'
+                   '    echo "OLD-COPY-AT-COMMIT" >&2; return 1\n'
+                   '  fi\n'
+                   '  real_commit "$@"\n'
+                   '}\n')
+        result = self.command(looking + "cmd_edit secrets.env", phrases=(self.phrase,))
+        self.assertNotIn("OLD-COPY-AT-COMMIT", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.views()["data"], [])
+
     def test_views_are_renamed_in_before_the_unlocked_secrets(self):
         # publish renames the views first and the unlocked secrets.env last
         # (docs/manual/server.md, "Where the secrets live"): a rename of
