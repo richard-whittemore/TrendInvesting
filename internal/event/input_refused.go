@@ -1,10 +1,14 @@
 package event
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // InputRefusedEventType identifies a run's record that it refused a venue
@@ -58,7 +62,7 @@ func (p InputRefusedPayload) Validate() error {
 	if !RecordsRefusal(p.InputType) {
 		errs = append(errs, fmt.Errorf("input type %q is not one whose refusal is recorded", p.InputType))
 	}
-	if strings.TrimSpace(p.Reason) == "" {
+	if blank(p.Reason) {
 		errs = append(errs, errors.New("reason is required"))
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -108,7 +112,7 @@ func (p InputProcessingFailedPayload) Validate() error {
 	if p.Outcome != OutcomeProcessingFailed {
 		errs = append(errs, fmt.Errorf("outcome %q is not %q", p.Outcome, OutcomeProcessingFailed))
 	}
-	if strings.TrimSpace(p.Reason) == "" {
+	if blank(p.Reason) {
 		errs = append(errs, errors.New("reason is required"))
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -116,6 +120,62 @@ func (p InputProcessingFailedPayload) Validate() error {
 	}
 	return nil
 }
+
+// blank reports whether reason holds only characters Python's str.isspace
+// counts as space, the set the adapter strips before it refuses a blank
+// reason (docs/manual/restart.md): unicode.IsSpace's, and U+001C to U+001F,
+// which Go does not count. A reason the adapter would refuse as blank is
+// never valid here.
+func blank(reason string) bool {
+	return strings.TrimFunc(reason, func(r rune) bool {
+		return unicode.IsSpace(r) || (r >= '\x1c' && r <= '\x1f')
+	}) == ""
+}
+
+// maxMarkFields is the most fields any version of a mark states: version 2,
+// InputProcessingFailedPayload.
+const maxMarkFields = 4
+
+// refuseRewrittenText refuses JSON whose text encoding/json would decode to
+// other text than it states: bytes that are not valid UTF-8, or a \u escape
+// of a surrogate not paired with its other half, each of which it reads as
+// U+FFFD. Read so, an input ID could match an input it does not name, and
+// a reason would not be the one recorded (ADR 0015, fail closed). The
+// adapter reads a log line as UTF-8 and refuses it otherwise. raw must be
+// valid JSON, where a backslash occurs only inside a string.
+func refuseRewrittenText(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return errors.New("it is not valid UTF-8 text")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if !bytes.HasPrefix(raw[i:], []byte("u")) {
+			continue
+		}
+		r := escapedRune(raw, i+1)
+		i += 4
+		switch {
+		case r < 0xd800 || r > 0xdfff:
+		case r <= 0xdbff && isLowSurrogate(escapedRune(raw, i+3)) && bytes.HasPrefix(raw[i+1:], []byte("\\u")):
+			i += 6
+		default:
+			return errors.New("it holds a lone surrogate escape, which decodes as U+FFFD")
+		}
+	}
+	return nil
+}
+
+// escapedRune is the code unit the four hex digits at raw[at:] state, or 0
+// when they are not four hex digits (valid JSON has them after every \u).
+func escapedRune(raw []byte, at int) rune {
+	n, _ := strconv.ParseUint(string(raw[min(at, len(raw)):min(at+4, len(raw))]), 16, 16)
+	return rune(n)
+}
+
+func isLowSurrogate(r rune) bool { return r >= 0xdc00 && r <= 0xdfff }
 
 // RefuseDuplicateKeys refuses a JSON object stating any top-level key twice,
 // in any case, as ambiguous evidence (ADR 0015, fail closed). A value that
@@ -128,14 +188,19 @@ func RefuseDuplicateKeys(raw []byte, what string) error {
 // input before restart (docs/manual/restart.md). Read the exact field names
 // after checking the payload for duplicates; the durable log's reader checks
 // the envelope (Ambiguity). Both versions require every field, and none may
-// be supplied by a case-insensitive alias.
+// be supplied by a case-insensitive alias. A mark stating more than
+// maxMarkFields fields is refused at the first past that count, and one
+// whose text the decoder would rewrite (refuseRewrittenText) is refused.
 func RefusalMarkReason(input, mark Envelope) (string, error) {
-	if err := refuseDuplicateKeys(mark.Payload, "refusal mark"); err != nil {
+	if err := refuseDuplicateKeysAtMost(mark.Payload, "refusal mark", maxMarkFields); err != nil {
 		return "", err
 	}
 	var fields map[string]string
 	if err := json.Unmarshal(mark.Payload, &fields); err != nil {
 		return "", err
+	}
+	if err := refuseRewrittenText(mark.Payload); err != nil {
+		return "", fmt.Errorf("refusal mark: %w", err)
 	}
 	id, typ, reason := fields["input_id"], fields["input_type"], fields["reason"]
 	if mark.CausationID != input.ID || id != input.ID || typ != input.Type {
