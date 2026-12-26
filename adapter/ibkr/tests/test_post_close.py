@@ -1871,6 +1871,24 @@ class PostCloseTests(unittest.TestCase):
         self.assertTrue(loop.ready())
         self.assertIn("open-order list", self.episode()["reason"])
 
+    def test_lists_shifted_by_an_end_with_the_evidence_after_the_last_list_withhold_the_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): one early end shifts every list of the attempt by one end,
+        # so each list ends on the one before's end and every list loses the sell; the rows and the last list's own
+        # end arrive only after the last list, so the link is pumped quiet before the lists are judged.
+        sell = (7, contract(), order(client_id=12, action="SELL", order_ref=""), SimpleNamespace(status="Submitted"))
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.open_orders = [sell]
+        self.fake.shift_by_one_end = True
+        loop.step()
+        self.assertFalse(self.fake.shift_by_one_end, "the attempt never read its last list")
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertTrue(loop.ready())
+        self.assertIn("with no list outstanding", self.episode()["reason"])
+
     def test_a_stray_end_during_the_first_read_alone_withholds_the_snapshot(self):
         # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are
         # clean and agree; only the stray count since the attempt's first read shows the first read was touched.

@@ -102,7 +102,11 @@ every install.
   read's, side, symbol and quantity included (`orders.snapshot_agrees`),
   and no stray open-order row or end may arrive during the attempt
   (`Connection.open_order_strays` unchanged, no resync due): a stray end
-  can end every list early, so all three miss the same order. On any of these failures the
+  can end every list early, so all three miss the same order. Since that
+  evidence can arrive only after the final list, `_broker_lists` pumps the
+  link quiet (`Connection.resync_open_orders`, 2 seconds quiet, the link
+  dropped if not quiet by 10) after the final list and before the count
+  is checked. On any of these failures the
   adapter keeps the link, holds the post-close batch for a fresh read and
   reads an urgent snapshot again within its retry waits. An unfinished
   open-order list still requires a new link, during an upstream outage too.

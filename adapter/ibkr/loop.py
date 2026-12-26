@@ -2212,7 +2212,9 @@ class AdapterLoop:
         account read (Connection.open_order_strays changed from strays, or a
         resync is due): an end not a list's own may have ended each list of
         the attempt before its rows, so the lists agree on the same omission
-        (ADR 0019: a list not read in full is unread), or it never
+        (ADR 0019: a list not read in full is unread); the link is pumped
+        quiet after the final list (Connection.resync_open_orders) so a
+        stray arriving only after it is counted too, or it never
         ended (no request ID, so drop the link first, during an upstream
         outage too: Connection.drop waits for the restoration). Rule: ADR
         0019 (one cutoff). _retry_same_link is true only for the
@@ -2238,6 +2240,15 @@ class AdapterLoop:
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
             broker, listed = "unread", err.open_orders
+        # An early end may shift every list of the attempt by one end, its
+        # evidence (the rows and the last list's own end) arriving only after
+        # the last list: the link is pumped quiet before the lists are judged,
+        # as reconciliation does (Connection.resync_open_orders, bounded by
+        # VOLUNTEER_MAX; a link never quiet is dropped, ADR 0019).
+        try:
+            self.conn.resync_open_orders()
+        except NotConnected:
+            return None
         if self.conn.open_order_strays != strays or self.conn._resync_due:
             return self._withheld("an open-order list end or row came with no list outstanding during the read, so "
                                   "an open-order list may have ended before its rows")
