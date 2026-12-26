@@ -57,9 +57,13 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 	if strategy == event.TargetWeightStrategyMomentum {
 		// A momentum run records that it accepted the approval, the only
 		// evidence it did (ADR 0027, note of 2026-10-28).
-		log = append(log, envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
+		accepted := envelope(t, uint64(len(log)+1), event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:x", t0, event.RunApprovalAcceptedPayload{
 			AccountID: account, ApprovalID: "operator-run-approved:x", ApprovalSequence: 2,
-		}))
+		})
+		// The recorder stamps the acceptance with the approval it decided on
+		// (docs/manual/restart.md, "The IRA records which approval it accepted").
+		accepted.CausationID = "operator-run-approved:x"
+		log = append(log, accepted)
 	}
 	res := envelope(t, uint64(len(log)+2), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
 	res.CausationID = "r"
