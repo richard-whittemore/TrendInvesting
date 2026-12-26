@@ -817,3 +817,22 @@ This only makes things stricter. No trading rule, size or setting changes.
 - **No state record.** Once ADR 0030's state record exists, a refusal that stops
   the run writes none. Every state reader then stops as on a processing failure
   (ADR 0030, section 3).
+
+## Note (2026-12-26, owner decision): the state record joins every group
+
+*Accepted by the owner on 2026-12-26 with ADR 0030 (its §7, decision 2).
+It amends the "An order's lifecycle state is read from the log" bullet of
+the 2026-10-17 amendment, whose text is kept.*
+
+- **One more record in every group.** That bullet says no new record type
+  is needed. From ADR 0030 the engine also writes its state record into
+  the group of every input after configuration, last in the group. A
+  processing failure and a refusal that stops the run write none (ADR
+  0030, sections 1 and 3).
+- **The reply is unchanged.** The state record is filtered out of the
+  reply in one place, on first delivery and on re-delivery, so the reply
+  is byte-identical to the reply without it. The committed group stays
+  whole. The adapter's obligations do not change.
+- **The lifecycle states keep their definitions.** *Committed*,
+  *released* and *acknowledged* are read as that bullet says. Which
+  readers move to the state record is decided in ADR 0030, section 5.

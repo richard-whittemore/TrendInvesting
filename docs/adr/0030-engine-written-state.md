@@ -1,6 +1,6 @@
 # ADR 0030: The engine records the state it leaves after each input
 
-- Status: Proposed (revision v2, ratified by the supervisor outside §7 on 2026-12-26; §7 awaits the owner)
+- Status: Accepted (2026-12-26, owner)
 - Date: 2026-12-22, revised 2026-12-26
 - Relates to: ADR 0015, ADR 0016, ADR 0017, ADR 0018, ADR 0019, ADR 0022, ADR 0025, ADR 0026, ADR 0027, ADR 0029
 
@@ -33,8 +33,10 @@ changed from v1 (2026-12-22):
   slice gate pins a state-bearing golden from slice 1. §3 cites the code
   for the stopping refusal, and ADR 0027's note of 2026-12-26 records it.
 
-The supervisor ratified this design outside §7 on 2026-12-26; §7 waits on
-the owner. It changes no behaviour, so no manual
+The supervisor ratified this design outside §7 on 2026-12-26. The owner
+accepted all five recommendations of §7 the same day, and ADR 0027's note
+of 2026-12-26 on the state record amends its re-delivery note (§7,
+decision 2). Accepting it changes no behaviour, so no manual
 chapter and no README text changes with it (AGENTS.md rule 8).
 
 ## In plain English
@@ -811,7 +813,8 @@ acknowledgement. The record never authorises a send.
 
 ## 7. Owner decisions
 
-Each needs the owner's yes or no. Each has a recommendation.
+The owner accepted all five recommendations on 2026-12-26. Each decision
+below keeps its recommendation and ends with the owner's answer.
 
 1. **Blocking a Boost approval after a processing failure.** A stopping
    refusal already blocks every start and every approval on `main`, for
@@ -829,11 +832,17 @@ Each needs the owner's yes or no. Each has a recommendation.
    the engine failed"). This ADR refuses that approval, so that remedy
    goes. *Recommendation:* accept the block. A processing failure is an engine
    defect, and the book cannot be certified from its log.
+   *Decision (owner, 2026-12-26):* accepted. A processing failure on a
+   fill, an order status, a retirement or a clearance blocks a Boost
+   approval. The warning-plus-stated-book remedy is removed.
 2. **Amending ADR 0027's re-delivery note.** That note (2026-10-17) says
    an order's lifecycle needs no new record. This ADR adds the state
    record to every group and filters it out of the reply.
    *Recommendation:* amend the note to say so. The reply bytes and the
    adapter's obligations do not change.
+   *Decision (owner, 2026-12-26):* accepted. ADR 0027's note of
+   2026-12-26 on the state record amends it. The reply bytes and the
+   adapter's obligations are unchanged.
 3. **The upgrade's new starting book.** The first run under the state
    record has no recorded state before it, and Boost's cash basis can
    reach back to the first run. A migrated reader fails closed on every
@@ -855,16 +864,25 @@ Each needs the owner's yes or no. Each has a recommendation.
    across a rules boundary (ADR 0026, amendment of 2026-12-25), so the
    hold is new for it. Agree the evidence and rollback before switching
    builds. No automatic conversion or rewriting.
+   *Decision (owner, 2026-12-26):* accepted, as an install hold for both
+   strategies. The install waits for the calm state above; otherwise it
+   stops for a person. Then the first approval states a fresh starting
+   book checked against IBKR.
 4. **Counted totals in journal queries.** Should journal queries offer
    counted totals and positions beside today's recorded reports?
    *Recommendation:* yes, as a separate, labelled view. Today's evidence
    view stays as it is.
+   *Decision (owner, 2026-12-26):* accepted. Counted totals are a
+   separate, labelled view; the evidence view is unchanged.
 5. **What the adapter limits read.** v1 let reader 12 compare its result
    with the recorded state. That changes what the mirror reads, and the
    ADR 0026 amendment of 2026-12-24 retires the mirror.
    *Recommendation:* no change. The mirror stays as it is until
    decision 8 retires it, and the adapter's own limits never read the
    state record.
+   *Decision (owner, 2026-12-26):* accepted. No change: the mirror stays
+   until decision 8 of ADR 0026's amendment of 2026-12-24 retires it, and
+   the adapter's own limits never read the state record.
 
 ## 8. Ratified by the supervisor
 
@@ -876,12 +894,22 @@ the slices of §6. Questions for the supervisor, with the answers:
    acceptable? Confirm the size measurements, how Python will read the
    state under §5, the shadow declarations and how to stop an older
    reader skipping the new decision before rollout.
+   Answer (supervisor 2026-12-26): yes, a record on every input after
+   configuration. The size check stays a slice 1 gate, measured on both
+   accounts' shadow logs against a stated ceiling. Slice 1 also adds a
+   test that an older reader cannot skip the new decision before rollout.
 2. Should the state record also name the engine build that wrote it, so
    the Python helper (§5) can be pinned to a build? Until it does, the
    helper refuses any record carrying a version it does not name.
+   Answer (supervisor 2026-12-26): no, not for version 1. The helper
+   refuses any version it does not name. Revisit if a second engine build
+   ever writes the same version.
 3. Not verified on `main`: whether a stopping refusal's group is always
    committed with its mark before the run exits. §3 assumes so, except
    for a payload too deep to record.
+   Answer (supervisor 2026-12-26): open. Slice 1 settles it with a
+   red-first test that a stopping refusal's group is committed with its
+   mark before the run exits, and fails closed if it is not.
 4. The stopping refusal of a broker snapshot or reconciliation (§3) is in
    the code and the restart manual but in no ADR. Ratifying this ADR
    records it here. Should it also get its own dated note in ADR 0027?
