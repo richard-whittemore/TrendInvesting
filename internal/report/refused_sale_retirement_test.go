@@ -1467,7 +1467,9 @@ var (
 
 // TestABlockedPageChecksTheOrdersTheToolNames: on the two blocked histories
 // below, every sale page's every tail sends the owner to check at least the
-// orders the operator tool's refusal says the listing may hold (ADR 0019, amended
+// incident's sales the operator tool's refusal says the listing may hold (the
+// tool also lists orders a -never-sent file names, which the page leaves
+// out; these histories have none) (ADR 0019, amended
 // 2026-10-17, reading 4; docs/manual/restart.md, "A listing that could name
 // the sale"; restart.ReadEndState). With two of the incident's sales released
 // before the one listing (the first retired as never sent, which frees the
