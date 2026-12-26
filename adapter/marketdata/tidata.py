@@ -694,9 +694,10 @@ def _unmatched_remedy(engine_streams, logs):
 
 
 def _move_aside(engine_streams, logs):
-    """The remedy for a log that cannot be matched to any run, as the adapter's (delivery.move_aside)."""
+    """The last step of the owner's remedy for a log that cannot be matched to any run (_unmatched_remedy); the
+    adapter words it the same way (delivery.move_aside)."""
     return ("move the folder out of {} and its log out of the engine's log folder {}, keeping both as evidence in "
-            "a folder outside both (docs/manual/market-data.md, \"A crash resume\")".format(engine_streams, logs))
+            "a folder outside both".format(engine_streams, logs))
 
 
 def _logged_configuration(path, header, n, envelope, engine=ENGINE):

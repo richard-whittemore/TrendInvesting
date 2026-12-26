@@ -2384,12 +2384,10 @@ Choose between them only with help.
   one whose stated record hashes are not the ones its records give stops it
   too ("does not follow its record hash chain"): keep that log exactly as it
   is, stop every data timer and bring it to the owner. The market-data jobs
-  refuse the same logs, and their messages give this remedy ("A crash
-  resume", above); the adapter's own message may still differ. Never
-  restore a server snapshot for any of these logs: the only backup is the
-  whole server, and restoring it rolls back both accounts ([server](server.md),
-  "Backups"). If the adapter's message still says to restore a log from the
-  backup, do not follow that part.
+  refuse the same logs, and the adapter's message gives the same remedy
+  ("A crash resume", above). Never restore a server snapshot for any of
+  these logs: the only backup is the whole server, and restoring it rolls
+  back both accounts ([server](server.md), "Backups").
 
 ## Dividend currencies
 

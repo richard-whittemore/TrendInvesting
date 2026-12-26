@@ -6,14 +6,15 @@
 // (bars for the full one, compact for the compact one), and fails unless
 // both runs emit the same records: the same id, type and schema version,
 // and a payload equal byte for byte (so the payload hash too), and the same
-// event time and recorded-at. The other envelope fields are not compared. The configuration hash differs by
-// design, as the two configurations differ in their universe input; the
+// event time and recorded-at. The other envelope fields are not compared.
+// The configuration hash differs by design, as the two configurations differ in their universe input; the
 // strategy version and source are constants of the run. Sequence, causation
 // and correlation stay empty, as the engine sets them and this calls the
 // handler directly. Event time and recorded-at are copied from the input
 // that caused each record (its session's close, its recorded-at), so they
-// are compared here: a session whose close time or recorded-at differs
-// between the streams would otherwise pass unnoticed. On success it
+// are compared here. The id and payload already carry the session's instant,
+// so an event time that differs alone is not planted in a test of its own;
+// recorded-at is the field no other check covers. On success it
 // prints the compact run's strategy.targets.decided payloads, one per line,
 // for the Python test to read.
 //
