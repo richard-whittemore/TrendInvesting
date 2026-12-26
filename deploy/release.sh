@@ -1385,8 +1385,9 @@ with os.fdopen(fd, "wb") as f:
 # program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
-  # The first guarded release record after the waits for a window and an answer.
-  # The earlier rename of moved.next onto moved, after the answer, is not checked.
+  # The first guarded release record after the waits for a window and an answer,
+  # bar the removal of a moved that cannot be trusted. The earlier rename of
+  # moved.next onto moved, after the answer, is not checked.
   require_publish releases/installing
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! write_list "$releases/moved.next.new" "$1" "$2" "${4:-$3}" || ! write_list "$releases/installing.new" "$1" "$2" "$3" \
@@ -2411,8 +2412,21 @@ if test "$mode" = release; then
   # repeat of $cur that never finished is not that install's: it names a program
   # $cur left on another build or, where moved is for the same two builds, one
   # that neither moved nor the mark names. A finished install's list never does:
-  # beyond its own mark it names only what moved already did.
+  # beyond its own mark it names only what moved already did. A moved.next that
+  # is there but cannot be read may be that install's list, so what it moved is
+  # not known: moved goes too, so the next rollback is refused and a repeat of
+  # $cur counts every program, whatever its mark names (fail closed,
+  # docs/manual/server.md, "Installing by class"). With no moved.next, moved is
+  # that install's own.
   from=$state_previous
+  unreadable_next=0
+  if test -e "$releases/moved.next" && ! moved_list "$releases/moved.next" >/dev/null; then unreadable_next=1; fi
+  if moved_toward "$releases/installing" "$from" "$cur" >/dev/null && test "$unreadable_next" = 1 && test -e "$releases/moved"; then
+    require_publish releases/moved
+    if ! rm -f "$releases/moved" || ! flush "$releases"; then
+      die "could not remove $releases/moved, which may not say what the last install replaced; nothing installed"
+    fi
+  fi
   if mark=$(moved_toward "$releases/installing" "$from" "$cur") && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
     finished=1
     last=$(moved_between "$releases/moved" "$from" "$cur") || last=
@@ -2430,7 +2444,9 @@ if test "$mode" = release; then
   # now, so a moved.next still there is from a run that never finished and may
   # name programs that move left alone (docs/manual/server.md, "Installing by
   # class"). Only with no such moved do the lists of an unfinished run from the
-  # previous build to this one count. One the other way was leaving this build:
+  # previous build to this one count, and its mark alone only when no moved.next
+  # is there unread: an --auto-only repeat's mark names fewer programs than that
+  # list may. One the other way was leaving this build:
   # its lists are not that move's and may name fewer programs. moved may be in
   # either order, since a rollback keeps it.
   from=$cur
@@ -2441,7 +2457,7 @@ if test "$mode" = release; then
     test -n "$from" || from=$tag
     if had=$(moved_between "$releases/moved" "$from" "$tag") \
       || { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
-      || had=$(moved_toward "$releases/installing" "$from" "$tag"); then
+      || { test "$unreadable_next" = 0 && had=$(moved_toward "$releases/installing" "$from" "$tag"); }; then
       undo="$moving $(printf '%s' "$had" | tr '\n' ' ')"
     else
       undo=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')

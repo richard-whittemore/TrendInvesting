@@ -57,7 +57,12 @@ var durableRecordLimit = journal.DefaultMaxRecords
 // *unrecoverableLogError; a failure to open or read the file is not, since
 // the file may be intact, and neither is a log that repeats a key, which
 // stops for a person and is never set aside (docs/runbooks/durable-log.md,
-// "A log that repeats a key").
+// "A log that repeats a key"). Nor is a final fragment past the line bound
+// after a committed refusal that stops both starts: that log is reported as
+// a *refusedDamagedLogError, so the refusal's stop for a person, never
+// advice to set the log aside, answers whichever start reads it, the run it
+// resumes or approves or an older one (ADR 0027, note of 2026-12-25,
+// second).
 func recoverLogFile(path string) (journal.Recovery, error) {
 	file, err := openDurableLog(path)
 	if err != nil {
@@ -83,8 +88,37 @@ func recoverLogFile(path string) (journal.Recovery, error) {
 		}
 		return journal.Recovery{}, fmt.Errorf("engine: %s %s: %w", path, what, err)
 	}
+	var damage *journal.LogDamageError
+	if errors.As(err, &damage) && recovery.Torn != nil {
+		// A final fragment past the line bound is damage, returned beside
+		// what was committed before it. A committed refusal there already
+		// stops both starts for a person, with the log kept where it is,
+		// so the damage never turns that stop into advice to set it aside,
+		// and no start reads the log as a torn tail it may go on from
+		// (ADR 0027, note of 2026-12-25, second; docs/manual/restart.md;
+		// fail closed, AGENTS.md).
+		if stop := refusalStop(recovery.Entries); stop != nil {
+			return journal.Recovery{}, &refusedDamagedLogError{path: path, stop: stop, damage: err}
+		}
+	}
 	return journal.Recovery{}, &unrecoverableLogError{path: path, err: err}
 }
+
+// refusedDamagedLogError reports a durable log whose committed records hold
+// a refusal that stops both starts for a person, followed by a final
+// fragment past the line bound. The refusal answers: the log is kept where
+// it is, never set aside (ADR 0027, note of 2026-12-25, second).
+type refusedDamagedLogError struct {
+	path   string
+	stop   error
+	damage error
+}
+
+func (e *refusedDamagedLogError) Error() string {
+	return fmt.Sprintf("engine: %s refuses a start: %v (it then ends in damage, %v, which does not change that stop)", e.path, e.stop, e.damage)
+}
+
+func (e *refusedDamagedLogError) Unwrap() error { return e.stop }
 
 // openDurableLog opens a durable log for reading. It is the one seam a
 // test faults a read through, since a file's mode cannot fail a read after

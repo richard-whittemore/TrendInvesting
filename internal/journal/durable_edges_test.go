@@ -227,15 +227,13 @@ func TestRecoverLogRefusesMalformedLines(t *testing.T) {
 	assertDamage(t, "an unknown field", append(append([]byte(nil), header...), []byte(`{"record":{"sequence":1,"surprise":true}}`+"\n")...))
 }
 
-func TestRecoverLogExcludesAnOverlongFragmentAsATornTail(t *testing.T) {
+// A final fragment longer than any line the writer writes is damage, never
+// a torn tail a resume goes on from (ADR 0027, note of 2026-12-25, second).
+func TestRecoverLogRefusesAnOverlongFragment(t *testing.T) {
 	t.Parallel()
 
 	committed := logBytes(t, group(1, 2))
-	torn := append(append([]byte(nil), committed...), bytes.Repeat([]byte("x"), 9<<20)...)
-	recovery := recoverLog(t, torn)
-	if recovery.Torn == nil || recovery.Torn.Length != 9<<20 {
-		t.Fatalf("torn tail = %+v, want the whole fragment", recovery.Torn)
-	}
+	assertDamage(t, "a 9 MiB final fragment", append(append([]byte(nil), committed...), bytes.Repeat([]byte("x"), 9<<20)...))
 }
 
 func TestRecoverLogRefusesAnOlderVersion(t *testing.T) {

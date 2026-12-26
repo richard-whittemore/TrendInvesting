@@ -210,7 +210,7 @@
     },
     {
       "file": "internal/event/venue_report.go",
-      "function": "WalkKeys",
+      "function": "walkKeys",
       "statement": "return nil, errors.New(\"an object key is not a string\")",
       "category": "unreachable-by-construction",
       "reason": "json.Decoder.Token returns a string for every object key, or a syntax error first; internal/event and internal/journal test every walk error."

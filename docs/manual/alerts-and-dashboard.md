@@ -1523,7 +1523,8 @@ digit, the reporter masks it with the account instead.
 Inside a longer word, such as a delivery ID, the reporter masks paper IDs
 (`DU` followed by four or more digits, or `DU` or `DF` followed by five or
 more characters from A–Z and 0–9 including at least one digit; the whole run of capitals and digits from the
-`DU` or `DF` is masked as one) and live IDs (`U` followed by seven or eight digits).
+`DU` or `DF` is masked as one) and live IDs (`U` followed by seven or more digits;
+the whole run of digits after the `U` is masked as one, so `xU123456789` goes as `x[redacted]`).
 For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
 names a different account or was never read. It also masks
 the alert's account field if that has the shape of an IBKR number, and the
