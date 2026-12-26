@@ -179,6 +179,34 @@ func TestARepeatedKeyBreakIsANewIncidentAtTheSameLink(t *testing.T) {
 	}
 }
 
+// TestARepeatedKeyBreakGivesOnlyTheLeaveItRemedy: a break the chain tells
+// as an earlier log that repeats a key carries no restore advice at all, as
+// that log is evidence never restored over (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key"); an ordinary
+// unreadable earlier log keeps the remedy that tells the cases apart.
+func TestARepeatedKeyBreakGivesOnlyTheLeaveItRemedy(t *testing.T) {
+	repeats := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason + " (line 2, at envelope): it must be left exactly as it is"}
+	a := report.HistoryUnavailableAlert("joint", report.History{Broken: repeats}, day(1))
+	for _, w := range []string{"leave it exactly as it is and stop for a person", "never restore over it", `docs/runbooks/durable-log.md, "A log that repeats a key"`} {
+		if !strings.Contains(a.Body, w) {
+			t.Errorf("the repeated-key body lacks %q: %s", w, a.Body)
+		}
+	}
+	for _, never := range []string{"from a backup", "rsync", "cp -p", "chown", "If the reason says", "otherwise restore"} {
+		if strings.Contains(a.Body, never) {
+			t.Errorf("the repeated-key body says %q: %s", never, a.Body)
+		}
+	}
+	unreadable := *repeats
+	unreadable.Reason = "that log cannot be read (torn line)"
+	b := report.HistoryUnavailableAlert("joint", report.History{Broken: &unreadable}, day(1))
+	for _, w := range []string{"If the reason says the earlier log repeats a key, leave it exactly as it is", "otherwise restore the named earlier log from a backup", "sudo rsync -a --chown=ti-trader:ti-trader", "Never put back a log moved into quarantine."} {
+		if !strings.Contains(b.Body, w) {
+			t.Errorf("the unreadable body lacks %q: %s", w, b.Body)
+		}
+	}
+}
+
 // TestTheModeBoundaryIsNamedInTheComparison: a history that starts at the
 // first run of the current mode says so on the page and in the summary.
 func TestTheModeBoundaryIsNamedInTheComparison(t *testing.T) {
@@ -229,26 +257,27 @@ func TestAStartInProgressIsNamedInTheComparison(t *testing.T) {
 }
 
 // TestHistoryUnavailablePutsTheRepeatedKeyCaseBeforeAnyRestoreAdvice: the
-// alert, its what-to-do line and its Pushover line put the repeated-key case
+// what-to-do and Pushover lines, fixed per title, put the repeated-key case
 // first, with the same forbidden list as the alert for a log in the engine's
 // folder that repeats a key, before the restore advice, which is only for a
-// log that does not repeat a key (AGENTS.md rule 6;
-// docs/runbooks/durable-log.md, "A log that repeats a key"). The wording is
-// fixed: which case applies is read from the reason, which for that log says
-// "that log repeats a key" (the reporter's case table checks the real
-// chain's reason).
+// log that does not repeat a key; the alert itself, which knows the case,
+// gives that forbidden list and no restore advice (AGENTS.md rule 6;
+// docs/runbooks/durable-log.md, "A log that repeats a key"). The reason for
+// that log begins restart.RepeatedKeyReason (the reporter's case table
+// checks the real chain's reason).
 func TestHistoryUnavailablePutsTheRepeatedKeyCaseBeforeAnyRestoreAdvice(t *testing.T) {
 	broken := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log repeats a key (line 2, at envelope.id)"}
 	a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1))
 	const guard = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it"
 	for what, text := range map[string]string{"alert": a.Body, "what to do": report.WhatToDo(a.Title), "pushover": report.WhatToDoAbout(a)} {
-		remedy := text
+		remedy, opens, otherwise := text, guard, true
 		if what == "alert" {
 			// The reason, quoted before the remedy, is not advice.
 			_, remedy, _ = strings.Cut(text, "unaffected. ")
+			opens, otherwise = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it", false
 		}
-		at := strings.Index(remedy, guard)
-		if at != 0 || !strings.Contains(remedy, `docs/runbooks/durable-log.md, "A log that repeats a key"`) || !strings.Contains(remedy, "otherwise") {
+		at := strings.Index(remedy, opens)
+		if at != 0 || !strings.Contains(remedy, `docs/runbooks/durable-log.md, "A log that repeats a key"`) || strings.Contains(remedy, "otherwise") != otherwise {
 			t.Errorf("%s does not open with the repeated-key case and its full forbidden list: %s", what, text)
 		}
 	}

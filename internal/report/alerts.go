@@ -1874,18 +1874,21 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // is not the one approved) is another. An earlier log that repeats a key
 // shares its cause with one that cannot be read but takes the opposite
 // remedy, so its key also carries historyRepeatsKeyMarker: a break whose
-// reason becomes a repeated key is told afresh, never dropped as the
-// incident already told with the restore advice (AGENTS.md rule 6;
-// restart.RepeatsKey). The reporter forgets the account's
+// reason becomes a repeated key is a new alert, carrying only the leave-it
+// advice (AGENTS.md rule 6; restart.RepeatsKey). It does not withdraw an
+// earlier alert for the same link: that one stays until the chain is found
+// whole. The reporter forgets the account's
 // keys when a later firing finds the chain whole, so a break after a repair
 // alerts again. It is routine: no figure the engine trades by depends on
 // the history.
 //
-// The remedy's wording is fixed per kind of break; which case applies is
-// read from the reason. An earlier log that repeats a key comes first and is
-// left exactly as it is, a stop for a person (AGENTS.md rule 6;
-// docs/runbooks/durable-log.md, "A log that repeats a key"); the restore
-// advice that follows is for any other earlier log. A break at a log itself
+// The remedy's wording is fixed per kind of break. An earlier log that
+// repeats a key (restart.RepeatsKey) gets only the advice to leave it
+// exactly as it is, a stop for a person, and no restore advice at all
+// (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log that repeats a
+// key"). Any other break at an earlier log gets the remedy that first says
+// to read the reason for a repeated key, then the restore advice for any
+// other earlier log. A break at a log itself
 // (Previous empty) names no earlier log, so it gets no restore advice: keep
 // that log unchanged and stop for a person (docs/manual/restart.md), except
 // an IRA log whose run refused its approval and accepted none, which takes
@@ -1894,7 +1897,10 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	broken := h.Broken
 	remedy := fmt.Sprintf("The break is at %s itself, so no earlier log is named: keep %s unchanged and stop for a person (docs/manual/restart.md), unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal; no backup mends a break at a log itself, and a log is never edited, deleted or put back from quarantine.", broken.Run, broken.Run)
-	if broken.Previous != "" {
+	switch {
+	case restart.RepeatsKey(broken):
+		remedy = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\")."
+	case broken.Previous != "":
 		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
 	}
 	key := HistoryUnavailableKeyPrefix(account) + broken.Run + ":" + broken.Previous + ":" + broken.Cause

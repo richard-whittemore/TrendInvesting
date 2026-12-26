@@ -391,11 +391,15 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			for _, a := range alerts {
 				if strings.Contains(a.Title, "history of earlier runs") {
 					historyCount++
-					if !strings.Contains(a.Body, "If the reason says the earlier log repeats a key, leave it exactly as it is") || !strings.Contains(a.Body, "; otherwise restore the named earlier log from a backup") {
-						t.Errorf("damaged history lost its repeated-key guard or its restore advice: %s", a.Body)
+					// The real chain's break at a log that repeats a key is
+					// told by restart.RepeatsKey, so it carries only the
+					// leave-it advice; any other break keeps the guard
+					// before the restore advice (AGENTS.md rule 6).
+					leaveIt := strings.Contains(a.Body, "The earlier log repeats a key, so leave it exactly as it is and stop for a person")
+					restore := strings.Contains(a.Body, "If the reason says the earlier log repeats a key, leave it exactly as it is") && strings.Contains(a.Body, "; otherwise restore the named earlier log from a backup")
+					if repeated := tc.damage == "repeated" || tc.damage == "non-ascii"; leaveIt != repeated || restore == repeated || (repeated && strings.Contains(a.Body, "rsync")) {
+						t.Errorf("%s: the repeated-key break must carry only the leave-it advice, any other the guard and restore advice: %s", tc.damage, a.Body)
 					}
-					// The guard is read from the reason: the real chain's
-					// reason for that log must say what the guard names.
 					if repeats := strings.Contains(a.Body, "that log repeats a key (line "); repeats != (tc.damage == "repeated" || tc.damage == "non-ascii") {
 						t.Errorf("%s: the reason says the earlier log repeats a key = %v: %s", tc.damage, repeats, a.Body)
 					}
