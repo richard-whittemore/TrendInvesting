@@ -1820,11 +1820,27 @@ class CopiesAtStartTests(unittest.TestCase):
                 self.refused(loop.outbox.path, "not a list of inputs as the adapter records them")
 
     def test_identical_staged_and_outbox_copies_keep_resume_accounting(self):
+        # The move a stop left half made is finished first: the outbox copy is
+        # struck once, so the input is counted once and sent once
+        # (delivery.Deliverer.resume; docs/manual/redelivery.md, "What can go wrong").
         loop = self.fresh()
         tail = snapshot("tail")
         stage(loop, [tail], queued=0)
         loop.outbox.append(tail)
         self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
+        with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike, \
+                self.assertLogs("ibkr", level="INFO") as logs:
+            loop.start()
+            self.site.settle(loop)
+        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("tail",)])
+        self.assertEqual([e["id"] for e in self.engine.received], ["tail"])
+        self.assertEqual(loop.outbox.load(), [])
+        queued, = [line for line in logs.output if "stream queued" in line]
+        self.assertIn(" inputs=1 resumed=1", queued)
+        outcome, = [line for line in logs.output if "outcome=delivered" in line]
+        counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
+        self.assertEqual(counts, dict(inputs=1, answered=1, struck=0))
+        self.assertIn(" resumed=1", outcome)
 
     def test_start_keeps_no_content_of_a_staged_line_no_other_copy_names(self):
         # The staged file is read a line at a time so it is never held whole:
@@ -1889,6 +1905,18 @@ class CommittedCopyTests(unittest.TestCase):
                 strike.assert_not_called()
                 self.assertEqual(Path(loop.outbox.path).read_bytes(), before)
                 loop.close()
+        with self.subTest("same content, type for type"):
+            loop = self.started(streams=False)
+            entry = snapshot("typed")
+            self.engine.decide(loop._envelope(snapshot("typed"), relay.read_engine_log(self.site.engine_log)))
+            loop.outbox.append(entry)
+            sent = list(self.engine.received)
+            with mock.patch.object(relay.Outbox, "strike", autospec=True, side_effect=relay.Outbox.strike) as strike:
+                loop.step()
+            self.assertEqual([c.args[1:] for c in strike.call_args_list], [("typed",)])
+            self.assertEqual(loop.outbox.load(), [])
+            self.assertEqual(self.engine.received, sent)
+            loop.close()
 
 
 class StagedShapeAtStartTests(unittest.TestCase):
@@ -1917,6 +1945,9 @@ class StagedShapeAtStartTests(unittest.TestCase):
                                               "line 2 is not an outbox entry"),
             "a stream entry with no correlation_id": ([no_correlation], "line 2 is not an outbox entry"),
         }
+        # Outer copy and envelope differing only as JSON types are two inputs, never one (relay._is_outbox_entry).
+        for name in ("as_of_close false, envelope 0", "market_open false, envelope 0"):
+            cases["a stream entry whose " + name] = ([differing_stream_copies()[name]], "line 2 is not an outbox entry")
         for name, (tail, reason) in cases.items():
             with self.subTest(name):
                 loop = self.fresh()
