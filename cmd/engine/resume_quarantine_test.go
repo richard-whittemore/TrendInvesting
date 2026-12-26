@@ -633,3 +633,59 @@ func TestAPendingResumeIsRefusedBesideASetAsideContinuation(t *testing.T) {
 	resumed.approvalPath = approval
 	refusedResume(t, resumed, []string{continuedText, "quarantine/run-2b.log"}, []string{presenceText})
 }
+
+// Beside an entry that repeats a key, the continuation's move-out step
+// leaves that entry where it is, so the one refusal never tells the
+// operator both to move it and not to (docs/runbooks/durable-log.md, "A log
+// that repeats a key").
+func TestAContinuationBesideARepeatedKeyNeverSaysToMoveIt(t *testing.T) {
+	for _, strategy := range []string{"momentum", "boost"} {
+		t.Run(strategy, func(t *testing.T) {
+			s := newSetAside(t, strategy)
+			s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+			s.crashed(t, s.groups, s.quarantine(t, "c.log"))
+			path := s.quarantine(t, "k.log")
+			s.crashed(t, s.groups, path)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = append([]byte(`{"log_version":1,`), raw[1:]...)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			refusedResume(t, s.resume(t, modeDryRun),
+				[]string{continuedText, repeatedText, "except each one that repeats a key", "do not move"},
+				[]string{"every entry in quarantine, unchanged"})
+		})
+	}
+}
+
+// A continuation is named with the cause its bounded read stopped on, so
+// the operator sees why it was not shown within the resumed log.
+func TestAContinuationNamesTheCauseItsReadStoppedOn(t *testing.T) {
+	s := newSetAside(t, "momentum")
+	resumed := filepath.Join(s.dir, "run-1.log")
+	s.crashed(t, s.groups/2, resumed)
+	path := s.quarantine(t, "run-2.log")
+	s.crashed(t, s.groups, path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	lines[len(lines)/4] = []byte("garbage that is not a record\n")
+	if err := os.WriteFile(path, bytes.Join(lines, nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path) // #nosec G304 -- a test's own temporary file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cause := journal.RecoverLogStart(file, len(recoverFile(t, resumed).Entries)+1)
+	_ = file.Close()
+	if cause == nil {
+		t.Fatal("the damaged entry reads clean within the bound")
+	}
+	refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, path + " (" + cause.Error() + ")"}, nil)
+}
