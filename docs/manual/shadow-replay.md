@@ -404,7 +404,7 @@ run, and a paper run must name a paper account (its ID begins `DU`): the
 filled log names the invented `DU0000000`, which the replay masks as
 `<account …00>` like any account ID. The logs hold no re-plan after an
 unfilled remainder, no sale proceeds, no refusal other than `price-band`,
-`engine-degraded` and `engine-halted`, no Halted state from a risk-limit breach, no
+`engine-degraded` and `engine-halted`, no Halted state from an order that names no decision (`risk-limit-breached`), no
 comparison of cash (the filled log's snapshots state no cash) and no
 commission (every fill's is 0), and
 Boost's sale is only to the 98% weight, not its exit from a held 147%. A
