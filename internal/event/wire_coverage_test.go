@@ -530,9 +530,35 @@ func checkGoTest(repo fs.FS, entry wireEntry) error {
 	return nil
 }
 
+// withoutComment cuts a Python line at its first '#' that is outside a single-
+// or double-quoted string literal, so a flag named only in a trailing comment
+// is not mistaken for code.
+func withoutComment(line string) string {
+	var quote rune // the open quote character, or 0 outside a string
+	escaped := false
+	for i, r := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case quote != 0 && r == '\\':
+			escaped = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == '#':
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return line
+}
+
 // checkPythonTest checks that entry's Python test itself runs the contract
 // program with go run and passes it -require-all-kinds as an element of that
-// same argv list, so a stream that drops a kind fails the test.
+// same argv list, so a stream that drops a kind fails the test. Whole-line and
+// trailing comments are ignored.
 func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	file, test, _ := strings.Cut(entry.test, ":")
 	raw, err := fs.ReadFile(repo, file)
@@ -554,7 +580,7 @@ func checkPythonTest(repo fs.FS, entry wireEntry) error {
 			break
 		}
 		if inside {
-			body.WriteString(code + "\n")
+			body.WriteString(withoutComment(code) + "\n")
 		} else if strings.HasPrefix(code, "def "+test+"(") {
 			inside, indent = true, at
 		}
@@ -668,6 +694,7 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "contract without the type", entry: program, files: map[string]string{"fixtures/contract.go": strings.Replace(contract, "CostEventType", "FillEventType", 1)}, want: "does not decode event.CostEventType"},
 		{name: "contract the test does not run", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "run([", "# run([", 1)}, want: "does not run fixtures/contract.go"},
 		{name: "contract the test runs without requiring every kind", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "-require-all-kinds", "-quiet", 1)}, want: "-require-all-kinds"},
+		{name: "contract the test requires every kind only in a trailing comment inside the argv list", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, ",\n            \"-require-all-kinds\"])", ",  # \"-require-all-kinds\"\n        ])", 1)}, want: "-require-all-kinds"},
 		{name: "contract the test requires every kind only in a trailing comment", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "\"-require-all-kinds\"])", "\"-quiet\"])  # was \"-require-all-kinds\"", 1)}, want: "-require-all-kinds"},
 		{name: "uncounted gap", entry: wireEntry{knownGap: "x"}, want: "holds 1 known gaps, wireGaps says 0"},
 		{name: "closed gap still counted", entry: covered, gaps: 1, want: "holds 0 known gaps, wireGaps says 1"},
