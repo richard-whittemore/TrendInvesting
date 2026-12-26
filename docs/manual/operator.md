@@ -22,8 +22,9 @@ thing again.
 tool refuses to write when it is run as anyone but the inbox's owner, saying
 `run it as the inbox's owner, sudo -u ti-operator operator ...`. It writes
 each file mode `0440` in the inbox's group, the engine's, so the engine can
-read it, nobody can write it, and only `ti-operator` (or root) could change
-its mode ("Who can write an instruction", below). A file an earlier build of
+read it and nobody changes it by mistake: no user but root can write it
+without first changing its mode, which only `ti-operator` or root can do
+("Who can write an instruction", below). A file an earlier build of
 the tool wrote `0640` is still read. The mode is only a courtesy: what
 catches a hand edit is the engine's own check ([When a settled record fails
 its check](#when-a-settled-record-fails-its-check)). `operator approve` is the exception: it reads the
@@ -320,12 +321,15 @@ Never delete or edit a note. Never move a note alone while its record is in
 the inbox: the record would then be read again, and one refused for a time
 ahead would be delivered once that time passed. Do not move the notes
 folder aside to clear this. When several files changed, the message names
-each, in file-name order, and the recovery applies to each.
+each, in file-name order, and the recovery applies to each. Finish all four
+steps once you start: a recovery stopped after moving the record and before
+moving its notes is not reported at the next start in this build (see "What
+this check does not cover yet", below), so move the notes before you start
+the engine again.
 
 **A settled file that is missing:** `engine: the settled operator record
 <file> is missing (recorded sha256:<a>, now: missing)`. Someone removed or
-renamed it while the engine ran, or a recovery stopped after moving the
-record and before moving its notes. Stop the adapter, then the engine, and
+renamed it while the engine ran. Stop the adapter, then the engine, and
 [check which switch is in force](#checking-the-switch). The record is already
 out of the inbox: if it was renamed within the inbox, move that file into
 `operator-old` first (as root, `sudo mv -n`, then confirm it left the inbox).
@@ -338,11 +342,14 @@ and `<file>.refused` (each one that exists), into `operator-old`.
 unreadable)`. Its owner or mode was changed while the engine ran, or the disk
 failed. Stop the adapter, then the engine. First, as root, give it back its
 owner and mode without changing its bytes (`sudo chown ti-operator:ti-trader
-<file>` and `sudo chmod 0440 <file>`). If the next check still fails, follow
-the recovery above: the record first, then its notes. Until the check runs
-at each start (below), a restarted engine does not check it again, so confirm
-the engine's user can read it before you start: `sudo -u ti-trader cat
-<file> > /dev/null`.
+<file>` and `sudo chmod 0440 <file>`). Its bytes were not compared, and
+nothing checks this record again in this build, at a later scan or at the
+next start (below), so do not wait for a later check: compare it yourself.
+Run `sudo sha256sum <file>` and compare its hex with the recorded hash the
+message prints (the part after `sha256:`). If it differs, or the file still
+cannot be read, follow the recovery above: the record first, then its
+notes. If it matches, confirm the engine's user can read it before you
+start: `sudo -u ti-trader cat <file> > /dev/null`.
 
 After either recovery, resume the run ([restart](restart.md)).
 
@@ -1127,8 +1134,8 @@ nothing when it refuses.
 | `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread. Files before it may have been recorded first | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0440` for a record, though one an earlier tool wrote `0640` is still read; the notes folder is the engine's, `0700`). If the error ends `nothing was recorded in this exchange`, resume the run ([restart](restart.md)). If it says `recorded through sequence`, earlier instructions took the sequence the adapter's pending input names, so its retry would be out of order: preserve the adapter's [pending file and outbox](redelivery.md), keep the adapter stopped, and investigate as for [two inputs that share an ID](engine.md#when-two-inputs-share-an-id), step 3 |
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). Stop the adapter, then the engine, first: while the run is up, moving a file it settled stops the run ([When a settled record fails its check](#when-a-settled-record-fails-its-check)). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
 | `engine: the settled operator record <file> changed since it settled (recorded sha256:<a>, now sha256:<b>) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was edited. The change is never decoded or applied | If you meant it, record it again with the tool and [check which switch is in force](#checking-the-switch). Then stop the adapter and the engine, move the record into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
-| `engine: the settled operator record <file> is missing (recorded sha256:<a>, now: missing) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was removed or renamed, or a recovery stopped between its two moves | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). If the file was renamed within the inbox, move that file into `operator-old` first; then move its notes, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
-| `engine: the settled operator record <file> cannot be re-read to check it (...) (recorded sha256:<a>, now: unreadable) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused can no longer be read | Stop the adapter and the engine. Give it back its owner and mode without changing its bytes (`ti-operator:ti-trader`, `0440`); if the next check still fails, move the record first and its notes after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
+| `engine: the settled operator record <file> is missing (recorded sha256:<a>, now: missing) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was removed or renamed while the engine ran | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). If the file was renamed within the inbox, move that file into `operator-old` first; then move its notes, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
+| `engine: the settled operator record <file> cannot be re-read to check it (...) (recorded sha256:<a>, now: unreadable) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused can no longer be read | Stop the adapter and the engine. Give it back its owner and mode without changing its bytes (`ti-operator:ti-trader`, `0440`). Nothing checks it again, so run `sudo sha256sum <file>` and compare it with the recorded hash; if it differs or the file still cannot be read, move the record first and its notes after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: mark <file> delivered at ...: ...` | The instruction is in the log, but its marker could not be written | Check the disk; the log entry stands, and the engine does not record it twice |
 | The engine will not start: `engine: the operator inbox: ...` or `... is not a directory` | Nothing runs | The provisioner creates the folder and the engine's service file passes it as `-operator`: recreate it as "The operator inbox" says, or run `sudo deploy/provision.sh services` again. On a host the provisioner did not set up, correct the `-operator` path you pass |
 | The engine will not start: `engine: the operator inbox <inbox> is mode <m>, writable by its group or by others; the provisioner creates it 0750` | Nothing runs: a kill switch could be written by anyone who can write the folder | `sudo chmod 0750 <inbox>` |

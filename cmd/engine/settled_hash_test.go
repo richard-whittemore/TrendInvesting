@@ -72,7 +72,9 @@ func TestASettledRecordEditedByHandStopsTheRun(t *testing.T) {
 // case (docs/manual/operator.md, "When a settled record fails its check"): a
 // missing record is already out of the inbox, so a copy renamed within it
 // moves first and then its notes; an unreadable one gets its owner and mode
-// back first, and only if the check still fails is it moved, record first.
+// back first, and the person compares its bytes with the recorded hash by
+// hand, since nothing checks it again, and moves it, record first, unless it
+// matches.
 func TestASettledRecordGoneOrUnreadableStopsTheRun(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -87,7 +89,9 @@ func TestASettledRecordGoneOrUnreadableStopsTheRun(t *testing.T) {
 		}},
 		{"Unreadable", append([]string{"cannot be re-read to check it", "now: unreadable",
 			"give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440)",
-			"if the next check still fails"}, recoveryPhrases...), func(t *testing.T, path string) {
+			"the run stops for a person", "nothing checks this record again", "do not wait for a later check",
+			"sha256sum ", "compare it with the recorded hash above", "if it differs, or the file still cannot be read, follow the recovery below for it"},
+			recoveryPhrases...), func(t *testing.T, path string) {
 			if os.Geteuid() == 0 {
 				t.Skip("root reads any file")
 			}
@@ -111,6 +115,9 @@ func TestASettledRecordGoneOrUnreadableStopsTheRun(t *testing.T) {
 			requireText(t, err, "a.json", sha(string(on.Encode())), "never decoded or applied again",
 				"Checking the switch", "Never move a note alone", "When a settled record fails its check")
 			requireText(t, err, tc.want...)
+			if err != nil && (strings.Contains(err.Error(), "next check") || strings.Contains(err.Error(), "still fails its check")) {
+				t.Errorf("the refusal promises a later check of the record that this build never makes (fail closed, ADR 0019): %v", err)
+			}
 			if err != nil && strings.Contains(err.Error(), "Do not move its notes") {
 				t.Errorf("the refusal leaves the notes in place, so a half-done recovery would stop for good: %v", err)
 			}

@@ -252,7 +252,9 @@ func hashOf(raw []byte) string {
 // bytes it was settled with; nothing in the scan is then delivered (ADR
 // 0026, note of 2026-12-26; docs/manual/operator.md, "When a settled record
 // fails its check"). A record that is missing or cannot be read cannot be
-// compared, so it stops the run too (fail closed, ADR 0019). Each failure
+// compared, so it stops the run too (fail closed, ADR 0019); since the
+// hashes live only in this run, an unreadable record is never compared
+// later, so its refusal has the person compare it by hand. Each failure
 // names its own first step; a changed or unreadable record is then followed
 // by the recovery, which moves the record before its notes.
 func (b *operatorInbox) checkSettled() error {
@@ -272,7 +274,9 @@ func (b *operatorInbox) checkSettled() error {
 		case err != nil:
 			moveFirst = true
 			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s cannot be re-read to check it (%v) (recorded %s, now: unreadable). "+
-				"First, as root, give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440); if the next check still fails, follow the recovery below for it", name, err, recorded))
+				"Its bytes were not compared, and the run stops for a person: nothing checks this record again, at a later scan or at the next start, so do not wait for a later check. "+
+				"First, as root, give it back its owner and mode without changing its bytes (ti-operator:ti-trader, 0440); then run sha256sum %s and compare it with the recorded hash above (the hex after sha256:); "+
+				"if it differs, or the file still cannot be read, follow the recovery below for it", name, err, recorded, filepath.Join(filepath.Clean(b.dir), name)))
 		case hashOf(raw) != recorded:
 			moveFirst = true
 			failures = append(failures, fmt.Sprintf("engine: the settled operator record %s changed since it settled (recorded %s, now %s). The change is never applied: if you meant it as an instruction, record it again with operator", name, recorded, hashOf(raw)))
@@ -289,10 +293,11 @@ func (b *operatorInbox) checkSettled() error {
 	return errors.New(strings.Join(failures, "\n"))
 }
 
-// missing is the refusal for a settled record no longer in the inbox. The
-// record is already out, which is also the state a recovery interrupted
-// between its two moves leaves, so what remains is a copy renamed within
-// the inbox, if any, and then the notes.
+// missing is the refusal for a settled record that this run settled and
+// no longer finds in the inbox. The record is already out, so what remains
+// is a copy renamed within the inbox, if any, and then the notes. The check
+// runs only within a run (docs/manual/operator.md, "What this check does
+// not cover yet"), so a record missing at a start is not reported.
 func (b *operatorInbox) missing(name, recorded string) string {
 	old := filepath.Clean(b.dir) + "-old"
 	return fmt.Sprintf("engine: the settled operator record %s is missing (recorded %s, now: missing). "+
@@ -316,7 +321,7 @@ func (b *operatorInbox) notesRule() string {
 // not settled.
 func (b *operatorInbox) recovery() string {
 	old := filepath.Clean(b.dir) + "-old"
-	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed, or that still fails its check, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
+	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed, or that cannot be read and does not match its recorded hash by hand, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
 		"Confirm the record is no longer in the inbox before you move its notes; if mv -n left it there because %s already holds that name, move nothing else and ask. "+
 		"Only then move its notes, %s/<file>%s and/or %s, into %s. ",
 		filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old) + b.notesRule()
