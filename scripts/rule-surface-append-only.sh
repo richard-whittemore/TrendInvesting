@@ -38,7 +38,7 @@ if ! git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null; then
 	echo "rule-surface-append-only: $BASE is not a commit here, so nothing can be compared; refusing." >&2
 	exit 2
 fi
-if ! entry="$(git ls-tree --name-only "$BASE" -- "$FILE")"; then
+if ! entry="$(git ls-tree --full-tree --name-only "$BASE" -- "$FILE")"; then
 	echo "rule-surface-append-only: git could not read $FILE at $BASE; refusing." >&2
 	exit 2
 fi
@@ -46,6 +46,9 @@ if [ -z "$entry" ]; then
 	echo "rule-surface-append-only: $BASE has no $FILE yet; nothing to compare against."
 	exit 0
 fi
+
+# FILE is relative to the repository root, wherever this is run from.
+cd "$(git rev-parse --show-toplevel)"
 
 before="$(git show "$BASE:$FILE" | rows)"
 after="$(rows < "$FILE")"

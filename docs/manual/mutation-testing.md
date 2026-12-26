@@ -96,9 +96,10 @@ It doesn't notice when only some of a file's or class's functions are skipped:
   past them the run stops and says so, and the next run builds it again.
   The run rebuilds `venv` and `py` under its output directory (`--out`,
   `.mutation/` by default) and so marks that directory with a
-  `.mutation-workspace` file when it first creates it. It refuses, deleting
-  nothing, an output directory that already holds a `venv` or `py` without
-  that file (a `.mutation/` left by an older run: remove it once by hand). The first run took about 5 minutes for Go and 98 minutes for Python on
+  `.mutation-workspace` file, but only when it makes the directory itself or
+  finds it empty. It refuses, deleting nothing, any output directory that
+  has files in it and no such file (a `.mutation/` left by an older run, for
+  one: remove it once by hand, or choose another `--out`). The first run took about 5 minutes for Go and 98 minutes for Python on
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
   shortens the Python part. The weekly job allows four hours. On 2026-12-12

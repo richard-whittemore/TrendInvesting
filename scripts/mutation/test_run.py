@@ -281,8 +281,9 @@ class Main(unittest.TestCase):
                 mock.patch.object(run, "run_py", return_value=py), mock.patch("builtins.print"), \
                 mock.patch.object(run, "BASELINE", Path(tmp) / "baseline.txt"):
             run.BASELINE.write_text("g | untriaged\np | untriaged\n")
-            self.assertEqual(run.main(["--out", tmp]), 0)
-            text = (Path(tmp) / "report.md").read_text()
+            out = Path(tmp) / "out"
+            self.assertEqual(run.main(["--out", str(out)]), 0)
+            text = (out / "report.md").read_text()
         removals = text.split("remove them from the baseline)")[1].split("## ")[0]
         for key in ("g", "p"):
             self.assertNotIn("`{}`".format(key), removals)
@@ -590,11 +591,24 @@ class WorkspaceOwnership(unittest.TestCase):
                 self.assertEqual((out / name / "precious.txt").read_text(), "keep")
                 self.assertFalse((out / run.WORKSPACE_MARKER).exists())
 
-    def test_an_unmarked_directory_with_neither_is_claimed(self):
+    def test_an_empty_existing_directory_is_claimed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "report.md").write_text("old")
             run.claim_workspace(Path(tmp))
             self.assertTrue((Path(tmp) / run.WORKSPACE_MARKER).is_file())
+
+    def test_a_non_empty_unmarked_directory_is_not_claimed_and_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "report.md").write_text("old")
+            with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                run.claim_workspace(out)
+            self.assertFalse((out / run.WORKSPACE_MARKER).exists())
+            # Something of someone else's appears afterwards: still not deleted.
+            (out / "venv").mkdir()
+            (out / "venv" / "precious.txt").write_text("keep")
+            with self.assertRaisesRegex(SystemExit, "not created by this tool"):
+                run.refuse_unowned(out)
+            self.assertEqual((out / "venv" / "precious.txt").read_text(), "keep")
 
     def test_the_environment_and_work_copy_are_not_deleted_without_the_marker(self):
         with tempfile.TemporaryDirectory() as tmp:

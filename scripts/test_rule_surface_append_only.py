@@ -75,15 +75,25 @@ class RuleSurfaceAppendOnly(unittest.TestCase):
         self.write("var x = 1\n")
         self.commit("head")
         result = self.run_script("origin/no-such-branch")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2)
         self.assertNotIn("nothing to compare against", result.stdout)
 
     def test_a_directory_that_is_no_repository_fails(self):
         plain = os.path.join(self.tmp, "plain")
         os.mkdir(plain)
         result = self.run_script("main", cwd=plain)
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2)
         self.assertNotIn("nothing to compare against", result.stdout)
+
+    def test_a_rewritten_row_fails_from_a_subdirectory_too(self):
+        self.write("var x = map[string]string{\n" + ROW + "}\n")
+        self.commit("base")
+        self.git("branch", "base")
+        self.write("var x = map[string]string{\n" + ROW.replace("a", "b") + "}\n")
+        sub = os.path.join(self.repo, "internal", "strategy")
+        result = self.run_script("base", cwd=sub)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("has been changed", result.stdout)
 
 
 if __name__ == "__main__":

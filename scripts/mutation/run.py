@@ -584,26 +584,30 @@ WORKSPACE_MARKER = ".mutation-workspace"
 
 
 def claim_workspace(out):
-    """Create out if need be and mark it as this tool's, or stop the run (SystemExit).
+    """Mark out as this tool's when the tool is the one making it, or stop the run (SystemExit).
 
     The run deletes and rebuilds out/venv and out/py, so it must never do
-    that to a directory of someone else's: a pre-existing out that holds
-    either without the marker this function writes is refused, untouched.
+    that to a directory of someone else's. The marker is written only when
+    out does not exist yet or exists empty; a non-empty directory without
+    the marker is left unclaimed and refused here, and the delete paths
+    refuse it again (refuse_unowned), whatever it holds by then.
     """
-    out.mkdir(parents=True, exist_ok=True)
-    if not (out / WORKSPACE_MARKER).exists():
-        refuse_unowned(out)
-        (out / WORKSPACE_MARKER).write_text("made by scripts/mutation/run.py; its venv and py directories are rebuilt\n")
+    marker = out / WORKSPACE_MARKER
+    if marker.exists():
+        return
+    if not out.exists() or not any(out.iterdir()):
+        out.mkdir(parents=True, exist_ok=True)
+        marker.write_text("made by scripts/mutation/run.py; its venv and py directories are rebuilt\n")
+        return
+    refuse_unowned(out)
 
 
 def refuse_unowned(out):
-    """Stop the run (SystemExit) when out holds venv or py but no workspace marker: they are not this tool's to delete."""
-    if (out / WORKSPACE_MARKER).exists():
+    """Stop the run (SystemExit) when out is a non-empty directory without the workspace marker: its contents are not this tool's to delete."""
+    if (out / WORKSPACE_MARKER).exists() or not out.is_dir() or not any(out.iterdir()):
         return
-    for name in ("venv", "py"):
-        if os.path.lexists(out / name):
-            raise SystemExit("{} has a {} directory not created by this tool (no {} file); refusing to delete it. "
-                             "Choose another --out, or remove it yourself.".format(out, name, WORKSPACE_MARKER))
+    raise SystemExit("{} holds files not created by this tool (no {} file); refusing to delete anything in it. "
+                     "Choose another --out, or empty it yourself.".format(out, WORKSPACE_MARKER))
 
 
 def venv_python(out, python, log):
