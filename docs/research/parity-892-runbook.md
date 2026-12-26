@@ -260,24 +260,37 @@ or `Overall: FAIL`. Before each run's report it prints the run's line of
 The verdict is `cmd/parity`'s own, read strictly: a run passes only when
 `cmd/parity` exits 0, its report has exactly one line naming `Overall` and
 that line is exactly `**Overall: PASS**`, and the word `FAIL` appears
-nowhere in the report. The script does not read the checks table row by
-row; which checks `cmd/parity -ira` runs and what each must show is
-`cmd/parity`'s (ADR 0026, "Amendment (2026-10-18, owner decision): the
+nowhere in the report, and every row of its checks table is a PASS. The
+script reads the checks table row by row: it must appear exactly once, in
+`cmd/parity`'s exact form (header, rule line, rows, then a blank line), with
+the run's seven IRA checks (`ira-months`, `ira-export`, `ira-plan`,
+`ira-scale`, `ira-orders`, `ira-sequence`, `differences`) each exactly once,
+for this run only and in that order, and each row's result agreeing with its
+counts (no failures, and something compared unless the check is
+`differences`). Which checks `cmd/parity -ira` runs and what each must show
+is `cmd/parity`'s (ADR 0026, "Amendment (2026-10-18, owner decision): the
 remaining parity scope"; the [parity chapter](../manual/parity.md), "The one
 rule: no mismatch is ever excused").
 
-PASS = cmd/parity PASS plus format checks. It is not complete evidence for
-the limited-live checklist while two checks are still missing: the script
-does not read `cmd/parity`'s checks table row by row (each required check
-present exactly once, for this run only, its counts agreeing), and it does
-not reconcile each order's fill quantities with the order's quantity and
-final status. Both are listed in issue #1686.
+Before anything is compared, each order's fill quantities are reconciled
+with its `quantity` and final `status` (QuantConnect's order status number):
+the quantity must be a nonzero number and the status one of QuantConnect's;
+every fill must be in the quantity's direction (or zero); the fills may never
+total more than the quantity; a Filled order's fills must total its whole
+quantity; any other order's fills must fall short of it, and only a
+PartiallyFilled, Canceled, CancelPending or UpdateSubmitted order may have
+any fills at all (totals are compared within a billionth of a share per
+share ordered, so fractional fills add up as written).
+
+PASS = cmd/parity PASS plus format checks, the checks table read row by row
+and the fills reconciled. The pass line still says provisional until the
+supervisor records it as complete evidence for the limited-live checklist.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | every run passed: `cmd/parity` exited 0 with exactly one `**Overall: PASS**` and no `FAIL` in its report, each run's `IraParity` says `lost=0` with `logged` equal to its IRA export orders, every exported month's execution settings and the `IraParity` delay are the run's, and each pair's two `Fundamentals` readings and `runs.txt` dates are the same |
-| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or the two pairs share a date; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
-| 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, no calendar), the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set or `go env -json` reports a Go setting other than its default, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
+| 1 | anything else from a run `cmd/parity` could compare: it exited 1, its report has a `FAIL` anywhere (a failing row of its checks table included) or no single `**Overall: PASS**` line, a run lost an IRA export or its `logged` count is not its IRA export orders, a month's execution settings are not the run's, or a pair's `Fundamentals` readings or dates differ, or the two pairs share a date; but when `cmd/parity` itself refuses a run's input (exit 2; for example a D7-F month missing a sizing field), the exit is 2, which takes precedence over a FAIL |
+| 2 | `runs.txt` is missing or unusable or a results file lacks its matching `backtestId` (see Step 4), an IRA export's record is not one JSON object or repeats a key, or an input is missing, unreadable or of the wrong shape (no results file, no orders, an order without events, an event naming another order or repeated, events both nested (`events` in any letter case) and listed apart, a key repeated in any letter case, a repeated order id, a `Fundamentals` or `IraParity` reading missing or not in its exact form, a `NaN` or `Infinity` in a results file, an order whose fills do not agree with its quantity and final status, no calendar), the checks table of a `cmd/parity` report is missing, written twice, not in its exact form, not the run's seven IRA checks once each in order, or has a row whose result does not follow from its counts, the checkout has any local change (untracked files, ignored Go sources, assume-unchanged or skip-worktree entries included) before or after the build, or `HEAD` moved during it, `GOFLAGS` or `GOEXPERIMENT` is set or `go env -json` reports a Go setting other than its default, or `cmd/parity` could not be built, run (or timed out), or exited other than 0 or 1 |
 
 Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 
@@ -309,9 +322,8 @@ Anything but exit 0 is a FAIL. Send the report file to the supervisor.
 When the runs are made, the results (backtest IDs, `Fundamentals`, the
 PASS/FAIL table, each failure) go into `docs/research/` and the
 [parity chapter](../manual/parity.md)'s status. A pass is recorded there as
-provisional: PASS = cmd/parity PASS plus format checks, not complete evidence
-for the limited-live checklist until the checks table is read row by row and
-fill quantities are reconciled with each order's quantity and final status
-(Step 5; issue #1686).
+provisional: PASS = cmd/parity PASS plus format checks, the checks table
+read row by row and the fills reconciled with each order's quantity and final
+status (Step 5), until the supervisor records it as complete evidence.
 Only then is it added to the limited-live gate checklist in the manual, as
 the supervisor's note on the issue asks.
