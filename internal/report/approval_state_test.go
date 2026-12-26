@@ -667,3 +667,39 @@ func assertAcceptanceRefused(t *testing.T, name string, s *stream) {
 		t.Errorf("%s: orders: %v; want the journal refused for the acceptance", name, err)
 	}
 }
+
+// TestABoostAcceptanceRefusesTheJournal: only a Momentum run records
+// strategy.run.approval-accepted, and the engine refuses any log holding one
+// whose configuration is not Momentum's as one it cannot read back (ADR 0027,
+// note of 2026-10-28), even where an IRA's would be read. So every reader
+// refuses a Boost log holding one, rather than take its approval as applied;
+// a Boost log with none is read (fail closed, AGENTS.md).
+func TestABoostAcceptanceRefusesTheJournal(t *testing.T) {
+	s := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+	s.add(event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, "approval-accepted:boost", day(0), map[string]any{
+		"account_id": s.accountID(), "approval_id": s.out[1].ID, "approval_sequence": s.out[1].Sequence, "rebalance_in_progress": nil,
+	})
+	if got, err := report.Summarize(s.out, "2024-01-02", "SPY"); !acceptanceRefused(err) {
+		t.Errorf("summary %q, %v; want the journal refused for the acceptance", got.EngineState, err)
+	}
+	if a, ok, err := report.StateAtStartAlert(s.out, nil); !acceptanceRefused(err) {
+		t.Errorf("standing %q, %v, %v; want the journal refused for the acceptance", a.Title, ok, err)
+	}
+	if _, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost"); !acceptanceRefused(err) {
+		t.Errorf("reporter alerts: %v; want the journal refused for the acceptance", err)
+	}
+	if _, err := report.JournalAlertsForDashboard(s.out, entriesOf(s), "boost"); !acceptanceRefused(err) {
+		t.Errorf("dashboard alerts: %v; want the journal refused for the acceptance", err)
+	}
+	// The control: a Boost log with no acceptance is read.
+	c := approvedStream(t, event.TargetWeightStrategyBoost, event.EngineStateHalted)
+	if got, err := report.Summarize(c.out, "2024-01-02", "SPY"); err != nil || got.EngineState != event.EngineStateHalted {
+		t.Errorf("no acceptance: summary %q, %v; want Halted", got.EngineState, err)
+	}
+	if _, _, err := report.JournalAlerts(c.out, entriesOf(c), "boost"); err != nil {
+		t.Errorf("no acceptance: reporter alerts %v; want read", err)
+	}
+	if _, err := report.JournalAlertsForDashboard(c.out, entriesOf(c), "boost"); err != nil {
+		t.Errorf("no acceptance: dashboard alerts %v; want read", err)
+	}
+}

@@ -39,7 +39,10 @@ func readApproval(e event.Envelope) (event.OperatorRunApprovedPayload, error) {
 // The engine refuses a second-record approval for another account or one
 // carrying the other strategy's state (strategies share no state, AGENTS.md
 // rule 4), so such an approval is an error, and the caller reports the
-// journal unreadable (docs/manual/alerts-and-dashboard.md).
+// journal unreadable (docs/manual/alerts-and-dashboard.md). So is any
+// strategy.run.approval-accepted in a log whose configuration is not
+// Momentum's: only a Momentum run records one, and the engine refuses a log
+// holding one otherwise (restart's acceptanceOutsideMomentum).
 //
 // A momentum run (an IRA) also commits an approval it refused, with no mark
 // of the refusal, so its strategy.run.approval-accepted decision naming the
@@ -75,6 +78,12 @@ func appliedApproval(log []event.Envelope, i int) (bool, error) {
 			approval.Type, approval.ID, a.AccountID, a.Momentum != nil, cfg.AccountID, cfg.StrategyID)
 	}
 	if !momentum {
+		for _, e := range log[i+1:] {
+			if e.Type == event.RunApprovalAcceptedEventType {
+				return false, fmt.Errorf("report: %s %q is in %q's %s log, whose configuration is not Momentum's, so the log cannot be read back",
+					e.Type, e.ID, cfg.AccountID, cfg.StrategyID)
+			}
+		}
 		return true, nil
 	}
 	accepted, seen := false, ""
