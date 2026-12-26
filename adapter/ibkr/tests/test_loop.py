@@ -5547,18 +5547,38 @@ class LoopTests(unittest.TestCase):
         outbox = Outbox(self.pending + OUTBOX_SUFFIX)
         entry = {"id": "session:9", "event_type": "market.session.closed", "schema_version": 1,
                  "event_time": SESSION_CLOSED, "payload": {}}
-        fd = os.open(self.pending + OUTBOX_SUFFIX + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        lock_path = self.pending + OUTBOX_SUFFIX + ".lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        lock_inode = os.fstat(fd).st_ino
+        real_flock = fcntl.flock
+        attempting = threading.Event()
+
+        def flock(target, operation):
+            # Signals just before the writer blocks on the outbox lock file.
+            if (threading.current_thread() is writer and operation == fcntl.LOCK_EX
+                    and os.fstat(target).st_ino == lock_inode):
+                attempting.set()
+            return real_flock(target, operation)
+
         writer = threading.Thread(target=outbox.append, args=(entry,), daemon=True)
+        probe = None
         try:
-            writer.start()
-            writer.join(0.3)
-            self.assertTrue(writer.is_alive(), "append waits for the lock")
-            self.assertEqual(outbox.load(), [])
+            with mock.patch.object(relay_module.fcntl, "flock", side_effect=flock):
+                writer.start()
+                self.assertTrue(attempting.wait(5), "append attempted the lock")
+                # The lock is held and contended, not merely slow to be asked for.
+                probe = os.open(lock_path, os.O_RDWR)
+                with self.assertRaises(BlockingIOError):
+                    real_flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertTrue(writer.is_alive(), "append waits for the lock")
+                self.assertEqual(outbox.load(), [])
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            if probe is not None:
+                os.close(probe)
+            real_flock(fd, fcntl.LOCK_UN)
             os.close(fd)
-        writer.join(2)
+        writer.join(5)
         self.assertFalse(writer.is_alive())
         self.assertEqual(outbox.load(), [entry])
 

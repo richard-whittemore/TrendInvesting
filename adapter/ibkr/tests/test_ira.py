@@ -1220,6 +1220,73 @@ class ProbeEvidenceTests(ProbeTests):
         with mock.patch("probe._committed_groups", side_effect=lambda path: _read_groups(path)):
             return self.probe(journal)
 
+    def restamped(self, strategy_version):
+        """This start's journal, with the engine log's header naming strategy_version (the chain is not read)."""
+        journal = self.start()
+        lines = self.engine_log.read_text().splitlines()
+        header = json.loads(lines[0])
+        header["strategy_version"] = strategy_version
+        self.engine_log.write_text("\n".join([json.dumps(header, separators=(",", ":"))] + lines[1:]) + "\n")
+        return journal
+
+    def assertNoDecisionNote(self, strategy_version, rule):
+        status, lines = self.probe_unchained(self.restamped(strategy_version))
+        self.assertEqual(status, 0, lines)
+        self.assertIn("probe: no decision yet: this start's batch drew no decision; " + rule, lines)
+
+    def test_a_momentum_log_names_the_month_end_when_this_starts_batch_drew_no_decision(self):
+        self.assertNoDecisionNote("momentum/1.48.0+abc", "the first is made at the close of a month's last session, "
+                                  "from the morning delivery after it")
+
+    def test_a_boost_log_names_its_warm_up_when_this_starts_batch_drew_no_decision(self):
+        self.assertNoDecisionNote("boost/1.48.0+abc", "Boost decides each session after its warm-up, after the "
+                                  "close, from the morning delivery after it")
+
+    def resumed_journal(self, journal):
+        """journal with its batch replaced by one taken up after a stop, its one remaining input delivered."""
+        lines = journal.read_text().splitlines()
+        made = [l for l in lines if "ibkr stream queued" not in l and OUTCOME not in l and " input=" not in l]
+        made += ["x ibkr stream queued run={} files=trad-ira-2027-01-14.jsonl inputs=1 resumed=1".format(RUN),
+                 "x ibkr input=marketdata:session-closed:2027-01-14 type=market.session.closed answered with 0 decisions",
+                 "x ibkr stream batch files=trad-ira-2027-01-14.jsonl inputs=1 answered=1 struck=0 resumed=1 "
+                 "outcome=delivered reason=every input answered or already committed"]
+        return self.written(made)
+
+    def written(self, lines):
+        path = self.dir / "made.txt"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def test_a_resumed_batch_is_not_said_to_have_drawn_no_decision(self):
+        # Its earlier part went before the stop: a decision may be in the record this start did not read.
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+        status, lines = self.probe_unchained(self.resumed_journal(self.restamped("momentum/1.48.0+abc")))
+        self.assertEqual(status, 0, lines)
+        self.assertIn("probe: no decision yet: " + rule, lines)
+        self.assertFalse(any("drew no decision" in l for l in lines), lines)
+
+    def test_a_batch_with_inputs_struck_off_is_not_said_to_have_drawn_no_decision(self):
+        # Struck-off inputs were already committed: their decision may be in the record this start did not read.
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+
+        def struck(line):
+            m = re.search(r" answered=(\d+) struck=0", line)
+            return line.replace(m.group(0), " answered={} struck=1".format(int(m.group(1)) - 1)) if m else line
+        lines = [struck(l) if OUTCOME in l else l for l in self.restamped("momentum/1.48.0+abc").read_text().splitlines()]
+        status, out = self.probe_unchained(self.written(lines))
+        self.assertEqual(status, 0, out)
+        self.assertIn("probe: no decision yet: " + rule, out)
+        self.assertFalse(any("drew no decision" in l for l in out), out)
+
+    def test_a_batch_that_never_reached_the_engine_whole_is_not_said_to_have_drawn_no_decision(self):
+        rule = "the first is made at the close of a month's last session, from the morning delivery after it"
+        lines = [re.sub(r"outcome=delivered", "outcome=waiting", l) if OUTCOME in l else l
+                 for l in self.restamped("momentum/1.48.0+abc").read_text().splitlines()]
+        status, out = self.probe_unchained(self.written(lines))
+        self.assertEqual(status, 1, out)
+        self.assertIn("probe: no decision yet: " + rule, out)
+        self.assertFalse(any("drew no decision" in l for l in out), out)
+
     def test_a_negative_net_liquidation_fails_naming_the_field(self):
         journal = self.tampered("account.snapshot", lambda p: p.update(net_liquidation=-5.0))
         status, lines = self.probe_unchained(journal)
@@ -1244,10 +1311,11 @@ class ProbeEvidenceTests(ProbeTests):
 
 
 def _read_groups(path):
-    """The engine log's groups as engine_log reads them, without its record hash chain (for tampered payloads)."""
+    """The engine log's header and groups as engine_log reads them, without its record hash chain (for tampered
+    payloads)."""
     groups, current = [], []
     with open(path, encoding="utf-8") as f:
-        f.readline()
+        header = json.loads(f.readline())
         for n, line in enumerate(f, 2):
             row = json.loads(line)
             if "record" in row:
@@ -1255,7 +1323,7 @@ def _read_groups(path):
             elif "commit" in row and current:
                 groups.append(current)
                 current = []
-    return None, groups
+    return relay.CommittedLog(header, groups, None, (), None)
 
 
 

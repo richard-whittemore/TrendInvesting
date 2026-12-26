@@ -308,3 +308,29 @@ def iter_rows(path, header, key="rows"):
         yield from rows
         fields = {k: v for k, v in whole.items() if k != key}
     header.update(fields)
+
+
+def verify(path, key="rows"):
+    """Checks the recording at ``path`` against its digest, as read does, holding one row of its ``key`` list
+    and CHUNK characters, never the whole file: it accepts and refuses exactly what read does, with the same
+    exception and message. Used where a recording is checked and not used, as when a rerun or another job's
+    write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
+
+    iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
+    Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
+    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. A valid
+    recording not laid out as write lays it out is read whole once, inside iter_rows, and accepted, except
+    one whose record comes first with its fields out of order and a rows list that is not empty: iter_rows
+    streams its rows, refuses it as Corrupt once it finds the order, and it is read whole once, here. A
+    recording is read whole a second time, here, only when the read inside iter_rows refuses it, it holds no
+    rows list, or its record is not an object. The second read follows the first once its exception is
+    dropped, so where iter_rows refused the peak is about one whole read; where a record in write's layout
+    has no rows list it is more, as iter_rows holds the other fields while it reads the file whole."""
+    refused = False
+    try:
+        for _ in iter_rows(path, {}, key):
+            pass
+    except (Corrupt, ValueError, RecursionError, AttributeError):
+        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
+    if refused:
+        read(path)

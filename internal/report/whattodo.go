@@ -153,6 +153,8 @@ var whatToDo = []whatToDoEntry{
 		"Record the expiry date from this account's paper login in reporter.env as YYYY-MM-DD.", nil, nil},
 	{"%s: Flex token %s on %s",
 		"Generate a new token with this account's paper login and update the expiry date in reporter.env.", nil, nil},
+	{"%s: no Flex reading began on the last trading morning (ti-flex@%s.service)",
+		"Read journalctl -u ti-flex@<instance>: if the reader failed before it began, its failed-unit page says why; otherwise unlock the secrets if a boot left them locked, enable the reader's timer again if systemctl list-timers does not list it, then sudo systemctl start ti-flex@<instance> and check it read.", nil, nil},
 	{"%s: the history of earlier runs is unavailable",
 		everyAlertFirst("If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the full text says otherwise; otherwise restore the earlier log as the full text says, before any restart."), nil, nil},
 	{"%s: a restored log looks newer than the current run",
@@ -358,8 +360,8 @@ var whatToDoMatchers = func() []titleMatcher {
 var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
 
 // StateNotSavedTitle is how the title of a page begins when the reporter
-// delivered it after its state folder could not be flushed to disk
-// (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
+// delivered it after its state could not be saved (a write of its state file
+// failed, or its folder could not be flushed to disk) (alerts-and-dashboard.md, the "Reporter state not saved." row). It is the
 // outermost part of the title, since Pushover sends no body; it holds no
 // colon, so a format whose account or host leads still reads the title
 // (whatToDoMatchers).

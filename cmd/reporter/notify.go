@@ -54,13 +54,24 @@ const kindSummary report.Kind = "daily-summary"
 // channel that takes it.
 const kindSummaryNoChannel report.Kind = "daily-summary-no-channel"
 
-// publicNtfy reports whether an ntfy server is the public ntfy.sh relay.
+// publicNtfy reports whether an ntfy server is the public ntfy.sh relay. A
+// trailing dot on the host names the same server, so it is stripped before the
+// comparison. A host with any non-ASCII byte is treated as public too: it may
+// name ntfy.sh once net/http converts it (a Unicode full stop, fullwidth
+// letters), and it cannot be proved otherwise. Any spelling that reaches the
+// public relay is the public relay and never takes the summary
+// (docs/manual/alerts-and-dashboard.md, "The delivery rules").
 func publicNtfy(server string) (bool, error) {
 	u, err := url.Parse(server)
 	if err != nil || u.Host == "" {
 		return false, errors.New("reporter: TI_NTFY_SERVER must be an absolute URL such as https://ntfy.example.org")
 	}
-	host := strings.ToLower(u.Hostname())
+	for i := 0; i < len(u.Host); i++ {
+		if u.Host[i] >= 0x80 {
+			return true, nil
+		}
+	}
+	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	return host == "ntfy.sh" || strings.HasSuffix(host, ".ntfy.sh"), nil
 }
 
@@ -392,13 +403,25 @@ func (e noAnswerError) Unwrap() []error { return []error{e.err, errNoAnswer} }
 // policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
 // policy sends it to every channel due at once, and the caller says why.
 func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, unsavedCorrections ...string) error {
-	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), unsavedCorrections...)
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), nil, unsavedCorrections...)
+}
+
+// deliverNoted is deliver for the account's pages, which say when the
+// reporter's state could not be saved: note is asked at each send, so a
+// page sent after any failed save of the firing says so, including the
+// routing save and one between two channels of this alert (ADR 0019,
+// "Alerting": a page is never withheld, and a state that cannot be saved is
+// said; alerts-and-dashboard.md, "The delivery rules").
+func deliverNoted(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, note func() string) error {
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), note)
 }
 
 // deliverClassified is deliver with the session classification its receipts
 // are kept under (keepReceipt), for a caller that has already routed the
 // alert under a firing's classification and passes a nil policy (pageRun).
-func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, near bool, unsavedCorrections ...string) error {
+// A non-nil note is asked just before each send; a non-empty answer marks
+// that page (withStateNotSaved; deliverNoted).
+func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, near bool, note func() string, unsavedCorrections ...string) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -473,7 +496,13 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if seen[key] {
 			repeat = repeats[key] + 1
 		}
-		err := s.send(a, repeat)
+		page := a
+		if note != nil {
+			if n := note(); n != "" {
+				page = withStateNotSaved(a, n)
+			}
+		}
+		err := s.send(page, repeat)
 		if _, echo := s.(echoOnly); echo {
 			continue
 		}
@@ -609,8 +638,9 @@ const spanFiller byte = 0
 // edges independently of the other occurrences: an account between any two
 // edges, a parsed escape's end or ordinary word boundaries is masked
 // (accountid.Bounded), so one that starts anywhere inside one occurrence and
-// ends at the next is read whole. Overlapping
-// spans merge into one redaction, so none cuts another short.
+// ends at the next is read whole. Strictly overlapping
+// spans merge into one redaction, so none cuts another short; key
+// occurrences that only touch stay separate redactions.
 // Last, a run with an account-shaped tail beside a span is masked
 // (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
 // the bounded pass, that last sweep and merging are linear in the length of text.
@@ -626,16 +656,19 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	}
 	accountPasses([]byte(text), record)
 	// Literal occurrences can overlap, so they are blanked by one sweep of
-	// a running count of the occurrences covering each byte.
+	// a running count of the occurrences covering each byte. Starts and ends
+	// are counted apart so an occurrence that only touches another closes its
+	// group before the next opens ("Account numbers on the phone").
 	if len(extra) > 0 {
-		cover := make([]int, len(text)+1)
+		opens := make([]int, len(text)+1)
+		closes := make([]int, len(text)+1)
 		edge := wordEdges(text)
 		for _, literal := range extra {
 			if literal != "" && len(literal) <= len(text) {
 				matchAccountLiteral(text, literal, func(start, end int) {
 					record(start, end)
-					cover[start]++
-					cover[end]--
+					opens[start]++
+					closes[end]++
 					edge[start], edge[end] = true, true
 				})
 			}
@@ -644,26 +677,28 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		covered := make([]bool, len(text))
 		start, overlap := 0, false
 		for i, open := 0, 0; i <= len(text); i++ {
-			if open == 0 {
-				start = i
-			}
-			if open += cover[i]; open > 0 {
-				bounded[i] = spanFiller
-				covered[i] = true
-				overlap = overlap || open > 1
-			} else if overlap {
-				// Overlapping keys hide internal word boundaries. Include both
-				// adjoining runs in the union, stopping at the next key so each
-				// gap is scanned at most twice ("Account numbers on the phone").
+			if open -= closes[i]; open == 0 && overlap {
+				// Strictly overlapping keys hide internal word boundaries.
+				// Include both adjoining runs in the union, stopping at any
+				// other key, even one that only touches it, so each gap is
+				// scanned at most twice ("Account numbers on the phone").
 				for start > 0 && !covered[start-1] && isWordByte(text[start-1]) {
 					start--
 				}
 				end := i
-				for end < len(text) && (end == i || cover[end] == 0) && isWordByte(text[end]) {
+				for end < len(text) && opens[end] == 0 && isWordByte(text[end]) {
 					end++
 				}
 				record(start, end)
 				overlap = false
+			}
+			if open == 0 {
+				start = i
+			}
+			if open += opens[i]; open > 0 {
+				bounded[i] = spanFiller
+				covered[i] = true
+				overlap = overlap || open > 1
 			}
 		}
 		// Every byte inside an occurrence is masked anyway, so an account may

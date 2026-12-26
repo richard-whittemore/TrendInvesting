@@ -397,6 +397,31 @@ class ActionsTest(unittest.TestCase):
             self.assertEqual(opener.requests, [])
 
 
+    def test_a_corrupt_window_another_job_records_first_is_refused(self):
+        sp = {"status": "OK", "results": [dict(id="SA", ticker="A", execution_date="2026-03-10",
+                                               split_from=1, split_to=2)]}
+        dv = {"status": "OK", "results": [dict(id="DA", ticker="A", ex_dividend_date="2026-03-12",
+                                               currency="USD", cash_amount=0.5)]}
+        with tempfile.TemporaryDirectory() as d:
+            client, _, _ = make_client(sp, dv)
+            fetch = client.all_dividends
+
+            def racing_fetch(first, last):
+                pages = fetch(first, last)
+                other = write_window(d, "dividends", "2026-03-01", "2026-03-27", [{"id": "DB", "ticker": "B"}])
+                with open(other) as f:
+                    doc = json.load(f)
+                doc["record"]["rows"][0]["ticker"] = "C"
+                with open(other, "w") as f:
+                    json.dump(doc, f, sort_keys=True)
+                return pages
+            client.all_dividends = racing_fetch
+            with self.assertRaises(record.Corrupt) as cm:
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(str(cm.exception), os.path.join(d, "dividends_2026-03-01_2026-03-27.json"))
+            self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
+
+
 class SettleTest(unittest.TestCase):
     def test_backfill_refuses_a_session_that_has_not_settled(self):
         day = D(2026, 3, 27)

@@ -29,12 +29,12 @@ type saleRun struct {
 	groups [][]journal.Entry
 }
 
-const saleRunVersion = "boost/" + targetweight.RulesVersion + "+test"
+const saleRunVersion = "boost/" + targetweight.BoostRulesVersion + "+test"
 
 // runVersion is the composed strategy version a synthetic run of strategy
 // stamps on its log's header and records (ADR 0016).
 func runVersion(strategy string) string {
-	return strategy + "/" + targetweight.RulesVersion + "+test"
+	return strategy + "/" + targetweight.BoostRulesVersion + "+test"
 }
 
 // saleAccount is a synthetic paper account.

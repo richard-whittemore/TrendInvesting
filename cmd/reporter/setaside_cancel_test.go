@@ -248,14 +248,14 @@ func TestACountRefusedAgainWhileTheCancelIsPendingPagesOnNtfyAndPushover(t *test
 	// The desk answers again; the retried cancel stops only the ended
 	// incident's emergency, never the new page's.
 	desk.set(false, false)
+	from := len(desk.events())
 	_ = lb.fireAt(withinTheReceiptsLife(2))
-	for _, e := range desk.events() {
-		if e == "cancel "+second[0] {
-			t.Fatalf("the retried cancel cancelled the new incident's emergency %s (desk %v)", second[0], desk.events())
-		}
+	retried := desk.events()[from:]
+	if slices.Contains(retried, "cancel "+second[0]) {
+		t.Fatalf("the retried cancel cancelled the new incident's emergency %s (retry %v)", second[0], retried)
 	}
-	if !slices.Contains(desk.events(), "cancel "+first[0]) {
-		t.Fatalf("the retried cancel never reached the ended incident's emergency %s (desk %v)", first[0], desk.events())
+	if !slices.Contains(retried, "cancel "+first[0]) {
+		t.Fatalf("the retried cancel never reached the ended incident's emergency %s (retry %v)", first[0], retried)
 	}
 	if got := lb.asideReceiptIDs(); !slices.Equal(got, second) {
 		t.Fatalf("after the retried cancel: receipts %v kept, want only the new incident's %v", got, second)
@@ -394,8 +394,18 @@ func TestTheSetAsideEndDropsTheObservedAndEscalationRecords(t *testing.T) {
 	if err := os.WriteFile(lb.path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Control: with the count still refused the incident is not over, so a
+	// firing keeps both records.
+	if err := lb.fire(4); err == nil {
+		t.Fatal("want the firing under the still-refused count to fail")
+	}
+	for _, k := range seeded {
+		if _, kept := lb.state().Sent[k]; !kept {
+			t.Fatalf("a firing under the still-refused count dropped %q", k)
+		}
+	}
 	lb.setCount(posted)
-	if err := lb.fire(4); err != nil {
+	if err := lb.fire(5); err != nil {
 		t.Fatalf("firing after the count was corrected: %v", err)
 	}
 	for _, k := range seeded {
