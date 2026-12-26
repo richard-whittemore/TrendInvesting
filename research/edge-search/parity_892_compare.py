@@ -41,10 +41,12 @@ writes, a NaN or Infinity constant), the checkout has any local change
 (untracked files, ignored Go sources, assume-unchanged or skip-worktree
 entries included) before or after the build, or HEAD moves during it (the
 report records the commit compared), the caller sets GOFLAGS or
-GOEXPERIMENT, or the comparator
+GOEXPERIMENT or go env -json reports GOFLAGS, GOEXPERIMENT, GOTOOLCHAIN,
+CGO_ENABLED, GOAMD64 or GOARM64 other than its default, or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
 AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
-through a symlink, inside the repository or over a file already rendered,
+through a symlink, inside the repository (in any letter case of its
+name on a case-insensitive volume) or over a file already rendered,
 and then writes no file at all. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
@@ -58,6 +60,7 @@ GOMAXPROCS=3 and GOFLAGS=-p=2, the shared machine's limits, and GOWORK=off.
 import argparse
 import ast
 import datetime
+import functools
 import io
 import json
 import os
@@ -111,7 +114,21 @@ class InputError(Exception):
 
 def _inside_repo(path):
     path, root = os.path.realpath(path), os.path.realpath(ROOT)
-    return path == root or path.startswith(root + os.sep)
+    if path == root or path.startswith(root + os.sep):
+        return True
+    # A case-insensitive volume (the Mac's) names the checkout in any
+    # letter case: an existing folder on the path that is the checkout
+    # itself (os.path.samefile) puts the path inside it.
+    while True:
+        try:
+            if os.path.samefile(path, root):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
 
 
 def _refuse(why):
@@ -572,14 +589,27 @@ _GO_INPUTS = re.compile(r"(^|/)(go\.mod|go\.sum|go\.work(\.sum)?|[^/]*\.go)$")
 #: Caller settings that would change what go build compiles; refused rather
 #: than cleared, so the run that is recorded is the one the operator set up.
 _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
+#: Settings that change the compiled code however they are set (the shell,
+#: go env -w); refused when go reports any other than its default.
+_GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64",
+                "GOARCH", "GOOS")
 
 
-def source_check(out, git=_git, environ=None):
-    """Records and returns the commit cmd/parity is built from; an
+def source_check(out, git=_git, environ=None, go=None, version=None):
+    """The commit source_state returns; see it."""
+    return source_state(out, git=git, environ=environ, go=go, version=version)[0]
+
+
+def source_state(out, git=_git, environ=None, go=None, version=None):
+    """Records and returns the commit cmd/parity is built from and the Go
+    toolchain line that builds it, as (commit, toolchain); an
     InputError when git cannot say, the tree has any local change (untracked
     files included), an ignored file go build would read (a .go file,
     go.mod, go.sum, go.work), an index entry marked assume-unchanged or
-    skip-worktree, or the caller sets GOFLAGS or GOEXPERIMENT. The report
+    skip-worktree, the caller sets GOFLAGS or GOEXPERIMENT, or go env -json
+    reports any of _GO_SETTINGS other than its default, or go cannot name
+    its version. The report also records the Go version and GOROOT, so the
+    compiler is part of the evidence. The report
     would then name a commit that is not the code compared, and the record
     of a run must be the evidence itself (AGENTS.md rule 6; the runbook,
     "Step 5"). The whole tree is checked: the build compiles packages beyond
@@ -590,6 +620,14 @@ def source_check(out, git=_git, environ=None):
     if set_env:
         raise InputError("unset {} before comparing: it changes what go build compiles".format(
             " and ".join(set_env)))
+    go = functools.partial(_go_settings, environ=environ) if go is None else go
+    version = functools.partial(_go_version, environ=environ) if version is None else version
+    chosen, default = go(False), go(True)
+    odd = [name for name in _GO_SETTINGS if chosen.get(name) != default.get(name)]
+    if odd:
+        raise InputError("go reports {} other than its default (a shell variable or go env -w): it changes "
+                         "what go build compiles".format(" and ".join(odd)))
+    toolchain = version()
     try:
         status, sha = git(["rev-parse", "HEAD"])
         changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
@@ -612,16 +650,67 @@ def source_check(out, git=_git, environ=None):
         raise InputError("index entries marked assume-unchanged or skip-worktree:\n" + "\n".join(hidden))
     sha = sha.strip()
     print("cmd/parity source: commit {}".format(sha), file=out)
-    return sha
+    print("cmd/parity toolchain: {}".format(toolchain), file=out)
+    return sha, toolchain
 
 
-def source_unchanged(sha, git=_git, environ=None):
-    """The check of source_check again, after the build: an InputError when
-    the tree is no longer clean or HEAD is no longer sha, as the build may
-    then have compiled code other than the commit recorded."""
-    now = source_check(io.StringIO(), git=git, environ=environ)
+def _go_env(names, environ, clean):
+    """go env -json of names, read in environ (default os.environ), or, with
+    clean, in it without the _GO_SETTINGS and without the go env -w file
+    (GOENV=off). The wait is the build's: the first go run may download the
+    go.mod toolchain. An InputError when go cannot say."""
+    env = dict(os.environ if environ is None else environ)
+    # As go_build_command: no go.work selects another toolchain or settings
+    # than the build uses.
+    env["GOWORK"] = "off"
+    if clean:
+        for name in _GO_SETTINGS:
+            env.pop(name, None)
+        env["GOENV"] = "off"
+    try:
+        p = subprocess.run(["go", "env", "-json"] + list(names), cwd=ROOT, env=env,
+                           capture_output=True, text=True, encoding="utf-8", errors="backslashreplace",
+                           timeout=BUILD_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise InputError("go could not be run to read its settings: {}".format(e))
+    try:
+        found = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise InputError("go env -json could not be read: {}".format((p.stdout + p.stderr).strip()[:200]))
+    return found
+
+
+def _go_settings(clean, environ=None):
+    """What go env -json says of the _GO_SETTINGS in environ (default
+    os.environ), or, with clean, in an environment without them and without
+    the go env -w file: the defaults."""
+    return _go_env(_GO_SETTINGS, environ, clean)
+
+
+def _go_version(environ=None):
+    """The Go version, target and GOROOT go env -json reports in environ, as one
+    line for the report; an InputError when go cannot say."""
+    found = _go_env(("GOVERSION", "GOROOT", "GOOS", "GOARCH"), environ, False)
+    names = [found.get(n) for n in ("GOVERSION", "GOROOT", "GOOS", "GOARCH")]
+    if not all(isinstance(v, str) and v for v in names):
+        raise InputError("go env -json named no GOVERSION, GOROOT, GOOS and GOARCH: {!a}".format(found))
+    return "{} {}/{} (GOROOT {})".format(names[0], names[2], names[3], names[1])
+
+
+def source_unchanged(sha, toolchain, git=_git, environ=None, go=None, version=None):
+    """The check of source_state again, after the build: an InputError when
+    the tree is no longer clean, a Go setting is no longer its default, HEAD
+    is no longer sha or the Go version and GOROOT are no longer toolchain, as
+    the build may then have compiled code other than the commit recorded, or
+    with another compiler than the one recorded."""
+    now, now_toolchain = source_state(io.StringIO(), git=git, environ=environ, go=go, version=version)
     if now != sha:
         raise InputError("HEAD changed during the build: {} recorded, {} now".format(sha, now))
+    if now_toolchain != toolchain:
+        raise InputError("the Go toolchain changed during the build: {} recorded, {} now".format(
+            toolchain, now_toolchain))
 
 
 def compare(directory, pair, calendar, runner, out):
@@ -717,12 +806,12 @@ def main(argv):
         print("wrote {}".format(a.out))
         return 0
     try:
-        sha = source_check(sys.stdout)
+        sha, toolchain = source_state(sys.stdout)
     except InputError as e:
         print("INPUT ERROR: {}".format(e))
         print("Overall: FAIL (input)")
         return 2
-    runner = GoRunner(after_build=lambda: source_unchanged(sha))
+    runner = GoRunner(after_build=lambda: source_unchanged(sha, toolchain))
     try:
         return compare(a.dir, a.pair, a.calendar, runner, sys.stdout)
     finally:
