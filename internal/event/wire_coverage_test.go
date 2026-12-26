@@ -531,8 +531,8 @@ func checkGoTest(repo fs.FS, entry wireEntry) error {
 }
 
 // checkPythonTest checks that entry's Python test itself runs the contract
-// program with go run and passes it -require-all-kinds, so a stream that
-// drops a kind fails the test.
+// program with go run and passes it -require-all-kinds as an element of that
+// same argv list, so a stream that drops a kind fails the test.
 func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	file, test, _ := strings.Cut(entry.test, ":")
 	raw, err := fs.ReadFile(repo, file)
@@ -562,10 +562,12 @@ func checkPythonTest(repo fs.FS, entry wireEntry) error {
 	if !inside {
 		return fmt.Errorf("%s defines no %s", file, test)
 	}
-	if !strings.Contains(body.String(), `["go", "run", "./`+entry.fixture+`"`) || strings.Contains(body.String(), "skipTest(") {
+	_, argv, ran := strings.Cut(body.String(), `["go", "run", "./`+entry.fixture+`"`)
+	if !ran || strings.Contains(body.String(), "skipTest(") {
 		return fmt.Errorf("%s does not run %s", entry.test, entry.fixture)
 	}
-	if !strings.Contains(body.String(), `"-require-all-kinds"`) {
+	argv, _, _ = strings.Cut(argv, "]")
+	if !strings.Contains(argv, `"-require-all-kinds"`) {
 		return fmt.Errorf("%s does not pass %s -require-all-kinds", entry.test, entry.fixture)
 	}
 	return nil
@@ -666,6 +668,7 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "contract without the type", entry: program, files: map[string]string{"fixtures/contract.go": strings.Replace(contract, "CostEventType", "FillEventType", 1)}, want: "does not decode event.CostEventType"},
 		{name: "contract the test does not run", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "run([", "# run([", 1)}, want: "does not run fixtures/contract.go"},
 		{name: "contract the test runs without requiring every kind", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "-require-all-kinds", "-quiet", 1)}, want: "-require-all-kinds"},
+		{name: "contract the test requires every kind only in a trailing comment", entry: program, files: map[string]string{"fixtures/test_cost.py": strings.Replace(runs, "\"-require-all-kinds\"])", "\"-quiet\"])  # was \"-require-all-kinds\"", 1)}, want: "-require-all-kinds"},
 		{name: "uncounted gap", entry: wireEntry{knownGap: "x"}, want: "holds 1 known gaps, wireGaps says 0"},
 		{name: "closed gap still counted", entry: covered, gaps: 1, want: "holds 0 known gaps, wireGaps says 1"},
 		{name: "gap with a fixture", entry: wireEntry{knownGap: "x"}, gaps: 1, files: map[string]string{"adapter/ibkr/tests/testdata/cost.json": "[" + record + "]"}, want: "is recorded in adapter/ibkr/tests/testdata/cost.json"},
