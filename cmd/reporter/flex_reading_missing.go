@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,12 +10,15 @@ import (
 )
 
 // flexReadingStep pages once when an enabled Flex reader began no reading on
-// a trading morning, the case its failed unit cannot page (a start systemd
-// refused), and resolves the page once a reading has begun
-// (docs/manual/reconciliation.md, "When no reading ran"). The readers enabled
-// are those whose token expiry the reporter tracks (flexExpiryDates).
+// the last trading morning, and resolves the page once a reading has begun
+// (docs/manual/reconciliation.md, "When no reading ran"). A start systemd
+// refused fails no unit, so this is its only page; a reader that failed
+// before it wrote its status file also fails its unit, so this page may come
+// with that failed-unit page. The readers enabled are the fixed flexReaders,
+// checked even when reporter.env cannot be loaded (ADR 0019: a configuration
+// fault cannot hide capital-safety alerts).
 func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
-	if _, enabled := p.flexExpiry[instance]; !enabled || ledger == "" {
+	if !slices.Contains(flexReaders, instance) || ledger == "" {
 		return nil
 	}
 	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at); missing {

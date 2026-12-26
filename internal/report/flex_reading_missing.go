@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -11,8 +12,9 @@ import (
 )
 
 // KindFlexReadingMissing is a trading morning with no Flex reading begun:
-// the reader never started, so no failed unit could page
-// (docs/manual/reconciliation.md, "When no reading ran").
+// the reader never started (a start systemd refused, or its timer not
+// running) or failed before it wrote its status file, which its failed unit
+// pages too (docs/manual/reconciliation.md, "When no reading ran").
 const KindFlexReadingMissing Kind = "flex-reading-missing"
 
 // flexReadingDeadlineHour is the New York hour by which every account's
@@ -32,14 +34,18 @@ func FlexReadingMissingKey(instance string) string {
 // deadline has no reading begun: the status file's checked_at is before that
 // day in New York. A reading that began, whatever its end, is not this
 // alert: a set-aside reading fails its unit, which pages. No status file,
-// one that cannot be read as the reader writes it, or a day the calendar
-// cannot place is no proof of a reading (AGENTS.md: fail closed).
+// one that cannot be read as the reader writes it, one stamped after now (a
+// clock that stepped back, or a file restored or edited), a ledger outside
+// the flex/<instance> folder (as LoadCashLedgerFor refuses), or a day the
+// calendar cannot place is no proof of a reading (AGENTS.md: fail closed).
 func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, error), now time.Time) (Alert, bool) {
 	day, err := dueMorning(now)
 	why := ""
 	switch {
 	case err != nil:
 		why = fmt.Sprintf("the trading calendar cannot place this morning (%v)", err)
+	case filepath.Base(filepath.Dir(ledger)) != instance:
+		why = fmt.Sprintf("its ledger folder belongs to %s, not %s", filepath.Base(filepath.Dir(ledger)), instance)
 	default:
 		raw, rerr := readFile(ledger + flexStatusSuffix)
 		switch {
@@ -51,7 +57,9 @@ func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, 
 			status, derr := event.DecodeFlexStatus(raw, instance)
 			if derr != nil {
 				why = "its status file is not as the reader writes it"
-			} else if checked := status.CheckedAt.In(nysecalendar.NewYork); checked.Before(day) {
+			} else if checked := status.CheckedAt.In(nysecalendar.NewYork); checked.After(now) {
+				why = "its last reading began " + checked.Format("2006-01-02 15:04") + " New York, after this firing's clock, so it proves no reading"
+			} else if checked.Before(day) {
 				why = "its last reading began " + checked.Format("2006-01-02 15:04") + " New York, none since"
 			}
 		}
@@ -59,12 +67,16 @@ func FlexReadingMissing(instance, ledger string, readFile func(string) ([]byte, 
 	if why == "" {
 		return Alert{}, false
 	}
+	by := "By 09:00 New York on the last trading day"
+	if err == nil {
+		by = "By 09:00 New York on " + day.Format(time.DateOnly)
+	}
 	return Alert{
 		Key: FlexReadingMissingKey(instance), Kind: KindFlexReadingMissing, Severity: Urgent,
 		AccountID: instance, At: now,
-		Title: fmt.Sprintf("%s: no Flex reading began this trading morning (ti-flex@%s.service)", instance, instance),
-		Body: fmt.Sprintf("By 09:00 New York the Flex reader should have begun a reading; %s. Deposits, withdrawals, costs and the executions proof are not being read. The likeliest cause is the secrets locked after a boot (systemd refuses the start) or its timer not running. See docs/manual/reconciliation.md, \"When no reading ran\".",
-			why),
+		Title: fmt.Sprintf("%s: no Flex reading began on the last trading morning (ti-flex@%s.service)", instance, instance),
+		Body: fmt.Sprintf("%s, the Flex reader should have begun a reading; %s. Deposits, withdrawals, costs and the executions proof are not being read. The cause is the secrets locked after a boot (systemd refuses the start), its timer not running, or the reader failing before it wrote its status file; that last one fails its unit, so this page may come with the reader's failed-unit page: read journalctl -u ti-flex@%s first. See docs/manual/reconciliation.md, \"When no reading ran\".",
+			by, why, instance),
 	}, true
 }
 

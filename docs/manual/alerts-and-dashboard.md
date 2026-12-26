@@ -287,7 +287,7 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: Flex token expiry date <problem>` | Class: operational. Routine, never paged |
 | `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out |
-| `<account>: no Flex reading began this trading morning (ti-flex@<account>.service)` | Class: capital-safety. Urgent, paged once per episode; the program's rule has no entry for its kind, so it takes the default |
+| `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. Urgent, paged once per episode; the program's rule has no entry for its kind, so it takes the default |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: a log in the engine's folder repeats a key` | Class: capital-safety. Urgent; the program's rule has no entry for its kind, so it takes the default |
@@ -453,7 +453,7 @@ account.
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
 | [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. A missing or invalid date gets one notice per problem |
-| No Flex reading began ([reconciliation](reconciliation.md), "When no reading ran") by 09:00 New York on a trading day, for Boost or the Traditional IRA | urgent | account: once while no reading begins; resolved once one has begun, and a later morning with none is a new alert |
+| No Flex reading began ([reconciliation](reconciliation.md), "When no reading ran") by 09:00 New York on the last trading day, for Boost or the Traditional IRA, checked at every firing; a status file missing, unreadable or not as the reader writes it pages at any firing, whatever the day or hour, and a page still open stays open over a weekend or holiday | urgent | account: once while no reading begins; resolved once one has begun, and a later trading morning with none is a new alert |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
 The table leaves out the alerts about the server and about the reporter's own
@@ -3484,7 +3484,7 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
 | `<account>: Flex token expiry date <problem>` | Class: operational. routine once per problem, never paged | [Flex token expiry](reconciliation.md#flex-token-expiry) |
 | `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry | [Flex token expiry](reconciliation.md#flex-token-expiry) |
-| `<account>: no Flex reading began this trading morning (ti-flex@<account>.service)` | Class: capital-safety. urgent, once per episode | [reconciliation](reconciliation.md), "When no reading ran" |
+| `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. urgent, once per episode | [reconciliation](reconciliation.md), "When no reading ran" |
 | `<account>: the history of earlier runs is unavailable` | Class: operational. routine | this chapter, below |
 | `<account>: a restored log looks newer than the current run` | Class: operational. routine | this chapter, below |
 | `<account>: a log in the engine's folder repeats a key` | Class: capital-safety. urgent | this chapter, below |

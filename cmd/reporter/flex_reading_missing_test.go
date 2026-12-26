@@ -19,7 +19,11 @@ func flexReadingFiring(t *testing.T, instance string) func(at time.Time, status 
 	t.Helper()
 	withBaseline(t)
 	dir := t.TempDir()
-	ledger := dir + "/cash-movements.jsonl"
+	// The ledger sits in the flex/<instance> folder, as on the server.
+	ledger := dir + "/flex/" + instance + "/cash-movements.jsonl"
+	if err := os.MkdirAll(dir+"/flex/"+instance, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", dir + "/state.json",
 		"-channel", "ntfy,pushover", "-account", instance, "-cash-ledger", ledger}
 	config := dir + "/reporter.env"
@@ -124,5 +128,35 @@ func TestFlexReadingSetAsideTodayIsNotNeverRan(t *testing.T) {
 	status := `{"state":"set-aside","checked_at":"` + nyAt(2026, 10, 23, 5, 30).UTC().Format(time.RFC3339) + `"}` + "\n"
 	if got := emergencies(fire(nyAt(2026, 10, 23, 9, 30), status)); len(got) != 0 {
 		t.Errorf("want no page, got %v", got)
+	}
+}
+
+// A reporter.env the reporter cannot load fails the firing but still checks
+// the tracked readers, so a fault in that file cannot withhold the page
+// (ADR 0019: a configuration fault cannot hide capital-safety alerts).
+func TestFlexReadingPagesWhenThePagingPolicyCannotLoad(t *testing.T) {
+	withBaseline(t)
+	dir := t.TempDir()
+	ledger := dir + "/flex/boost/cash-movements.jsonl"
+	if err := os.MkdirAll(dir+"/flex/boost", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, ledger+".status.json", readStatus(nyAt(2026, 10, 22, 5, 30), "20261021"))
+	config := dir + "/reporter.env"
+	writeFileT(t, config, "TI_FLEX_EXPIRY_BOOST=2027-12-31\nnot a setting\n")
+	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-state", dir + "/state.json",
+		"-channel", "ntfy,pushover", "-account", "boost", "-cash-ledger", ledger}
+	get := env(map[string]string{
+		"TI_REPORTER_CONFIG":       config,
+		"TI_IBKR_MAINTENANCE_FILE": "../../deploy/etc/ibkr-maintenance.json.example",
+		"TI_NTFY_TOPIC":            "synthetic", "TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic",
+	})
+	r := &relay{sent: map[string][]string{}}
+	at := nyAt(2026, 10, 23, 9, 30)
+	if err := run(args, get, func() time.Time { return at }, io.Discard, &http.Client{Transport: r}); err == nil {
+		t.Fatal("a reporter.env that cannot be loaded must fail the firing")
+	}
+	if got := emergencies(r); len(got) != 1 || !strings.Contains(got[0].Get("title"), "ti-flex@boost") {
+		t.Errorf("want the reader's page despite the configuration fault, got %v", got)
 	}
 }
