@@ -710,6 +710,67 @@ recorded in the state file with how many repeats that channel has taken. A
 state file written by an earlier reporter has no send times, so its
 unacknowledged alerts repeat once at the next run.
 
+## When an incident ends
+
+The heartbeat is to hold its ping while a capital-safety incident is open
+(the broader rule under "Maintenance windows" below, not built yet). For that,
+the reporter has a lifecycle fold that says, for each alert it builds from the
+current run's log, whether its incident is still open. It is not wired to the
+heartbeat yet, and it changes no delivery, repeat or dashboard behaviour.
+
+Each alert carries a lifecycle class, and the fold reads it so:
+
+- **Unlisted** (no class set, or a class the fold does not name): open. It
+  fails closed. Every alert not named below is unlisted for now, so it is open.
+- **Own end**: open until the reporter reads the family's own ending record.
+  An acknowledgement never ends it. A margin-cushion alarm is of this class:
+  it ends when the account's next margin-alarm record comes; a `clear` record
+  is a notice; another account's record ends nothing and is itself open.
+- **Own end or acknowledgement**: as own end, and also ended by an
+  acknowledgement (below), so you can end a held ping without selling shares.
+  - A Boost withheld or missing-data run ends on a later Boost decision with
+    outcome decided for the account, of a later session than the run's
+    start; that decision ends every earlier run. A run withheld for
+    `insufficient-trend-history` is routine while the history fills and is a
+    notice, never open. Every other reason is open, including any added later.
+  - A pending cash read for information ends when a result for its own input
+    decides it.
+  - A momentum sell that ended unsold ends when a later rebalance session is
+    decided (the same rule that marks its page history). Its record's
+    position is not carried yet, so for now no acknowledgement ends it.
+- **Acknowledgement**: no record ends it. An order refused, no recorded mark,
+  a sale withheld for a stale snapshot, an order rejected while Boost buys are
+  stopped or a replan withheld, a sale refused or to be done by hand, and a
+  failed sale back to 98% are of this class. Open until you acknowledge it.
+  A failed sale whose log shows it complete after IBKR reported is a notice.
+- **Repeat**: a repeating alert. Open until you acknowledge it.
+- **Standing**: open while the state at start names it. An acknowledgement
+  never ends it.
+- **Notice** and **operational**: never open.
+
+An acknowledgement ends an incident only when it is an
+`operator.alert.acknowledged` for the alert's own account, names the alert's
+key, and is recorded in the log after the record that opened the incident. An
+acknowledgement recorded before the incident does not end it, and one for an
+alert whose opening record the reporter cannot place ends nothing. The fold
+reads the acknowledgement records itself, so this does not depend on the
+dashboard's "Acknowledged" flag, which some alerts never get. An
+acknowledgement the reporter cannot read is an error: no ping.
+
+Stated limits:
+
+- A fresh run's log starts clean. An incident raised in an earlier run's log
+  is not seen; the approval the engine applied ended it, except Degraded or
+  Halted, which the state at start carries forward.
+- A sale back to 98% released for sending (`sale-sent:`) is unlisted for now,
+  so it stays open. Once classed it stays open until the log shows it
+  complete or its successor (a failed or refused sale) is raised, or until you
+  acknowledge it. Retiring the sale does not end it: acknowledge its
+  `sale-sent:` key.
+- In a log written before target-weight rules 1.46.0 the engine left no
+  refusal mark on a broker snapshot, so there a refused later snapshot still
+  ends the snapshot pages.
+
 ## When the reporter runs
 
 The reporter checks the log only when it runs. On the server
