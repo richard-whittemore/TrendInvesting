@@ -845,9 +845,13 @@ valid_build_identity() {
     LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
 }
 
-# build_stamp FILE prints the one distinct linker identity or fails with
-# a reason (docs/manual/server.md, "Installing a build"). Check the status
-# before using the output. Keep provision.sh and release.sh in step.
+# build_stamp FILE prints the one distinct linker identity and returns 0.
+# On failure it returns 1 and prints the reason (none, malformed, or more
+# than one distinct stamp) only when the file was readable and its stamps
+# were judged; an unreadable file or a failed tr, grep, sed or sort step
+# returns 1 with no output (docs/manual/server.md, "Installing a build").
+# Check the status before using the output. Keep provision.sh and release.sh
+# in step.
 build_stamp() {
   local -x LC_ALL=C
   local stamps malformed values
@@ -1192,8 +1196,17 @@ $busy"
   # (deploy/mac-mini/test-container.sh).
   local operator_ok=0
   if test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && test -f "$snapshot/operator"; then
-    local op_stamp='' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
-    op_stamp=$(build_stamp "$snapshot/operator") || op_stamp=
+    local op_stamp='' op_desc='no build stamp' eng_stamp='' eng_file=$bin/ti-engine build_file=$bin/BUILD build_seen
+    if op_stamp=$(build_stamp "$snapshot/operator"); then
+      op_desc="build $op_stamp"
+    else
+      # build_stamp's reason, when it gave one, says why the stamp was refused.
+      case $op_stamp in
+        malformed) op_desc='a malformed build stamp' ;;
+        'more than one distinct stamp') op_desc='more than one distinct build stamp' ;;
+      esac
+      op_stamp=
+    fi
     if test -n "$new_build"; then
       eng_file=$snapshot/ti-engine
       build_file=$dist/BUILD
@@ -1212,7 +1225,7 @@ $busy"
       local eng_desc=none
       if test -e "$eng_file"; then eng_desc=${eng_stamp:+build }${eng_stamp:-one with no build stamp}; fi
       if test -e "$eng_file" && test "$eng_stamp" != "$build_seen"; then eng_desc="$eng_desc; $build_file is $build_seen"; fi
-      log "operator in $dist is ${op_stamp:+build }${op_stamp:-no build stamp}, but the engine it would run beside is $eng_desc; operator left as it is (docs/manual/server.md, \"Installing a build\")"
+      log "operator in $dist is $op_desc, but the engine it would run beside is $eng_desc; operator left as it is (docs/manual/server.md, \"Installing a build\")"
     fi
   fi
   # The reporter unit installed below names the host watch units, and a

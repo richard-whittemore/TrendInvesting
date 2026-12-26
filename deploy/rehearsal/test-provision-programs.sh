@@ -1017,6 +1017,18 @@ run_services
 operator_kept 'operator with no build stamp'
 grep -Fq 'operator in '"$work/dist"' is no build stamp, but' "$work/out" || fail "missing unstamped-operator diagnostic: $(cat "$work/out")"
 cp "$work/stamped-operator" "$work/dist/operator"
+# f2. The skip log names why the stamp was refused, not only that it was.
+reset_operator
+stage_operator 'bad/stamp'
+run_services
+operator_kept 'operator with a malformed build stamp'
+grep -Fq 'operator in '"$work/dist"' is a malformed build stamp, but' "$work/out" || fail "missing malformed-stamp diagnostic: $(cat "$work/out")"
+reset_operator
+stage_operator 'one-build'
+printf '\000buildinfo.Version=two-build\000' >>"$work/dist/operator"
+run_services
+operator_kept 'operator with two distinct build stamps'
+grep -Fq 'operator in '"$work/dist"' is more than one distinct build stamp, but' "$work/out" || fail "missing two-stamp diagnostic: $(cat "$work/out")"
 # g. If BUILD is only a stamp prefix, services must leave both programs alone
 # (docs/manual/server.md, "Installing a build").
 mv "$work/dist/ti-engine" "$work/staged-engine"
