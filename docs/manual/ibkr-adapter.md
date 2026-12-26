@@ -510,9 +510,11 @@ sell and still agree. Because that evidence (the rows and the final list's
 own "finished") can arrive only after the final list, the adapter waits
 after the final list until no open-order row or "finished" has come for 2
 seconds, as the start's reconciliation does, and counts any stray that
-arrives in that wait too. A link that is never quiet within 10 seconds is
-dropped and made again, and nothing is sent. Such an attempt is withheld
-like a list that disagrees, below. The final list must also show the same working orders as the
+arrives in that wait too. An attempt with a stray is withheld like a list
+that disagrees, below, on a link that stays up. A link that is never quiet
+within 10 seconds, or that goes during the wait, is a different case: it is
+a cut-off reading, the link is dropped and made again, and nothing is sent
+until a fresh read is complete and reconciled. The final list must also show the same working orders as the
 account reads, with the same side, symbol and quantity, because a sale is
 sized net of the working sells. If it shows a sell the account reads did
 not, or no longer shows one they did, or shows a different quantity, no

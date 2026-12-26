@@ -1889,6 +1889,42 @@ class PostCloseTests(unittest.TestCase):
         self.assertTrue(loop.ready())
         self.assertIn("with no list outstanding", self.episode()["reason"])
 
+    def test_a_link_lost_while_pumped_quiet_after_the_last_list_sends_no_snapshot(self):
+        # ADR 0019 (one cutoff): the link going while the last list's late messages are awaited voids the reading.
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        resync, dropped = loop.conn.resync_open_orders, []
+
+        def lost_while_pumped():
+            if not dropped:
+                dropped.append(True)
+                self.fake.drop()
+            return resync()
+
+        with mock.patch.object(loop.conn, "resync_open_orders", lost_while_pumped):
+            loop.step()
+        self.assertEqual(dropped, [True], "the snapshot never pumped the link quiet")
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_a_link_never_quiet_after_the_last_list_is_dropped_and_sends_no_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): the pump is bounded; a link never quiet is dropped.
+        loop = self.loop()
+        loop.start()
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+
+        def tick():
+            loop._monotonic.now += 1.5
+        self.fake.never_quiet_after_executions = tick
+        loop.step()
+        self.assertIsNone(self.fake.never_quiet_after_executions, "the attempt never read its last list")
+        self.assertEqual(loop.conn.last_drop_reason, "open-orders-never-quiet")
+        self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertEqual(loop.outbox.load(), [])
+
     def test_a_stray_end_during_the_first_read_alone_withholds_the_snapshot(self):
         # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are
         # clean and agree; only the stray count since the attempt's first read shows the first read was touched.

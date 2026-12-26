@@ -194,6 +194,11 @@ class FakeTWS(TWSApi):
         # broker read), one each time the adapter waits; then it clears.
         self.shift_by_one_end = False
         self._shifted = []
+        # While set, after the next reqExecutions (the last list of a broker
+        # read) stray open-order ends keep arriving, one each time the
+        # adapter waits, each after this hook has moved the clock on, so
+        # the link is never quiet; then it clears.
+        self.never_quiet_after_executions = None
         # Answers still to come, one arriving each time the adapter waits
         # with nothing else left to take.
         self._later = deque()
@@ -500,6 +505,9 @@ class FakeTWS(TWSApi):
             self.shift_by_one_end = False
             self._later.extend(self._shifted + [self.callbacks.open_order_end])
             self._shifted = []
+        if self.never_quiet_after_executions is not None:
+            self.later_hook, self.never_quiet_after_executions = self.never_quiet_after_executions, None
+            self._later.extend([self.callbacks.open_order_end] * 20)
 
     # -- market data -----------------------------------------------------
     def req_mkt_data(self, req_id, contract_):

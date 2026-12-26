@@ -293,9 +293,41 @@ class ExtraSnapshotTests(unittest.TestCase):
             loop.step()
         self.assertFalse(self.fake.shift_by_one_end, "the attempt never read its last list")
         self.assertIn("with no list outstanding", "\n".join(logged.output))
-        for snap in self.full():
-            self.assertEqual([o["broker_order_id"] for o in snap["payload"]["open_orders"]], ["order:12:7"])
+        snap, = self.full()
+        self.assertEqual([o["broker_order_id"] for o in snap["payload"]["open_orders"]], ["order:12:7"])
         self.assertTrue(loop.ready())
+
+    def test_a_link_lost_while_pumped_quiet_after_the_last_list_sends_no_urgent_snapshot(self):
+        # ADR 0019 (one cutoff): the link going while the last list's late messages are awaited voids the reading.
+        loop = self.started()
+        self.withheld_only(loop)
+        resync, dropped = loop.conn.resync_open_orders, []
+
+        def lost_while_pumped():
+            if not dropped:
+                dropped.append(True)
+                self.fake.drop()
+            return resync()
+
+        with mock.patch.object(loop.conn, "resync_open_orders", lost_while_pumped):
+            loop.step()
+        self.assertEqual(dropped, [True], "the snapshot never pumped the link quiet")
+        self.assertEqual((self.full(), self.planned()), ([], []))
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_a_link_never_quiet_after_the_last_list_is_dropped_and_sends_no_urgent_snapshot(self):
+        # ADR 0019 (a list not read in full is unread): the pump is bounded; a link never quiet is dropped.
+        loop = self.started()
+        self.withheld_only(loop)
+
+        def tick():
+            loop._monotonic.now += 1.5
+        self.fake.never_quiet_after_executions = tick
+        loop.step()
+        self.assertIsNone(self.fake.never_quiet_after_executions, "the attempt never read its last list")
+        self.assertEqual(loop.conn.last_drop_reason, "open-orders-never-quiet")
+        self.assertEqual((self.full(), self.planned()), ([], []))
+        self.assertEqual(loop.outbox.load(), [])
 
     def test_a_stray_end_during_the_first_read_alone_reads_again_within_the_waits(self):
         # ADR 0019 (a list not read in full is unread): the next ask pumps the link quiet, so the later lists are

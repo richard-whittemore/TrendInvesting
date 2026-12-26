@@ -2205,22 +2205,30 @@ class AdapterLoop:
     def _broker_lists(self, confirm, strays):
         """IBKR's open orders and executions for a broker snapshot: orders.BrokerOrders, "unread", or None to wait.
 
-        None when the link went, the open-order list contradicted itself or
-        its working orders are not confirm's (the account read the snapshot
-        is built from: side, instrument and quantity included), an open-order
-        row or end came with no list outstanding since the attempt's first
-        account read (Connection.open_order_strays changed from strays, or a
-        resync is due): an end not a list's own may have ended each list of
-        the attempt before its rows, so the lists agree on the same omission
-        (ADR 0019: a list not read in full is unread); the link is pumped
-        quiet after the final list (Connection.resync_open_orders) so a
-        stray arriving only after it is counted too, or it never
-        ended (no request ID, so drop the link first, during an upstream
-        outage too: Connection.drop waits for the restoration). Rule: ADR
-        0019 (one cutoff). _retry_same_link is true only for the
-        contradiction, the disagreement or a stray on a link still up: a
-        read a few seconds later may agree. "unread" when only the executions were
-        incomplete and the list agreed.
+        None, to wait, in each of these cases:
+
+        - the link went before or during the read, or while it was pumped
+          quiet after the final list (Connection.resync_open_orders raised
+          NotConnected; a link never quiet within VOLUNTEER_MAX is dropped
+          there, ADR 0019: a list not read in full is unread);
+        - the open-order list never ended (no request ID, so the link is
+          dropped first, during an upstream outage too: Connection.drop
+          waits for the restoration);
+        - the open-order list contradicted itself;
+        - an open-order row or end came with no list outstanding since the
+          attempt's first account read, the quiet pump after the final list
+          included (Connection.open_order_strays changed from strays, or a
+          resync is due): an end not a list's own may have ended each list
+          of the attempt before its rows, so the lists agree on the same
+          omission (ADR 0019: a list not read in full is unread);
+        - the final list's working orders are not confirm's (the account
+          read the snapshot is built from: side, instrument and quantity
+          included).
+
+        Rule: ADR 0019 (one cutoff). _retry_same_link is true only for the
+        contradiction, the stray or the disagreement on a link still up: a
+        read a few seconds later may agree. "unread" when only the
+        executions were incomplete and the list agreed.
         """
         self._cut_off = "the link to IB Gateway went"
         self._retry_same_link = False
