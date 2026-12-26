@@ -580,12 +580,39 @@ def def_lines(source):
     return out
 
 
+WORKSPACE_MARKER = ".mutation-workspace"
+
+
+def claim_workspace(out):
+    """Create out if need be and mark it as this tool's, or stop the run (SystemExit).
+
+    The run deletes and rebuilds out/venv and out/py, so it must never do
+    that to a directory of someone else's: a pre-existing out that holds
+    either without the marker this function writes is refused, untouched.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    if not (out / WORKSPACE_MARKER).exists():
+        refuse_unowned(out)
+        (out / WORKSPACE_MARKER).write_text("made by scripts/mutation/run.py; its venv and py directories are rebuilt\n")
+
+
+def refuse_unowned(out):
+    """Stop the run (SystemExit) when out holds venv or py but no workspace marker: they are not this tool's to delete."""
+    if (out / WORKSPACE_MARKER).exists():
+        return
+    for name in ("venv", "py"):
+        if os.path.lexists(out / name):
+            raise SystemExit("{} has a {} directory not created by this tool (no {} file); refusing to delete it. "
+                             "Choose another --out, or remove it yourself.".format(out, name, WORKSPACE_MARKER))
+
+
 def venv_python(out, python, log):
     """A virtual environment with the pinned mutmut, rebuilt when requirements.txt changes."""
     venv = out / "venv"
     stamp = venv / "requirements.sha256"
     want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
     if not (stamp.exists() and stamp.read_text().strip() == want):
+        refuse_unowned(out)
         shutil.rmtree(venv, ignore_errors=True)
         log("mutmut: creating its environment with " + python)
         subprocess.run([python, "-m", "venv", str(venv)], check=True)
@@ -604,6 +631,7 @@ def venv_python(out, python, log):
 
 
 def run_py(out, workers, python, log):
+    refuse_unowned(out)
     bin_dir = venv_python(out, python, log)
     work = out / "py" / "ibkr"
     shutil.rmtree(work.parent, ignore_errors=True)
@@ -703,7 +731,7 @@ def main(argv=None):
     p.add_argument("--only", choices=["go", "python"])
     args = p.parse_args(argv)
     out = Path(args.out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    claim_workspace(out)
     started = time.monotonic()
 
     def log(msg):

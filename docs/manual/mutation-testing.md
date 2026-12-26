@@ -93,7 +93,12 @@ It doesn't notice when only some of a file's or class's functions are skipped:
   (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
   another version); it builds mutmut's own environment under `.mutation/`
   the first time. That install has five minutes, pip's retries included;
-  past them the run stops and says so, and the next run builds it again. The first run took about 5 minutes for Go and 98 minutes for Python on
+  past them the run stops and says so, and the next run builds it again.
+  The run rebuilds `venv` and `py` under its output directory (`--out`,
+  `.mutation/` by default) and so marks that directory with a
+  `.mutation-workspace` file when it first creates it. It refuses, deleting
+  nothing, an output directory that already holds a `venv` or `py` without
+  that file (a `.mutation/` left by an older run: remove it once by hand). The first run took about 5 minutes for Go and 98 minutes for Python on
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
   shortens the Python part. The weekly job allows four hours. On 2026-12-12

@@ -72,6 +72,12 @@ comment-refs:
 release-tag-test:
 	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag test_alert_failed_release
 
+# The rule-surface append-only check's own tests (docs/development.md, "The
+# decision corpus and the retired rule surfaces").
+.PHONY: rule-surface-test
+rule-surface-test:
+	cd scripts && python3 -m unittest test_rule_surface_append_only
+
 # The shadow replay the release and the nightly run on main make of the
 # committed synthetic logs, and those workflows' replay steps
 # (docs/manual/shadow-replay.md, "In the release and nightly on main").
@@ -272,5 +278,5 @@ check:
 # check-run is everything; CI runs its three parts in parallel
 # (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
+check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test rule-surface-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
 check-run: check-main marketdata-full-test deploy-test
