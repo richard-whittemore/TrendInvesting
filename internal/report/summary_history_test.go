@@ -152,6 +152,33 @@ func TestHistoryUnavailableAlertIsOneIncidentPerBreak(t *testing.T) {
 	}
 }
 
+// TestARepeatedKeyBreakIsANewIncidentAtTheSameLink: an earlier log that
+// repeats a key shares its cause with an ordinary unreadable one, but its
+// remedy is the opposite (leave it, never restore over it: AGENTS.md rule 6),
+// so a break whose reason becomes a repeated key is told afresh, not dropped
+// as the incident already delivered with the restore advice.
+func TestARepeatedKeyBreakIsANewIncidentAtTheSameLink(t *testing.T) {
+	unreadable := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read (torn line)"}
+	repeats := *unreadable
+	repeats.Reason = restart.RepeatedKeyReason + " (line 2, at envelope): it must be left exactly as it is"
+	first := report.HistoryUnavailableAlert("joint", report.History{Broken: unreadable}, day(1))
+	later := report.HistoryUnavailableAlert("joint", report.History{Broken: &repeats}, day(2))
+	if later.Key == first.Key {
+		t.Fatalf("a repeated-key break shares the unreadable break's key %q", first.Key)
+	}
+	if !strings.HasPrefix(later.Key, report.HistoryUnavailableKeyPrefix("joint")) {
+		t.Fatalf("key %q does not begin with the account's prefix", later.Key)
+	}
+	seen := map[string]bool{first.Key: true}
+	if fresh := report.Fresh([]report.Alert{later}, seen); len(fresh) != 1 {
+		t.Fatalf("the repeated-key break after the unreadable one is not fresh: %+v", fresh)
+	}
+	again := report.HistoryUnavailableAlert("joint", report.History{Broken: &repeats}, day(3))
+	if again.Key != later.Key {
+		t.Fatalf("the same repeated-key break changed key: %q then %q", later.Key, again.Key)
+	}
+}
+
 // TestTheModeBoundaryIsNamedInTheComparison: a history that starts at the
 // first run of the current mode says so on the page and in the summary.
 func TestTheModeBoundaryIsNamedInTheComparison(t *testing.T) {
