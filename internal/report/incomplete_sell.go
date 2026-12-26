@@ -111,6 +111,14 @@ type sellLog struct {
 	// none, and so does any record when either session is unread or was
 	// recorded twice with different sessions: the shares may still be held.
 	history map[string]bool
+	// untold holds each ended sell, by client order ID, with such a decided
+	// record after its end whose session, or its own rebalance's, cannot be
+	// told: unless history, it stays current (fail closed), but that record
+	// may be a later rebalance that already sold the shares, so its page no
+	// longer states them as held now (ADR 0026, point 5, amended 2026-10-22;
+	// docs/manual/alerts-and-dashboard.md, the sell-ended row). A history
+	// page's wording takes precedence (sellEndedAlert).
+	untold map[string]bool
 	// retiredTags are the rebalances (released orders' Tag) with a sell
 	// retired as never sent: their buy phase is never started (ADR 0026,
 	// point 5, amended 2026-10-22).
@@ -165,7 +173,7 @@ type sellEnd struct {
 // so is a report carrying more than one mark, whose count is unknown.
 // OrderLifecycles refuses that log too (ADR 0027, note of 2026-12-17).
 func readSells(entries []journal.Entry) sellLog {
-	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, untold: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}, decisionSessions: map[string]string{}}
 	log.unplaced = placementProblem(entries)
 	refusals := journal.Refusals(entries)
@@ -278,8 +286,11 @@ func readSells(entries []journal.Entry) sellLog {
 	// of its records (docs/manual/alerts-and-dashboard.md, the sell-ended
 	// row).
 	for _, s := range supersessions {
-		if laterSession(log.decisionSessions[s.next], log.decisionSessions[s.own]) {
+		switch later, told := laterSession(log.decisionSessions[s.next], log.decisionSessions[s.own]); {
+		case later:
 			log.history[s.sell] = true
+		case !told:
+			log.untold[s.sell] = true
 		}
 	}
 	return log
@@ -291,15 +302,17 @@ func readSells(entries []journal.Entry) sellLog {
 // session, as finally read, is later than its own rebalance's.
 type supersession struct{ sell, own, next string }
 
-// laterSession reports whether decision session next is after own. The
-// buy phase of a rebalance records a copy of its own decision when a buy has
-// no mark, so only a later session's decision ends a sell-ended card
-// (docs/manual/alerts-and-dashboard.md, the sell-ended row); a session that
-// is missing or unreadable on either side is never later (fail closed).
-func laterSession(next, own string) bool {
+// laterSession reports whether decision session next is after own, and
+// whether both sessions could be told at all. The buy phase of a rebalance
+// records a copy of its own decision when a buy has no mark, so only a later
+// session's decision ends a sell-ended card (docs/manual/alerts-and-dashboard.md,
+// the sell-ended row); a session that is missing or unreadable on either side
+// is never later (fail closed), and told is then false.
+func laterSession(next, own string) (later, told bool) {
 	n, errNext := time.Parse(time.DateOnly, next)
 	o, errOwn := time.Parse(time.DateOnly, own)
-	return errNext == nil && errOwn == nil && n.After(o)
+	told = errNext == nil && errOwn == nil
+	return told && n.After(o), told
 }
 
 // refused reads a venue report e the engine refused in both order books: it

@@ -223,6 +223,10 @@ var whatToDo = []whatToDoEntry{
 		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
 			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
 		}}},
+	{"%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told",
+		"Check the account's actual position at IBKR first: a later decision may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+			"": {"it tells that a later decision may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
+		}}},
 	{"%s: sell of %s held back, %s of its %s shares counted as already being sold",
 		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, &byHand{exempt: map[string]allowance{
 			"": {"it clears an incident and starts a fresh run to release the held sell, and orders no sale by hand", []string{"leaves the sell refused", "an open sell of it", "the sell ended", "\"A sell held back\""}},
