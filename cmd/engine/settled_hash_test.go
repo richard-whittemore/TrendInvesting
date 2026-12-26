@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 // fails its check"): the record leaves the inbox before its notes do, and
 // a note never leaves alone.
 var recoveryPhrases = []string{
+	"-old if it is not there (mkdir -p ",
 	"move the record first",
 	"Confirm the record is no longer in the inbox",
 	"Only then move its notes",
@@ -42,7 +44,7 @@ func TestAnUnchangedSettledRecordIsNotAppliedAgain(t *testing.T) {
 }
 
 // A settled record edited by hand stops the run before anything in that
-// scan is delivered, naming the file, both hashes and the recovery; the
+// scan is delivered, naming the file, what it holds now and the recovery; the
 // edit is never decoded or applied (ADR 0026, note of 2026-12-26).
 func TestASettledRecordEditedByHandStopsTheRun(t *testing.T) {
 	on, off := switchPair(t)
@@ -58,7 +60,8 @@ func TestASettledRecordEditedByHandStopsTheRun(t *testing.T) {
 	writeFile(t, filepath.Join(d.inbox.dir, "0.json"), string(later.Encode()))
 	d.exchange(t, "next")
 	err := d.guard.failure()
-	requireText(t, err, "a.json", "changed since it settled", sha(string(on.Encode())), sha(string(off.Encode())),
+	requireText(t, err, "a.json", "changed since it settled", "(recorded "+sha(string(on.Encode())),
+		fmt.Sprintf("now %d bytes, settled with %d, not hashed)", len(off.Encode()), len(on.Encode())),
 		"record it again with operator", "Checking the switch")
 	requireText(t, err, recoveryPhrases...)
 	d.checkNotes(t, "0.json", false)
@@ -105,7 +108,8 @@ func settledThenLost(t *testing.T, lose func(t *testing.T, d *deliveryRun, path 
 // record fails its check").
 func TestARemovedSettledRecordStopsTheRun(t *testing.T) {
 	want := []string{"is missing (recorded " + "sha256:", "now: missing)", "the record is already out of the inbox",
-		"if it was renamed within the inbox, move that file into", "then move its notes"}
+		"if it was renamed within the inbox, move that file into", "then move its notes",
+		"-old if it is not there (mkdir -p "}
 	t.Run("Removed", func(t *testing.T) {
 		_, err := settledThenLost(t, func(t *testing.T, _ *deliveryRun, path string) {
 			if err := os.Remove(path); err != nil {
@@ -127,10 +131,11 @@ func TestARemovedSettledRecordStopsTheRun(t *testing.T) {
 
 // A settled name that no longer holds a regular file (a symbolic link, even
 // to identical bytes, a directory or a named pipe) stops the run without
-// following the link or blocking on the pipe: the check opens the name with
-// O_NOFOLLOW|O_NONBLOCK and refuses what Fstat does not call regular (ADR
-// 0026, note of 2026-12-26; docs/manual/operator.md, "When a settled record
-// fails its check").
+// following the link or blocking on the pipe: here Lstat already refuses
+// each of them before the name is opened (ADR 0026, note of 2026-12-26;
+// docs/manual/operator.md, "When a settled record fails its check"). The
+// open that follows Lstat is tested by TestTheSettledCheckOpenFollowsNoLinkAndWaitsOnNoPipe
+// below.
 func TestASettledRecordReplacedByALinkStopsTheRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string
@@ -276,7 +281,7 @@ func TestSeveralSettledRecordsStopNamingOnlyTheEditedOnes(t *testing.T) {
 					last = at
 				}
 			}
-			requireText(t, err, sha("not json"))
+			requireText(t, err, "now 8 bytes, settled with ", "not hashed)")
 		})
 	}
 }
@@ -305,5 +310,87 @@ func TestARecordRefusedThenEditedByHandStopsTheRun(t *testing.T) {
 	requireText(t, err, recoveryPhrases...)
 	if _, statErr := os.Stat(noteFor(d.inbox.dir, "a.json", deliveredSuffix)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the edited record was delivered: %v", statErr)
+	}
+}
+
+// A name swapped between Lstat and the open is still refused: the open
+// itself follows no link (O_NOFOLLOW) and waits on no pipe (O_NONBLOCK), and
+// Fstat must call what was opened regular (ADR 0026, note of 2026-12-26;
+// fail closed, ADR 0019). hashEntry is the part of the check after Lstat.
+func TestTheSettledCheckOpenFollowsNoLinkAndWaitsOnNoPipe(t *testing.T) {
+	dir := t.TempDir()
+	twin := filepath.Join(dir, "twin.json")
+	writeFile(t, twin, "{}")
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(twin, link); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(dir, "pipe.json")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, kind string }{{link, "a symbolic link"}, {pipe, "a named pipe"}} {
+		done := make(chan string, 1)
+		go func() {
+			hash, kind, err := hashEntry(tc.path, 2)
+			done <- fmt.Sprintf("hash=%q kind=%q err=%v", hash, kind, err)
+		}()
+		select {
+		case got := <-done:
+			if want := fmt.Sprintf("hash=%q kind=%q err=%v", "", tc.kind, nil); got != want {
+				t.Errorf("%s: got %s, want %s", tc.kind, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the open blocked instead of refusing", tc.kind)
+		}
+	}
+}
+
+// A settled record of another size than it was settled with is changed by
+// its size alone and is not read, so a very large replacement never holds
+// up the scan (fail closed, ADR 0019); one of the same size is read no
+// further than that size and one byte.
+func TestASettledRecordOfAnotherSizeIsNotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	writeFile(t, path, strings.Repeat("x", 4096))
+	hash, kind, err := hashEntry(path, 2)
+	if err != nil || kind != "" {
+		t.Fatalf("hashEntry: kind %q, %v", kind, err)
+	}
+	if want := "4096 bytes, settled with 2, not hashed"; hash != want {
+		t.Errorf("got now %q, want %q", hash, want)
+	}
+	hash, _, err = hashEntry(path, 4096)
+	if err != nil || hash != sha(strings.Repeat("x", 4096)) {
+		t.Errorf("same size: got %q, %v", hash, err)
+	}
+
+	on := operatorRecord(t, time.Date(2024, time.January, 2, 15, 0, 0, 0, time.UTC))
+	d := startDeliveryRun(t, deliveryOptions(t))
+	inbox := filepath.Join(d.inbox.dir, "a.json")
+	writeFile(t, inbox, string(on.Encode()))
+	d.exchange(t, "first", on.ID, "first")
+	if err := os.Chmod(inbox, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, inbox, string(on.Encode())+strings.Repeat(" ", 1<<20))
+	d.exchange(t, "next")
+	err = d.guard.failure()
+	requireText(t, err, "a.json", "changed since it settled", "(recorded "+sha(string(on.Encode()))+", now "+
+		fmt.Sprint(len(on.Encode())+1<<20)+" bytes, settled with "+fmt.Sprint(len(on.Encode()))+", not hashed)")
+	requireText(t, err, recoveryPhrases...)
+}
+
+// The stop messages create the folder the record moves into before the
+// move, as docs/manual/operator.md does, so mv -n never renames the record
+// to a file of that name.
+func TestTheSettledStopMessagesCreateTheOldFolderFirst(t *testing.T) {
+	b := &operatorInbox{dir: "/srv/operator", notes: "/srv/operator-notes"}
+	for name, text := range map[string]string{"missing": b.missing("a.json", "sha256:00"), "recovery": b.recovery()} {
+		mkdir := strings.Index(text, "(mkdir -p /srv/operator-old)")
+		move := strings.Index(text, "into /srv/operator-old/")
+		if mkdir < 0 || move < 0 || mkdir > move {
+			t.Errorf("%s: want mkdir -p /srv/operator-old before the move into /srv/operator-old/: %s", name, text)
+		}
 	}
 }

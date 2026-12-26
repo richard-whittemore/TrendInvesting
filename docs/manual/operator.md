@@ -291,19 +291,24 @@ prints the number once, on the approval's line.
 
 A file is settled once the engine has delivered it, skipped it as a copy of
 an instruction already recorded, or refused it. Each file the running engine
-settles is kept in its memory with the SHA-256 of the bytes it decoded. At
+settles is kept in its memory with the SHA-256 and the size of the bytes it
+decoded. At
 every later scan of that run (the inbox read before an adapter input that
 continues the stream), before anything is delivered, the engine reads each
 of those files again and compares its hash, without decoding it (ADR 0026,
 note of 2026-12-26). It never follows a link at a settled name and never
-waits on a named pipe there: what it hashes must be a regular file. When the check fails, nothing in that scan is
+waits on a named pipe there: what it hashes must be a regular file. A file
+whose size differs from the one it settled with has changed by that alone and
+is not read, and no file is read past its settled size, so a large
+replacement does not hold up the check. When the check fails, nothing in that scan is
 delivered, not even a new file that sorts before the settled one, and the
 run stops for a person. The stop message says `nothing was recorded in this
 exchange`, and nothing of the failed file is ever decoded or applied.
 
 **A settled file that changed:** `engine: the settled operator record <file>
-changed since it settled (recorded sha256:<a>, now sha256:<b>)`. The change is
-never applied. If you meant it as an instruction, record it again with the
+changed since it settled (recorded sha256:<a>, now sha256:<b>)`, or, when its
+size changed, `(recorded sha256:<a>, now <n> bytes, settled with <m>, not
+hashed)`. The change is never applied. If you meant it as an instruction, record it again with the
 tool, and [check which switch is in force](#checking-the-switch). Then follow
 the recovery the message ends with, in this order:
 
@@ -332,7 +337,8 @@ the engine again.
 <file> is missing (recorded sha256:<a>, now: missing)`. Someone removed or
 renamed it while the engine ran. Stop the adapter, then the engine, and
 [check which switch is in force](#checking-the-switch). The record is already
-out of the inbox: if it was renamed within the inbox, move that file into
+out of the inbox. Create `operator-old` if it is not there (`sudo mkdir -p`,
+as in step 2 above); if it was renamed within the inbox, move that file into
 `operator-old` first (as root, `sudo mv -n`, then confirm it left the inbox).
 To find a renamed copy, compare `sha256sum` of the inbox's `.json` files with
 the recorded hash the message prints. Then move its notes, `<file>.delivered`
@@ -1142,7 +1148,7 @@ nothing when it refuses.
 | `engine: recording failed, so the run stops; recover the log to see where it ends: ...` on the engine's output | No note; the run stops: the disk failed while a record was written or flushed. When it was an operator record or a Flex input, the text after the colon begins `operator record <file>:` or `Flex input <id>:` | Recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)) |
 | `engine: list the operator inbox <inbox>, so a kill switch in it could wait unread: ...`, `engine: read the operator record <file>, which could be a kill switch, so the run cannot decide with it unread: ...` or `engine: list the engine's operator notes <folder>, which say which records are settled, so the inbox cannot be read safely: ...` | The run stops with that error: it may be a kill switch, so nothing is decided with it unread. Files before it may have been recorded first | Fix the folder's or the file's owner or mode (`ti-operator:ti-trader`, `0750` for the folder, `0440` for a record, though one an earlier tool wrote `0640` is still read; the notes folder is the engine's, `0700`). If the error ends `nothing was recorded in this exchange`, resume the run ([restart](restart.md)). If it says `recorded through sequence`, earlier instructions took the sequence the adapter's pending input names, so its retry would be out of order: preserve the adapter's [pending file and outbox](redelivery.md), keep the adapter stopped, and investigate as for [two inputs that share an ID](engine.md#when-two-inputs-share-an-id), step 3 |
 | `engine: note the refusal of <file> at <note>: ...` | The record was refused (no effect), but its note was not written, so an unjournalled file could be read again at the next start | Check the disk and the notes folder (the engine's own, `0700`). Stop the adapter, then the engine, first: while the run is up, moving a file it settled stops the run ([When a settled record fails its check](#when-a-settled-record-fails-its-check)). As root, move the record out of the inbox before the next start (`sudo mkdir -p /var/lib/trend-investing/engines/<instance>/operator-old && sudo mv /var/lib/trend-investing/engines/<instance>/operator/<file> /var/lib/trend-investing/engines/<instance>/operator-old/`, where `<instance>` is the engine instance, the name of its configuration file (`boost`, `trad-ira` or `roth-ira`), and `<file>` is the file the error names; `operator-old` sits beside the inbox, as in the upgrade step above): one refused for a time more than five minutes ahead would be delivered once that time has passed. Record the instruction again with the current time if you still mean it |
-| `engine: the settled operator record <file> changed since it settled (recorded sha256:<a>, now sha256:<b>) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was edited. The change is never decoded or applied | If you meant it, record it again with the tool and [check which switch is in force](#checking-the-switch). Then stop the adapter and the engine, move the record into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
+| `engine: the settled operator record <file> changed since it settled (recorded sha256:<a>, now sha256:<b>) ...` (or `now <n> bytes, settled with <m>, not hashed` when its size changed) | The run stops before anything in that scan is delivered: a file this run delivered or refused was edited. The change is never decoded or applied | If you meant it, record it again with the tool and [check which switch is in force](#checking-the-switch). Then stop the adapter and the engine, move the record into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: the settled operator record <file> is missing (recorded sha256:<a>, now: missing) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was removed or renamed while the engine ran | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). If the file was renamed within the inbox, move that file into `operator-old` first; then move its notes, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: the settled operator record <file> is no longer a regular file (<type>) (recorded sha256:<a>, now: not hashed) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused was replaced by a link, a directory, a named pipe or another entry that is not a regular file. The engine does not follow or read it | Stop the adapter and the engine and [check which switch is in force](#checking-the-switch). Move the entry itself (not a link's target) into `operator-old` first and its notes only after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |
 | `engine: the settled operator record <file> cannot be re-read to check it (...) (recorded sha256:<a>, now: unreadable) ...` | The run stops before anything in that scan is delivered: a file this run delivered or refused can no longer be read | Stop the adapter and the engine. Give it back its owner and mode without changing its bytes (`ti-operator:ti-trader`, `0440`). Nothing checks it again, so run `sudo sha256sum <file>` and compare it with the recorded hash; if it differs or the file still cannot be read, move the record first and its notes after, as [When a settled record fails its check](#when-a-settled-record-fails-its-check) says; resume the run |

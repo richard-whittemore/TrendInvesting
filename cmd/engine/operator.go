@@ -115,10 +115,10 @@ type operatorInbox struct {
 	// settled holds the file names never to decode again: noted, marked
 	// delivered, or delivered by this run.
 	settled map[string]bool
-	// hashes holds, for each file this run settled, the SHA-256 of the
-	// bytes it decoded and settled it with; it is authoritative for those
-	// names (checkSettled).
-	hashes map[string]string
+	// hashes holds, for each file this run settled, the SHA-256 and the
+	// size of the bytes it decoded and settled it with; it is authoritative
+	// for those names (checkSettled).
+	hashes map[string]settledBytes
 	// recorder is the run's recorder, which says whether a record's input
 	// was appended to the log (journal.Recorder.Committed).
 	recorder          *journal.Recorder
@@ -154,7 +154,7 @@ func openOperatorInbox(opts options, comp composition, out io.Writer) (*operator
 	inbox := &operatorInbox{
 		dir: opts.operatorDir, notes: notes, logName: filepath.Base(opts.logPath),
 		delivered: deliveredInputs{}, settled: map[string]bool{},
-		hashes: map[string]string{}, out: out,
+		hashes: map[string]settledBytes{}, out: out,
 		strategyVersion: comp.strategyVersion, configurationHash: comp.configurationHash,
 	}
 	for i, recovery := range recovered {
@@ -179,6 +179,15 @@ type inboxRecord struct {
 	// hash is the SHA-256 of the bytes read and decoded, which the record
 	// is settled with (checkSettled).
 	hash string
+	// size is how many bytes were read and decoded.
+	size int64
+}
+
+// settledBytes is what a record this run settled was settled with: the
+// SHA-256 of its bytes and their count (checkSettled).
+type settledBytes struct {
+	hash string
+	size int64
 }
 
 // pending returns the files not yet settled, in file-name order, each
@@ -236,7 +245,7 @@ func (b *operatorInbox) pending() ([]inboxRecord, error) {
 		}
 		// The hash is of the buffer decoded, never a second read, so what
 		// is settled is what is applied.
-		records = append(records, inboxRecord{name: name, Record: r, hash: hashOf(raw)})
+		records = append(records, inboxRecord{name: name, Record: r, hash: hashOf(raw), size: int64(len(raw))})
 	}
 	return records, nil
 }
@@ -248,19 +257,29 @@ func hashOf(raw []byte) string {
 }
 
 // rehash returns the hash of the regular file at path without decoding
-// it. It never follows a link (Lstat, then O_NOFOLLOW) and never blocks on
-// a named pipe (O_NONBLOCK), and Fstat on the open file must call it
-// regular, so what is hashed is the entry at that name and nothing it
-// points to (ADR 0026, note of 2026-12-26; docs/manual/operator.md, "When a
-// settled record fails its check"). kind names what stands there instead
-// when that is not a regular file; err is fs.ErrNotExist when nothing does,
-// and any other failure leaves the bytes unread.
-func rehash(path string) (hash, kind string, err error) {
+// it. It never follows a link (Lstat, then hashEntry) (ADR 0026, note of
+// 2026-12-26; docs/manual/operator.md, "When a settled record fails its
+// check"). kind names what stands there instead when that is not a regular
+// file; err is fs.ErrNotExist when nothing does, and any other failure
+// leaves the bytes unread.
+func rehash(path string, size int64) (hash, kind string, err error) {
 	if info, err := os.Lstat(path); err != nil {
 		return "", "", err
 	} else if !info.Mode().IsRegular() {
 		return "", entryKind(info.Mode()), nil
 	}
+	return hashEntry(path, size)
+}
+
+// hashEntry is rehash after its Lstat, for a name swapped since: the open
+// follows no link (O_NOFOLLOW) and never blocks on a named pipe
+// (O_NONBLOCK), and Fstat on the open file must call it regular, so what is
+// hashed is the entry at that name and nothing it points to. A file of
+// another size than size is changed by that alone and is not read, and no
+// more than size and one byte is read of any other, so no replacement holds
+// up the scan (fail closed, ADR 0019); hash then says so in place of a
+// hash, which never equals one.
+func hashEntry(path string, size int64) (hash, kind string, err error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- a record in the inbox the operator named with -operator.
 	if errors.Is(err, syscall.ELOOP) {
 		return "", entryKind(fs.ModeSymlink), nil
@@ -276,9 +295,16 @@ func rehash(path string) (hash, kind string, err error) {
 	if !info.Mode().IsRegular() {
 		return "", entryKind(info.Mode()), nil
 	}
+	if info.Size() != size {
+		return fmt.Sprintf("%d bytes, settled with %d, not hashed", info.Size(), size), "", nil
+	}
 	sum := sha256.New()
-	if _, err := io.Copy(sum, file); err != nil {
+	read, err := io.Copy(sum, io.LimitReader(file, size+1))
+	if err != nil {
 		return "", "", err
+	}
+	if read > size {
+		return fmt.Sprintf("more than %d bytes, settled with %d, not hashed", size, size), "", nil
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), "", nil
 }
@@ -322,8 +348,8 @@ func (b *operatorInbox) checkSettled() error {
 	var failures []string
 	moveFirst := false
 	for _, name := range names {
-		recorded := b.hashes[name]
-		now, kind, err := rehash(filepath.Join(b.dir, name))
+		recorded := b.hashes[name].hash
+		now, kind, err := rehash(filepath.Join(b.dir, name), b.hashes[name].size)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			failures = append(failures, b.missing(name, recorded))
@@ -362,9 +388,9 @@ func (b *operatorInbox) missing(name, recorded string) string {
 	old := filepath.Clean(b.dir) + "-old"
 	return fmt.Sprintf("engine: the settled operator record %s is missing (recorded %s, now: missing). "+
 		"The record is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. "+
-		"Here, the record is already out of the inbox: if it was renamed within the inbox, move that file into %s first (as root, with mv -n, overwriting nothing, and confirm it left the inbox); "+
-		"then move its notes, %s/%s%s and/or %s, into %s",
-		name, recorded, old, b.notes, name, deliveredSuffix, refusedSuffix, old)
+		"Here, the record is already out of the inbox. As root, create %s if it is not there (mkdir -p %s); if it was renamed within the inbox, move that file into %s/ first (with mv -n, overwriting nothing, and confirm it left the inbox); "+
+		"then move its notes, %s/%s%s and/or %s, into %s/",
+		name, recorded, old, old, old, b.notes, name, deliveredSuffix, refusedSuffix, old)
 }
 
 // notesRule is what every refusal from checkSettled ends with: which notes
@@ -381,17 +407,17 @@ func (b *operatorInbox) notesRule() string {
 // not settled.
 func (b *operatorInbox) recovery() string {
 	old := filepath.Clean(b.dir) + "-old"
-	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed or is no longer a regular file, and each that could not be re-read and, compared by hand, differs from its recorded hash or still cannot be read, as root, move the record first: %s/<file>, unchanged, into %s (with mv -n, overwriting nothing). "+
+	return fmt.Sprintf("A record that changed is never decoded or applied again, and the run stops for a person. Stop the adapter, then the engine. For each record that changed or is no longer a regular file, and each that could not be re-read and, compared by hand, differs from its recorded hash or still cannot be read, as root, create %s if it is not there (mkdir -p %s), then move the record first: %s/<file>, unchanged, into %s/ (with mv -n, overwriting nothing). "+
 		"Confirm the record is no longer in the inbox before you move its notes; if mv -n left it there because %s already holds that name, move nothing else and ask. "+
-		"Only then move its notes, %s/<file>%s and/or %s, into %s. ",
-		filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old) + b.notesRule()
+		"Only then move its notes, %s/<file>%s and/or %s, into %s/. ",
+		old, old, filepath.Clean(b.dir), old, old, b.notes, deliveredSuffix, refusedSuffix, old) + b.notesRule()
 }
 
 // settle records that the file named name is never decoded again, and
 // the hash of the bytes it was settled with.
-func (b *operatorInbox) settle(name, hash string) {
+func (b *operatorInbox) settle(name, hash string, size int64) {
 	b.settled[name] = true
-	b.hashes[name] = hash
+	b.hashes[name] = settledBytes{hash: hash, size: size}
 }
 
 // deliver applies every pending record through engine at the sequence the
@@ -522,7 +548,7 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 // input.
 func (b *operatorInbox) markDelivered(r inboxRecord, where string) {
 	name := r.name
-	b.settle(name, r.hash)
+	b.settle(name, r.hash, r.size)
 	marker := filepath.Join(b.notes, name+deliveredSuffix)
 	err := writeFlushed(marker, []byte("delivered: "+where+"\n"))
 	if err == nil {
@@ -553,7 +579,7 @@ func writeFlushed(path string, raw []byte) error {
 // refuse notes, in the notes folder, why the record r was refused.
 func (b *operatorInbox) refuse(r inboxRecord, why error) {
 	name := r.name
-	b.settle(name, r.hash)
+	b.settle(name, r.hash, r.size)
 	b.report("engine: refused operator record %s: %v", name, why)
 	note := filepath.Join(b.notes, name+refusedSuffix)
 	if err := os.WriteFile(note, []byte(why.Error()+"\n"), 0o600); err != nil { // #nosec G703 -- the note is written in the engine's notes folder beside the inbox the operator named with -operator.
