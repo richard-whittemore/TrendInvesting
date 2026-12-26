@@ -212,7 +212,7 @@ func TestARepeatedKeyOnAFreshRedeliveryOfACountedFillStopsTheRunAndBothStarts(t 
 // The clean controls over the socket, on each strategy: a fill counted for
 // part of its order, delivered again under a fresh envelope ID without a
 // repeated key, is an idempotent redelivery when it is the same execution,
-// nothing marked and nothing counted twice, and the ordinary reused-fill-ID
+// nothing marked and its quantity not counted twice, and the ordinary reused-fill-ID
 // refusal when it is a conflicting one, one mark and the run not stopped. In
 // both the rest of the order then fills under a new fill ID, which only a
 // fill counted once leaves room for, and the run stops cleanly (ADR 0019,
@@ -269,11 +269,13 @@ func TestACleanRedeliveryOfACountedFillCountsOnceAndKeepsTheRunGoing(t *testing.
 				case conflicting && (!marked || !strings.Contains(reason, "fill id "+counted.FillID) || !strings.Contains(reason, "for a different execution")):
 					t.Errorf("the conflicting redelivery's mark = %q, want the reused-fill-ID refusal", reason)
 				}
-				// The redelivery's committed group decides nothing beyond
+				// The redelivery's committed group records nothing beyond
 				// its refusal: no decision in the same execution and only
-				// the one mark in the conflicting one, so neither applies the
-				// fill, its commission or its cash a second time (ADR 0019,
-				// "Explained means", point 4).
+				// the one mark in the conflicting one. A counted fill also
+				// records no decision, so this pins the group's shape only;
+				// that the quantity is counted once is shown by the rest of
+				// the order filling above. Commission and cash booked once
+				// are not checked here (ADR 0019, "Explained means", point 4).
 				want := []string{}
 				if conflicting {
 					want = []string{event.InputRefusedEventType}
