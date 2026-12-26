@@ -178,6 +178,7 @@ func iraRun(t *testing.T, name, previous, previousHash, hash string) journal.Rec
 	ap := shaped("approved:"+name, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, 2, approval)
 	accepted := shaped("accepted:"+name, event.RunApprovalAcceptedEventType, event.RunApprovalAcceptedSchemaVersion, 0,
 		event.RunApprovalAcceptedPayload{AccountID: "ira", ApprovalID: ap.ID, ApprovalSequence: 2})
+	accepted.CausationID = ap.ID // the run's recorder stamps the approval it decided on
 	bar := otherBar(t)
 	bar.Sequence = 3
 	return journal.Recovery{FinalRecordHash: hash, Entries: []journal.Entry{
@@ -188,11 +189,17 @@ func iraRun(t *testing.T, name, previous, previousHash, hash string) journal.Rec
 
 // TestForHistoryKeepsTheApprovalAcceptance: an IRA run's acceptance of its
 // approval is the only evidence the approval was applied (ADR 0027, note of
-// 2026-10-28), and the chain of runs reads it, so ForHistory keeps it.
+// 2026-10-28), and the chain of runs reads it, so ForHistory keeps it with
+// its envelope whole: the restart readers refuse an acceptance not caused by
+// its approval (docs/manual/restart.md, "The IRA records which approval it
+// accepted").
 func TestForHistoryKeepsTheApprovalAcceptance(t *testing.T) {
 	kept := report.ForHistory(iraRun(t, "run1.log", "", "", run1Hash), "SPY")
 	for _, e := range kept.Entries {
 		if e.Kind == journal.KindDecision && e.Envelope.Type == event.RunApprovalAcceptedEventType {
+			if e.Envelope.CausationID != "approved:run1.log" {
+				t.Fatalf("kept the acceptance caused by %q, want approved:run1.log", e.Envelope.CausationID)
+			}
 			return
 		}
 	}
@@ -201,7 +208,8 @@ func TestForHistoryKeepsTheApprovalAcceptance(t *testing.T) {
 
 // TestEarlierRunsOfAnIRAChainFollowThroughTheHistoryCache: earlier IRA logs
 // kept between reads by ForHistory still follow whole, each with its
-// acceptance, so the history is not broken by the cache.
+// acceptance, its causation and its approval's configuration hash, so the
+// history is not broken by the cache.
 func TestEarlierRunsOfAnIRAChainFollowThroughTheHistoryCache(t *testing.T) {
 	const run2Hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	logs := map[string]journal.Recovery{

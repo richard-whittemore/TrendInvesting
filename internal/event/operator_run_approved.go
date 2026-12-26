@@ -651,7 +651,7 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 	}
 	// The presence checks below read keys as spelt; checkExactKeys makes the
 	// struct decoder read those same keys.
-	if err := checkExactKeys(raw, reflect.TypeFor[OperatorRunApprovedPayload]()); err != nil {
+	if err := checkExactKeys(raw, reflect.TypeFor[OperatorRunApprovedPayload](), "the approval"); err != nil {
 		return OperatorRunApprovedPayload{}, err
 	}
 	var missing []string
