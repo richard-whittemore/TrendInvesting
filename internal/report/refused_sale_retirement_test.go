@@ -1457,6 +1457,55 @@ func TestTheReportBlocksExactlyWhereTheToolRefuses(t *testing.T) {
 	}
 }
 
+// toolListed are the orders the operator tool's refusal of a blocked log
+// names as ones the listing may hold, and pageChecked are the orderRefs a
+// blocked page's tail sends the owner to check at IBKR.
+var (
+	toolListed  = regexp.MustCompile(`may list order\(s\) (.+?), released before it`)
+	pageChecked = regexp.MustCompile(`by orderRef for (.+?), and raise it`)
+)
+
+// TestABlockedPageChecksTheOrdersTheToolNames: on a blocked history with two
+// of the incident's sales released before the listing (the first retired as
+// never sent, which frees the attempt, then a second), every blocked page's
+// tail names exactly the orders the operator tool's refusal says the listing
+// may hold, both of them, in the same order: a cancel at IBKR could hit
+// either sale or the evidence of it (ADR 0019, amended 2026-10-17, reading 4;
+// docs/manual/restart.md, "A listing that could name the sale";
+// restart.ReadEndState).
+func TestABlockedPageChecksTheOrdersTheToolNames(t *testing.T) {
+	for _, page := range []string{"refused", "withheld, values unreadable", "stale", "rejection", "urgent alarm"} {
+		t.Run(page, func(t *testing.T) {
+			s := newStream(t)
+			s.degraded(degradedIncident, "SPY")
+			s.incidentSaleReleased(degradedIncident)
+			s.retiredUnsent("sale-1", "joint")
+			s.laterSale(1, "sale-2")
+			s.unreadableListing(1)
+			salePages[page].add(s)
+			_, err := restart.ReadEndState(toolEntries(s), "joint", "run.log")
+			if err == nil {
+				t.Fatal("the tool reads the log, want it refused over the listing")
+			}
+			m := toolListed.FindStringSubmatch(err.Error())
+			if m == nil {
+				t.Fatalf("the tool's refusal names no listed orders: %v", err)
+			}
+			if want := "sale-1, sale-2"; m[1] != want {
+				t.Fatalf("setup: the tool names %q, want %q", m[1], want)
+			}
+			c := salePages[page]
+			for path, alerts := range readers(t, s, "boost", c.paths...) {
+				body := pageOn(t, alerts, c.key)
+				got := pageChecked.FindStringSubmatch(body)
+				if len(got) != 2 || got[1] != m[1] {
+					t.Errorf("%s: the page checks %v, the tool names %q:\n%s", path, got, m[1], body)
+				}
+			}
+		})
+	}
+}
+
 // alertOn is the one alert keyed with prefix.
 func alertOn(t *testing.T, alerts []report.Alert, prefix string) report.Alert {
 	t.Helper()

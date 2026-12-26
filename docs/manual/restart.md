@@ -250,6 +250,9 @@ decode error as the reason.
 **Keep the adapter and engine stopped.** Leave the log, the adapter's
 pending input and any `.never-sent` file in place. Check IBKR's open
 orders, order history and executions by orderRef for each order named.
+A reporter page on such a history names the same orders, in the same
+order, as "the earlier sales" to check: with two of the incident's sales
+released before the listing (the first retired, then a second), both.
 Keep the log and what IBKR shows private, on the server: the code
 repository is public, so never paste a log, account data or IBKR's orders
 and executions into an issue there. Open an issue that only describes the
