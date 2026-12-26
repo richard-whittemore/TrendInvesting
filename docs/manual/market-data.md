@@ -946,7 +946,9 @@ recording, about 1 MB, takes about 0.2 s. A window's split and dividend
 recordings found already recorded, on a rerun or when another job records
 one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
-0.5 MB (read whole, as before 2026-12-26, about 144 MB). Only a recording
+0.5 MB (read whole, as before 2026-12-26, about 144 MB). The sectors job's
+rerun check of the screener recording is a row at a time too; the iShares
+recording is one text and is read whole. Only a recording
 that fails that check is read whole, so it is accepted or refused exactly
 as before, with the same message. A valid recording not laid out as the job
 writes it is read whole once and accepted; it is read whole a second time

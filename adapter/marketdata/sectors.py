@@ -250,7 +250,13 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
         if os.path.exists(path):
-            record.read(path)   # raises Corrupt rather than trusting a damaged file
+            # Raises Corrupt rather than trusting a damaged file. The screener recording is checked a row at a
+            # time; the iShares one is a single text, held whole either way (docs/manual/market-data.md,
+            # "Memory the data job needs").
+            if kind == "sectors-nasdaq":
+                record.verify(path, key="rows")
+            else:
+                record.read(path)
         else:
             missing.append(fetch)
     fetched = [fetch(get, day, now) for fetch in missing]
