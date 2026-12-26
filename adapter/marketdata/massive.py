@@ -33,6 +33,7 @@ SPLITS = "/v3/reference/splits"
 log = logging.getLogger("marketdata")
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_PAGES = 300
+MAX_PAGED_BYTES = 256 * 1024 * 1024
 DOWNLOAD_SECONDS = 300
 
 
@@ -246,6 +247,10 @@ def daily_path(ticker, first, last):
     return DAILY + "{}/range/1/day/{}/{}".format(ticker, first, last)
 
 
+def _request_url(path, params):
+    return BASE + path + "?" + urllib.parse.urlencode(sorted(params.items()))
+
+
 def _endpoint(path):
     """Use fixed names in diagnostics so request data stays out of logs (manual, Market data, Recording)."""
     if path.startswith(GROUPED):
@@ -384,6 +389,12 @@ class Client:
         self._last = self._clock()
 
     def get_url(self, url):
+        return self._fetch(url)[0]
+
+    def _fetch(self, url):
+        """One Massive request: its parsed body and the raw byte size of that
+        body, which ``pages`` sums against MAX_PAGED_BYTES (manual, Market
+        data, Recording)."""
         try:
             url = _strip_key(url)
             parts = urllib.parse.urlsplit(url)
@@ -416,15 +427,25 @@ class Client:
                 raise MarketDataError("request to {} failed: {}".format(endpoint, type(e).__name__)) from None
         if check_page(parts.path, body) is not None:
             body["next_url"] = _strip_key(body["next_url"])   # never keep a key the API echoes
-        return body
+        return body, len(raw)
 
     def get(self, path, params):
-        return self.get_url(BASE + path + "?" + urllib.parse.urlencode(sorted(params.items())))
+        return self.get_url(_request_url(path, params))
 
     def pages(self, path, params):
+        """Every page of one paged answer. Refuses the whole answer, before
+        requesting another page, once its pages' summed raw size passes
+        MAX_PAGED_BYTES or it reaches MAX_PAGES and still points onward. The
+        cap counts downloaded bytes; the parsed pages held are a few times
+        larger (manual, Market data, Recording)."""
         endpoint = _endpoint(path)
-        out, seen = [self.get(path, params)], set()
-        while "next_url" in out[-1]:
+        first, total = self._fetch(_request_url(path, params))
+        out, seen = [first], set()
+        while True:
+            if total > MAX_PAGED_BYTES:
+                raise MarketDataError("pagination of {} exceeded {} bytes".format(endpoint, MAX_PAGED_BYTES))
+            if "next_url" not in out[-1]:
+                break
             if len(out) >= MAX_PAGES:
                 raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
             url = out[-1]["next_url"]
@@ -432,7 +453,9 @@ class Client:
             if cursor in seen:
                 raise MarketDataError("pagination of {} repeated a cursor".format(endpoint))
             seen.add(cursor)
-            out.append(self.get_url(url))
+            body, size = self._fetch(url)
+            out.append(body)
+            total += size
         return out
 
     def grouped(self, day):
