@@ -13,26 +13,33 @@ import (
 
 // An IRA quarantine entry that is a regular file at its Lstat and is swapped
 // before the open, for a named pipe or for a link to a log that is within
-// the resumed one, is refused as not shown to be within it: the open never
-// blocks on the pipe and never follows the link, and the handle is checked,
-// so the entry checked is the entry read (docs/manual/restart.md, "A log set
+// the resumed one, is refused unread as not shown to be within it: the open
+// never blocks on the pipe and never follows the link. A pipe that is opened
+// and then swapped back to a regular log at its name is still refused as not
+// a regular file, so the check is made on the handle, not again by name, and
+// the entry checked is the entry read (docs/manual/restart.md, "A log set
 // aside in quarantine"; fail closed, AGENTS.md).
-func TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnopened(t *testing.T) {
+func TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnread(t *testing.T) {
 	base := newSetAside(t, "momentum")
+	fifo := func(t *testing.T, _ *swapSetAside, path string) {
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Errorf("mkfifo: %v", err)
+		}
+	}
 	cases := map[string]struct {
-		swap  func(t *testing.T, s *swapSetAside, path string)
-		cause string
+		swap    func(t *testing.T, s *swapSetAside, path string)
+		restore func(t *testing.T, s *swapSetAside, path string) // after the open, if set
+		cause   string
 	}{
-		"FIFO": {func(t *testing.T, _ *swapSetAside, path string) {
-			if err := syscall.Mkfifo(path, 0o600); err != nil {
-				t.Errorf("mkfifo: %v", err)
-			}
+		"FIFO": {fifo, nil, "not a regular file, not read"},
+		"FIFO swapped back to a regular log after the open": {fifo, func(t *testing.T, s *swapSetAside, path string) {
+			s.crashed(t, s.groups, path)
 		}, "not a regular file, not read"},
 		"symbolic link to a log within the resumed one": {func(t *testing.T, s *swapSetAside, path string) {
 			if err := os.Symlink(s.withinTarget, path); err != nil {
 				t.Errorf("symlink: %v", err)
 			}
-		}, ""},
+		}, nil, ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -51,7 +58,7 @@ func TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnopened(t *testing.T) {
 			entry := s.quarantine(t, "run-2.log")
 			s.crashed(t, s.groups, entry)
 
-			s.armSwap(t, entry, c.swap)
+			s.armSwap(t, entry, c.swap, c.restore)
 			var class setAsideClass
 			var cause string
 			boundedBy(t, entry, func() { class, cause = classifySetAside(entry, resumed) })
@@ -66,7 +73,7 @@ func TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnopened(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.crashed(t, s.groups, entry)
-			s.armSwap(t, entry, c.swap)
+			s.armSwap(t, entry, c.swap, c.restore)
 			opts := s.resume(t, modeDryRun)
 			var msg string
 			boundedBy(t, entry, func() {
@@ -97,7 +104,8 @@ func TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnopened(t *testing.T) {
 }
 
 // swapSetAside is a setAside whose quarantine entry is swapped once, through
-// beforeSetAsideOpen, after its Lstat.
+// beforeSetAsideOpen, after its Lstat, and optionally once more, through
+// afterSetAsideOpen, after its open.
 type swapSetAside struct {
 	*setAside
 	withinTarget string
@@ -105,12 +113,25 @@ type swapSetAside struct {
 }
 
 // armSwap sets beforeSetAsideOpen to replace entry once with what swap
-// makes, recording the state directory as it then is.
-func (s *swapSetAside) armSwap(t *testing.T, entry string, swap func(t *testing.T, s *swapSetAside, path string)) {
+// makes and, when restore is set, afterSetAsideOpen to replace it once more
+// with what restore makes, recording the state directory as it then is.
+func (s *swapSetAside) armSwap(t *testing.T, entry string, swap, restore func(t *testing.T, s *swapSetAside, path string)) {
 	t.Helper()
-	hook := beforeSetAsideOpen
-	t.Cleanup(func() { beforeSetAsideOpen = hook })
-	done := false
+	hook, after := beforeSetAsideOpen, afterSetAsideOpen
+	t.Cleanup(func() { beforeSetAsideOpen, afterSetAsideOpen = hook, after })
+	done, restored := false, restore == nil
+	afterSetAsideOpen = func(path string) {
+		if restored || !done || path != entry {
+			return
+		}
+		restored = true
+		if err := os.Remove(path); err != nil {
+			t.Errorf("remove the opened entry: %v", err)
+			return
+		}
+		restore(t, s, path)
+		s.swapped = listing(t, s.dir)
+	}
 	beforeSetAsideOpen = func(path string) {
 		if done || path != entry {
 			return

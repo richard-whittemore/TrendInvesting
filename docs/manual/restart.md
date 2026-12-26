@@ -983,7 +983,9 @@ not checked against the folder.
 reads the start of each entry in `quarantine/` (every spelling), opening only
 a regular file and never following a link (an entry swapped for a pipe or a
 link after it was checked is refused for an IRA, `not a regular file, not
-read` or the open's error, never waited on or read through), and only to
+read` or the open's error, never waited on or read through; the opened file
+itself is checked, so a pipe put back as a regular file after the open is
+still refused), and only to
 refuse (ADR 0027, "An
 unrecoverable log is set aside", note of 2026-12-26). Nothing is created by a
 refusal, and it repeats the same way at every restart until a person acts:

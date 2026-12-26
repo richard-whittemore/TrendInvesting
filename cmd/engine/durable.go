@@ -508,11 +508,16 @@ func setAsideUnprovenWayOn(resumePath string) string {
 }
 
 // beforeSetAsideOpen runs between classifySetAside's Lstat of a quarantine
-// entry and its open. It is the one seam a test swaps the entry through, for
-// a FIFO or a link, after the Lstat has passed it, so the open's own guards
-// (no link followed, no blocking, the handle checked) are seen to hold.
-// Production leaves it a no-op.
-var beforeSetAsideOpen = func(path string) {}
+// entry and its open, and afterSetAsideOpen between the open and the check
+// of the handle. They are the seams a test swaps the entry through: for a
+// FIFO or a link after the Lstat has passed it, so the open's own guards (no
+// link followed, no blocking) are seen to hold, and back to a regular file
+// after the open, so the check is seen to be made on the handle, not again
+// by name. Production leaves both no-ops.
+var (
+	beforeSetAsideOpen = func(path string) {}
+	afterSetAsideOpen  = func(path string) {}
+)
 
 // classifySetAside reads the start of the quarantine entry at path against
 // resumed. It opens only a regular file: Lstat first, so a link, folder or
@@ -534,6 +539,7 @@ func classifySetAside(path string, resumed journal.Recovery) (class setAsideClas
 		return setAsideUnproven, err.Error()
 	}
 	defer func() { _ = file.Close() }()
+	afterSetAsideOpen(path)
 	if info, err := file.Stat(); err != nil {
 		return setAsideUnproven, err.Error()
 	} else if !info.Mode().IsRegular() {
