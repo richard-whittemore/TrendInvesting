@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"syscall"
@@ -274,6 +275,44 @@ func assertRecorderReplayable(t *testing.T, recorder *journal.Recorder, configur
 	}
 }
 
+// awaitBlockedOnMutex returns once some goroutine is parked acquiring a
+// sync.Mutex from inside a frame whose function name contains frame. Parking
+// is the synchronisation point a "this call must be blocked" assertion needs:
+// without it a goroutine that has merely not been scheduled yet would pass the
+// same check. The deadline only detects a stalled test; it is never the proof
+// of blocking.
+func awaitBlockedOnMutex(t *testing.T, frame string) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitBound(t))
+	for {
+		var dump strings.Builder
+		if err := pprof.Lookup("goroutine").WriteTo(&dump, 2); err != nil {
+			t.Fatalf("read the goroutine dump: %v", err)
+		}
+		for _, stack := range strings.Split(dump.String(), "\n\n") {
+			header, _, _ := strings.Cut(stack, "\n")
+			if strings.Contains(header, "sync.Mutex.Lock") && strings.Contains(stack, frame) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no goroutine reached a blocked mutex acquisition in %s", frame)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// requireNotDone fails if done is already closed. Call it only after
+// awaitBlockedOnMutex, so the check follows the blocking boundary.
+func requireNotDone(t *testing.T, done <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-done:
+		t.Fatal(msg)
+	default:
+	}
+}
+
 // TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne: a cancelled
 // decision can outlive the transport wait, and the next call must wait for
 // it and observe the poisoned guard (ADR 0014).
@@ -333,16 +372,12 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 		close(secondDone)
 	}()
 
-	// The first call is still deliberately blocked on release at this
-	// point, so the second call has nothing to acquire the lock from yet;
-	// a bounded wait confirms it has not somehow completed anyway (which
-	// could only happen if the two calls ran concurrently rather than
-	// serialised).
-	select {
-	case <-secondDone:
-		t.Fatal("the second call completed while the first was still blocked; it must be serialised behind it, not run concurrently with it")
-	case <-time.After(100 * time.Millisecond):
-	}
+	// The first call is still deliberately blocked on release, so the second
+	// can only be parked acquiring guard's lock. Waiting until it is parked
+	// there, rather than for elapsed time, means a goroutine that has not yet
+	// run cannot satisfy the check below.
+	awaitBlockedOnMutex(t, "(*wireGuard).answer")
+	requireNotDone(t, secondDone, "the second call completed while the first was still blocked; it must be serialised behind it, not run concurrently with it")
 
 	// Only now does the first call's own handler body actually finish —
 	// still holding guard's lock (decide's mu.Unlock is deferred past this
@@ -866,12 +901,8 @@ func TestWireGuardCloseWaitsForAnInFlightCall(t *testing.T) {
 	idleDone := make(chan struct{})
 	go func() { guard.close(); close(idleDone) }()
 
-	select {
-	case <-idleDone:
-		t.Fatal("close returned while a call was still in flight")
-	case <-time.After(50 * time.Millisecond):
-		// expected: still blocked.
-	}
+	awaitBlockedOnMutex(t, "(*wireGuard).close")
+	requireNotDone(t, idleDone, "close returned while a call was still in flight")
 
 	close(release)
 	select {
@@ -947,11 +978,8 @@ func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T
 		guard.close()
 		close(idle)
 	}()
-	select {
-	case <-idle:
-		t.Fatal("close returned while a decision still held the lock")
-	case <-time.After(50 * time.Millisecond):
-	}
+	awaitBlockedOnMutex(t, "(*wireGuard).close")
+	requireNotDone(t, idle, "close returned while a decision still held the lock")
 	release()
 	select {
 	case <-idle:
