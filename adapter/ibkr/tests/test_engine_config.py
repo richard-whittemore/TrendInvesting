@@ -12,7 +12,8 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 tests_dir = str(Path(__file__).resolve().parent)
@@ -20,7 +21,9 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import engine_config
+import limits
 from engine_config import ConfigurationRefused, configuration_hash, load_limits
+from relay import CommittedInput
 
 # The engine's validTargetWeightConfiguration (Boost), as its configuration file would carry it.
 BOOST = {
@@ -193,6 +196,37 @@ class AccountType(unittest.TestCase):
             load_limits(self.write(live_cash), configuration_hash(live_cash))
         live["execution"]["account_type"] = "margin"
         load_limits(self.write(live), configuration_hash(live))
+
+    def test_cash_account_refuses_every_buy_and_passes_a_sell(self):
+        # ADR 0026, amendment of 2026-12-25: the adapter's cash limit reads no
+        # cash under cash-account, so it refuses every buy (fail closed), however
+        # much cash the snapshot carries; a sell needs no cash and still passes.
+        cfg = cash_account()
+        cfg["execution"]["cash_buffer_fraction"] = 0.01
+        lim = load_limits(self.write(cfg), configuration_hash(cfg))
+        now = datetime(2030, 1, 7, 15, 0, tzinfo=timezone.utc)
+        at = "2030-01-07T14:55:00Z"
+        snapshot = {"account_id": "ira-traditional", "as_of": at, "net_liquidation": 100000.0, "currency": "USD",
+                    "positions": [{"instrument_id": "AAA", "quantity": 10}],
+                    "settled_cash": 90000.0, "total_cash": 90000.0}
+        mark = {"instrument_id": "AAA", "as_of": at, "price": 100.0, "source": "ibkr"}
+        inputs = [CommittedInput("in:1", "account.snapshot", 4, 1, snapshot),
+                  CommittedInput("in:2", "market.mark.recorded", 2, 2, mark)]
+        account = limits.account_from_inputs(inputs, lim.cash_rule)
+        self.assertIsNone(account.cash)
+
+        def order(side, quantity, reducing):
+            price = 100.0
+            return limits.Order(client_order_id="d1-AAA-" + side, tag="d1", instrument_id="AAA", side=side,
+                                quantity=Decimal(quantity), reference_price=price, risk_reducing=reducing,
+                                limit_price=price * (1.01 if side == "buy" else 0.99))
+
+        for quantity in (1, 10, 100):
+            with self.subTest(buy=quantity):
+                with self.assertRaises(limits.LimitRefused) as refused:
+                    limits.check(order("buy", quantity, False), lim, account, orders_in_decision=1, at=now)
+                self.assertEqual(refused.exception.limit, limits.CASH)
+        limits.check(order("sell", 10, True), lim, account, orders_in_decision=1, at=now)
 
 
 if __name__ == "__main__":
