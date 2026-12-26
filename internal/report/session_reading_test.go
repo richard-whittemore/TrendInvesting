@@ -517,6 +517,55 @@ func TestASharedCloseKeepsTheEarlierRunsReadingAcrossRestart(t *testing.T) {
 	}
 }
 
+// An earlier run's failed reading, stamped at its read time after a close,
+// does not hide a later run's valid reading of that close: only a reading
+// that stood holds a close for its run, so the point and the costs' average
+// take the later run's figure whether it is current or earlier (manual,
+// "Reading the figures").
+func TestAnEarlierRunsFailedReadingLeavesTheNextRunsCloseStanding(t *testing.T) {
+	first, next, current := newStream(t), newStream(t), newStream(t)
+	first.session(0, "")
+	first.bar(0, "SPY", 100)
+	first.batch(1, openOrder, "")
+	first.bar(1, "SPY", 100)
+	next.session(1, "")
+	next.netOf("broker:1", 16001, 0)
+	for _, s := range []*stream{next, current} {
+		s.session(2, "")
+		s.bar(2, "SPY", 100)
+	}
+	summary := func(t *testing.T, earlier, run []event.Envelope) report.Summary {
+		t.Helper()
+		got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, run, day(2).Format(time.DateOnly), "SPY")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	close1 := day(1).Format(time.DateOnly)
+	for name, inputs := range map[string]func(*stream) []event.Envelope{
+		"whole history": func(s *stream) []event.Envelope { return s.out },
+		"ForHistory":    cachedReadingInputs,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, got := range map[string]report.Summary{
+				"current": summary(t, inputs(first), next.out),
+				"earlier": summary(t, append(inputs(first), inputs(next)...), current.out),
+			} {
+				var net float64
+				for _, p := range got.Equity.Points {
+					if p.Date == close1 {
+						net = p.Net
+					}
+				}
+				if net != 16001 || got.Costs.AverageNetLiquidation != 12001 {
+					t.Errorf("%s: close %s net %v, average %v, unknown %v; want 16001 and 12001", path, close1, net, got.Costs.AverageNetLiquidation, got.Equity.UnknownAccountPoints)
+				}
+			}
+		})
+	}
+}
+
 func TestUnreadableBrokerSnapshotFailsOnlyItsOwnBatch(t *testing.T) {
 	s := newStream(t)
 	s.accountSnapshot("broker:1:account.snapshot", day(0))
