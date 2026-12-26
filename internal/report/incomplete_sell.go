@@ -99,15 +99,17 @@ type sellLog struct {
 	// owner's clearance and a dry-run's synthetic cancel are not recorded.
 	ended map[string]sellEnd
 	// history holds each ended sell superseded by a decided momentum record
-	// recorded after the sell ended, of the sell's own account and under a
-	// rebalance ID other than the sell's own, by client order ID: the page
+	// recorded after the sell ended, of the sell's own account and of a
+	// decision session later than its own rebalance's, both as read once
+	// every record is read, by client order ID: the page
 	// says "the next month-end decides afresh from IBKR's holdings"
 	// (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026,
 	// point 5, amended 2026-10-22, "once the rebalance's orders are all
 	// terminal the next decision decides afresh"), so from then on it is no
 	// longer current. A withheld decision, the owner's clearance, the sell's
 	// own decision recorded again and a record that cannot be read supersede
-	// none: the shares may still be held.
+	// none, and so does any record when either session is unread or was
+	// recorded twice with different sessions: the shares may still be held.
 	history map[string]bool
 	// retiredTags are the rebalances (released orders' Tag) with a sell
 	// retired as never sent: their buy phase is never started (ADR 0026,
@@ -167,6 +169,7 @@ func readSells(entries []journal.Entry) sellLog {
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}, decisionSessions: map[string]string{}}
 	log.unplaced = placementProblem(entries)
 	refusals := journal.Refusals(entries)
+	var supersessions []supersession
 	for i, entry := range entries {
 		e := entry.Envelope
 		if mark, marked := refusals[i]; marked && errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
@@ -260,8 +263,8 @@ func readSells(entries []journal.Entry) sellLog {
 				continue
 			}
 			for id := range log.ended {
-				if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID && laterSession(session, log.decisionSessions[o.Released.Tag]) {
-					log.history[id] = true
+				if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID {
+					supersessions = append(supersessions, supersession{sell: id, own: o.Released.Tag, next: e.ID})
 				}
 			}
 		case event.RebalanceClearedEventType:
@@ -270,8 +273,23 @@ func readSells(entries []journal.Entry) sellLog {
 			}
 		}
 	}
+	// The sessions are compared only once every record is read, so a
+	// decision ID recorded with two sessions tells none whatever the order
+	// of its records (docs/manual/alerts-and-dashboard.md, the sell-ended
+	// row).
+	for _, s := range supersessions {
+		if laterSession(log.decisionSessions[s.next], log.decisionSessions[s.own]) {
+			log.history[s.sell] = true
+		}
+	}
 	return log
 }
+
+// supersession is a decided Momentum record, by envelope ID (next), of an
+// ended sell's account recorded after the sell ended under a rebalance ID
+// other than the sell's own (own): it makes the sell history if its decision
+// session, as finally read, is later than its own rebalance's.
+type supersession struct{ sell, own, next string }
 
 // laterSession reports whether decision session next is after own. The
 // buy phase of a rebalance records a copy of its own decision when a buy has

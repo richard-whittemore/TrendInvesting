@@ -639,27 +639,36 @@ func TestAnEndedSellStaysCurrentThroughItsOwnRebalancesWithheldPicksRecord(t *te
 // whose own decision the reporter cannot read, or finds recorded with two
 // sessions, has no session to compare a later decision with, so no decision can be shown to be later and the sell
 // stays current (fail closed; docs/manual/alerts-and-dashboard.md, the
-// sell-ended row).
+// sell-ended row). The rule holds whatever the order of the records: the
+// sell's own decision recorded again with another session after the later
+// decision leaves it current too.
 func TestAnEndedSellStaysCurrentWhenItsOwnDecisionSessionCannotBeTold(t *testing.T) {
-	cases := map[string]func(r *logRun, tag string){
-		"own decision unreadable": func(r *logRun, tag string) {
+	none := func(*logRun, string) {}
+	cases := map[string]struct{ before, after func(r *logRun, tag string) }{
+		"own decision unreadable": {func(r *logRun, tag string) {
 			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion+99, tag, monthEnd(1), iraDecision(1))
-		},
-		"own decision absent": func(*logRun, string) {},
-		"own decision recorded with two sessions": func(r *logRun, tag string) {
+		}, none},
+		"own decision absent": {none, none},
+		"own decision recorded with two sessions": {func(r *logRun, tag string) {
 			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
 			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
-		},
+		}, none},
+		"own decision recorded again with another session after the later decision": {func(r *logRun, tag string) {
+			r.momentumDecision(tag, 1, event.TargetsOutcomeDecided)
+		}, func(r *logRun, tag string) {
+			r.momentumDecision(tag, 2, event.TargetsOutcomeDecided)
+		}},
 	}
 	for name, own := range cases {
 		t.Run(name, func(t *testing.T) {
 			run := &logRun{t: t}
 			sell := iraSell("tw-sell-a")
-			own(run, sell.Tag)
+			own.before(run, sell.Tag)
 			run.session(0)
 			run.release(0, sell)
 			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
 			run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			own.after(run, sell.Tag)
 			if got := sellEnded(t, run); len(got) != 1 || got[0].History {
 				t.Fatalf("pages = %+v, want the ended sell still current", got)
 			}
