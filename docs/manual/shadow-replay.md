@@ -367,9 +367,12 @@ that changes after a trade, no refusal other than `price-band` and
 committed log differently; the engine's own tests are what cover them. A
 log with fills would have to be a paper run, and a paper run must name a
 paper account (its ID begins `DU`), which no committed log does. A build
-that widens the price band, or moves a hard-limit breach to Halted instead
-of Degraded, fails the committed replay on the two refused logs, and only
-on them. `TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay` in
+that no longer refuses a price 9.1% from its mark, or moves a hard-limit
+breach to Halted instead of Degraded, fails the committed replay on the two
+refused logs, and only on them. The one price deviation either log records
+is 9.1%, and every other committed mark equals its close, so a price band
+widened past 9.1% is caught, but a narrowed band, or one widened to under
+9.1%, replays identically; the gate's own limit tests cover those. `TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay` in
 `cmd/engine` shows a candidate refusing for another reason, or moving to
 another state, failing it, naming the record. Each log's SHA-256 is pinned in
 `cmd/engine/testdata/shadow-replay/SHA256SUMS`. The replay script checks

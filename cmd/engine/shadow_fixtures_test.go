@@ -712,9 +712,11 @@ func TestTheCommittedLogsReachBoostsSale(t *testing.T) {
 // log holds a buy of SPY the risk gate refuses for the price band, the move
 // to Degraded that refusal makes, for risk-limit-breached with SPY in its
 // scope, and later decided sessions that plan nothing, since a buy refused
-// while the account is not Normal is not planned again. So a change to the
-// price band, to the state a hard-limit breach moves to or to the re-plan
-// after it decides a committed log differently (ADR 0026, points 3 and 4;
+// while the account is not Normal is not planned again. So a build that
+// no longer refuses a price 9.1% from its mark (the one deviation the log
+// records, so only a band widened past that), that moves a hard-limit
+// breach to another state, or that plans the refused buy again decides a
+// committed log differently; a narrower or tighter band does not (ADR 0026, points 3 and 4;
 // ADR 0019, amended 2026-09-24; docs/manual/states-and-kill-switch.md, "The
 // three states"; docs/manual/boost.md, "A refused or unfilled order is
 // planned again (re-plan)").
@@ -729,8 +731,14 @@ func TestTheCommittedLogsReachARiskRefusalAndADegradedState(t *testing.T) {
 		len(states[0].ScopeInstrumentIDs) != 1 || states[0].ScopeInstrumentIDs[0] != "SPY" {
 		t.Errorf("engine states %+v, want one: Degraded for risk-limit-breached with SPY in its scope", states)
 	}
-	if len(targets) < 2 {
-		t.Errorf("%d targets decisions, want a decided session after the refusal", len(targets))
+	if len(targets) != 3 {
+		t.Fatalf("%d targets decisions, want three: the session of the refusal and two after it", len(targets))
+	}
+	for i, d := range targets[1:] {
+		if d.Outcome != event.TargetsOutcomeDecided || len(d.Targets) != 1 || d.Targets[0].InstrumentID != "SPY" ||
+			d.Targets[0].Weight != 0.98 || d.Boost.ReplanPending {
+			t.Errorf("targets decision %d after the refusal = %+v, want decided at SPY 0.98 with no re-plan pending", i+1, d)
+		}
 	}
 	if len(planned) != 1 || len(released) != 0 {
 		t.Errorf("planned %+v and released %+v, want only the refused buy planned and nothing released", planned, released)
@@ -744,7 +752,8 @@ func TestTheCommittedLogsReachARiskRefusalAndADegradedState(t *testing.T) {
 // refused because the account is Degraded, which allows no buy, with nothing
 // released. So a change to the price band, to the state a hard-limit breach
 // moves to or to what Degraded lets through decides a committed log
-// differently (ADR 0026, points 3 and 4; ADR 0019, amended 2026-09-24;
+// differently; of the price band, only a widening past the 9.1% mark
+// deviation the log records is seen (ADR 0026, points 3 and 4; ADR 0019, amended 2026-09-24;
 // docs/manual/states-and-kill-switch.md, "The three states").
 func TestTheCommittedLogsReachMomentumsRefusalAndDegradedState(t *testing.T) {
 	id := event.TargetWeightStrategyMomentum
@@ -769,8 +778,11 @@ func TestTheCommittedLogsReachMomentumsRefusalAndDegradedState(t *testing.T) {
 // or whose refusal moves the account to another state, fails the replay of
 // that committed log, naming the session, the record and the field that
 // differs, while this build passes it. So a change to the price band or to
-// the state a hard-limit breach moves to cannot reach a release unseen
-// (ADR 0026, points 3 and 4; docs/manual/shadow-replay.md, "In the release
+// the state a hard-limit breach moves to cannot reach a release unseen.
+// It covers a refusal or state decided differently, and a band widened past
+// the 9.1% mark deviation the refused logs record; a narrowed band, or one
+// widened to under 9.1%, replays identically and is left to the gate's own
+// limit tests (ADR 0026, points 3 and 4; docs/manual/shadow-replay.md, "In the release
 // and nightly on main").
 func TestARefusalOrStateDecidedDifferentlyFailsTheCommittedReplay(t *testing.T) {
 	for _, s := range []struct{ id, account string }{

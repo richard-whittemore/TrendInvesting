@@ -91,31 +91,7 @@ func shadowReplayOf(t *testing.T, args ...string) (string, error) {
 // decision the replay must name.
 func changeFirstDecision(t *testing.T, eventType string) {
 	t.Helper()
-	original := shadowCandidate
-	t.Cleanup(func() { shadowCandidate = original })
-	shadowCandidate = func(c composition) replay.Handler {
-		handler, changed := original(c), false
-		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
-			out, err := handler.Apply(ctx, in)
-			for i := range out {
-				if changed || out[i].Type != eventType {
-					continue
-				}
-				var payload map[string]any
-				if decodeErr := json.Unmarshal(out[i].Payload, &payload); decodeErr != nil {
-					t.Fatal(decodeErr)
-				}
-				payload["outcome"] = "changed-by-the-test"
-				raw, encodeErr := json.Marshal(payload)
-				if encodeErr != nil {
-					t.Fatal(encodeErr)
-				}
-				out[i].Payload, out[i].PayloadHash = raw, event.HashPayload(raw)
-				changed = true
-			}
-			return out, err
-		})
-	}
+	decideFirstDifferently(t, eventType, "outcome", "changed-by-the-test")
 }
 
 // firstRecordOf is the position in the log, from 1, of the first record of
