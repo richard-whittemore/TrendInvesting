@@ -718,8 +718,10 @@ const (
 	// SaleWithheldUnreadable: no broker snapshot, or its holding, net
 	// liquidation, open orders or mark could not be read.
 	SaleWithheldUnreadable = "broker-values-unreadable"
-	// SaleWithheldUnknownWorkingSell: a working sell on the instrument is
-	// not one the journal released (CONTAINMENT REQUIRED).
+	// SaleWithheldUnknownWorkingSell: the snapshot lists a working, pending
+	// or cancel-pending sell of the instrument, whoever placed it, this
+	// program's own released sell included (CONTAINMENT REQUIRED; ADR 0019,
+	// note of 2026-12-25, rule 1).
 	SaleWithheldUnknownWorkingSell = "unknown-working-sell"
 	// SaleWithheldNothingToSell: the holding is already at or below 98%,
 	// net of every working sell.

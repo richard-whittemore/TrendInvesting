@@ -680,8 +680,8 @@ def stream_run(streams, engine_log_path):
         except ResolveRefused as err:
             skipped.append(name)
             log.warning("ibkr stream folder %s skipped: its log's first records cannot be read, so it cannot be "
-                        "matched to any run (%s). Once its run has ended, %s", os.path.join(streams, name), err,
-                        move_aside(streams, logs))
+                        "matched to any run (%s): %s", os.path.join(streams, name), err,
+                        unmatched_remedy(streams, logs))
             continue
         if head != identity:
             continue
@@ -705,9 +705,9 @@ def stream_run(streams, engine_log_path):
         raise StreamRefused(
             "nothing is delivered for the run of {}: the logs of {} cannot be matched to any run (their first records cannot "
             "be read): one may be this run's own first log, damaged, so no stream folder is trusted "
-            "and no warm-up is to be run for this run's name. If this run is a crash resume, restore its first "
-            "run's log from the backup as the engine wrote it; if a log is an old run's, once its run has ended, {}".format(
-                engine_log_path, ", ".join(os.path.join(streams, n) for n in skipped), move_aside(streams, logs)))
+            "and no warm-up is to be run for this run's name; {}".format(
+                engine_log_path, ", ".join(os.path.join(streams, n) for n in skipped),
+                unmatched_remedy(streams, logs)))
     if found == [own]:
         return own
     if not found:
@@ -734,11 +734,23 @@ def stream_run(streams, engine_log_path):
                                       os.path.join(streams, found[0]), why))
 
 
+def unmatched_remedy(streams, logs):
+    """The remedy for a stream folder whose log cannot be matched to any run, in the warning that names it and in the
+    refusal that follows: the adapter stops for the owner, who alone moves an old run's folder aside. The data job
+    gives the same remedy (tidata._unmatched_remedy). The only backup is a whole-server snapshot, which rolls back
+    both accounts (docs/manual/server.md, "Backups"), so it is never the remedy."""
+    return ("send nothing, stop every data timer, keep the logs and folders as they are and bring it to the owner, "
+            "who decides what is done with them: if this run is a crash resume, the owner finds its first run's log "
+            "as the engine wrote it; only if a log is an old run's and its run has ended does the owner {}; never "
+            "restore a server snapshot for it (docs/manual/market-data.md, \"A crash resume\")".format(
+                move_aside(streams, logs)))
+
+
 def move_aside(streams, logs):
-    """The remedy for a log that cannot be matched to any run: the data job's warning says the same (tidata.py)."""
+    """The last step of the owner's remedy for a log that cannot be matched to any run (unmatched_remedy); the data
+    job words it the same way (tidata._move_aside)."""
     return ("move the folder out of {} and its log out of the engine's log folder {}, "
-            "keeping both as evidence in a folder outside both (docs/manual/market-data.md, \"A crash "
-            "resume\")".format(streams, logs))
+            "keeping both as evidence in a folder outside both".format(streams, logs))
 
 
 def _own_or_resume(streams, logs, engine_log_path, own):

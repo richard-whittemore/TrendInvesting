@@ -422,8 +422,11 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 // but nothing sells until a positive snapshot comes, so it pages too, once
 // per sale (its tag and instrument): the hand-sale steps stop the adapter,
 // then the engine, first, so the sale decided again cannot go out beside the
-// owner's. Any other reason decides again, has nothing to sell, or lapsed,
-// and raises no alert here: a lapse goes in the daily summary. On a blocked
+// owner's. A sale withheld beside a listed sell (unknown-working-sell) says
+// the listed sell may be the program's own and recalculates before any hand
+// sale (listedSellHand). Any other reason decides again, has nothing to
+// sell, or lapsed, and raises no alert here: a lapse goes in the daily
+// summary. On a blocked
 // history the not-positive page gives the sale-pending tail and no stop, as
 // its sale may still go out; the attempted pages lead with the orderRef check
 // and give the refusal, and an unknown working sell is not to be cancelled or
@@ -452,13 +455,11 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 		return Alert{}, false
 	}
 	check := "IBKR's values could not be read"
-	if p.Reason == event.SaleWithheldUnknownWorkingSell {
-		check = "CONTAINMENT REQUIRED: a sell is working at IBKR that this program did not release"
-		if !attempt.blocked() {
-			check += "; cancel or settle it first"
-		}
-	}
 	hand := "act by hand at IBKR now and sell back to 98% of net liquidation (docs/runbooks/margin-warning.md)"
+	if p.Reason == event.SaleWithheldUnknownWorkingSell {
+		check = fmt.Sprintf("CONTAINMENT REQUIRED: IBKR lists a sell of %s, which may be this program's own released sale or one placed elsewhere", p.InstrumentID)
+		hand = listedSellHand
+	}
 	if attempt.blocked() {
 		hand = blockedLeadIn
 	}
@@ -467,6 +468,14 @@ func byHandAlert(account, instance string, e event.Envelope, p event.SaleWithhel
 		Title: fmt.Sprintf("%s: sale of %s withheld, sell by hand (%s)", account, p.InstrumentID, p.Reason),
 		Body: fmt.Sprintf("The %s sale back to 98%% of %s (%s, order %s) was not placed: %s. %s. It counts as this incident's one attempt, so the program will not try again: %s. %s",
 			p.Kind, p.InstrumentID, p.Trigger, p.ClientOrderID, check, p.Detail, hand, handSaleSteps(account, instance, attempt)),
+	}
+	if p.Reason == event.SaleWithheldUnknownWorkingSell {
+		// The listed sell's holding may be flat, short or already covered,
+		// and Pushover shows the title and one line, so the title sends the
+		// owner to IBKR before any hand sale (ADR 0019, note of 2026-12-25,
+		// rule 2: "check IBKR and decide by hand";
+		// docs/manual/alerts-and-dashboard.md, "Pushover details").
+		a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR before any sale (%s)", account, p.InstrumentID, p.Reason)
 	}
 	if attempt.blocked() {
 		a.Title = fmt.Sprintf("%s: sale of %s withheld, check IBKR by orderRef first (%s)", account, p.InstrumentID, p.Reason)
@@ -507,6 +516,22 @@ var (
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents = attemptAdvice{text: "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."}
 )
+
+// listedSellHand is what a page withheld beside a listed sell
+// (unknown-working-sell) tells the owner to do on a history that is not
+// blocked. The engine withholds an incident's or engagement's sale beside any
+// listed sell of the instrument, whoever placed it, the program's own
+// released sale included, and before any sizing check, so with the account
+// flat or short too (ADR 0019, note of 2026-12-25, rule 1). The listed sell
+// may fill, so the page never says who released it and never sizes a sale:
+// after the stops the owner cancels every listed sell, never leaving one to
+// fill, since on a flat or short holding, or past the excess, its fill
+// oversells ("Selling by hand safely", step 3), then checks IBKR's open
+// orders, executions and current holding, recalculates, and sells by hand
+// only what is still over 98% (rule 2, "check IBKR and decide by hand";
+// docs/manual/states-and-kill-switch.md, "Selling by hand safely", steps 1
+// and 5).
+const listedSellHand = "sell nothing by hand yet: first stop the adapter, then the engine (steps below), cancel every listed sell and confirm none is open, cancel-pending included; then check IBKR's open orders, executions (fills) and the current holding, since a listed sell may have filled before its cancel, and recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5); if the holding is at or below 98% of net liquidation, flat or short included, sell nothing; only if a sale is still needed, sell back to 98% by hand the part over 98% (docs/runbooks/margin-warning.md)"
 
 // blockedLeadIn opens the advice of a page on a blocked history where the
 // program will not make the sale: an earlier sale of the incident may have

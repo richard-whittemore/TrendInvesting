@@ -260,7 +260,7 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	if held < 6 {
 		t.Fatalf("only %d sell-by-hand clauses held to the guard: the test checks too little", held)
 	}
-	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
+	if got := WhatToDo("joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
 	}
 	// The unreadable sale's attempt is spent (ADR 0019, amended 2026-10-17:
@@ -463,7 +463,7 @@ func TestAValueCannotSelectAnotherFormat(t *testing.T) {
 // guard and CONTAINMENT REQUIRED of a sale to make by hand included.
 func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
 	titles := []string{
-		"joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
 		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
 		"joint: sale back to 98% refused, sell by hand (SPY)",
 		blockedRefusedTitle,
@@ -485,7 +485,7 @@ func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
 			t.Errorf("%q: %q, want its own %q", StateAtStartTitle+title, got, want)
 		}
 	}
-	if got := WhatToDo(StateAtStartTitle + "joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") || !strings.Contains(got, "stop the adapter, then the engine") {
+	if got := WhatToDo(StateAtStartTitle + "joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") || !strings.Contains(got, "stop the adapter, then the engine") {
 		t.Errorf("the marked unknown-working-sell page lacks the guard: %q", got)
 	}
 }
@@ -644,13 +644,14 @@ func TestAHandSalePhoneLineKeepsBothStoppedWhenIBKRCannotBeChecked(t *testing.T)
 	}
 }
 
-// TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel: the
-// sell the program did not release is cancelled or settled first, then the
-// executions are checked by orderRef before any sale (states-and-kill-switch.md,
-// "Selling by hand safely", step 5).
-func TestTheUnknownWorkingSellPhoneClauseRechecksByOrderRefAfterTheCancel(t *testing.T) {
-	got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)")
-	if !strings.Contains(got, "cancel or settle the working sell, confirm none is open, check IBKR's executions by orderRef and the holding again") {
+// TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel: every
+// listed sell, which may be the program's own, is cancelled, never left to
+// fill, until none is open, then the fills and holding are checked and the sale
+// recalculated before any sale (ADR 0019, note of 2026-12-25, rule 2;
+// states-and-kill-switch.md, "Selling by hand safely", step 5).
+func TestTheUnknownWorkingSellPhoneClauseRechecksAfterTheCancel(t *testing.T) {
+	got := WhatToDo("joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)")
+	if !strings.Contains(got, "cancel each until none is open, check fills and holding, recalculate") {
 		t.Errorf("%q", got)
 	}
 }
@@ -663,7 +664,7 @@ func TestACheckedHandSalePhoneLineNeverResumesTheStoppedRun(t *testing.T) {
 	for _, title := range []string{
 		"joint: sale back to 98% refused, sell by hand (SPY)",
 		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
-		"joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"joint: sale of SPY withheld, check IBKR before any sale (unknown-working-sell)",
 	} {
 		got := checkedPart(WhatToDo(title))
 		for _, bad := range []string{"fresh run", "operator approve", "approval states"} {
