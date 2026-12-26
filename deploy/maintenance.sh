@@ -107,7 +107,7 @@ read_marker() {
   raw=$(cat -- "$file" 2>/dev/null | LC_ALL=C tr '\000' '\001' && printf x) || return 0
   raw=${raw%x}
   # Newline policy (the same in internal/maintenance, docs/manual/alerts-and-dashboard.md,
-  # "maintenance window"): one object, then at most one newline; the final newline
+  # "Maintenance windows"): one object, then at most one newline; the final newline
   # may be missing. A second line, even blank, is not the layout.
   body=${raw%$'\n'}
   [[ $body != *$'\n'* ]] || return 0
