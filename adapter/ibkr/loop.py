@@ -1051,7 +1051,9 @@ class AdapterLoop:
         none. It propagates out of _order_due, and its callers add no
         handler, so it stops for a person with nothing written; a loader's
         own error, relay.OutboxInvalid included, still counts as due
-        (docs/manual/ibkr-adapter.md, "What can go wrong").
+        (docs/manual/ibkr-adapter.md, "What can go wrong"). Today only the
+        top of step() calls check_while_running and no read here raises the
+        refusal: the clauses guard against a future read that does.
         """
         try:
             if self.pending.load() is not None:

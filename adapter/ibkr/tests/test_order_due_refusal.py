@@ -184,6 +184,49 @@ class OrderDueRefusalTests(unittest.TestCase):
         self.assertIsNone(self.episode(), "no owed cut-off is recorded")
         self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), (0, 0), "nothing is counted")
 
+    def test_a_guard_refusal_met_by_the_reconciliation_owed_stops_run_with_nothing_written(self):
+        # The owed path: step() sends the reconciliation owed, its read leaves
+        # cash unread, and _account_read_incomplete(owed=True) judges whether
+        # an order is due. The first read finds none and opens an episode;
+        # after the back-off the next read meets the refusal, which comes out
+        # of _order_due, through every caller and run().
+        fake, loop = self.incomplete_loop(withheld=0)
+        refuse = WhileRunningRefused("Saved margin readings refused while running: synthetic")
+        steps = {"n": 0}
+        real = loop._sent_unaccounted
+
+        def unaccounted(marks, broker):
+            if not steps["n"]:
+                return real(marks, broker)  # start's own reads
+            steps.setdefault("calls", 0)
+            steps["calls"] += 1
+            if steps["calls"] == 1:
+                return real(marks, broker)
+            if steps["calls"] == 2:
+                steps["files"] = self.saved(loop)
+                steps["counts"] = (loop._incomplete_due_reads, loop._owed_due_reads)
+                self.assertIsNotNone(self.episode(), "the first owed read opened an episode")
+                raise refuse
+            raise StopIteration  # a swallowed refusal: counted as an order due, so the test ends
+
+        def should_stop():
+            if not steps["n"]:
+                # After start: reconciled, no episode; a reconciliation is owed and its read leaves cash unread.
+                self.assertTrue(loop.ready())
+                self.assertIsNone(self.episode())
+                loop._reconciliation_due = True
+                fake.summary = []
+            steps["n"] += 1
+            return steps["n"] > 200  # the back-off ends within about 60 steps
+        with mock.patch.object(loop, "_sent_unaccounted", side_effect=unaccounted), \
+                self.assertRaises(WhileRunningRefused) as caught:
+            loop.run(should_stop)
+        self.assertIs(caught.exception, refuse)
+        self.assertEqual(self.saved(loop), steps["files"], "the files are kept byte for byte")
+        self.assertEqual((loop._incomplete_due_reads, loop._owed_due_reads), steps["counts"], "no try is counted")
+        self.assertIsNone(self.episode(), "the stop for a person ends the open episode")
+        self.assertEqual(fake.placed, [])
+
     def test_a_loaders_own_outbox_invalid_is_still_an_order_due(self):
         # The line between a refusal and a file that cannot be read: the
         # latter counts as an order due (ADR 0025, amended 2026-12-14,
@@ -209,9 +252,12 @@ class StopLineTests(unittest.TestCase):
     def test_a_guard_refusal_inside_the_order_due_judgement_stops_the_command_with_its_own_stop_line(self):
         # Cash left out of the account read: the read is incomplete, so the
         # start judges whether an order is due, and meets the refusal there.
+        # The refusal is raised once only: a later read raises StopIteration,
+        # which counts as an order due, so a refusal swallowed on the way
+        # ends in ReconcileIncomplete and this test fails, never hangs.
         self.fake.summary = cli_fixtures.SUMMARY[:1]
         with mock.patch.object(loop_module.AdapterLoop, "_sent_unaccounted",
-                               side_effect=WhileRunningRefused("Saved margin readings refused while running: synthetic")):
+                               side_effect=[WhileRunningRefused("Saved margin readings refused while running: synthetic")]):
             self.assertEqual(self.run_main(self.argv()), 1)
         self.assertIn("adapter stopped: WhileRunningRefused: Saved margin readings refused while running: synthetic",
                       self.err.getvalue())

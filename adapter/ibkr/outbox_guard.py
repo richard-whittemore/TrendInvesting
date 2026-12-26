@@ -367,8 +367,10 @@ class WhileRunningRefused(relay.OutboxInvalid):
     """The running check's refusal, and every relay.OutboxInvalid check_while_running raises
     (docs/manual/ibkr-adapter.md, "The margin ratio").
 
-    A decoder, OS or other loader error the check raises keeps its own type
-    and is not this class.
+    A decoder or OS error a loader raises keeps its own type and is not
+    this class. Any other loader error whose message cannot be restated in
+    its own type, and every relay.OutboxInvalid, the pending loader's own
+    included, stops as this class.
 
     Invariant: it is never read as an order due or as none. Raised inside a
     read that judges whether an order is due, it propagates out of
@@ -405,8 +407,9 @@ def check_while_running(pending, outbox, delivery=None):
     never refuses what the next start would pass, and writes nothing. A
     refusal raises WhileRunningRefused, a relay.OutboxInvalid and a stop for
     a person; so does every relay.OutboxInvalid raised here, a pending file
-    that is not UTF-8 and the outbox loader's own among them. Any other
-    loader error keeps its type, naming the file.
+    that is not UTF-8 and either loader's own among them. A decoder or OS
+    error keeps its type, naming the file; any other loader error whose
+    message cannot be restated in its own type stops as WhileRunningRefused.
 
     Every stop ends with one line: a summary, the check-IBKR line when a
     pending file is there, then the do-not-edit line. A failed-unit page
