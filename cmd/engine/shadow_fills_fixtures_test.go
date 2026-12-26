@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,24 +17,30 @@ import (
 
 // paperPlaceholderAccount is the invented paper account the filled run
 // names: a paper run must name an account whose ID begins "DU", and this
-// one belongs to no one (docs/manual/shadow-replay.md, "In the release and
-// nightly on main").
-const paperPlaceholderAccount = "DU1234567"
+// one is an invented placeholder, not an account of this project
+// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+const paperPlaceholderAccount = "DU0000000"
 
 // boostFilledPaperLog records a synthetic Boost paper run of three sessions
 // from cash, crashed and resumed in the middle, and returns the resumed
 // run's log, which begins with a copy of the crashed one (ADR 0027 §6).
 // Session 0 releases one buy of SPY to send; the venue reports a partial
 // fill of half of it; the engine then crashes (its clean stop's mark is
-// taken off, as a crash leaves the log) and is resumed from its log, which
-// rebuilds the partial fill; the venue reports the rest of the order; and
-// sessions 1 and 2 close on a snapshot holding the whole order. The account,
-// closes and fills are invented (ADR 0026, point 3, "Mode";
-// docs/manual/restart.md, "Resuming after a crash").
+// taken off, as a crash leaves the log), its log holding that one fill, and
+// is resumed from its log; the venue redelivers the partial fill, the same
+// fill ID and payload, which changes nothing, and reports the rest of the
+// order; a reconciliation holding the whole order follows, before session
+// 1; and sessions 1 and 2 close on a snapshot holding the whole order. The
+// account, closes, fills and reading are invented (ADR 0026, point 3,
+// "Mode"; ADR 0019, amended 2026-10-21; docs/manual/restart.md, "Resuming
+// after a crash").
 func boostFilledPaperLog(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	first, cfg := paperBoostOptions(t, dir)
+	first := boostOptions(t, dir)
+	first.mode, first.configPath = modePaper, writeBoostConfiguration(t, dir, modePaper, paperPlaceholderAccount)
+	first.approvalPath = writeFirstRunApproval(t, paperPlaceholderAccount)
+	cfg := boostConfiguration(t, first.configPath)
 	first.logPath, first.outPath = filepath.Join(dir, "run-1.log"), filepath.Join(dir, "run-1.journal")
 	stop := startEngine(t, first)
 	feed := newBoostFeed(t, first.socketPath, cfg, "test-build", paperFirstInput)
@@ -45,20 +52,24 @@ func boostFilledPaperLog(t *testing.T) string {
 	feed.pending = nil
 	part := order.Quantity / 2
 	at := boostSession(1).Add(-2 * time.Hour)
-	fill := func(f *boostFeed, n int, quantity int64, filledAt time.Time) {
-		price := boostClose(1)
-		id := "fill:" + order.ClientOrderID + ":" + string(rune('0'+n))
-		f.send(event.FillEventType, event.FillTargetWeightVersion, id, filledAt, event.TargetWeightFillPayload{
-			AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, FillID: id, InstrumentID: order.InstrumentID,
-			Side: order.Side, Quantity: quantity, Price: price, FilledAt: filledAt,
-		})
-		f.held += quantity
-		f.cash -= float64(float64(quantity) * price)
+	execution := func(n int, quantity int64, filledAt time.Time) event.TargetWeightFillPayload {
+		return event.TargetWeightFillPayload{
+			AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, FillID: "fill:" + order.ClientOrderID + ":" + string(rune('0'+n)),
+			InstrumentID: order.InstrumentID, Side: order.Side, Quantity: quantity, Price: boostClose(1), FilledAt: filledAt,
+		}
 	}
-	fill(feed, 1, part, at)
+	fill := func(f *boostFeed, envelopeID string, p event.TargetWeightFillPayload) {
+		f.send(event.FillEventType, event.FillTargetWeightVersion, envelopeID, p.FilledAt, p)
+	}
+	partial := execution(1, part, at)
+	fill(feed, partial.FillID, partial)
+	feed.held, feed.cash = partial.Quantity, feed.cash-float64(float64(partial.Quantity)*partial.Price)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the first run: %v", err)
+	}
+	if n := countRecords(recoverFile(t, first.logPath), journal.KindInput, event.FillEventType); n != 1 {
+		t.Fatalf("the crashed run's log holds %d fills, want the partial fill alone", n)
 	}
 	asCrashed(t, first.logPath)
 
@@ -68,7 +79,15 @@ func boostFilledPaperLog(t *testing.T) string {
 	stop = startEngine(t, resumed)
 	after := newBoostFeed(t, resumed.socketPath, cfg, "test-build", feed.sequence)
 	after.held, after.cash = feed.held, feed.cash
-	fill(after, 2, order.Quantity-part, at.Add(time.Hour))
+	fill(after, partial.FillID+":redelivered", partial)
+	rest := execution(2, order.Quantity-part, at.Add(time.Hour))
+	fill(after, rest.FillID, rest)
+	after.held, after.cash = order.Quantity, after.cash-float64(float64(rest.Quantity)*rest.Price)
+	asOf := rest.FilledAt.Add(time.Minute)
+	after.send(event.ReconciliationEventType, event.ReconciliationSchemaVersion, "reconciliation:filled:1", asOf, event.ReconciliationPayload{
+		AccountID: order.AccountID, ReconciliationID: "filled:1", Trigger: event.ReconciliationTriggerMorning, AsOf: asOf, Unreadable: []string{},
+		Positions: []event.AccountPosition{{InstrumentID: order.InstrumentID, Quantity: order.Quantity}}, TotalCash: after.cash, Currency: "USD",
+	})
 	after.sessions(1, 3)
 	_ = after.client.Close()
 	if err := stop(); err != nil {
@@ -79,13 +98,15 @@ func boostFilledPaperLog(t *testing.T) string {
 
 // haltedSession is the session of the halted run before whose close the
 // morning reconciliation is read.
-const haltedSession = 1
+const haltedSession = 0
 
 // boostHaltedDryRunLog records a synthetic Boost dry run of three sessions
-// from cash in which, before session 1's close, a reconciliation arrives
-// whose positions could not be read. An unavailable component is not zero,
-// so the reading is unverifiable, and an unverifiable reading moves the
-// whole account to Halted, naming no scope (ADR 0019;
+// from cash in which, before session 0's close and so before its first
+// decision, a reconciliation as of the book's snapshot arrives whose
+// positions could not be read. An unavailable component is not zero, so the
+// reading is unverifiable, and an unverifiable reading moves the whole
+// account to Halted, naming no scope; the first decision's buy is then
+// refused, since a Halted account allows no order (ADR 0019;
 // docs/manual/states-and-kill-switch.md, "The three states"). The reading
 // is invented.
 func boostHaltedDryRunLog(t *testing.T) string {
@@ -97,7 +118,7 @@ func boostHaltedDryRunLog(t *testing.T) string {
 		if i != haltedSession {
 			return
 		}
-		asOf := boostSession(i).Add(-8 * time.Hour)
+		asOf := boostSession(i)
 		feed.send(event.ReconciliationEventType, event.ReconciliationSchemaVersion, "reconciliation:morning:1", asOf, event.ReconciliationPayload{
 			AccountID: feed.account, ReconciliationID: "morning:1", Trigger: event.ReconciliationTriggerMorning, AsOf: asOf,
 			Unreadable: []string{event.ReconciliationComponentPositions}, Positions: []event.AccountPosition{}, TotalCash: feed.cash, Currency: "USD",
@@ -113,13 +134,14 @@ func boostHaltedDryRunLog(t *testing.T) string {
 
 // TestTheCommittedLogsReachFillsAcrossARestart: the filled Boost log holds
 // one buy of SPY released to send, a partial fill of it recorded before the
-// crash, the rest recorded after the resume, and later sessions whose close
-// snapshot, holding the whole order, records no reconciliation difference
-// and no state change, and plans nothing more. So a build that drops or
-// double-counts a fill, or whose book loses the partial fill recorded
-// before a restart, books a holding other than the snapshot's and decides
-// the committed log differently (ADR 0019, amended 2026-10-21; ADR 0027
-// §6; docs/manual/restart.md, "Resuming after a crash").
+// crash, its redelivery and the rest recorded after the resume, and one
+// reconciliation holding the whole order, classified explained by the two
+// fills, each counted once, with the action continue; it records no refusal
+// and no state change. So a build that drops a fill, counts a redelivered
+// one again, or loses the partial fill books a holding other than the
+// broker's and decides the committed log differently (ADR 0019, amended
+// 2026-10-21; ADR 0027 §6; docs/manual/restart.md, "Resuming after a
+// crash").
 func TestTheCommittedLogsReachFillsAcrossARestart(t *testing.T) {
 	id := event.TargetWeightStrategyBoost
 	path := filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+filledShadowLogSuffix)
@@ -139,47 +161,89 @@ func TestTheCommittedLogsReachFillsAcrossARestart(t *testing.T) {
 			fills = append(fills, p)
 		}
 	}
-	if len(fills) != 2 || fills[0].ClientOrderID != order.ClientOrderID || fills[1].ClientOrderID != order.ClientOrderID ||
-		fills[0].FillID == fills[1].FillID || fills[0].Quantity <= 0 || fills[0].Quantity >= order.Quantity ||
-		fills[0].Quantity+fills[1].Quantity != order.Quantity {
-		t.Errorf("fills %+v of order %s (%d shares), want a partial fill and the rest, two executions", fills, order.ClientOrderID, order.Quantity)
+	if len(fills) != 3 || fills[0] != fills[1] || fills[0].ClientOrderID != order.ClientOrderID || fills[2].ClientOrderID != order.ClientOrderID ||
+		fills[0].FillID == fills[2].FillID || fills[0].Quantity <= 0 || fills[0].Quantity >= order.Quantity ||
+		fills[0].Quantity+fills[2].Quantity != order.Quantity {
+		t.Errorf("fills %+v of order %s (%d shares), want a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID, order.Quantity)
 	}
 	refused, states := committedSafetyRecords(t, id, filledShadowLogSuffix)
 	if len(refused) != 0 || len(states) != 0 {
-		t.Errorf("refused %+v and states %+v, want neither: the book matches the snapshot holding the whole order", refused, states)
+		t.Errorf("refused %+v and states %+v, want neither: the book matches the broker holding the whole order", refused, states)
 	}
-	if n := countRecords(recoverFile(t, path), journal.KindDecision, event.ReconciliationResultEventType); n != 0 {
-		t.Errorf("%d reconciliation results, want none: the close snapshot matches the fills", n)
+	var results []event.ReconciliationResultPayload
+	for _, e := range recoverFile(t, path).Entries {
+		if e.Kind == journal.KindDecision && e.Envelope.Type == event.ReconciliationResultEventType {
+			var p event.ReconciliationResultPayload
+			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			results = append(results, p)
+		}
+	}
+	if len(results) != 1 || results[0].Classification != event.ReconciliationExplained || results[0].Action != event.ReconciliationActionContinue ||
+		len(results[0].Components) != 1 || results[0].Components[0].InstrumentID != order.InstrumentID ||
+		results[0].Components[0].Observed != order.Quantity || results[0].Components[0].Residual != 0 ||
+		strings.Join(results[0].Components[0].Explanations, ",") != fills[0].FillID+","+fills[2].FillID {
+		t.Errorf("reconciliation results %+v, want one, explained by the two fills each counted once, holding the whole order", results)
 	}
 }
 
 // TestTheCommittedLogsReachAHaltedState: the halted Boost log holds a
 // reconciliation whose positions could not be read, classified unverifiable
-// with the action halt, and the one move to Halted it makes, for
-// reconciliation-unverifiable with no scope. So a build that moves an
-// unverifiable reading to Degraded, or to no state, decides the committed
-// log differently (ADR 0019; docs/manual/states-and-kill-switch.md, "The
-// three states").
+// for that reason alone with the action halt, the one move to Halted it
+// makes, for reconciliation-unverifiable with no scope, and the first
+// decision's buy refused for engine-halted, with nothing released. So a
+// build that moves an unverifiable reading to Degraded, or to no state, or
+// releases an order while Halted, decides the committed log differently
+// (ADR 0019; docs/manual/states-and-kill-switch.md, "The three states").
 func TestTheCommittedLogsReachAHaltedState(t *testing.T) {
-	_, states := committedSafetyRecords(t, event.TargetWeightStrategyBoost, haltedShadowLogSuffix)
+	id := event.TargetWeightStrategyBoost
+	refused, states := committedSafetyRecords(t, id, haltedShadowLogSuffix)
 	if len(states) != 1 || states[0].State != event.EngineStateHalted || states[0].Reason != event.EngineStateReasonReconciliationUnverifiable ||
 		len(states[0].ScopeInstrumentIDs)+len(states[0].ScopeOrderIDs)+len(states[0].ScopeCashComponents) != 0 {
 		t.Errorf("engine states %+v, want one: Halted for reconciliation-unverifiable with no scope", states)
 	}
+	var results []event.ReconciliationResultPayload
+	for _, e := range recoverFile(t, filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+haltedShadowLogSuffix)).Entries {
+		if e.Kind == journal.KindDecision && e.Envelope.Type == event.ReconciliationResultEventType {
+			var p event.ReconciliationResultPayload
+			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			results = append(results, p)
+		}
+	}
+	if len(results) != 1 || results[0].Classification != event.ReconciliationUnverifiable || results[0].Action != event.ReconciliationActionHalt ||
+		len(results[0].Unverifiable) != 1 {
+		t.Errorf("reconciliation results %+v, want one, unverifiable for the unreadable positions alone, with the action halt", results)
+	}
+	_, planned, released := committedDecisions(t, id, haltedShadowLogSuffix)
+	if len(released) != 0 {
+		t.Errorf("released %+v, want none: a Halted account releases no order", released)
+	}
+	if len(planned) != len(refused) {
+		t.Errorf("planned %+v and refused %+v, want every planned order refused while Halted", planned, refused)
+	}
+	for _, r := range refused {
+		if r.Reason != event.RefusedEngineHalted {
+			t.Errorf("refused %+v, want %s", r, event.RefusedEngineHalted)
+		}
+	}
 }
 
 // TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog: a candidate
-// that drops the fill recorded after the restart, counts it twice, drops
-// the partial fill recorded before the restart (the one the resume rebuilt),
-// or moves the halted log's unverifiable reading to Degraded fails the
-// replay of the log that holds it, and passes every other committed log, so
-// the filled and halted logs are what catch it (docs/manual/shadow-replay.md,
-// "In the release and nightly on main").
+// that drops the fill recorded after the restart, counts the redelivered
+// partial fill as a new execution, loses the partial fill and its
+// redelivery, or moves the halted log's unverifiable reading to Degraded
+// fails the replay of the log that holds it, naming the session, the record
+// and the field, and passes every other committed log, so the filled and
+// halted logs are what catch it (docs/manual/shadow-replay.md, "In the
+// release and nightly on main").
 //
 // The replay re-decides a resumed log from its first input through the
-// handler a resume uses, so a book that loses the partial fill is caught
-// here; a defect confined to the resume's own reading of the log is not
-// replayed, and is left to the engine's resume tests.
+// handler a resume uses, but never resumes: a defect confined to the
+// resume's own reading of the log is not replayed, and is left to the
+// engine's resume tests.
 func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 	id := event.TargetWeightStrategyBoost
 	rules := currentRulesOf(t, id)
@@ -197,22 +261,32 @@ func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 		}
 	}
 	// The replay masks the placeholder account as it masks every account ID.
-	const filledDifference = "difference: account <account …67>"
+	const filledDifference = "difference: account <account …00>, session 2024-01-03"
+	const reconciliationDegraded = `payload.action: recorded "continue", candidate "degrade"`
 	for _, c := range []struct {
 		name, log string
 		mutate    func(*testing.T)
-		want      string
+		want      []string
 	}{
-		{"drop the fill after the restart", filled, func(t *testing.T) { changeFill(t, 1, dropFill) }, filledDifference},
-		{"count the fill after the restart twice", filled, func(t *testing.T) { changeFill(t, 1, doubleFill) }, filledDifference},
-		{"lose the partial fill before the restart", filled, func(t *testing.T) { changeFill(t, 0, dropFill) }, filledDifference},
-		{"degrade instead of halting", halted, haltAsDegraded, `payload.state: recorded "halted", candidate "degraded"`},
+		{"drop the fill after the restart", filled, func(t *testing.T) { changeFill(t, dropFill, 2) },
+			[]string{filledDifference + ", record 14 (" + event.ReconciliationResultEventType, reconciliationDegraded, "FAIL: 4 undeclared difference(s)"}},
+		{"count the redelivered fill as a new execution", filled, func(t *testing.T) { changeFill(t, renewFill, 1) },
+			[]string{filledDifference + ", record 12 (" + event.InputRefusedEventType, "past its 9 shares", reconciliationDegraded, "FAIL: 5 undeclared difference(s)"}},
+		{"lose the partial fill and its redelivery", filled, func(t *testing.T) { changeFill(t, dropFill, 0, 1) },
+			[]string{filledDifference + ", record 14 (" + event.ReconciliationResultEventType, reconciliationDegraded, "FAIL: 4 undeclared difference(s)"}},
+		{"degrade instead of halting", halted, haltAsDegraded,
+			[]string{"session 2024-01-02", "(" + event.EngineStateEventType, `payload.state: recorded "halted", candidate "degraded"`, "FAIL: 1 undeclared difference(s)"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.mutate(t)
 			report, err := shadowReplayOf(t, c.log)
-			if err == nil || !strings.Contains(report, c.want) {
-				t.Errorf("the replay of %s = %v, want a failure stating %q:\n%s", c.log, err, c.want, report)
+			if err == nil {
+				t.Errorf("the replay of %s passed, want a failure:\n%s", c.log, report)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(report, want) {
+					t.Errorf("the replay of %s does not state %q:\n%s", c.log, want, report)
+				}
 			}
 			report, err = shadowReplayOf(t, append([]string{"-repo", filepath.Join("..", "..")}, others...)...)
 			if verdict := committedReplayVerdict(report, err); verdict != nil {
@@ -256,17 +330,18 @@ func haltAsDegraded(t *testing.T) {
 	}
 }
 
-// dropFill and doubleFill are what changeFill does to a fill: leave it
-// unapplied, or apply it and then the same execution again under another
-// fill ID, as a build counting it twice would.
+// dropFill and renewFill are what changeFill does to a fill: leave it
+// unapplied, or apply it under another fill ID, as a build that does not
+// recognise a redelivered execution by its fill ID would count it again
+// (docs/manual/shadow-replay.md, "In the release and nightly on main").
 const (
-	dropFill   = "drop"
-	doubleFill = "double"
+	dropFill  = "drop"
+	renewFill = "renew"
 )
 
-// changeFill makes the shadow candidate drop or double the n-th fill (from
-// 0) of each log it re-decides, until t ends.
-func changeFill(t *testing.T, n int, how string) {
+// changeFill makes the shadow candidate drop or renew each listed fill input,
+// counted from 0, of each log it re-decides, until t ends.
+func changeFill(t *testing.T, how string, ns ...int) {
 	t.Helper()
 	original := shadowCandidate
 	t.Cleanup(func() { shadowCandidate = original })
@@ -277,29 +352,24 @@ func changeFill(t *testing.T, n int, how string) {
 				return handler.Apply(ctx, in)
 			}
 			seen++
-			if seen-1 != n {
+			if !slices.Contains(ns, seen-1) {
 				return handler.Apply(ctx, in)
 			}
 			if how == dropFill {
 				return nil, nil
 			}
-			out, err := handler.Apply(ctx, in)
-			if err != nil {
-				return out, err
-			}
 			var p event.TargetWeightFillPayload
 			if err := json.Unmarshal(in.Payload, &p); err != nil {
 				t.Fatal(err)
 			}
-			p.FillID += ":again"
+			p.FillID += ":renewed"
 			raw, err := json.Marshal(p)
 			if err != nil {
 				t.Fatal(err)
 			}
-			again := in
-			again.ID, again.Payload, again.PayloadHash = in.ID+":again", raw, event.HashPayload(raw)
-			more, err := handler.Apply(ctx, again)
-			return append(out, more...), err
+			renewed := in
+			renewed.Payload, renewed.PayloadHash = raw, event.HashPayload(raw)
+			return handler.Apply(ctx, renewed)
 		})
 	}
 }

@@ -308,10 +308,11 @@ a FAIL.
 name the real accounts and hold real prices, which never go into the
 repository. So CI replays logs the real engine recorded from invented
 inputs, for accounts named `joint` and `trad-ira` (and one paper run for
-the invented paper account `DU1234567`, which belongs to no one), committed in
+the invented paper account `DU0000000`, a placeholder, not an account of
+this project), committed in
 `cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`,
 with Boost's long run as `boost-<rules version>-long.log`, each
-strategy's run from a held book as `<strategy>-<rules version>-held.log`
+strategy's run from a held book as `<strategy>-<rules version>-held.log`,
 each strategy's run whose order the risk gate refuses as
 `<strategy>-<rules version>-refused.log`, Boost's paper run with fills as
 `boost-<rules version>-filled.log` and Boost's run that moves to Halted as
@@ -352,19 +353,24 @@ each strategy's run whose order the risk gate refuses as
   is refused because a Degraded account allows no buy
   (`engine-degraded`). Nothing is released.
 - **Boost filled across a restart, 3 sessions** (paper, Boost rules 1.50.0
-  on, account `DU1234567`): session 0 releases one buy of SPY to send. The
-  venue reports a partial fill of half of it; the engine then crashes and
-  is resumed from its log ([restart](restart.md), "Resuming after a
-  crash"); the venue reports the rest. The log committed is the resumed
-  run's, which begins with a copy of the crashed one (ADR 0027 §6), so it
-  holds both fills. Sessions 1 and 2 close on a snapshot holding the whole
-  order: no reconciliation difference, no state change, nothing more
-  planned.
+  on, account `DU0000000`): session 0 releases one buy of SPY to send. The
+  venue reports a partial fill of half of it; the engine then crashes, its
+  log holding that one fill, and is resumed from its log
+  ([restart](restart.md), "Resuming after a crash"). The venue then
+  redelivers the partial fill (the same fill ID and payload), which
+  changes nothing, and reports the rest. A reconciliation holding the
+  whole order follows, classified `explained` by the two fills, each
+  counted once, with the action `continue`. The log committed is the
+  resumed run's, which begins with a copy of the crashed one (ADR 0027
+  §6). Sessions 1 and 2 close on a snapshot holding the whole order: no
+  state change, nothing more planned.
 - **Boost halted, 3 sessions** (dry run, Boost rules 1.50.0 on): before
-  session 1's close a reconciliation arrives whose positions could not be
-  read. An unavailable component is not zero, so the reading is
-  unverifiable and the whole account moves to Halted
-  (`reconciliation-unverifiable`, no scope)
+  session 0's close, and so before the first decision, a reconciliation as
+  of the book's snapshot arrives whose positions could not be read. An
+  unavailable component is not zero, so the reading is unverifiable, for
+  that reason alone, and the whole account moves to Halted
+  (`reconciliation-unverifiable`, no scope). The first decision's buy of
+  SPY is then refused (`engine-halted`) and nothing is released
   ([states and kill switch](states-and-kill-switch.md), "The three
   states").
 
@@ -377,22 +383,24 @@ What the committed logs cover, by log:
 | A buy refused because the account is Degraded (`engine-degraded`) | `momentum-1.52.0-refused.log` (CCC) |
 | No re-plan of a buy refused while the account is not Normal | `boost-1.50.0-refused.log` (sessions 2 and 3) |
 | A sale from a held book | `boost-1.50.0-held.log`, `momentum-1.52.0-held.log` |
-| A fill, partial and full, counted once (`execution.fill`) | `boost-1.50.0-filled.log` |
-| A partial fill recorded before a crash and counted once after the resume | `boost-1.50.0-filled.log` |
+| A fill, partial and full, counted once (`execution.fill`) and compared with the broker by a reconciliation (`explained`) | `boost-1.50.0-filled.log` |
+| A partial fill recorded before a crash, redelivered after the resume and counted once | `boost-1.50.0-filled.log` |
 | A safety-state change: Normal to Halted (`strategy.engine.state`, `reconciliation-unverifiable`, no scope) | `boost-1.50.0-halted.log` |
+| A buy refused because the account is Halted (`engine-halted`) | `boost-1.50.0-halted.log` (SPY) |
 
 All but the filled log are dry runs, so no order is sent and none fills.
 A dry run refuses any venue report, so a log with fills has to be a paper
 run, and a paper run must name a paper account (its ID begins `DU`): the
-filled log names the invented `DU1234567`, which the replay masks as
-`<account …67>` like any account ID. The logs hold no re-plan after an
-unfilled remainder, no sale proceeds, no refusal other than `price-band`
-and `engine-degraded`, and no Halted state from a risk-limit breach, and
+filled log names the invented `DU0000000`, which the replay masks as
+`<account …00>` like any account ID. The logs hold no re-plan after an
+unfilled remainder, no sale proceeds, no refusal other than `price-band`,
+`engine-degraded` and `engine-halted`, and no Halted state from a risk-limit breach, and
 Boost's sale is only to the 98% weight, not its exit from a held 147%. A
 change to those decides no committed log differently; the engine's own
-tests are what cover them. A build that drops a fill, counts one twice,
-or loses the partial fill recorded before the restart fails the replay on
-the filled log, and only on it; a build that moves an unverifiable
+tests are what cover them. A build that drops a fill, counts a
+redelivered fill again as a new execution, or loses the partial fill and
+its redelivery fails the replay on the filled log, and only on it, at the
+reconciliation it then decides differently; a build that moves an unverifiable
 reconciliation to Degraded instead of Halted fails it on the halted log,
 and only on it
 (`TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog`). The
