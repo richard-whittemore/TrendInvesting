@@ -429,7 +429,12 @@ whether it is the crashed run. The message says which case it is.
    and `sudo chmod 600` on it. Start again.
 2. **A disk fault on a log that is or may be the latest run** ("it is or may
    be the latest run", given when no log holding a record was modified after
-   it): fix the disk the error names and start again, leaving the log where
+   it; a log the engine could not read or recover never counts as one: a
+   read fault, a repeated key, an unrecoverable log, or a refusal behind a
+   damaged fragment; a log read cleanly whose committed records hold a
+   refusal that stops both starts still counts, and so names this log
+   superseded, step 3): fix
+   the disk the error names and start again, leaving the log where
    it is. Never quarantine it while the disk may yet be fixed: it may be the
    intact crashed run. If the disk
    cannot be recovered, the crashed run cannot be resumed, and only then do
@@ -532,7 +537,7 @@ There is no way in the system today to set such a log aside: the engine stays st
 Known exceptions, not covered yet:
 
 - **The live path.** From Boost rules 1.50.0 and Momentum rules 1.51.0 the engine refuses, before any check reads it, an `account.broker.snapshot`, `account.reconciliation`, `execution.fill`, `execution.order.lifecycle`, `execution.order.retired` or `operator.rebalance.cleared` whose payload repeats a key at any depth, states a key outside ASCII, or nests deeper than 9997 levels. It commits the input with one `strategy.input.refused` mark and stops, and the next start refuses the log as above (a clearance from the operator inbox is refused earlier, by the inbox's own decoder: the run stops with `engine: operator record <file> cannot be decoded`, nothing of it is committed, and the file stays pending; keep it unchanged); so for these inputs the owner decides as in the steps above, from a log the engine stopped on rather than one it decided from. A payload deeper than 9997 levels that the engine's socket admits cannot be written to the durable log at all (its line would nest past what the reader walks), so neither it nor its mark is committed there: the run stops on a recording failure (`engine: recording failed, so the run stops; recover the log to see where it ends`), with no byte of the input in the durable log, and that log reads clean to its previous commit. What the end-of-run journal holds depends on the depth, since a journal record encloses the payload in two objects rather than three. At 9998 levels the journal is written on the way out and holds the input and its version 1 mark; keep that journal unchanged. At 9999 levels, the deepest the socket admits, the journal write fails too: no journal is installed, and the stop message adds `the journal was not written; this run's decisions are not on disk`. A payload of 10000 levels or more never reaches the check: the socket rejects the request as `invalid_frame`, past `encoding/json`'s nesting limit, records nothing and does not stop the engine; only the adapter stops on that reply, with the input pending. Stopping the engine after that is a clean stop: it writes the journal and appends the clean-stop mark to the durable log, an expected change and not tampering. The next start does not refuse the durable log by itself. Where the run stopped, the stop message, the adapter's pending input and any such journal are the evidence; at 10000 levels or more the engine gives no stop message, so the adapter's stop, the `invalid_frame` reply in the adapter's log and its pending input are. The stop sentence still applies. Builds before those versions checked only the top level, and decided on whichever copy `encoding/json` kept; a log they wrote is refused at the next start as above. Stop for a person ([restart](../manual/restart.md#the-stop-sentence)); the owner decides.
-- **Bytes the reader does not decode in full.** An incomplete header, a header or line longer than the line bound (the first 8 MiB of it, and one byte more for the partial line at the end of a log), the partial line at the end of a log, and bytes after a clean stop's mark are walked for a repeat too, across every JSON value they hold, up to the first bytes that are not JSON. A repeat found there is refused as above, ahead of a torn tail, a clean stop and damage. Bytes past that point, past that kept prefix, and bytes with no repeat keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
+- **Bytes the reader does not decode in full.** An incomplete header, a header or line longer than the line bound (the first 8 MiB of it and one byte more, its newline excluded, for a complete line as for the partial line at the end of a log), the partial line at the end of a log, and bytes after a clean stop's mark are walked for a repeat too, across every JSON value they hold, up to the first bytes that are not JSON. A repeat found there is refused as above, ahead of a torn tail, a clean stop and damage. Bytes past that point, past that kept prefix, and bytes with no repeat keep the outcome given in "An unrecoverable log" and "A torn tail". A header line that is not JSON at all keeps its header error, refused as an undecodable header as before.
 
 ## An unrecoverable log
 
@@ -668,6 +673,9 @@ closed. When the log's committed groups hold a refusal that stops both starts
 for a person, that stop still comes first, from the engine and from `operator
 approve`, and the log is not set aside. That holds for an older log behind a
 newer run too: every log in the folder is read to find the latest run, so
-the older log's refusal stops every start. A partial
+the older log's refusal stops every start. It answers ahead of any other
+log's read fault or damage, so neither log is set aside; and such a log never
+counts as a later log holding a record when another log cannot be read,
+since its file time may date the damage, not its records. A partial
 line anywhere but the end is not a torn tail: it is damage, refused as in
 "An unrecoverable log".

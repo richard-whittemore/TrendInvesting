@@ -188,6 +188,9 @@ func TestWalkKeysAcrossValues(t *testing.T) {
 		"a second value cut short":    {raw: `{"a":1}{"b":`},
 		"a first value cut short":     {raw: `{"a":`, liveErr: true, acrossE: true},
 		"a repeat in the first value": {raw: `{"a":1,"a":2}{}`, live: true, across: true},
+		// A later value nested past maxDepth is still the depth error, and
+		// a repeat after it is not reached.
+		"a later value past the depth": {raw: `{}[[[[1]]]]{"a":1,"a":2}`, acrossE: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := event.WalkKeys([]byte(c.raw), 3)

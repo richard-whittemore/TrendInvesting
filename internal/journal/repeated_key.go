@@ -61,10 +61,11 @@ func (e *RepeatedKeyError) Error() string {
 // first value, a line nested past maxKeyDepth included, is returned and is
 // damage: it never falls through to ordinary decoding (ADR 0027, fail
 // closed). The walk goes on across the values after the first, so a repeat
-// in any of them is found; a walk error after the first value ends the walk
-// with no match, leaving the strict decoder to refuse those bytes as
-// trailing data, as before (ADR 0027, "How it is read", note of 2026-12-25,
-// second).
+// in any of them is found. A later value nested past maxKeyDepth is still
+// returned as the depth error, and a repeat after it is not reached; any
+// other walk error after the first value ends the walk with no match,
+// leaving the strict decoder to refuse those bytes as trailing data, as
+// before (ADR 0027, "How it is read", note of 2026-12-25, second).
 func scanRepeatedKeys(line []byte) (*RepeatedKeyError, error) {
 	finding, err := event.WalkKeysAcrossValues(line, maxKeyDepth)
 	if err != nil || finding == nil {
