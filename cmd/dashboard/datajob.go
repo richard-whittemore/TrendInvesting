@@ -75,7 +75,7 @@ func dataJobLine(unit, instance string, units unitReader) string {
 func runUnitCommand(bin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), unitCommandTimeout)
 	defer cancel()
-	//nolint:gosec // G204: the binary is the operator's -systemctl flag, and every unit name in args matched dataJobUnit (and the invocation systemd's shape) before this call.
+	//nolint:gosec // G204: the binary is the operator's -systemctl flag, and the only other args are systemctl show's fixed options and a unit name that matched dataJobUnit before this call.
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = time.Second
 	var stdout bytes.Buffer
