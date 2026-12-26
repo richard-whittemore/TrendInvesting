@@ -367,6 +367,8 @@ to acknowledge it.
 
 A watchdog that restarts networking when the primary network interface fails
 and a page when CPU steal stays high also await installation. So does the
+reporter update that pages when a broker listing blocks approval from Boost's
+history. So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
