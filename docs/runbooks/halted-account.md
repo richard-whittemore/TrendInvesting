@@ -30,9 +30,12 @@ approve.
    Cancel nothing, sell nothing by hand, write no approval and start no fresh
    run. Where the program will not make the sale, stop the adapter, then the
    engine, and keep both stopped; where it can still make its sale, take no
-   stop or sale step. In both, check IBKR open orders and executions by
-   orderRef for the earlier sales the alert names, and raise it. No fresh
-   run can be approved from this log
+   stop or sale step. The page tells you which: a blocked page names the stop
+   only where the program will not make the sale
+   ([alerts and dashboard](../manual/alerts-and-dashboard.md), "Where alerts
+   go"). In both, check IBKR open orders and executions by orderRef for the
+   earlier sales the alert names, and raise it. No fresh run can be approved
+   from this log
    ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
    "Selling by hand safely", step 6).
 2. **Do not trade by hand while a sale of the program's is working.** If you

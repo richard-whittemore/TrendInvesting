@@ -201,12 +201,14 @@ snapshot. See [the margin warning runbook](margin-warning.md).
    ntfy server or the dashboard (Pushover shows only the title). If its text
    says approval from this history is blocked, or its title says "check IBKR
    by orderRef first", the rest of this step is not for it: follow the page
-   alone. Cancel nothing and sell nothing by hand; check IBKR open orders and
-   executions by orderRef for the earlier sales it names, and raise it
+   alone. If you cannot read the alert, treat it as blocked, as
+   `reconciliation.md`, "First, in every case", step 5 does. Cancel nothing,
+   sell nothing by hand, write no approval and start no fresh run; take the
+   stop and orderRef steps as `halted-account.md`, "First, in every case",
+   step 1 gives them
    ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
-   "Selling by hand safely"; `halted-account.md`, "First, in every case",
-   step 1). Otherwise check the account in IBKR's own app. If Excess
-   Liquidity is falling, act there (the program cannot). [Engage Boost's kill switch](../manual/states-and-kill-switch.md#the-kill-switch).
+   "Selling by hand safely"). Otherwise check the account in IBKR's own
+   app. If Excess Liquidity is falling, act there (the program cannot). [Engage Boost's kill switch](../manual/states-and-kill-switch.md#the-kill-switch).
    It waits for the next adapter input and cannot stop an order already
    released or the sale back to 98%. If you need orders stopped or cannot
    [confirm acceptance](../manual/operator.md#checking-the-switch), stop the
