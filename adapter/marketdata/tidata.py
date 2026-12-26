@@ -1240,7 +1240,10 @@ def _instance_lock(streams, instance):
     (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
     _require_streams_parent(streams)
-    os.makedirs(folder, exist_ok=True)
+    # The instance folder later holds the run folders and the skip file, so the folders made for the lock are
+    # synced into their parents before anything is written in them (ADR 0018). Nothing is installed yet: a
+    # failed sync stops the job before it reads the run's folder.
+    record.sync_parents(record.make_dirs(folder))
     with open(os.path.join(folder, LOCK), "a") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1411,9 +1414,10 @@ def _write_skipped_dividends(folder, skipped, session, remove=False):
     record._sync_dir(folder)
 
 
-def _write_manifest(directory, manifest):
+def _write_manifest(directory, manifest, created=()):
     """The manifest, written whole or not at all (a synced temporary file renamed over it, then the folder
-    synced: ADR 0018)."""
+    synced, then the parent of each folder in ``created``, record.make_dirs's list for the run folder,
+    innermost first: ADR 0018)."""
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".manifest-", suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
@@ -1427,6 +1431,7 @@ def _write_manifest(directory, manifest):
             os.remove(tmp)
         raise
     record._sync_dir(directory)
+    record.sync_parents(created)
 
 
 def _manifest_span(directory, instance, entry, remedy):
@@ -1846,12 +1851,12 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                    optional=[t for t in log.holdings if t not in cfg.required], base=base,
                                    first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
                                    retracted_through=session, without_universe=without, skipped=skipped)
-    os.makedirs(directory, exist_ok=True)
+    created = record.make_dirs(directory)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
         # in by the rule of _published (ADR 0018: each write is whole or not at all).
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
-        _write_manifest(directory, manifest)
+        _write_manifest(directory, manifest, created)
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.

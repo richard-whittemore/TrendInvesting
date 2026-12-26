@@ -289,6 +289,38 @@ class MomentumOutputContractTest(unittest.TestCase):
         # The updated manifest syncs the run directory again after the stream (ADR 0018).
         self.assertEqual(synced, [directory, directory.parent, self.job.streams, self.job.root, directory])
 
+    def test_first_warm_up_syncs_the_parents_of_the_lock_and_run_folders_it_creates_innermost_first(self):
+        # ADR 0018: a directory the job created is a name in its parent, so each parent is synced, innermost
+        # first: the lock's folder and the streams folder when they are made, the run folder's parent once the
+        # first manifest is installed in it, all before the stream is linked.
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        manifest = directory / tidata.MANIFEST
+        lock = directory.parent / tidata.LOCK
+        tree = {self.job.root, self.job.streams, directory.parent, directory}
+        synced = []
+
+        def sync(path):
+            if Path(path) in tree and not stream.exists():
+                synced.append((Path(path), lock.exists(), manifest.exists()))
+
+        self.assertFalse(self.job.streams.exists())
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced, [(self.job.streams, False, False), (self.job.root, False, False),
+                                  (directory, True, True), (directory.parent, True, True)])
+
+    def test_a_failed_sync_of_a_folder_made_for_the_lock_exits_1_and_writes_nothing(self):
+        def sync(path):
+            if Path(path) == self.job.root:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertEqual(sorted(p.name for p in self.job.streams.rglob("*")), [self.job.instance])
+
     def test_the_warm_up_is_the_encoders_compact_stream_from_the_base(self):
         self.warm_up()
         self.assertEqual(self.job.path(self.previous).read_bytes(),
