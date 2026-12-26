@@ -186,9 +186,12 @@ and its own status and period files beside it saying how far it covers). The
 engine reads it too and journals each cost as an input (ADR 0019, amended
 2026-12-04), and nothing it holds can place an order. The cash ledger is the
 seen-IDs state: a record's ID is ID_PREFIX and IBKR's transaction ID, so a transfer already
-in it is never written again, however often its statement is read, and one
-IBKR restates with another amount, date or currency refuses the reading
-rather than being written twice or silently changed. It is not the engine's
+in it is never written again, however often its statement is read, and a
+transfer IBKR restates with another amount, date or currency refuses the
+reading rather than being written twice or silently changed (a cost IBKR
+restates is the opposite: a valid restatement is appended to the costs
+ledger as its own record, and only an invalid one or an unreadable ledger
+sets the costs aside). It is not the engine's
 durable log: the engine writes that alone (ADR 0027). The engine reads the
 ledger and this status file (its -cash-ledger) and journals each record and
 status as an input, so a journalled transfer explains the cash it moved in a

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"slices"
-	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
@@ -23,25 +21,10 @@ func dataJobUnitFor(account string, resolveOnly []string) string {
 	return unit
 }
 
-// dataJobSummaryLine is the daily summary's line for unit's last run: systemd's
-// answer for the unit and that run's own journal lines, judged by
-// report.DataJobLine. The unit matched tradingUnit at startup (-resolve-units)
-// and the invocation is read only when it has systemd's shape. It is
-// information only: nothing it reads fails the firing, pages or holds back
-// the heartbeat.
+// dataJobSummaryLine is the daily summary's line for unit's last run
+// (report.ReadDataJob), read through unitCommand. The unit matched
+// tradingUnit at startup (-resolve-units). It is information only: nothing
+// it reads fails the firing, pages or holds back the heartbeat.
 func dataJobSummaryLine(systemctl, journalctl, unit string) string {
-	out, err := unitCommand(systemctl, "show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
-	props := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			props[k] = v
-		}
-	}
-	var lines []string
-	linesErr := errors.New("systemd named no invocation of the shape it gives, so no journal lines were read")
-	if run := props["InvocationID"]; err == nil && invocationShape.MatchString(run) {
-		own, jerr := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+run, "-o", "cat", "--no-pager")
-		lines, linesErr = journalLines(own), jerr
-	}
-	return report.DataJobLine(unit, props, err, lines, linesErr)
+	return report.ReadDataJob(unitCommand, systemctl, journalctl, unit)
 }

@@ -150,10 +150,12 @@ func WalkKeys(raw []byte, maxDepth int) (*KeyFinding, error) {
 // the first, so a repeat or a key outside ASCII in any of them is found:
 // the durable log reader's walk of a line, or of bytes it keeps but does
 // not decode in full. A walk error in the first value is returned, as by
-// WalkKeys; one after the first value ends the walk with no finding and
-// no error, leaving the strict decoder to refuse those bytes as trailing
-// data (ADR 0027, "How it is read", note of 2026-12-25, second). The live
-// engine's walk of a payload is WalkKeys, unchanged.
+// WalkKeys. After the first value, a value nested past maxDepth is still
+// returned as the depth error, and no repeat after it is reached; any other
+// walk error there ends the walk with no finding and no error, leaving the
+// strict decoder to refuse those bytes as trailing data (ADR 0027, "How it
+// is read", note of 2026-12-25, second). The live engine's walk of a
+// payload is WalkKeys, unchanged.
 func WalkKeysAcrossValues(raw []byte, maxDepth int) (*KeyFinding, error) {
 	return walkKeys(raw, maxDepth, true)
 }

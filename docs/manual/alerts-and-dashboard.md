@@ -1012,7 +1012,7 @@ service. The reporter records each hold with the window's end (`held:<end of win
 `unit-failures.json`, `held_in_maintenance_until` in `host-gateway.json` or `host-gateway-<instance>.json`), so
 you can see what a window held. The window is judged at each decision, not
 once per firing: one that closes while a firing is under way holds nothing
-from then on. A marker file that is there but is not a window in the one layout `ti-maintenance` writes is reported once in the reporter's output (once for each different content) and counts as no window; it is never a page and is never removed.
+from then on. A marker file that is there but is not a window in the one layout `ti-maintenance` writes is reported once in the reporter's output (once for each different content) and counts as no window; it is never a page and is never removed. A marker that contains a NUL byte, or that cannot be read to the end, is not trusted either and reads as no window. Both readers accept one object followed by at most one newline; a missing final newline is accepted, a second line (even a blank one) is not.
 
 All other alerts follow their usual delivery rules. An install cannot cause
 a reconciliation alert, and a cash decrease is a money signal. The reporter checks
@@ -1416,10 +1416,7 @@ page has four parts, each separated by a blank line:
    that no alert has announced yet. The lines that name such an act only to
    forbid it, or that open with their own IBKR check (an order retired or not
    acknowledged, a clearance refused or not read, a sale back to 98% released
-   for sending or partly filled), keep their wording. The
-   page "the history of earlier runs is unavailable" is too long to carry this
-   opening within Pushover's limit, so before its restore and any restart,
-   read every alert the same way. An alert title the manual does not know gets: find its row in "Which
+   for sending or partly filled), keep their wording. An alert title the manual does not know gets: find its row in "Which
    chapter explains each alert", and until then read the full alert on the
    reporter's other channels, place no order, start no fresh run and never
    resume a stopped run. The IBKR-unreachable page opens with the
@@ -1471,7 +1468,17 @@ The instruction and the full-text line are never cut. To fit a long message,
 the reporter first shortens the title with an ellipsis down to 120 characters
 and then shortens the key and account. Each also has its own limit (the
 key at 512 characters, the account at 128; a longer one is cut with an
-ellipsis). A title the program does not know gets, as what to do, a pointer
+ellipsis). On the page "the history of earlier runs is unavailable" for an
+account named in the configuration with a name of at most 8 characters,
+such as the dry-run `trad-ira` (each longer character of the name leaves
+three fewer for the log names), the key stays whole while its two log names (the current log and the earlier one)
+are at most 31 characters each, 62 together. That bound is for the longest
+key, a repeated-key break; the other causes have more room. Today's
+`run-YYYY-MM-DD.log` is 18, and nothing checks the limit. On paper or live
+the account is an IBKR number, so the phone shows the whole key as
+`[redacted]` and this limit does not apply. A longer name cuts
+only the key, never the title or what to do; read the key on the server
+before acknowledging. A title the program does not know gets, as what to do, a pointer
 to "Which chapter explains each alert". A pending cash read that is for
 information says "Nothing now, if you moved money that day; otherwise check
 IBKR's activity for the transfer" in place of its title's sentence, which
@@ -2372,8 +2379,13 @@ the whole line):
   -engine-dir /var/lib/trend-investing/engines/boost \
   -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl \
   -incomplete-read /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/adapters/boost/pending.json.incomplete-read \
+  -data-job /var/lib/trend-investing/engines/boost=ti-data.service \
   -addr 127.0.0.1:8088
 ```
+
+`-data-job` names the account's daily data job (Boost's `ti-data.service`,
+an IRA's `ti-data@<instance>.service`), whose last run's time and result the
+card shows ("The data job's line"). An account given none shows no line.
 
 Port 8088 is the program's default, the unit's, and the one the Lightsail
 runbook publishes to your tailnet (`sudo tailscale serve --bg 8088`). It reads
@@ -2587,8 +2599,9 @@ keeping its modification time and owned by `ti-trader`, and check with
 `ls -l --time-style=full-iso` that it is older than the current log; if it
 cannot be recovered, the history starts at the first intact run from then on.
 Never put back a log moved into `quarantine/`. The phone page cannot tell
-these cases apart, so it gives all three in that order, shortened: the full
-text and this section carry the restore commands.
+these cases apart, so after the every-alert opening it gives all three in that
+order, shortened: the full text and this section carry the refusal exception
+and the restore commands.
 
 A log's own approval can break the chain too. The engine applies an approval
 only as the log's second record, straight after its configuration, and a run
@@ -3166,8 +3179,21 @@ The line is for information only. Reading it never fails the firing, sends
 no page and never holds back the heartbeat; the data job's failure pages
 exactly as before ("The reporter itself", the row `<host>: <unit> failed`).
 A reporter shows the line only for its own account's data job, and only when
-that job is among its `-resolve-units` (on the server it always is). The
-dashboard has no data job line yet.
+that job is among its `-resolve-units` (on the server it always is).
+
+Each account's dashboard card shows the line for the unit its `-data-job`
+names ("Running the dashboard"), read afresh on every request, but from
+systemd alone: the card says when the last run ended and whether it
+succeeded, and for a success it says `succeeded; the sessions it recorded are
+not shown here (the daily summary has them)`. The dashboard unit has no
+journal group, because a service that listens on the network should not be
+able to read every unit's journal; the newest session is therefore unknown on
+the card by design, and the reporter's summary (above) is where it is shown.
+The failed, no-run, in-progress, not-loaded and unknown lines are the same as
+the summary's. A unit that is not the account's own is not asked about: the
+card says `last run unknown (the unit is not the data job of <instance>,
+<unit>); not shown as success`. Like the summary's, the card's line is
+information only and pages nothing.
 
 ### Reading the figures
 
@@ -3470,7 +3496,7 @@ and whether the alert is urgent:
 | `<account>: decision withheld (<reason>)` | Class: capital-safety. (For a Boost session; a momentum month-end withheld decision is paged as `rebalance withheld`, "What pages for an IRA", below.) The engine decided no new targets for that session. Positions and orders already in place are unchanged. One alert per run of the same reason; a decided session ends the run, and the reason coming back later is a new alert. Urgent when an input is missing, no stock is affordable or sector labels are missing; routine otherwise | Read this alert and every other alert first: if any says approval from this history is blocked or "check IBKR by orderRef first", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it; otherwise look the reason up in "Why a decision was withheld" in the alerts chapter; that chapter says what to do |
 | `<account>: no engine heartbeat` | Class: capital-safety. The log has not changed while `-heartbeat-sessions` NYSE sessions (default 2) closed. One urgent alert per silence; a later silence is another. Orders already at IBKR are unaffected | `systemctl status ti-engine@<instance>` and `journalctl -u ti-engine@<instance>`. If it crashed, resume it; otherwise start a fresh run you approve ([restart](restart.md); runbook `docs/runbooks/durable-log.md`, "Restarting an engine") |
 | `<account>: account changed` | Class: operational. The new run's approval names an intact log whose configuration belongs to another account. The equity comparison starts with the first run on the current account; the daily summary states that starting point. One routine note per account boundary, saved across reporter firings, never sent to Pushover | Nothing, if the account changed as intended. The earlier log is intact and needs no restore |
-| `<account>: the history of earlier runs is unavailable` | Class: operational. The chain of runs behind the current log is broken: the body names the two logs and why. Only the equity comparison is affected: every other alert and the daily summary are sent as before, and the summary's equity section reads "history unavailable: the chain of runs is broken between <log A> and <log B>", then gives the comparison over the intact runs, as the dashboard does. Once per account, break and kind of break: the same link broken for another reason (a restored log that is not the one approved, or an earlier log that once could not be read and is now found to repeat a key) is another alert. A break whose reason becomes a repeated key is therefore a new alert, and its full text gives only the advice to leave that log exactly as it is and stop for a person, with no restore advice, and says that if an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log. Every such alert withdraws an earlier alert of another kind for the same link: its issue is closed after this alert is sent (a close that fails is retried), and a return to the earlier kind is told again. Once a firing finds the chain whole, the account's breaks are forgotten, so a later break alerts again | If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (`docs/runbooks/durable-log.md`, "A log that repeats a key"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the reason says its run refused its approval and accepted none: then follow restart.md's row for that refusal (`docs/manual/restart.md`); otherwise, before any restart, restore the earlier log the full text names from a backup as the engine wrote it, keeping its modification time and owned by `ti-trader`, and check that it is older than the current log (alerts and dashboard, "The history across restarts"). The full text gives the commands: `sudo rsync -a --chown=ti-trader:ti-trader`, or `sudo cp -p` then `sudo chown ti-trader:ti-trader`, and `ls -l --time-style=full-iso`. If it cannot be recovered, the history starts at the first intact run from then on. Never put back a log moved into `quarantine/` |
+| `<account>: the history of earlier runs is unavailable` | Class: operational. The chain of runs behind the current log is broken: the body names the two logs and why. Only the equity comparison is affected: every other alert and the daily summary are sent as before, and the summary's equity section reads "history unavailable: the chain of runs is broken between <log A> and <log B>", then gives the comparison over the intact runs, as the dashboard does. Once per account, break and kind of break: the same link broken for another reason (a restored log that is not the one approved, or an earlier log that once could not be read and is now found to repeat a key) is another alert. A break whose reason becomes a repeated key is therefore a new alert, and its full text gives only the advice to leave that log exactly as it is and stop for a person, with no restore advice, and says that if an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log. Every such alert withdraws an earlier alert of another kind for the same link: its issue is closed after this alert is sent (a close that fails is retried), and a return to the earlier kind is told again. Once a firing finds the chain whole, the account's breaks are forgotten, so a later break alerts again | Read this alert and every other alert first: if any says approval from this history is blocked or "check IBKR by orderRef first", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it; otherwise if the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (`docs/runbooks/durable-log.md`, "A log that repeats a key"); if the full text names no earlier log, keep the log it names unchanged and stop for a person, unless the full text says otherwise; otherwise restore the earlier log as the full text says, before any restart. The full text says otherwise only when it names no earlier log and the reason says its run refused its approval and accepted none: then follow [restart](restart.md)'s row for that refusal. Restore the earlier log the full text names from a backup as the engine wrote it, keeping its modification time and owned by `ti-trader`, before any restart, and check that it is older than the current log (alerts and dashboard, "The history across restarts"). The full text gives the commands: `sudo rsync -a --chown=ti-trader:ti-trader`, or `sudo cp -p` then `sudo chown ti-trader:ti-trader`, and `ls -l --time-style=full-iso`. If it cannot be recovered, the history starts at the first intact run from then on. Never put back a log moved into `quarantine/` |
 | `<account>: a restored log looks newer than the current run` | Class: operational. A log the chain of runs names as an earlier run has a newer modification time than the current run, usually a log restored from a backup with the time of the restore. The body reads "<restored log> looks newer than the current run <log>; fix its modification time before the next restart". The running engine is unaffected, but the engine finds the latest run by modification time, so its next start would take the restored log for the latest run. Once per account and pair of logs | Read this alert and every other alert first: if any says approval from this history is blocked or "check IBKR by orderRef first", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it; otherwise before any restart, restore the log again from its backup with `sudo rsync -a --chown=ti-trader:ti-trader` (or `sudo cp -p` then `sudo chown ti-trader:ti-trader`), or set its time back with `sudo touch -d '<a time before the current log's>' <restored log>`, and check with `ls -l --time-style=full-iso` that it is older than the current log (alerts and dashboard, "The history across restarts"). If the engine already refused a start saying the latest earlier run is the restored log, do not approve that log: fix its time and start again with the approval naming the current log |
 | `<account>: a log in the engine's folder repeats a key` | Class: capital-safety. While looking through the journal's folder for the current run, the reporter found another log there that states a key twice in one object, or a key outside ASCII. The reporter reads only part of each other log: its first two groups of records, or the whole log when two logs start alike and it must tell which is newer. A repeat further into a log raises no alert here; the engine's next start, which reads every log whole, still refuses it for a person. The body gives the reader's refusal, naming the line and where in it, never a value. The journal itself was read and its alerts still go, but the engine's next start reads every log in the folder and will refuse to start on this one. Once per account and refusal | Stop for a person. Keep the log unchanged: do not quarantine, edit, delete, resume or restore over it (`docs/runbooks/durable-log.md`, "A log that repeats a key") |
 | `<account>: the reporter cannot read the journal` | Class: capital-safety. The log does not verify, mixes runs, is missing, holds a decision record that fails its checks, or records a reconciliation result as an input. No other alert from that log is sent and no summary; the heartbeat is still checked unless the body says "The heartbeat is NOT checked" and why. Once per account and problem; the run exits with the error | Check the file with `sudo -u ti-trader journal-query` ([journal-query](journal-query.md)); never edit it. Runbook `docs/runbooks/durable-log.md`, "A log that cannot be read". Until it reads, nothing in it reaches you: watch the account in IBKR's app |
@@ -3712,6 +3738,9 @@ the other cards are unaffected.
 | An account's card says "waiting for a complete IBKR reading since <time> (<n> attempts, latest read <time>)" | The account's adapter has had no complete reading of positions or cash since its start or reconnect. It reads again on its own and sends nothing to the engine or IBKR until one is complete ("The adapter's wait on the card", above) | Check IB Gateway is logged in and reaches IBKR's servers (`docs/runbooks/gateway-login.md`), and that the adapter is running (`systemctl status ti-adapter-boost`, or `ti-adapter@<instance>`): one stopped by hand, or failed, can leave the line up. A latest read more than about 30 minutes old (the longest wait between reads) means the adapter has stopped, or its link to the Gateway is down or the Gateway is in its nightly restart. Never edit or remove the record |
 | An account's card says "adapter reading state unknown (<why>)" | The adapter's incomplete-read record is there but cannot be read or is not whole, or the adapter's folder is missing or cannot be reached, or the unit pairs the account with another account's record ("belongs to <x>, not <y>"), so the card cannot say whether the adapter waits | Read the adapter's journal for "waiting for a complete IBKR reading". Check the folder's owner and mode with `sudo ls -la /var/lib/trend-investing/adapters/<instance>/` (ti-trader), and tell the developer with the card's text. For "belongs to", correct the unit's `-incomplete-read` to the account's own folder. Never edit or remove the record |
 | It will not start: "dashboard: -incomplete-read ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no incomplete-read record" | It refuses to guess which account a record belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
+| An account's card says "Data job (<unit>): last run unknown (<why>); not shown as success" | The dashboard could not run `systemctl show` for the unit, systemd answered something that is not evidence, or the unit is not the account's own data job ("The data job's line", above). The other lines it can show are the summary's. A success line ending "the sessions it recorded are not shown here" is by design: the dashboard reads no journal, and the reporter's daily summary shows the sessions | Run `systemctl status <unit>` yourself. "systemctl show could not be run" on every card means the dashboard unit cannot reach systemd: `systemctl show` failed, systemd's bus did not answer, or it took longer than 4 seconds. Check `systemctl cat ti-dashboard` has the right `-systemctl` path (a `-data-job` value never shows this: a name that is not a data job unit stops the dashboard at start, and another account's unit shows "not the data job of"), check that systemd itself answers (`systemctl is-system-running`), and tell the developer. Do not add a journal group to the unit. For "not the data job of", correct the unit's `-data-job` |
+| An account's card says "Data job (<unit>): ... FAILED ..." | The account's last data job run failed; it was paged when it failed | As for the summary's line: `journalctl -u <unit>` gives the reason ([market data](market-data.md)) |
+| It will not start: "dashboard: -data-job ... is not a data job's unit ..." | Only `ti-data.service` and `ti-data@<instance>.service` are asked of systemd | Correct the unit's `-data-job`, naming it as `SOURCE=UNIT` like `-incomplete-read` |
 | It will not start: "dashboard: ... is neither loopback nor a Tailscale address ..." or "... is not an address of this host's Tailscale interface" | It refuses to listen anywhere but loopback or this machine's own Tailscale address | Use `-addr 127.0.0.1:8088` (the unit's) and publish it with `sudo tailscale serve --bg 8088` |
 
 ### The triage job

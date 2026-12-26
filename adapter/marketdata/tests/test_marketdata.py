@@ -459,6 +459,13 @@ class KeyTest(unittest.TestCase):
                 with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
                     self.assert_refused_naming_only_the_file(self.secrets_bytes(d, text), text)
 
+    def test_a_carriage_return_ending_the_last_line_with_no_newline_is_stripped_and_accepted(self):
+        # The final line's "\r" is removed like any other line's: the key is
+        # whole, so nothing fails open.
+        for text in ("abc123\r", "MASSIVE_API_KEY=abc123\r"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(massive.key_from_file(self.secrets_bytes(d, text)), "abc123")
+
     def test_a_line_whose_name_is_not_a_variable_name_is_refused(self):
         for text in ("MASSIVE_API_KEY=" + KEY + "\n=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\ntwo words=1\n",
                      "MASSIVE_API_KEY=" + KEY + "\n1NAME=stray-value\n", "MASSIVE_API_KEY=" + KEY + "\nNA-ME=stray-value\n"):

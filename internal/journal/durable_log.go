@@ -345,7 +345,7 @@ type LogDamageError struct {
 }
 
 func (e *LogDamageError) Error() string {
-	return fmt.Sprintf("journal: the durable log is damaged at line %d (byte %d): %s; that is not the torn tail a crash leaves, so nothing is recovered from it and a person must decide what it holds", e.Line, e.Offset, e.Reason)
+	return fmt.Sprintf("journal: the durable log is damaged at line %d (byte %d): %s; that is not the torn tail a crash leaves, so nothing is replayed from it and a person must decide what it holds", e.Line, e.Offset, e.Reason)
 }
 
 // Recovery is what a durable log holds: every committed group, in order,
@@ -672,8 +672,11 @@ type logLineRead struct {
 }
 
 // readLogLine reads up to and including the next newline, holding at most
-// maxLineBytes of it so a damaged file cannot make recovery allocate
-// without limit. A line not ended by a newline is the end of the file. Only a
+// maxLineBytes+1 bytes of it, the bound and one byte more, so a damaged file
+// cannot make recovery allocate without limit. That kept prefix is the same
+// for a complete line and a final fragment, and it is what the repeated-key
+// walk reads of an oversized line (docs/runbooks/durable-log.md, "A log that
+// repeats a key"). A line not ended by a newline is the end of the file. Only a
 // bare io.EOF is the end, as the io.Reader contract states: any other error
 // guard has seen, one that wraps io.EOF or bufio.ErrBufferFull beside a fault
 // included, is returned as a read fault, so no branch takes a fault for the
