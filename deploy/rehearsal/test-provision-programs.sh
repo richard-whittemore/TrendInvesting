@@ -184,7 +184,7 @@ cat >"$work/scenario.sh" <<'SCENARIO'
   sort() {
     if test "${FAIL_STAMP_SORT:-0}" = 1 && test "$*" = -u; then
       echo x >>"$work/sort-calls"
-      if test "$(wc -l <"$work/sort-calls")" -ge 2; then return 1; fi
+      if test "$(wc -l <"$work/sort-calls")" -eq 2; then return 1; fi
     fi
     command sort "$@"
   }
