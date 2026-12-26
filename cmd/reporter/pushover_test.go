@@ -783,8 +783,9 @@ func TestTheRehearsalReinstallsTheForwarderAfterEveryCreateAndChecksItAfterEvery
 // three times the account's length plus both log names' lengths is at most
 // historyPageNameBudget, 86: the longest named dry-run account in
 // deploy/etc/engines, trad-ira (an IBKR number is redacted whole), between
-// log names of 31 characters each, the limit the manual states. A repeated-key break has the longest key, and one
-// character more cuts it, so the budget is exact. The engines' real log
+// log names of 31 characters each, the limit the manual states. A
+// repeated-key break has the longest key, and one character more cuts it,
+// so the budget is exact. The engines' real log
 // names are shorter (named like run-2026-10-24.log, from run.env's TI_RUN),
 // so a longer instruction that shrinks the budget fails here first.
 func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {

@@ -1469,8 +1469,9 @@ the reporter first shortens the title with an ellipsis down to 120 characters
 and then shortens the key and account. Each also has its own limit (the
 key at 512 characters, the account at 128; a longer one is cut with an
 ellipsis). On the page "the history of earlier runs is unavailable" for an
-account named in the configuration, such as the dry-run `trad-ira`, the key
-stays whole while its two log names (the current log and the earlier one)
+account named in the configuration with a name of at most 8 characters,
+such as the dry-run `trad-ira` (each longer character of the name leaves
+three fewer for the log names), the key stays whole while its two log names (the current log and the earlier one)
 are at most 31 characters each, 62 together. That bound is for the longest
 key, a repeated-key break; the other causes have more room. Today's
 `run-YYYY-MM-DD.log` is 18, and nothing checks the limit. On paper or live
