@@ -363,6 +363,28 @@ def _restated(err, text):
     return err if str(err) == text else relay.OutboxInvalid(text)
 
 
+class WhileRunningRefused(relay.OutboxInvalid):
+    """The running check's refusal, and every relay.OutboxInvalid check_while_running raises
+    (docs/manual/ibkr-adapter.md, "The margin ratio").
+
+    A decoder or OS error a loader raises keeps its own type and is not
+    this class. Any other loader error whose message cannot be restated in
+    its own type, and every relay.OutboxInvalid, the pending loader's own
+    included, stops as this class.
+
+    Invariant: it is never read as an order due or as none; the rule is
+    stated at AdapterLoop._order_due. It is an exception class only: no
+    record is written for it and nothing recovers from it.
+    """
+
+
+def _running_stop(err):
+    """err, or, when it is a relay.OutboxInvalid of another class, the same message as a WhileRunningRefused."""
+    if isinstance(err, relay.OutboxInvalid) and not isinstance(err, WhileRunningRefused):
+        return WhileRunningRefused(*err.args)
+    return err
+
+
 def check_while_running(pending, outbox, delivery=None):
     """Judge the pending input and outbox entries saved before the turn, before any cleanup.
 
@@ -378,8 +400,11 @@ def check_while_running(pending, outbox, delivery=None):
     net liquidation, or net liquidation of zero or less, is urgent
     (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm"). It
     never refuses what the next start would pass, and writes nothing. A
-    refusal raises relay.OutboxInvalid, a stop for a person. A loader's own
-    error, of any type, keeps its type, naming the file.
+    refusal raises WhileRunningRefused, a relay.OutboxInvalid and a stop for
+    a person; so does every relay.OutboxInvalid raised here, a pending file
+    that is not UTF-8 and either loader's own among them. A decoder or OS
+    error keeps its type, naming the file; any other loader error whose
+    message cannot be restated in its own type stops as WhileRunningRefused.
 
     Every stop ends with one line: a summary, the check-IBKR line when a
     pending file is there, then the do-not-edit line. A failed-unit page
@@ -409,11 +434,11 @@ def check_while_running(pending, outbox, delivery=None):
         waiting = pending.load()
     except UnicodeDecodeError as err:
         # As at start (start_refusals): not UTF-8 is a refusal.
-        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}\n{unreadable}") from None
+        raise WhileRunningRefused(f"pending {pending.path} is not JSON: {err}\n{unreadable}") from None
     except json.JSONDecodeError as err:
-        raise _restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}")
+        raise _running_stop(_restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}"))
     except Exception as err:
-        raise _restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}")
+        raise _running_stop(_restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}"))
     if not isinstance(waiting, dict) and (waiting is not None or there):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
         refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
@@ -424,13 +449,13 @@ def check_while_running(pending, outbox, delivery=None):
         entries = outbox.load()
     except relay.OutboxInvalid as err:
         # The loader's message names the outbox.
-        raise _restated(err, f"{err}\n{unreadable}")
+        raise _running_stop(_restated(err, f"{err}\n{unreadable}"))
     except Exception as err:
-        raise _restated(err, f"outbox {outbox.path} could not be read: {err}\n{unreadable}")
+        raise _running_stop(_restated(err, f"outbox {outbox.path} could not be read: {err}\n{unreadable}"))
     for index, entry in enumerate(entries, 1):
         judge(entry, "outbox", f"outbox {outbox.path} element {index}")
     if refusals:
-        raise relay.OutboxInvalid("\n".join(
+        raise WhileRunningRefused("\n".join(
             ["Saved margin readings refused while running:", *refusals, stop("refused")]))
 
 
