@@ -109,7 +109,8 @@ class ExchangeStopTests(unittest.TestCase):
         self.assertIs(client.decide({}), reply)
 
     def test_completed_reply_releasing_an_order_stays_pending_on_stop(self):
-        reply = {"payload": {"decisions": [{"type": RELEASED, "schema_version": 3, "payload": {"send": True}}]}}
+        reply = {"payload": {"decisions": [{"type": RELEASED, "schema_version": 3,
+                                            "payload": {"send": True, "client_order_id": "tag-1"}}]}}
         engine = SimpleNamespace(decide=lambda envelope: reply)
         client = _AskedOnItsOwnThread(engine, self.stopped_after_reply)
         with self.assertRaises(StopRequested):
