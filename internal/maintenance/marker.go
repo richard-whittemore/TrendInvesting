@@ -64,7 +64,10 @@ func Judge(raw []byte, now time.Time) (Marker, Verdict) {
 	if len(raw) == 0 {
 		return Marker{}, Closed
 	}
-	// One object and one newline: a second line, even blank, is not the layout.
+	// Newline policy (the same in deploy/maintenance.sh, docs/manual/alerts-and-dashboard.md,
+	// "maintenance window"): one object, then at most one newline; the final newline
+	// may be missing. A second line, even blank, is not the layout, and a NUL byte
+	// anywhere fails the layout match.
 	f := layout.FindStringSubmatch(strings.TrimSuffix(string(raw), "\n"))
 	if f == nil {
 		return Marker{}, Invalid

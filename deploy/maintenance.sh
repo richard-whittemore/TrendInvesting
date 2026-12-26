@@ -52,7 +52,8 @@
 # by this script and by internal/maintenance (fixtures:
 # internal/maintenance/testdata/markers, run through both): lower-case keys in
 # a fixed order and no spaces, UTC times to the second ending in Z, the same
-# times as seconds since the epoch (no leading zeros), one object and one newline. Anything else,
+# times as seconds since the epoch (no leading zeros), one object and a newline (see
+# read_marker for the newline policy). Anything else, a NUL byte, a read that fails,
 # or a window of more than 30 minutes, or one not yet begun, reads as no
 # window. The file is read once and every field is taken from that one read. No
 # reader removes a marker, expired or not: it reads closed whoever sees it,
@@ -98,10 +99,16 @@ read_marker() {
   marker_id=
   marker_until=
   test -r "$file" || return 0
-  # One read of the file: every field below comes from this one snapshot.
-  raw=$(cat "$file" 2>/dev/null; printf x) || return 0
+  # One read of the file: every field below comes from this one snapshot. A
+  # failed read (cat's status, kept by pipefail) is no window. Bash drops a NUL
+  # byte from a command substitution, which would let a marker with a NUL in it
+  # read as the layout, so tr turns each NUL into a byte the layout cannot hold;
+  # the trailing x keeps a final newline.
+  raw=$(cat -- "$file" 2>/dev/null | LC_ALL=C tr '\000' '\001' && printf x) || return 0
   raw=${raw%x}
-  # One object and one newline: a second line, even blank, is not the layout.
+  # Newline policy (the same in internal/maintenance, docs/manual/alerts-and-dashboard.md,
+  # "maintenance window"): one object, then at most one newline; the final newline
+  # may be missing. A second line, even blank, is not the layout.
   body=${raw%$'\n'}
   [[ $body != *$'\n'* ]] || return 0
   [[ $body =~ $layout ]] || return 0
