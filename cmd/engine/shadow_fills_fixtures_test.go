@@ -339,9 +339,12 @@ func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 	// The replay masks the placeholder account as it masks every account ID.
 	const filledDifference = "difference: account <account …00>, session 2024-01-03"
 	const reconciliationDegraded = `payload.action: recorded "continue", candidate "degrade"`
-	// Each change is replayed against the other of the two logs as well, so
-	// a fill change that also moves the halted log's state, or a halt change
-	// that also decides the filled log differently, is caught.
+	// Each change is also replayed against the other of the two logs, which
+	// must stay a pass that leaves no declaration unseen. Neither change
+	// reaches the other log (the halted log records no fill and the filled
+	// log no move to Halted), so this check shows only that the other log
+	// still passes under the change. It does not show that a change made in
+	// one log is caught in the other.
 	other := map[string]string{filled: halted, halted: filled}
 	for _, c := range []struct {
 		name, log string
