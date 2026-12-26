@@ -30,8 +30,9 @@ var addShadowLogs = flag.Bool("add-shadow-logs", false,
 // shadowLogsDir holds the committed synthetic durable logs the release and
 // the nightly run on main shadow-replay (docs/manual/shadow-replay.md, "In
 // the release and nightly on main"). Each was recorded by the real engine
-// from invented inputs, so it names no broker account and holds no market
-// price. Each is named <strategy>-<rules version>.log, or
+// from invented inputs, so it names no real broker account (the filled
+// paper run names the placeholder paperPlaceholderAccount) and holds no
+// market price. Each is named <strategy>-<rules version>.log, or
 // <strategy>-<rules version>-<run>.log for a strategy's further runs
 // (furtherShadowRuns); SHA256SUMS beside them pins each log's SHA-256
 // (shadowLogsSums).
@@ -100,13 +101,17 @@ func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 
 // A strategy's further committed logs under a rules version are named by
 // these suffixes: a run long enough to reach the rules the short run never
-// does, a run that opens with a held book, and a run whose order the risk
-// gate refuses, moving the account to Degraded
-// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+// does, a run that opens with a held book, a run whose order the risk
+// gate refuses, moving the account to Degraded, a paper run whose order
+// fills in part, then crashes, resumes and fills the rest, and a run that
+// moves to Halted (docs/manual/shadow-replay.md, "In the release and
+// nightly on main").
 const (
 	longShadowLogSuffix    = "-long.log"
 	heldShadowLogSuffix    = "-held.log"
 	refusedShadowLogSuffix = "-refused.log"
+	filledShadowLogSuffix  = "-filled.log"
+	haltedShadowLogSuffix  = "-halted.log"
 )
 
 // shadowRun is one synthetic run of a strategy that is committed as a log:
@@ -124,6 +129,8 @@ var furtherShadowRuns = map[string][]shadowRun{
 		{longShadowLogSuffix, boostLongDryRunLog},
 		{heldShadowLogSuffix, boostHeldDryRunLog},
 		{refusedShadowLogSuffix, boostRefusedDryRunLog},
+		{filledShadowLogSuffix, boostFilledPaperLog},
+		{haltedShadowLogSuffix, boostHaltedDryRunLog},
 	},
 	event.TargetWeightStrategyMomentum: {
 		{heldShadowLogSuffix, momentumHeldDryRunLog},
