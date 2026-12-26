@@ -105,6 +105,38 @@ func TestMonthIsPairedWithItsOwnConfiguration(t *testing.T) {
 			t.Fatalf("configFor = %v, want a header-names-no-committed-configuration error", err)
 		}
 	})
+	t.Run("several fixtures match", func(t *testing.T) {
+		log := fixture(t)
+		log.Header.ConfigurationHash = event.TargetWeightConfigurationHash(mustLoad(t, d7f))
+		path := filepath.Join(t.TempDir(), "month.log")
+		record(t, path, log.Header, log.Entries)
+		copied := filepath.Join(t.TempDir(), "copy-of-d7f.json")
+		write(t, copied, contents(t, d7f))
+		_, err := configFor(path, []string{d7f, copied})
+		if err == nil || !strings.Contains(err.Error(), "several committed configurations") {
+			t.Fatalf("configFor = %v, want a several-committed-configurations error", err)
+		}
+	})
+	t.Run("broken fixture is an error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "month.log")
+		record(t, path, fixture(t).Header, fixture(t).Entries)
+		broken := filepath.Join(t.TempDir(), "broken.json")
+		write(t, broken, []byte("{not a configuration"))
+		_, err := configFor(path, []string{d7f, broken})
+		if err == nil || !strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), "names no committed") {
+			t.Fatalf("configFor = %v, want the load error naming %s", err, broken)
+		}
+	})
+}
+
+// mustLoad parses a committed configuration fixture.
+func mustLoad(t *testing.T, path string) event.TargetWeightConfigurationPayload {
+	t.Helper()
+	cfg, err := targetweight.LoadConfiguration(path, contents(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 // TestRecordedEvidence checks the IRA gate beyond replay equality
@@ -514,7 +546,7 @@ func encode(t *testing.T, value any) []byte {
 }
 
 // configFor returns the bytes of the one candidate configuration whose hash
-// (ADR 0016) the log's header names, and an error when none or several do.
+// (ADR 0016) the log's header names, and an error when none or several do, or when a candidate fails to load.
 func configFor(path string, candidates []string) ([]byte, error) {
 	log, err := read(path)
 	if err != nil {
@@ -528,7 +560,10 @@ func configFor(path string, candidates []string) ([]byte, error) {
 			return nil, err
 		}
 		cfg, err := targetweight.LoadConfiguration(candidate, raw)
-		if err != nil || event.TargetWeightConfigurationHash(cfg) != log.Header.ConfigurationHash {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", candidate, err)
+		}
+		if event.TargetWeightConfigurationHash(cfg) != log.Header.ConfigurationHash {
 			continue
 		}
 		found = raw

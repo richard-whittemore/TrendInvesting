@@ -52,8 +52,9 @@ def config_for(checker, month, configs=None):
     """The one committed configuration the log's own header names; fail loudly otherwise.
 
     The checker holds the hash derivation (ADR 0016), so each fixture is tried
-    against a private copy of the log and kept when the checker does not reject
-    it as another configuration.
+    against a private copy of the log and kept only when the checker accepts
+    it. A rejection as another configuration is skipped; any other failure is an
+    error, so a checker that fails early never counts as a match.
     """
     matches = []
     for config in CONFIGS if configs is None else configs:
@@ -63,8 +64,11 @@ def config_for(checker, month, configs=None):
             (folder / 'month.log').write_bytes(month.read_bytes())
             result = subprocess.run([checker, folder / 'trad-ira.config', 'test-build', folder / 'month.log', CLOSE],
                                     text=True, capture_output=True, timeout=15)
-        if not any(reason in result.stderr for reason in OTHER_CONFIG):
+        if result.returncode == 0:
             matches.append(config)
+        elif not any(reason in result.stderr for reason in OTHER_CONFIG):
+            raise AssertionError(f'{config.name}: checker failed for another reason '
+                                 f'(exit {result.returncode}): {result.stderr}')
     if len(matches) != 1:
         raise AssertionError(f'{month.name} header names {len(matches)} committed configurations '
                              f'({[c.name for c in matches]}), want exactly one of {[c.name for c in CONFIGS]}')
@@ -102,8 +106,8 @@ class MonthGate(unittest.TestCase):
             self.assertIn(CLOSE, result.stdout)
 
     def test_log_is_paired_with_the_configuration_its_header_names(self):
-        # A log recorded under D7-L pairs with the D7-L fixture and a D7-F one
-        # with the D7-F fixture, whichever the latest committed log is.
+        # The latest committed log pairs with the D7-F fixture; a log recorded
+        # under D7-L pairs with the D7-L fixture.
         l_name, f_name = 'momentum-dry-run.json', 'momentum-d7f-dry-run.json'
         self.assertEqual(config_for(self.checker, MONTH).name, f_name)
         older = DATA / 'shadow-replay/momentum-1.41.0.log'  # recorded under D7-L
@@ -125,6 +129,19 @@ class MonthGate(unittest.TestCase):
         synthetic_log(self.path, dict(month.header, configuration_hash='sha256:' + '0' * 64), month.groups)
         with self.assertRaisesRegex(AssertionError, r'header names 0 committed configurations'):
             config_for(self.checker, self.path)
+
+    def test_several_matching_configurations_fail_loudly(self):
+        copy = self.folder / 'copy-of-config.json'
+        copy.write_bytes(self.config_file.read_bytes())
+        with self.assertRaisesRegex(AssertionError, r'header names 2 committed configurations'):
+            config_for(self.checker, MONTH, [self.config_file, copy])
+
+    def test_a_checker_failing_for_another_reason_is_not_a_match(self):
+        broken = self.folder / 'broken-checker'
+        broken.write_text('#!/bin/sh\necho "unrelated failure" >&2\nexit 1\n')
+        broken.chmod(0o755)
+        with self.assertRaisesRegex(AssertionError, r'unrelated failure'):
+            config_for(broken, MONTH, [self.config_file])
 
     def test_installed_identity_and_month_end(self):
         self.check()
