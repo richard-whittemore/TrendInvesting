@@ -1045,9 +1045,28 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				var runs []string
 				if (window == nil || window().IsZero()) && len(senders) > 0 {
 					prefix := report.UnitFailedKeyPrefix(unit)
-					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
+					// Released in hold order, then by key, so the run that
+					// began the failure keys the episode (the first not
+					// handled is recorded observed below) whatever order the
+					// record is read in. A run systemd named no invocation
+					// for is named by the time it was held, so a later such
+					// failure never shares its key, unless it joins an episode
+					// already open or begun earlier in this release, where it
+					// joins uncounted and so never displaces the newest run
+					// that episode records (failedRun).
+					released := takeHeld(u.sent, prefix, time.Time{})
+					slices.SortFunc(released, func(a, b held) int {
+						if c := a.at.Compare(b.at); c != 0 {
+							return c
+						}
+						return strings.Compare(a.alertKey, b.alertKey)
+					})
+					for _, h := range released {
 						changed = true
 						run := strings.TrimPrefix(h.alertKey, prefix)
+						if run == unnamedRun && !episodeOpen(u, unit) && len(runs) == 0 {
+							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
+						}
 						if handledRun(u, unit, run) {
 							// Seen recovered inside the window: over, as at
 							// any close (alerts-and-dashboard.md,
@@ -1057,19 +1076,31 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 							}
 							continue
 						}
-						if !episodeOpen(u, unit) {
+						if !episodeOpen(u, unit) && run != unnamedRun {
 							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 						}
-						runs = append(runs, run)
-					}
-					for invocation := range unitRecords(u, unit) {
-						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
-							runs = append(runs, invocation)
+						if !slices.Contains(runs, run) {
+							runs = append(runs, run)
 						}
 					}
-					slices.Sort(runs)
+					// The episodes already open come first, the runs released
+					// after them in hold order, so the later run an episode
+					// keeps is the newest held.
+					var open []string
+					for invocation := range unitRecords(u, unit) {
+						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
+							open = append(open, invocation)
+						}
+					}
+					slices.Sort(open)
+					runs = append(open, runs...)
+					// Released runs come from held records, not from this
+					// firing's sample, so they are paged with no sample time
+					// whichever list names the guard: an earlier release of the
+					// episode must not drop a newer one as older than the
+					// sample (ADR 0019, "Alerting": each incident once).
 					for _, run := range runs {
-						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
+						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
 					}
 				}
 				var over []string

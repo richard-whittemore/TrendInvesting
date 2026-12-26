@@ -2958,8 +2958,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   state-at-start page is separate: it can still name a failed unit whose
   answer was usable. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
-  keeps its page, and holds back nothing. The log line names the unit and,
-  for a page or a resolve that could not be delivered, which of the two:
+  keeps its page, and holds back nothing. The log line names the unit and
+  the step that failed: `page` covers the unit's page, `resolve` the resolve
+  of a recovered one, and the close of an episode that has ended is logged as
+  `page` when it happens with a page and as `resolve` otherwise (always so for
+  the port guard's retry at each firing):
   `reporter: a resolve-only unit's (a job's or the Gateway port guard's)
   page or resolve could not be completed and is retried at the next firing:
   <unit>: page: ...`. The page of a unit that was not
