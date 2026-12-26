@@ -153,6 +153,13 @@ PY_UNSETTLED = ("timeout", "suspicious", "skipped", "segfault")
 # or pytest stopped (exit 2, a collection error among its causes). Either
 # stops the run, which would otherwise report too few survivors.
 PY_UNCHECKED = ("not checked", "check was interrupted by user")
+# mutmut's verdict that the tests caught the mutant. Every status the
+# pinned mutmut can print is in PY_SURVIVING, PY_UNSETTLED, PY_UNCHECKED or
+# here, save "caught by type check", which only a configured type checker
+# gives and this driver configures none. Any other status stops the run:
+# read as killed, it would hide a survivor and report its baseline line as
+# no longer surviving.
+PY_KILLED = ("killed",)
 # Wall-clock bound on the mutmut install (docs/development.md, "Retried downloads").
 MUTMUT_INSTALL_SECONDS = 300
 
@@ -294,10 +301,11 @@ def go_no_verdict(report, package, source_lines):
 def check_go_report(report, name):
     """Stop the run (SystemExit) when a gremlins JSON report is no evidence about the tests.
 
-    That is a schema this driver does not read, a run that never showed the
-    unmutated tests passing, a report with no list of files, a file or
-    mutation record missing a field or holding the wrong type, or a mutant
-    whose status is neither a verdict nor a known absence of one.
+    That is a report that is no JSON object, a schema this driver does not
+    read, a run that never showed the unmutated tests passing, a report with
+    no list of files, a file or mutation record missing a field or holding
+    the wrong type, or a mutant whose status is neither a verdict nor a
+    known absence of one.
     """
     def refuse(why):
         raise SystemExit("gremlins report {} refused: {}".format(name, why))
@@ -311,6 +319,8 @@ def check_go_report(report, name):
             if type(value) is not kind or (kind is int and value < 1) or (kind is str and not value):
                 refuse("{} has a missing or invalid {}: {!r}".format(what, field, value))
 
+    if not isinstance(report, dict):
+        refuse("it is no JSON object")
     if type(report.get("schema_version")) is not int or report["schema_version"] != GO_SCHEMA_VERSION:
         refuse("schema_version is {!r}, not {}".format(report.get("schema_version"), GO_SCHEMA_VERSION))
     if report.get("baseline_verified") is not True:
@@ -480,12 +490,18 @@ def without_mutants(patterns, results):
 def require_complete(results):
     """Stop the run (SystemExit) when mutmut's results leave part of the order path unchecked.
 
-    Otherwise the report would show too few survivors. A pattern can match
-    no mutant while its function still exists: mutmut skips a function with
-    any decorator but a single staticmethod or classmethod. A class or
-    whole-file pattern still passes when only some of its functions are
+    Otherwise the report would show too few survivors. A status outside the
+    known ones (PY_KILLED's comment) stops it too, whatever its mutant. A
+    pattern can match no mutant while its function still exists: mutmut
+    skips a function with any decorator but a single staticmethod or
+    classmethod. A class or whole-file pattern still passes when only some of its functions are
     skipped, as orders.py's partially_filled property is.
     """
+    known = tuple(PY_SURVIVING) + PY_UNSETTLED + PY_UNCHECKED + PY_KILLED
+    strange = ["{}: {}".format(m, status) for m, status in results if status not in known]
+    if strange:
+        raise SystemExit("mutmut reported {} mutant(s) with a status this driver does not read: {}".format(
+            len(strange), ", ".join(strange)))
     missing = unchecked(results)
     if missing:
         raise SystemExit("mutmut left {} mutant(s) on the order path not checked: {}".format(
@@ -531,12 +547,20 @@ def unchecked(results):
 
 
 def parse_results(text):
-    """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status)."""
+    """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status).
+
+    The pinned mutmut prints no other line, so any other non-blank line,
+    a mutant with no status among them, stops the run (SystemExit). Dropped,
+    its mutant would read as never made.
+    """
     out = []
     for line in text.splitlines():
+        if not line.strip():
+            continue
         m = re.match(r"^\s+(\S+__mutmut_\d+): (.+)$", line)
-        if m:
-            out.append((m.group(1), m.group(2).strip()))
+        if not m:
+            raise SystemExit("mutmut results holds a line this driver cannot read: {!r}".format(line))
+        out.append((m.group(1), m.group(2).strip()))
     return out
 
 

@@ -146,7 +146,7 @@ The run writes `.mutation/report.md` (in CI: the job summary, and the
    writes no report at all) and `NOT VIABLE` (the mutant did not build).
 
 The run stops with an error, and writes no report, when a gremlins JSON
-report is no evidence: its `schema_version` is not the one the driver
+report is no evidence: it is not a JSON object, its `schema_version` is not the one the driver
 reads, its `baseline_verified` is not true (the unmutated tests were not
 shown to pass), it has no list of files, a file or mutant record is missing
 its name, kind, status, line or column (or holds the wrong type), a file
@@ -266,6 +266,8 @@ engine, the adapter or the server, and nothing pages you.
 | A survivor reported as new that you recorded before | The key changed: the line, its function or the mutation's column changed | Replace the old baseline line with the new one, keeping its verdict if it still holds |
 | `make mutation` stops with "mutmut left N mutant(s) on the order path not checked" | mutmut has no result for those mutants: it ended without running them (stopped, or out of time), or pytest stopped on them ("check was interrupted by user", which includes a test file that fails to load). The report would show too few survivors, so no report is written and no issue is opened | Run `make mutation` again; if the same mutants stay unchecked, read `mutmut.log` for why |
 | `make mutation` stops with "mutmut made no mutant for N listed pattern(s)" | A listed function was given a decorator mutmut skips, or is no longer there. No report is written and no issue is opened | Take the rule out of the decorated function, or remove the name from `RELAY_FUNCTIONS` (a whole file: from `PY_SOURCES` and `PY_MUTANTS`) and say why |
+| `make mutation` stops with "mutmut reported N mutant(s) with a status this driver does not read" | mutmut printed a status that is none of `killed`, `survived`, `no tests`, `timeout`, `suspicious`, `skipped`, `segfault`, `not checked` or `check was interrupted by user` (a new mutmut, or a type checker configured, which gives "caught by type check"). Counted as killed, it could hide a survivor and report its baseline line as gone, so no report is written and no issue is opened | Read the status in `mutmut show <name>`; if it is a real result of the pinned mutmut, add it to the right list in `scripts/mutation/run.py` with its meaning |
+| `make mutation` stops with "mutmut results holds a line this driver cannot read" | A non-blank line of `mutmut results` is not of the form `    <mutant>: <status>` (a mutant with no status, or a new mutmut printing something else). Skipped, its mutant would count as never made, so no report is written and no issue is opened | Read the quoted line; if the pinned mutmut really prints it, teach `parse_results` in `scripts/mutation/run.py` to read it |
 | `make mutation` stops with "baseline line N" | The baseline has a line with no verdict or an unknown one | Fix that line: `untriaged`, `equivalent: <reason>` or `not-run: <reason>` |
 
 ## Where to look
