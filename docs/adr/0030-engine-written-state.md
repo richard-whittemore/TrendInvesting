@@ -230,7 +230,7 @@ only from target-weight rules 1.46.0. `internal/targetweight/input_refused.go`,
 ADR 0027's last two notes of 2026-12-17 cover only the first two, and only
 for four report types: a fill, an order status, a retirement and a
 clearance. The marks on broker snapshots and reconciliations and the
-stopping refusal are stated only in the code (`event.RecordsRefusal` and
+stopping refusal were stated first in the code (`event.RecordsRefusal` and
 `event.RefusalStopsRun` in `internal/event/input_refused.go`,
 `internal/targetweight/input_refused.go`) and in
 [the restart manual](../manual/restart.md), "When the engine refuses a
@@ -891,5 +891,6 @@ the slices of §6. Questions for the supervisor, with the answers:
    log and the outbox only. This ADR leaves that as it is. Confirm, or
    open a separate issue to refuse it.
    Answer (supervisor 2026-12-26): confirmed as a limit of this ADR. A
-   repeated execution in an earlier run's log is refused by the book-basis
-   duplicate check across the restart chain (#2045), not by this ADR.
+   repeated execution in an earlier run's log is to be refused by the
+   book-basis duplicate check across the restart chain, being built under
+   #2045, not by this ADR. Until that merges, the gap above stays open.
