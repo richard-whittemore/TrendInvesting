@@ -701,10 +701,11 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 // the reporter refuses the log, the dashboard shows the urgent warning that
 // the orders cannot be read, and a fresh run's approval cannot read the
 // rebalance back (journal.Refusals' invariant; ADR 0027, note of 2026-12-17;
-// fail closed, AGENTS.md). Known limit, not pinned here: the dashboard still
-// lists the log's Momentum sell cards beside that warning, counting the
-// marked close, with share counts and fresh-run steps and no stopped-engine
-// sentence.
+// fail closed, AGENTS.md). The placement check cannot place the mark either,
+// so the dashboard's Momentum sell cards are withheld, stating no quantity,
+// and no sell-ended page goes out: the marked close is never counted as the
+// last session (docs/manual/alerts-and-dashboard.md, the paragraph on a mark
+// the reader cannot place).
 func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
 	log, _ := twoSellLog(t)
 	closed := february.Add(6 * time.Hour)
@@ -745,6 +746,7 @@ func TestAProcessingFailureMarkOnASessionCloseFailsClosed(t *testing.T) {
 	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil {
 		t.Error("a fresh run's approval read the rebalance back from a log with a damaged mark")
 	}
+	checkNoVerdict(t, log.out, bothSells...)
 }
 
 // TestASellEndedByACountedReportPagesThatTheEngineStopped: the engine counted

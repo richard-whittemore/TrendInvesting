@@ -898,18 +898,20 @@ func stateAdvice(state OrderState) string {
 // one whose top-level fields repeat a name ignoring case (the readers
 // could each take a different one), one of any version whose envelope
 // names no cause or another input than its group's (the engine stamps
-// every mark with its input's ID, replay.Stamp), one
+// every mark with its input's ID, replay.Stamp), one beside an input of a
+// type whose outcome no run records (event.RecordsRefusal, such as a session
+// close), which no mark of either version validly names, one
 // journalquery.UndeclaredMark does not read strictly (a field its version
 // does not declare, such as a version 1 mark stating an outcome, or a
 // payload that does not read), or one restart.MisplacedRefusalMarks cannot
 // read or place, whether or not an input carries the ID it names. nil
 // means every mark is placed.
 func placementProblem(entries []journal.Entry) error {
-	var input string // the ID of the input whose group the entry is in
+	var input, inputType string // the ID and type of the input whose group the entry is in
 	for _, entry := range entries {
 		e := entry.Envelope
 		if entry.Kind == journal.KindInput && e.Type != event.InputRefusedEventType {
-			input = e.ID
+			input, inputType = e.ID, e.Type
 			continue
 		}
 		if e.Type != event.InputRefusedEventType {
@@ -924,12 +926,15 @@ func placementProblem(entries []journal.Entry) error {
 		// The cause is checked whatever the mark's version: UndeclaredMark
 		// leaves a version it does not read to the payload readers, which
 		// never see the envelope's cause.
-		if input == "" {
+		switch {
+		case input == "":
 			if e.CausationID != "" {
 				return fmt.Errorf("%s %s names a cause but follows no input", e.Type, e.ID)
 			}
-		} else if e.CausationID != input {
+		case e.CausationID != input:
 			return fmt.Errorf("%s %s does not name the input %s of its group as its cause", e.Type, e.ID, input)
+		case !event.RecordsRefusal(inputType):
+			return fmt.Errorf("%s %s is recorded beside %s %s, an input whose outcome no run records", e.Type, e.ID, inputType, input)
 		}
 		if why := journalquery.UndeclaredMark(e, input); why != "" {
 			return fmt.Errorf("%s %s after input %q %s", e.Type, e.ID, input, why)

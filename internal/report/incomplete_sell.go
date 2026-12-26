@@ -165,7 +165,10 @@ type sellEnd struct {
 }
 
 // readSells reads the log's sells, and records the placement check's refusal
-// of a mark (placementProblem) in unplaced. A report, retirement or clearance the log
+// of a mark (placementProblem) in unplaced; that includes a mark beside an
+// input of a type whose outcome no run records (event.RecordsRefusal), such
+// as a session close, which is still read here but leaves the sells withheld
+// (ADR 0027, note of 2026-12-17). A report, retirement or clearance the log
 // marks as refused (journal.Refusals) ends, fills and clears nothing. Nor does
 // one whose mark is damaged, which OrderLifecycles refuses the log for. A
 // report the engine counted before it failed is read as counted, so no page
