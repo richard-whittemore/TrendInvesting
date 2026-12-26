@@ -19,6 +19,17 @@ import parity_892_compare as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+
+_REAL_GO_SETTINGS = c._go_settings
+
+
+def setUpModule():
+    # The tests of source_check give it their own go; any other caller gets
+    # no Go settings read from this machine.
+    patcher = mock.patch.object(c, "_go_settings", lambda clean: {})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
 def _report(run, verdict="PASS", rows=None):
     """A report in cmd/parity's shape (internal/parity/parity.go Markdown)."""
     if rows is None:
@@ -462,6 +473,46 @@ class CompareTest(unittest.TestCase):
         for name in ("GOFLAGS", "GOEXPERIMENT"):
             with self.assertRaisesRegex(c.InputError, name):
                 c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={name: "x"})
+
+    def test_a_go_setting_other_than_the_default_is_an_input_error(self):
+        # go env -w, a shell GOTOOLCHAIN, CGO_ENABLED, GOAMD64 or GOARM64
+        # change the compiled code without GOFLAGS or GOEXPERIMENT in the
+        # caller's environment.
+        defaults = {"GOEXPERIMENT": "", "GOTOOLCHAIN": "auto", "CGO_ENABLED": "1", "GOAMD64": "v1"}
+        for name, value in (("GOEXPERIMENT", "synctest"), ("GOTOOLCHAIN", "go1.20"),
+                            ("CGO_ENABLED", "0"), ("GOAMD64", "v3"), ("GOARM64", "v9.0")):
+            with self.subTest(name=name):
+                go = lambda clean, name=name, value=value: defaults if clean else dict(defaults, **{name: value})
+                with self.assertRaisesRegex(c.InputError, name):
+                    c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={}, go=go)
+        self.assertEqual(c.source_check(io.StringIO(), git=_clean_git("a" * 40), environ={},
+                                        go=lambda clean: defaults), "a" * 40)
+
+    def test_go_settings_are_read_with_go_env_json_against_a_clean_environment(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append((list(args), dict(kw.get("env") or {})))
+            return subprocess.CompletedProcess(args, 0, stdout='{"GOTOOLCHAIN": "auto"}', stderr="")
+        with mock.patch.object(c.subprocess, "run", run), \
+                mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.20", "GOFLAGS": "-x"}):
+            _REAL_GO_SETTINGS(False)
+            _REAL_GO_SETTINGS(True)
+        self.assertEqual(calls[0][0][:3], ["go", "env", "-json"])
+        self.assertEqual(calls[0][1]["GOTOOLCHAIN"], "go1.20")
+        self.assertNotIn("GOTOOLCHAIN", calls[1][1])
+        self.assertEqual(calls[1][1]["GOENV"], "off")
+
+    def test_go_settings_that_cannot_be_read_are_an_input_error(self):
+        for done in (subprocess.CompletedProcess([], 1, stdout="", stderr="boom"),
+                     subprocess.CompletedProcess([], 0, stdout="not json", stderr=""),
+                     subprocess.CompletedProcess([], 0, stdout="[1]", stderr="")):
+            with self.subTest(done=done), mock.patch.object(c.subprocess, "run", return_value=done):
+                with self.assertRaises(c.InputError):
+                    _REAL_GO_SETTINGS(False)
+        with mock.patch.object(c.subprocess, "run", side_effect=OSError("no go")):
+            with self.assertRaises(c.InputError):
+                _REAL_GO_SETTINGS(False)
 
     def test_the_source_is_checked_again_after_the_build(self):
         c.source_unchanged("a" * 40, git=_clean_git("a" * 40), environ={})
@@ -1072,6 +1123,15 @@ class RenderTest(unittest.TestCase):
     def test_render_refuses_a_folder_inside_the_repository(self):
         with self.assertRaises(SystemExit):
             c.render_all(os.path.join(HERE, "paste-here"))
+
+    def test_the_repository_check_matches_a_differently_cased_path(self):
+        # On a case-insensitive Mac volume another spelling of the checkout
+        # is the same folder; os.path.samefile says so.
+        same = lambda a, b: a.lower() == b.lower()
+        other = os.path.join(c.ROOT.upper(), "paste")
+        with mock.patch.object(os.path, "samefile", same):
+            self.assertTrue(c._inside_repo(other))
+            self.assertFalse(c._inside_repo(os.path.join(os.path.dirname(c.ROOT), "elsewhere-x")))
 
     def test_render_refuses_an_existing_symlink_target(self):
         with tempfile.TemporaryDirectory() as d:

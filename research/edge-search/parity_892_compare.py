@@ -41,10 +41,12 @@ writes, a NaN or Infinity constant), the checkout has any local change
 (untracked files, ignored Go sources, assume-unchanged or skip-worktree
 entries included) before or after the build, or HEAD moves during it (the
 report records the commit compared), the caller sets GOFLAGS or
-GOEXPERIMENT, or the comparator
+GOEXPERIMENT or go env -json reports GOFLAGS, GOEXPERIMENT, GOTOOLCHAIN,
+CGO_ENABLED, GOAMD64 or GOARM64 other than its default, or the comparator
 cannot be built, run or read, or exits other than 0 or 1 (fail closed,
 AGENTS.md rule 5's fail-closed states). render exits 2 rather than write
-through a symlink, inside the repository or over a file already rendered,
+through a symlink, inside the repository (in any letter case of its
+name on a case-insensitive volume) or over a file already rendered,
 and then writes no file at all. An unfinished D7-F month that
 fails ira-plan is a FAIL like any other.
 
@@ -111,7 +113,21 @@ class InputError(Exception):
 
 def _inside_repo(path):
     path, root = os.path.realpath(path), os.path.realpath(ROOT)
-    return path == root or path.startswith(root + os.sep)
+    if path == root or path.startswith(root + os.sep):
+        return True
+    # A case-insensitive volume (the Mac's) names the checkout in any
+    # letter case: an existing folder on the path that is the checkout
+    # itself (os.path.samefile) puts the path inside it.
+    while True:
+        try:
+            if os.path.samefile(path, root):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
 
 
 def _refuse(why):
@@ -572,14 +588,18 @@ _GO_INPUTS = re.compile(r"(^|/)(go\.mod|go\.sum|go\.work(\.sum)?|[^/]*\.go)$")
 #: Caller settings that would change what go build compiles; refused rather
 #: than cleared, so the run that is recorded is the one the operator set up.
 _GO_ENV = ("GOFLAGS", "GOEXPERIMENT")
+#: Settings that change the compiled code however they are set (the shell,
+#: go env -w); refused when go reports any other than its default.
+_GO_SETTINGS = ("GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "CGO_ENABLED", "GOAMD64", "GOARM64")
 
 
-def source_check(out, git=_git, environ=None):
+def source_check(out, git=_git, environ=None, go=None):
     """Records and returns the commit cmd/parity is built from; an
     InputError when git cannot say, the tree has any local change (untracked
     files included), an ignored file go build would read (a .go file,
     go.mod, go.sum, go.work), an index entry marked assume-unchanged or
-    skip-worktree, or the caller sets GOFLAGS or GOEXPERIMENT. The report
+    skip-worktree, the caller sets GOFLAGS or GOEXPERIMENT, or go env -json
+    reports any of _GO_SETTINGS other than its default. The report
     would then name a commit that is not the code compared, and the record
     of a run must be the evidence itself (AGENTS.md rule 6; the runbook,
     "Step 5"). The whole tree is checked: the build compiles packages beyond
@@ -590,6 +610,12 @@ def source_check(out, git=_git, environ=None):
     if set_env:
         raise InputError("unset {} before comparing: it changes what go build compiles".format(
             " and ".join(set_env)))
+    go = _go_settings if go is None else go
+    chosen, default = go(False), go(True)
+    odd = [name for name in _GO_SETTINGS if chosen.get(name) != default.get(name)]
+    if odd:
+        raise InputError("go reports {} other than its default (a shell variable or go env -w): it changes "
+                         "what go build compiles".format(" and ".join(odd)))
     try:
         status, sha = git(["rev-parse", "HEAD"])
         changed_status, changed = git(["status", "--porcelain", "--untracked-files=all"])
@@ -613,6 +639,30 @@ def source_check(out, git=_git, environ=None):
     sha = sha.strip()
     print("cmd/parity source: commit {}".format(sha), file=out)
     return sha
+
+
+def _go_settings(clean):
+    """What go env -json says of the _GO_SETTINGS in this shell, or, with
+    clean, in an environment without them and without the go env -w file
+    (GOENV=off): the defaults. An InputError when go cannot say."""
+    env = dict(os.environ)
+    if clean:
+        for name in _GO_SETTINGS:
+            env.pop(name, None)
+        env["GOENV"] = "off"
+    try:
+        p = subprocess.run(["go", "env", "-json"] + list(_GO_SETTINGS), cwd=ROOT, env=env,
+                           capture_output=True, text=True, encoding="utf-8", errors="backslashreplace",
+                           timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise InputError("go could not be run to read its settings: {}".format(e))
+    try:
+        found = json.loads(p.stdout) if p.returncode == 0 else None
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise InputError("go env -json could not be read: {}".format((p.stdout + p.stderr).strip()[:200]))
+    return found
 
 
 def source_unchanged(sha, git=_git, environ=None):
