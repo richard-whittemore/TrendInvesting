@@ -331,6 +331,10 @@ func TestAReconciliationWithNoResultOfItsOwnRefusesTheFreshRun(t *testing.T) {
 	pending := caused(resultEntry(t, "reconciliation-result:joint:reconciliation:7", "reconciliation:7", event.ReconciliationPendingCashRead), input("reconciliation:7"))
 	settlement := caused(settlementEntry(t, "reconciliation-result:joint:reconciliation:8", "reconciliation:7", event.ReconciliationExplained), input("reconciliation:8"))
 	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
+	// The input is read at its recorded version first (ADR 0015).
+	if err := restart.CheckPendingCash([]journal.Entry{atVersion(input("reconciliation:8"), 0)}, boostApprovalPayload(false, false), log); err == nil || !strings.Contains(err.Error(), "reconciliation:8 in run-1.log is at schema version 0") {
+		t.Errorf("CheckPendingCash(unreadable reconciliation) = %v, want its version refused", err)
+	}
 	for name, entries := range map[string][]journal.Entry{
 		"no emissions":                   {input("reconciliation:8")},
 		"settlements without own result": {input("reconciliation:7"), pending, input("reconciliation:8"), settlement},

@@ -1081,9 +1081,11 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 	}
 	for _, entry := range entries {
 		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.ReconciliationEventType {
+		if entry.Kind != journal.KindInput || env.Type != event.ReconciliationEventType || own[env.ID] {
 			continue
 		}
+		// Read at its recorded version before it is named a group with no
+		// result of its own (ADR 0015).
 		if err := checkVersion(env, event.ReconciliationVersions(), logName); err != nil {
 			return nil, err
 		}
@@ -1091,9 +1093,7 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if err := json.Unmarshal(env.Payload, &r); err != nil {
 			return nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
 		}
-		if !own[env.ID] {
-			return nil, brokenGroup(logName, env.ID, "the reconciliation input has no result of its own")
-		}
+		return nil, brokenGroup(logName, env.ID, "the reconciliation input has no result of its own")
 	}
 	var pending []PendingCashRead
 	for _, entry := range entries {

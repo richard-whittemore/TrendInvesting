@@ -951,8 +951,12 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 		event.ReconciliationPayload{Unreadable: []string{}, TotalCash: 0})
 	brokenReading := reading
 	brokenReading.Envelope.Payload = json.RawMessage(`not json`)
+	// With its own result and without: a reconciliation with none refuses
+	// once it is read (ADR 0019, note of 2026-12-25).
+	own := caused(resultEntry(t, "reconciliation-result:joint:a:account.reconciliation", "a:account.reconciliation", event.ReconciliationExplained), reading)
 	for name, entries := range map[string][]journal.Entry{
-		"reconciliation": {snapshot, brokenReading},
+		"reconciliation":                 {snapshot, brokenReading},
+		"reconciliation with its result": {snapshot, brokenReading, own},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := restart.ReadEndState(started(entries...), "joint", "run.log"); err == nil || !strings.Contains(err.Error(), "decode") {
