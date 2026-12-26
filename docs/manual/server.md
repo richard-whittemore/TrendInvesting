@@ -2260,10 +2260,15 @@ correction. It sends nothing, records no delivery and never creates a
 missing file; a correction it cannot save, or a file it cannot read, is
 named in its error. A zero already in the file has its folder flushed to
 disk again, both at such an early stop and before the first delivery of a
-normal firing, so a power cut cannot bring back the start time it
-replaced. If that flush fails before delivery, the alerts still go: each
-title starts "Reporter state not saved." and each body says why, and the
-firing fails without pinging the outside heartbeat.
+normal firing, so that a power cut does not bring back the start time it
+replaced. This is a known limit, not a guarantee: a flush that succeeds is
+the best evidence the reporter has, and a disk that misreports a flush can
+still lose the rename and bring the old start time back. If that flush
+fails before delivery, every alert still goes; the account's alerts and the
+state-at-start page have titles starting "Reporter state not saved." and bodies
+that say why, while the Flex-expiry, unit, clock, Gateway and daily-summary
+pages of the same firing are not marked. The firing fails without pinging
+the outside heartbeat.
 
 Run the reporter by hand only as `ti-trader`. Any run may now rewrite the
 reporter file, and a file owned by another user stops every later firing

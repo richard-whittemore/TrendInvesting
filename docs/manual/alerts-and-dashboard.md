@@ -1311,7 +1311,9 @@ The delivery rules:
   (every channel unavailable, or `run.env` unreadable) still saves the
   correction and sends nothing, and a zero already on disk has its folder
   flushed again before delivery; if that flush fails, every alert still
-  goes, its title starting "Reporter state not saved.". A stop before
+  goes, and the account's alerts and the state-at-start page have titles
+  starting "Reporter state not saved." (the Flex-expiry, unit, clock,
+  Gateway and daily-summary pages are not marked). A stop before
   saving can still leave a missed alert hidden once the clock catches up,
   and a failed folder flush followed by a power cut can still undo a zero.
   See [the server manual](server.md), "After a clock step".

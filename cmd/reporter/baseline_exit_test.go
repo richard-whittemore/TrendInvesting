@@ -387,15 +387,22 @@ func TestEarlyExitCorrectionSaveFailureNamed(t *testing.T) {
 	}
 }
 
+// The early exit prunes nothing and ends no set-aside: the state holds a
+// receipt past its emergency's life and margin, which the main path prunes
+// (pruneReceipts), and a records set-aside page with no refused tracker count
+// loaded, which the main path ends (alerts-and-dashboard.md, "repeat counts in
+// the state file are refused"). Both, and the refused count, survive as
+// written.
 func TestEarlyExitCorrectionKeepsRefusedCountsAndKeys(t *testing.T) {
 	aside := "ntfy|" + report.ChannelRecordsRefusedAlert("joint", issuesChannel, errCountOutOfRange, time.Time{}).Key
-	receipt := channelKey(receiptChannel("pushover", "r1", t0), "halt")
+	expired := exitSample.Add(-pushoverExpire - receiptMargin - time.Minute)
+	receipt := channelKey(receiptChannel("pushover", "r1", expired), "halt")
 	for _, exit := range bothExits() {
 		t.Run(exit.name, func(t *testing.T) {
 			b := newBaselineRun(t, haltedEntries(t)[:4], delivered{
 				Keys:      []string{"ntfy|x", aside, receipt},
 				Sent:      map[string]time.Time{"ntfy|x": t0, aside: t0},
-				Repeats:   map[string]int{"ntfy|x": 1, "ntfy|refused": -1, "github-issues|y": -2},
+				Repeats:   map[string]int{"ntfy|x": 1, "ntfy|refused": -1},
 				Baselines: map[string]time.Time{"ntfy": t0.Add(time.Hour)},
 			})
 			before := rawState(t, b.state)

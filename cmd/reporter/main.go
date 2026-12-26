@@ -324,11 +324,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	// A present zero loaded from the state file may stand on a rename whose
 	// folder flush failed, so its folder is flushed again before the first
-	// delivery: a power cut must not bring back the start time it replaced.
-	// A correction saved above flushed it already. If the flush fails, every
-	// page is still delivered and says so (withStateNotSaved), and the
-	// firing fails (ADR 0019, "Alerting": a page is never withheld; server.md,
-	// "After a clock step").
+	// delivery, so that a power cut does not bring back the start time it
+	// replaced. A flush that succeeds is the best evidence the reporter has;
+	// a disk that misreports a flush can still lose the rename (server.md,
+	// "After a clock step"). A correction saved above flushed it already. If
+	// the flush fails, every page is still delivered; the account's alerts
+	// and the state-at-start page say so (withStateNotSaved), the firing's other
+	// pages are not marked, and the firing fails (ADR 0019, "Alerting": a
+	// page is never withheld; server.md, "After a clock step").
 	stateNote := false
 	if !corrected && hasZero(baselines) {
 		if err := syncDir(*statePath); err != nil {
@@ -1699,9 +1702,10 @@ func runEvidence(engineDir, marker string) string {
 	return ""
 }
 
-// stateNotFlushed is added to every page a firing delivers after the folder
-// of a present-zero start time could not be flushed (withStateNotSaved;
-// server.md, "After a clock step"). Its first sentence is general.
+// stateNotFlushed is added to the account's alerts and the state-at-start page a
+// firing delivers after the folder of a present-zero start time could not be
+// flushed (withStateNotSaved; server.md, "After a clock step"); the firing's
+// other pages are not marked. Its first sentence is general.
 const stateNotFlushed = "The reporter's state could not be saved. Its folder could not be flushed to disk, so after a power cut a channel's earlier start time can return and hide later alerts. Check the reporter's output and the state folder's free space and permissions."
 
 // historyStateNotSaved is added to a history-unavailable alert whose forget
