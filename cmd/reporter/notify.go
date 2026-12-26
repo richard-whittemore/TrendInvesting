@@ -555,10 +555,11 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // words such as delivery IDs, with or without a journal
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 // A paper match takes the whole run of capitals and digits from DU or DF
-// and must hold a digit, so no account inside the run is left unchecked;
-// each match is checked with accountid.Is, so words like DUPLICATE stay
-// readable.
-var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,8}`)
+// and must hold a digit, so no account inside the run is left unchecked.
+// A live match is a U and seven or more digits and takes the whole digit run,
+// so no digit of a longer run reaches the phone (ADR 0028). Each match is
+// checked with accountid.Is, so words like DUPLICATE stay readable.
+var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
 // matchAccountLiteral reports every occurrence of a nonempty account ID or
 // key, including overlaps (docs/manual/alerts-and-dashboard.md, "Account
