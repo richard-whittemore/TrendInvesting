@@ -51,7 +51,8 @@ previous_log_final_hash. The current log is always walked first. A kept file
 that does not read, or names another approval, is rebuilt from the earlier
 logs when both historical bases are sought (previous_close); a file reads
 only when every field is as the adapter writes it (each fill as the engine
-reads one, a finite cash), and one that does not is logged, naming it.
+reads one, a finite cash that is not IBKR's unset marker), and one that does
+not is logged, naming it.
 
 A basis's fills are those committed after it and stamped, to the second,
 at or after its as-of time (an account snapshot's or reconciliation's as_of,
@@ -92,14 +93,17 @@ from reports import FILL_TYPE
 from wire import kinds
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, CASH, POSITIONS, RECONCILIATION_TYPE
+from values import is_unset_figure
 
 RECONCILIATION_RESULT_TYPE = "risk.reconciliation.result"
 # The classifications whose cash the engine accounted for exactly
 # (internal/event ReconciliationMatched, ReconciliationExplained).
 EXPLAINED = ("matched", "explained")
 CENT = Decimal("0.01")
-# The kept bases' file format (see the module).
-CACHE_VERSION = 6
+# The kept bases' file format (see the module). Version 7: a file of an
+# earlier version may hold a basis whose reading is not in USD, kept before
+# each basis needed USD cash, so it is walked again.
+CACHE_VERSION = 7
 # The account.snapshot versions that state no cash (internal/event
 # AccountPositionsSnapshotVersions).
 CASHLESS_SNAPSHOTS = (kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_POSITIONS[1])
@@ -222,6 +226,16 @@ def _currency_fault(reading, starting_book):
     return ""
 
 
+# The reasons a fresh run may be approved for: the cash was not stated, so the
+# owner checks IBKR and states it. Every other reason is malformed evidence or
+# cash in another currency, kept for the developer (docs/manual/restart.md,
+# "Starting a fresh run"); a reason not listed here is never approvable.
+APPROVABLE = ("missing", "null", "listed unreadable", "unpaired")
+APPROVE_ADVICE = "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md)."
+ESCALATE_ADVICE = ("This evidence is malformed or not in USD: keep every log and file exactly as it is, approve "
+                   "nothing and ask the developer (docs/manual/restart.md, \"Starting a fresh run\").")
+
+
 def _cash(reading, slot, name, ident, *, starting_book=False):
     """Require the selected input's cash, including a stated zero (docs/manual/ibkr-adapter.md, "The book basis")."""
     if reading is None:
@@ -258,9 +272,8 @@ def _cash(reading, slot, name, ident, *, starting_book=False):
                 reason = _currency_fault(reading, starting_book)
                 if not reason:
                     return Decimal(str(reading["total_cash"]))
-    raise ResolveRefused(
-        f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
-        "Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md).")
+    advice = APPROVE_ADVICE if reason in APPROVABLE else ESCALATE_ADVICE
+    raise ResolveRefused(f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). {advice}")
 
 
 def _book(payload, name, ident=RUN_APPROVED, slot="daily"):
@@ -483,7 +496,11 @@ def _from_json(raw):
     if not isinstance(cash, str):
         raise ValueError("cash")
     cash = Decimal(cash)
-    if not cash.is_finite():  # Decimal reads "NaN" and "Infinity"; a book's cash is neither
+    # Decimal reads "NaN" and "Infinity"; a book's cash is neither, nor a
+    # figure the walk's _cash refuses as IBKR's unset marker or one that
+    # cannot be sent exactly (values.is_unset_figure; ADR 0019, "An
+    # unavailable balance is not zero").
+    if not cash.is_finite() or is_unset_figure(cash):
         raise ValueError("cash")
     if not isinstance(raw["as_of"], str):
         raise ValueError("as_of")
@@ -500,8 +517,9 @@ def _kept(cache_path, key, account_id):
 
     A file that is missing, or kept for another approval, is simply walked
     again; one that is there but malformed is logged, naming it, before it
-    is walked again and replaced (see the module), so a person reading the
-    adapter's log learns the file was discarded.
+    is walked again (see the module), so a person reading the adapter's log
+    learns the file was discarded. It is rewritten only when the current log
+    holds neither basis (previous_close); otherwise it is left as it is.
     """
     try:
         with open(cache_path, "rb") as f:
@@ -530,8 +548,8 @@ def _kept(cache_path, key, account_id):
             raise ValueError("a booked fill of another account")
         return daily, unexplained, later, set(complete)
     except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as err:
-        log.warning("the kept bases file %s does not read (%s): walking the runs before this one again and "
-                    "replacing it", cache_path, err)
+        log.warning("the kept bases file %s does not read (%s): walking the runs before this one again; it is "
+                    "rewritten only when this run's log holds neither basis", cache_path, err)
         return None
 
 

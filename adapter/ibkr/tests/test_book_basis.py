@@ -270,6 +270,12 @@ class BookBasisTests(unittest.TestCase):
             "a cash that is not a number": lambda kept: kept["daily"].update(cash="NaN"),
             "a cash that is infinite": lambda kept: kept["unexplained"].update(cash="Infinity"),
             "a cash that is not text": lambda kept: kept["daily"].update(cash=90),
+            "a cash held as true": lambda kept: kept["daily"].update(cash=True),
+            "a cash at IBKR's unset marker": lambda kept: kept["daily"].update(cash="1.7E308"),
+            "a cash at the negative unset marker": lambda kept: kept["unexplained"].update(cash="-1.7E308"),
+            "a cash at the float's largest": lambda kept: kept["daily"].update(cash="1.7976931348623157E+308"),
+            "a subnormal cash": lambda kept: kept["daily"].update(cash="5E-324"),
+            "a negative subnormal cash": lambda kept: kept["unexplained"].update(cash="-1E-310"),
             "daily cash missing": lambda kept: kept["daily"].pop("cash"),
             "cumulative cash missing": lambda kept: kept["unexplained"].pop("cash"),
             "daily cash null": lambda kept: kept["daily"].update(cash=None),
@@ -389,6 +395,22 @@ class BookBasisTests(unittest.TestCase):
         self.assertEqual(cash_change([FILL, sell]), Decimal("-3612.25") + Decimal("20.01") - Decimal("0.00"))
 
 
+# The reasons a fresh run may be approved for (docs/manual/restart.md,
+# "Starting a fresh run"): IBKR's cash was not stated, so the owner checks it
+# and states it. Every other reason is malformed evidence, kept for the
+# developer, approving nothing.
+APPROVABLE = ("missing", "null", "listed unreadable", "unpaired")
+
+
+def refusal(slot, name, ident, reason):
+    """The whole ResolveRefused message for a basis whose cash does not read, its advice by reason."""
+    advice = ("Check IBKR and approve a fresh run with -positions, -cash and -currency USD (docs/manual/restart.md)."
+              if reason in APPROVABLE else
+              "This evidence is malformed or not in USD: keep every log and file exactly as it is, approve nothing "
+              "and ask the developer (docs/manual/restart.md, \"Starting a fresh run\").")
+    return f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). {advice}"
+
+
 class BookCashTests(unittest.TestCase):
     """Only the newest applicable reading for each basis counts (docs/manual/ibkr-adapter.md)."""
 
@@ -412,10 +434,7 @@ class BookCashTests(unittest.TestCase):
         before = self.cache.read_bytes() if self.cache.exists() else None
         with self.assertRaises(ResolveRefused) as caught:
             self.bases(engine)
-        self.assertEqual(str(caught.exception),
-                         f"{slot} book in {name}, input {ident} has no readable total_cash ({reason}). "
-                         "Check IBKR and approve a fresh run with -positions, -cash and -currency USD "
-                         "(docs/manual/restart.md).")
+        self.assertEqual(str(caught.exception), refusal(slot, name, ident, reason))
         self.assertEqual(self.cache.read_bytes() if self.cache.exists() else None, before)
 
     @staticmethod
@@ -456,7 +475,8 @@ class BookCashTests(unittest.TestCase):
         # would raise outside the documented stop; numeric text is not a
         # stated JSON number, nor is IBKR's unset marker cash (fail closed,
         # AGENTS.md; ADR 0019, "An unavailable balance is not zero").
-        for value in ("NaN", "Infinity", True, "abc", [1], "5.00", 1.7976931348623157e308):
+        for value in ("NaN", "Infinity", True, False, "abc", [1], "5.00", "0", {}, 1.7976931348623157e308,
+                      -1.7976931348623157e308, 1.7e308, -1.7e308, 5e-324, -5e-324, 1e-310):
             with self.subTest(value=value):
                 self.setUp()
                 self.reading(self.first, "b1:account.reconciliation", value)
@@ -464,9 +484,31 @@ class BookCashTests(unittest.TestCase):
                 self.refused(self.first, "daily", "a.log", "b1:account.reconciliation", "not a number")
 
     def test_daily_zero(self):
-        snapshot(self.first, "b1", {}, 0)
-        daily, cumulative = self.bases(self.first)
-        self.assertEqual((daily.cash, cumulative.cash), (Decimal(0), Decimal(100)))
+        # A true zero is a balance, of either sign and stated as an int or a
+        # float (values.is_unset_figure; ADR 0019).
+        for value in (0, 0.0, -0.0):
+            with self.subTest(value=value):
+                self.setUp()
+                snapshot(self.first, "b1", {}, value)
+                daily, cumulative = self.bases(self.first)
+                self.assertEqual((daily.cash, cumulative.cash), (Decimal(0), Decimal(100)))
+
+    def test_each_reason_gets_its_own_advice(self):
+        # Only cash that was not stated may be stated afresh by the owner;
+        # malformed evidence or another currency approves nothing
+        # (docs/manual/restart.md, "Starting a fresh run").
+        for reason in APPROVABLE:
+            with self.subTest(reason=reason):
+                message = refusal("daily", "a.log", "X", reason)
+                self.assertIn("approve a fresh run", message)
+                self.assertNotIn("approve nothing", message)
+        for reason in ("not an object", "invalid unreadable list", "ambiguous total_cash", "not a number",
+                       "missing currency", "empty currency", "currency not text", "currency 'CAD'",
+                       "ambiguous currency"):
+            with self.subTest(reason=reason):
+                message = refusal("daily", "a.log", "X", reason)
+                self.assertNotIn("approve a fresh run", message)
+                self.assertIn("approve nothing and ask the developer", message)
 
     def test_daily_zero_requires_unambiguous_readability(self):
         ident = "b1:account.reconciliation"
@@ -660,14 +702,33 @@ class BookCashTests(unittest.TestCase):
         self.cache.write_text(json.dumps(old))
         self.refused(engine, "daily", "a.log", "b1:account.reconciliation", "listed unreadable")
 
-    def test_v6_null_slot_is_absence(self):
+    def test_v6_cache_from_before_the_currency_check_is_walked_again(self):
+        # A version 6 file was written before each basis's reading needed
+        # USD: its basis is never taken, the log is walked again and refuses
+        # the reading in another currency (docs/manual/ibkr-adapter.md,
+        # "The book basis").
+        ident = "b1:account.reconciliation"
+        commit(self.first, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90, "currency": "CAD", "unreadable": []})
+        self.close(self.first)
+        engine = self.fresh()
+        kept = {"positions": {}, "cash": "90", "fills": [], "source": "a.log", "refused": "",
+                "as_of": "2027-01-13T21:00:00+00:00", "cashless": False}
+        old = {"version": 6, "key": {"run": "b.log", "previous_log": "a.log",
+                                    "previous_log_final_hash": final_hash(self.first.path)},
+               "daily": kept, "unexplained": dict(kept, as_of="2026-10-17T14:00:00+00:00"),
+               "later": [], "complete": []}
+        self.cache.write_text(json.dumps(old))
+        self.refused(engine, "daily", "a.log", ident, "currency 'CAD'")
+
+    def test_v7_null_slot_is_absence(self):
         first = LoggedEngine(str(self.root / "alone.log"))
         snapshot(first, "b1", {}, 0)
         fresh = LoggedEngine(str(self.root / "next.log"), approval=run_approval(
             ACCOUNT, first.path.name, final_hash(first.path)))
         daily, cumulative = self.bases(fresh)
         kept = json.loads(self.cache.read_text())
-        self.assertEqual(kept["version"], 6)
+        self.assertEqual(kept["version"], 7)
         self.assertIsNone(kept["unexplained"])
         first.path.unlink()
         self.assertEqual(self.bases(fresh), (daily, daily._replace(positions={})))
@@ -738,6 +799,19 @@ class BookCashTests(unittest.TestCase):
         with self.assertLogs("ibkr", level="WARNING") as logged:
             self.refused(self.fresh(), "daily", "a.log", "bad:account.reconciliation", "null")
         self.assertIn(f"the kept bases file {self.cache} does not read", logged.output[0])
+
+    def test_a_malformed_kept_file_is_left_when_this_run_holds_a_basis(self):
+        # Only a walk for both historical bases rewrites the kept file
+        # (previous_close), so the warning never says it is replaced.
+        engine = self.fresh()
+        snapshot(engine, "good", {}, 90)
+        self.cache.write_text("{")
+        with self.assertLogs("ibkr", level="WARNING") as logged:
+            daily, cumulative = self.bases(engine)
+        self.assertEqual((daily.cash, cumulative.cash), (Decimal(90), Decimal(100)))
+        self.assertIn("rewritten only when this run's log holds neither basis", logged.output[0])
+        self.assertNotIn("replac", logged.output[0])
+        self.assertEqual(self.cache.read_text(), "{")
 
     def test_rebuild_chain_fault(self):
         engine = self.fresh()
@@ -1109,9 +1183,9 @@ class StartupWalkTests(unittest.TestCase):
         commit(engine, "b1:account.reconciliation", kind="account.reconciliation", payload=7)
         commit(engine, "b1:account.snapshot", kind="account.snapshot", version=3, payload={
             "as_of": "2027-01-13T21:00:00Z", "positions": []})
-        with self.assertRaisesRegex(ResolveRefused, "daily book in a[.]log, input b1:account[.]reconciliation has no "
-                                                    "readable total_cash [(]not an object[)]"):
+        with self.assertRaises(ResolveRefused) as caught:
             previous_close(str(self.root / "a.log"), fresh=True, account_id=ACCOUNT)
+        self.assertEqual(str(caught.exception), refusal("daily", "a.log", "b1:account.reconciliation", "not an object"))
 
     def test_an_approval_naming_a_file_with_a_nul_is_refused_before_it_is_opened(self):
         LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
