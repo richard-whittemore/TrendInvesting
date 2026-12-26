@@ -429,8 +429,10 @@ func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing
 		cash  []string
 		want  string
 	}{
-		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; buys"},
-		{event.EngineStateHalted, nil, "the account stays Halted; buys"},
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; while it is Degraded every buy is refused; " +
+			"treat the instruments of any orders the incident in force named as frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); " +
+			"sells of other instruments continue; it becomes Degraded if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first." + unknownOrdersNote},
+		{event.EngineStateHalted, nil, "the account stays Halted; while it is Halted every order is refused but the one sale back to 98%: buys and every other sell;"},
 	} {
 		s := newStream(t)
 		s.approveIncident(0, "operator-run-approved:x", c.state, nil, c.cash)

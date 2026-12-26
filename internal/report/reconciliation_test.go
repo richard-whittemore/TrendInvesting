@@ -372,7 +372,7 @@ func TestAPendingCashReadStatesTheTruth(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("alerts = %+v, %v", got, err)
 	}
-	want = "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-03; the Flex reader has not covered that day yet; the account stays Degraded on instruments [TLT]; buys are withheld until the reader explains it, and sells and exits continue; it becomes Degraded if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first."
+	want = "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-03; the Flex reader has not covered that day yet; the account stays Degraded on instruments [TLT]; while it is Degraded every buy is refused; the named instruments are frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); sells of other instruments continue; it becomes Degraded if unexplained after the Flex reader covers 2024-01-03 or more than 2 sessions close since, whichever comes first."
 	if !strings.HasPrefix(got[1].Body, want) {
 		t.Errorf("body:\n%s\nwant it to start:\n%s", got[1].Body, want)
 	}
@@ -388,7 +388,7 @@ func TestAPendingCashReadStatesTheTruth(t *testing.T) {
 	cash.out[len(cash.out)-2].SchemaVersion = 9
 	cash.out[len(cash.out)-1].EventTime = day(1)
 	got, err = report.Alerts(cash.out, "boost")
-	if err != nil || len(got) != 2 || !strings.Contains(got[1].Body, "on 2024-01-03; the Flex reader has not covered that day yet; the account stays Degraded on instruments [SPY] and cash [total-cash]; buys are withheld") {
+	if err != nil || len(got) != 2 || !strings.Contains(got[1].Body, "on 2024-01-03; the Flex reader has not covered that day yet; the account stays Degraded on instruments [SPY] and cash [total-cash]; while it is Degraded every buy is refused;") {
 		t.Errorf("a Degraded scope with cash, and an unread input: %+v, %v", got, err)
 	}
 
@@ -397,6 +397,92 @@ func TestAPendingCashReadStatesTheTruth(t *testing.T) {
 	halted.pendingRead(1, "reconciliation:1", -100, "")
 	if got, err = report.Alerts(halted.out, "boost"); err != nil || len(got) != 2 || !strings.Contains(got[1].Body, "; the account stays Halted;") {
 		t.Errorf("an account already Halted stays Halted: %+v, %v", got, err)
+	}
+}
+
+// TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal: an increase never
+// says buys continue while the gate refuses them. Halted refuses every order,
+// the kill switch every other order, and Degraded every buy and the orders of
+// the instruments its scope freezes, with only the margin account's one sale
+// back to 98% passing the first two (risklimit.Gate.Check; ADR 0026, points 3
+// and 4; ADR 0019, amended 2026-09-24). A kill-switch record that does not
+// read may be engaged. Each such alert needs action and repeats.
+func TestAPendingCashReadSaysWhatTheGateRefusesOutsideNormal(t *testing.T) {
+	kill := func(s *stream, engaged bool) {
+		s.add(event.KillSwitchEventType, event.KillSwitchSchemaVersion, "kill:0", day(0),
+			event.KillSwitchPayload{AccountID: s.accountID(), AsOf: day(0), Engaged: engaged, Operator: "owner", Detail: "by hand"})
+	}
+	const boostAll, iraAll = "every order is refused but the one sale back to 98%: buys and every other sell", "every order is refused: buys, sells and exits"
+	for _, c := range []struct {
+		name     string
+		before   func(*stream)
+		residual int64
+		boost    string
+		ira      string
+	}{
+		{"Halted", func(s *stream) {
+			s.engineState(0, event.EngineStateHalted, event.EngineStateReasonReconciliationUnverifiable)
+		}, 50000, "the account stays Halted; while it is Halted " + boostAll + "; it becomes", "the account stays Halted; while it is Halted " + iraAll + "; it becomes"},
+		{"Halted, a decrease", func(s *stream) {
+			s.engineState(0, event.EngineStateHalted, event.EngineStateReasonReconciliationUnverifiable)
+		}, -50000, "the account stays Halted; while it is Halted " + boostAll + "; it becomes", "the account stays Halted; while it is Halted " + iraAll + "; it becomes"},
+		{"kill switch engaged", func(s *stream) { kill(s, true) }, 50000,
+			"the account stays Normal; the kill switch is engaged, so " + boostAll + "; it becomes",
+			"the account stays Normal; the kill switch is engaged, so " + iraAll + "; it becomes"},
+		{"kill switch unreadable", func(s *stream) {
+			kill(s, false)
+			s.out[len(s.out)-1].SchemaVersion = 99
+		}, 50000,
+			"the account stays Normal; the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + boostAll + "; it becomes",
+			"the account stays Normal; the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + iraAll + "; it becomes"},
+		{"Degraded on an instrument", func(s *stream) {
+			s.engineState(0, event.EngineStateDegraded, event.EngineStateReasonRiskLimitBreached, "TLT")
+		}, 50000,
+			"the account stays Degraded on instruments [TLT]; while it is Degraded every buy is refused; the named instruments are frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); sells of other instruments continue; it becomes",
+			"the account stays Degraded on instruments [TLT]; while it is Degraded every buy is refused; the named instruments are frozen; sells of other instruments continue; it becomes"},
+		{"Degraded on cash", func(s *stream) {
+			s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{
+				State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "figures",
+				ScopeCashComponents: []string{event.ReconciliationComponentCash},
+			})
+		}, 50000,
+			"the account stays Degraded on cash [total-cash]; while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding; it becomes",
+			"the account stays Degraded on cash [total-cash]; while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding; it becomes"},
+	} {
+		for _, ira := range []bool{false, true} {
+			t.Run(c.name+map[bool]string{false: ", Boost", true: ", an IRA"}[ira], func(t *testing.T) {
+				s, want := newStream(t), c.boost
+				if ira {
+					cfg := momentumConfiguration()
+					cfg.AccountID = "joint"
+					s, want = &stream{t: t, account: "joint"}, c.ira
+					s.add(event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", day(0).Add(-time.Hour), cfg)
+				}
+				c.before(s)
+				s.pendingRead(2, "reconciliation:1", c.residual, "")
+				got, err := report.Alerts(s.out, "momentum")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var a *report.Alert
+				for i := range got {
+					if strings.Contains(got[i].Title, "pending-cash-read") {
+						a = &got[i]
+					}
+				}
+				if a == nil {
+					t.Fatalf("alerts = %+v", got)
+				}
+				if a.Attention() != report.ActionNeeded || !a.Repeat {
+					t.Errorf("attention %q, repeat %v; want one that needs action and repeats", a.Attention(), a.Repeat)
+				}
+				for _, body := range []string{a.Body, a.PublicBody} {
+					if !strings.Contains(body, want) || strings.Contains(body, "continue, sized without") || strings.Contains(body, "sells and exits continue") {
+						t.Errorf("text:\n%s\nwant it to say:\n%s", body, want)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -427,7 +513,7 @@ func TestAPendingCashReadSaysIsWhenItsInputMovedTheState(t *testing.T) {
 	if len(pending) != 2 {
 		t.Fatalf("want a pending alert per pending read, got %d in %+v", len(pending), got)
 	}
-	want := "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-04; the Flex reader has not covered that day yet; the account is Degraded on cash [total-cash]; buys are withheld until the reader explains it, and sells and exits continue; it becomes Degraded if unexplained after the Flex reader covers 2024-01-04 or more than 2 sessions close since, whichever comes first."
+	want := "joint: cash differs from the book by 250.50 USD (a decrease, like a withdrawal) on 2024-01-04; the Flex reader has not covered that day yet; the account is Degraded on cash [total-cash]; while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding; it becomes Degraded if unexplained after the Flex reader covers 2024-01-04 or more than 2 sessions close since, whichever comes first."
 	if !strings.HasPrefix(pending[1].Body, want) {
 		t.Errorf("body:\n%s\nwant it to start:\n%s", pending[1].Body, want)
 	}

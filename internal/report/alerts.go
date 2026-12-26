@@ -368,11 +368,12 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// cash difference still pends, by the input that found it, and
 	// decreases each undecided pending decrease, while any of which the gate
 	// withholds every buy (risklimit.Gate.withheldOnCash). A log starts with
-	// none of either: a fresh run begins a new log. killed holds
-	// while the kill switch is engaged, or its latest record does not read.
+	// none of either: a fresh run begins a new log. killed is the kill
+	// switch as its latest record leaves it: engaged, off, or unread when
+	// that record does not read.
 	pendingInfo := map[string]int{}
 	decreases := map[string]bool{}
-	killed := false
+	killed := killOff
 	var kills killSwitchOrder
 	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
@@ -482,7 +483,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 					if !found {
 						at = e.EventTime
 					}
-					a := pendingCashAlert(account, e, p, at, after, stays, killed, len(decreases) > 0)
+					a := pendingCashAlert(account, isBoost(strategy), e, p, at, after, stays, killed, len(decreases) > 0)
 					if cashResidual(p) < 0 {
 						decreases[p.InputID] = true
 					}
@@ -500,9 +501,12 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		case event.KillSwitchEventType:
 			var p event.KillSwitchPayload
 			if err := read(e, killSwitchVersions, &p); err != nil {
-				killed = true
+				killed = killUnread
 			} else if kills.applies(account, p) {
-				killed = p.Engaged
+				killed = killOff
+				if p.Engaged {
+					killed = killEngaged
+				}
 			}
 		case event.AlertAcknowledgedEventType:
 			// Only an acknowledgement for this account stops the repeats
@@ -1023,13 +1027,15 @@ func (d *stateDetails) of(detail string) string {
 // figure (owner decision 2026-10-17, docs/live-trading/plan.md section 7).
 //
 // withheld reports an earlier decrease still undecided, which goes on
-// withholding every buy whatever this reading found. An increase on a Normal
-// account with none, and the kill switch off (killed false), withholds and
+// withholding every buy whatever this reading found. Outside Normal, or with
+// the kill switch engaged or unread, what buys do is what the gate refuses
+// (refusedOutsideNormal), whichever way the cash moved. An increase on a
+// Normal account with none, and the kill switch off (killOff), withholds and
 // stops nothing, so it is for information: sent once, Standing
 // so that a new channel is told while it pends. Every other pending read
 // needs action and repeats (alerts-and-dashboard.md, "Action needed or for
 // information").
-func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays, killed, withheld bool) Alert {
+func pendingCashAlert(account string, boost bool, e event.Envelope, p event.ReconciliationResultPayload, at time.Time, after gateState, stays bool, killed killSwitch, withheld bool) Alert {
 	key := "reconciliation:" + e.ID + "@" + account
 	residual := cashResidual(p)
 	direction, buys := "an increase, like a deposit", "buys continue, sized without the increase until the reader explains it"
@@ -1039,6 +1045,9 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	if residual < 0 {
 		direction, buys = "a decrease, like a withdrawal", "buys are withheld until the reader explains it, and sells and exits continue"
 	}
+	if refused := refusedOutsideNormal(boost, after, killed); refused != "" {
+		buys = refused
+	}
 	day := at.In(nysecalendar.NewYork).Format(time.DateOnly)
 	verb := "is"
 	if stays {
@@ -1046,7 +1055,12 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	}
 	rest := fmt.Sprintf("(%s) on %s; the Flex reader has not covered that day yet; the account %s %s; %s; it becomes Degraded if unexplained after the Flex reader covers %s or more than %d sessions close since, whichever comes first.",
 		direction, day, verb, after.name(), buys, day, event.PendingCashReadSessions)
-	noAction := residual > 0 && !withheld && !killed && (after.state == "" || after.state == event.EngineStateNormal)
+	if after.state == event.EngineStateDegraded && killed == killOff {
+		// The gate was told no unknown order, so the advice to treat their
+		// instruments as frozen comes with what stops them (unknownOrdersNote).
+		rest += after.unknownOrdersNote(boost)
+	}
+	noAction := residual > 0 && !withheld && killed == killOff && (after.state == "" || after.state == event.EngineStateNormal)
 	how := acknowledgeLine(key)
 	if noAction {
 		how = informationLine(key)
@@ -1058,6 +1072,46 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, p.Detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
+}
+
+// killSwitch is the kill switch as the account's latest record of it leaves
+// it: off, engaged, or unread when that record does not read, so it may be
+// engaged.
+type killSwitch int
+
+const (
+	killOff killSwitch = iota
+	killEngaged
+	killUnread
+)
+
+// refusedOutsideNormal states what the gate refuses in after's state with the
+// kill switch as killed, in the gate's order of checks (risklimit.Gate.Check;
+// ADR 0026, points 3 and 4): Halted refuses every order, then the kill switch
+// every order, both passing only the margin account's one sale back to 98%
+// (boost; ADR 0019, amended 2026-10-15 and 2026-10-16); then Degraded refuses
+// every buy and the orders of the instruments its scope freezes (ADR 0019,
+// amended 2026-09-24), every sell sized from IBKR's latest holding. A
+// kill-switch record that does not read may be engaged. It is "" on a Normal
+// account with the kill switch off, where the cash read alone decides.
+func refusedOutsideNormal(boost bool, after gateState, killed killSwitch) string {
+	all := "every order is refused: buys, sells and exits"
+	if boost {
+		all = "every order is refused but the one sale back to 98%: buys and every other sell"
+	}
+	switch {
+	case after.state == event.EngineStateHalted:
+		return "while it is Halted " + all
+	case killed == killEngaged:
+		return "the kill switch is engaged, so " + all
+	case killed == killUnread:
+		return "the kill switch's latest record cannot be read, so it may be engaged, and if it is, " + all
+	case after.state == event.EngineStateDegraded && after.cashOnly():
+		return "while it is Degraded every buy is refused, and every sell continues, sized from IBKR's latest holding"
+	case after.state == event.EngineStateDegraded:
+		return "while it is Degraded every buy is refused; " + after.frozen() + degradedSale(boost, "; ") + strings.TrimSuffix(after.otherSells(), ".")
+	}
+	return ""
 }
 
 // cashResidual is the cash p found unexplained, in cents.

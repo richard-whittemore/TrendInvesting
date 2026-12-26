@@ -492,8 +492,14 @@ liquidation):
    after the Flex reader covers 2026-10-21 or more than 2 sessions close
    since, whichever comes first." For a withdrawal it says "(a decrease,
    like a withdrawal)" and "buys are withheld until the reader explains it,
-   and sells and exits continue". The public relay's copy leaves the amount
-   out.
+   and sells and exits continue". When the account is already Degraded or
+   Halted, or the kill switch is engaged or its latest record cannot be
+   read, either way the text says instead what the gate refuses in that
+   state: Halted refuses every order, and an engaged kill switch every order
+   (in the joint account, both but the one sale back to 98%); Degraded
+   refuses every buy and the sells its scope freezes ([alerts and the
+   dashboard](alerts-and-dashboard.md), the pending-cash-read row, has the
+   words). The public relay's copy leaves the amount out.
 2. **The next morning**, the Flex reader runs first (5:30), and records the
    transfer if IBKR's statement already shows it; the adapter's reading then
    finds it explained. If the statement does not show it yet, the adapter
