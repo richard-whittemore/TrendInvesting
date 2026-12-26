@@ -836,6 +836,8 @@ var fallbackLines = []string{"%s: margin cushion %s|synthetic"}
 type namedActLine struct{ words, reason string }
 
 var namedActLines = map[string]namedActLine{
+	"%s: no Flex reading began on the last trading morning (ti-flex@%s.service)": {"start",
+		"it starts the Flex reader, which reads IBKR's statement, never a run or an order"},
 	"%s: order %s retired (%s)": {"approv,fresh run,order,orders",
 		"it opens with the IBKR check by orderRef and names the fresh run only to forbid it"},
 	"%s: order %s not acknowledged": {"by hand,order,placing",

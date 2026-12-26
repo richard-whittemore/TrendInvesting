@@ -71,13 +71,17 @@ schedule. A clock correction cannot lower the stage for the same expiry
 date or trigger a second urgent page.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
-incident until the window closes, when its reminders resume.
+incident until the window closes, when its reminders resume. Pushover's
+reminders also wait for the escalation delay, as the next sentences describe.
 With a duration setting, an open incident's escalation delay starts at the
 window's exact end; `session` waits for session-near. Overlapping
 windows form one continuous window. Capital-safety is never quieted by this rule.
 For incident kinds that support them, operational reminders are never shorter than the existing hourly interval;
 a longer escalation period lengthens that interval. The escalation delay governs
-only the first Pushover. Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
+the first Pushover; a scheduled IBKR window that closes after a Pushover was told
+also restarts that delay from the window's end, so Pushover's reminders resume
+only then plus the delay (ntfy and the alerts repository resume when the window
+closes). Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
 earliest kind's clock, so its Pushover page is no later than it would have
 been had the kind not changed ("The history across restarts").
 On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover
@@ -257,7 +261,8 @@ ten minutes back from its end (a hand-over at 23:50 inside the nightly restart
 window pages at 00:40, and a reminder of an evening hand-over that falls due
 inside that window also waits until 00:40), and a scheduled
 IBKR window open at the hand-over or opening later brings the escalation delay
-back from its end. Adapter process sampling and sampling
+back from its end, for Pushover's reminders too when the hand-over already
+paged it. Adapter process sampling and sampling
 incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.
@@ -293,6 +298,7 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: Flex token expiry date <problem>` | Class: operational. Routine, never paged |
 | `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out |
+| `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. Urgent, paged once per episode; the program's rule has no entry for its kind, so it takes the default |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
 | `<account>: a log in the engine's folder repeats a key` | Class: capital-safety. Urgent; the program's rule has no entry for its kind, so it takes the default |
@@ -458,6 +464,7 @@ account.
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
 | [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. A missing or invalid date gets one notice per problem |
+| No Flex reading began ([reconciliation](reconciliation.md), "When no reading ran") by 09:00 New York on the last trading day, for Boost or the Traditional IRA, checked at every firing; a status file missing, unreadable or not as the reader writes it pages at any firing, whatever the day or hour, and a page still open stays open over a weekend or holiday | urgent | account: once while no reading begins; resolved once one has begun, and a later trading morning with none is a new alert |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
 The table leaves out the alerts about the server and about the reporter's own
@@ -1657,8 +1664,9 @@ of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
 `\[redacted]`. Beside a redaction the reporter checks the remaining letters,
 digits and backslashes together. If any part between backslashes ends in an
-account number, it masks the whole run, even the text before the escape.
-For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+account number, it masks the whole run, even the text before or after an
+escape. For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+`xU1234567U12345\nend` as `x[redacted][redacted]`,
 `U12345DU1234567x` as `[redacted][redacted]x` and `bad\nU12345DU1234567`
 as `[redacted][redacted]`.
 
@@ -1668,7 +1676,11 @@ Each place the key appears ends a word, so an account number written right
 before or after it is still masked. Where the key and an account number
 overlap, the two are replaced by a single `[redacted]`. If two copies of the
 key overlap, the same redaction also covers the letters and digits touching
-either end, since they may be part of an account number. The start and end
+either end, since they may be part of an account number. A copy that only
+touches an overlapping pair, without sharing a character, is its own
+`[redacted]` and ends that reach: with the key `x:U1234567:x`,
+`keepx:U1234567:xx:U1234567:x:U1234567:x` goes as
+`keep[redacted][redacted]`. The start and end
 of every place the key appears are word edges on their own, whatever the
 other places are, and so is every letter or digit inside a copy of the key.
 An account number that starts anywhere inside one copy of the key and ends
@@ -3490,6 +3502,7 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
 | `<account>: Flex token expiry date <problem>` | Class: operational. routine once per problem, never paged | [Flex token expiry](reconciliation.md#flex-token-expiry) |
 | `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry | [Flex token expiry](reconciliation.md#flex-token-expiry) |
+| `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. urgent, once per episode | [reconciliation](reconciliation.md), "When no reading ran" |
 | `<account>: the history of earlier runs is unavailable` | Class: operational. routine | this chapter, below |
 | `<account>: a restored log looks newer than the current run` | Class: operational. routine | this chapter, below |
 | `<account>: a log in the engine's folder repeats a key` | Class: capital-safety. urgent | this chapter, below |
