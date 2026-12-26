@@ -86,6 +86,12 @@ type Order struct {
 	// must not say no venue received it (fail closed, AGENTS.md; the day's
 	// summary reads the same evidence, Summary's markRetired).
 	venueReported bool
+	// venueReportUnpaged is set when one of those reports raised no page of
+	// its own (one that can be read and names no order released before it),
+	// so the retirement notice must not promise that the report is paged. A
+	// Boost execution refused before raises none either, but its first copy
+	// was paged, so it does not set it.
+	venueReportUnpaged bool
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -203,7 +209,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 		var marked error // why the engine refused e, as the log marks it
 		if refusal, ok := refusals[i]; refusal.Damaged != nil {
 			if accepted != nil && errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
-				if _, counted := acknowledge(e, nil, strategyID, byID, reports, fills, boost); counted {
+				if _, counted, _ := acknowledge(e, nil, strategyID, byID, reports, fills, boost); counted {
 					accepted[i] = true
 				}
 			}
@@ -272,10 +278,12 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				}
 				continue
 			}
+			var about []*Order // the orders this venue's report may be about
 			if e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType {
 				id := reportNames(e)
-				if _, released := byID[id]; released {
+				if o, released := byID[id]; released {
 					reported[id] = true
+					about = []*Order{o}
 				} else {
 					// Naming no order, or one not released before it (the ID
 					// may be damaged: cut short, a trailing space), it may be
@@ -288,9 +296,15 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 					for _, o := range orders {
 						o.venueReported = true
 					}
+					about = orders
 				}
 			}
-			u, readReport := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
+			u, readReport, pagedBefore := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
+			if u == nil && !pagedBefore {
+				for _, o := range about {
+					o.venueReportUnpaged = true
+				}
+			}
 			if accepted != nil && (e.Type == event.FillEventType || e.Type == event.OrderLifecycleEventType) {
 				accepted[i] = readReport
 			}
@@ -471,17 +485,19 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 
 // acknowledge marks the order a venue's report names as acknowledged, the
 // first report only, when the engine reads the report (see OrderLifecycles),
-// and returns the unread incident, if any, and whether the engine read the
-// report, including reports after the first (ADR 0022). marked is why
+// and returns the unread incident, if any, whether the engine read the
+// report, including reports after the first (ADR 0022), and whether it is a
+// Boost execution refused before, whose first copy was paged as unread, so
+// it raises no incident of its own but is no unpaged report. marked is why
 // the engine refused it, as the log marks it (nil when it marks none): such a
 // report changes no count, and is unread for the rule's own reason when the
 // rule refuses it too. reports
 // holds the run's releases for the momentum run's rule, fills a Boost run's
 // for the gate's, and boost the orders the owner cleared there (nil in any
 // other run).
-func acknowledge(e event.Envelope, marked error, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) (*UnreadReport, bool) {
-	unread := func(clientID, reason string) (*UnreadReport, bool) {
-		return &UnreadReport{InputID: e.ID, Type: e.Type, ClientOrderID: clientID, Reason: reason, At: e.RecordedAt}, false
+func acknowledge(e event.Envelope, marked error, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) (*UnreadReport, bool, bool) {
+	unread := func(clientID, reason string) (*UnreadReport, bool, bool) {
+		return &UnreadReport{InputID: e.ID, Type: e.Type, ClientOrderID: clientID, Reason: reason, At: e.RecordedAt}, false, false
 	}
 	momentum := isMomentum(strategyID)
 	var client, status string
@@ -502,7 +518,7 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 			if boost != nil && boost.dryRun {
 				return unread(client, strayInDryRun(client).Error())
 			}
-			return nil, false // reconciliation's to explain (ADR 0019)
+			return nil, false, false // reconciliation's to explain (ADR 0019)
 		} else if refused = o.neverSent(boost); refused == nil && !p.Describes(o.released()) {
 			refused = fmt.Errorf("it reports %s %s %s %s at %v, which does not describe order %s as released (%s %s %s %s at %.2f)",
 				p.AccountID, p.Side, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, o.ClientOrderID, o.AccountID, o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice)
@@ -533,7 +549,7 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 		case boost != nil && boost.dryRun:
 			unsent = strayInDryRun(client)
 		default:
-			return nil, false // reconciliation's to explain (ADR 0019)
+			return nil, false, false // reconciliation's to explain (ADR 0019)
 		}
 		if unsent == nil && marked != nil {
 			if _, unsent = fills.check(p); unsent == nil {
@@ -544,12 +560,12 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 			// A fill the Boost engine refuses acknowledges nothing. The same
 			// execution again is the incident already raised.
 			if fills.refusedBefore(p) {
-				return nil, false
+				return nil, false, true
 			}
 			return unread(client, err.Error())
 		}
 	default:
-		return nil, false // not a venue report
+		return nil, false, false // not a venue report
 	}
 	if refused == nil {
 		refused = marked
@@ -561,14 +577,14 @@ func acknowledge(e event.Envelope, marked error, strategyID string, byID map[str
 		// momentum run refused it, and its ID may be a damaged one, so it may
 		// name any order released (event.VenueReportNames).
 		reports.Refused(e)
-		return nil, false
+		return nil, false, false
 	case refused != nil:
 		return unread(client, refused.Error())
 	}
 	if o.State != LifecycleAcknowledged {
 		o.State, o.AcknowledgedAt, o.Acknowledgement = LifecycleAcknowledged, at, status
 	}
-	return nil, true
+	return nil, true, false
 }
 
 // boostFills reads a Boost run's fills by the rule the Boost engine's gate
@@ -786,8 +802,13 @@ func (o Order) handAdvice() string {
 // notice was delivered; a venue's report that names no order readably, or
 // names one not released before it (its ID may be damaged), counts for every
 // retired order released before it (ADR 0026, point 2, "Boost", clarified
-// 2026-12-16; event.VenueReportNames), never for one released after it. The report pages in its own right (UnreadReportAlerts;
-// fail closed, AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
+// 2026-12-16; event.VenueReportNames), never for one released after it. The
+// notice says the report is paged separately only when every such report is
+// unread and so pages in its own right (UnreadReportAlerts), or repeats a
+// Boost execution whose first copy was paged so; one that can be
+// read and names no order released before it raises no page, so the notice
+// then says it may be the only word of it and to check IBKR (fail closed,
+// AGENTS.md; docs/manual/order-lifecycle.md). A Momentum sell
 // retired with shares unsold is paged separately by SellEndedAlerts (ADR
 // 0026, amendment of 2026-12-05). A
 // release with Send false is never sent and never alerts (ADR 0026, point 3,
@@ -823,8 +844,12 @@ func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, wit
 			var body string
 			switch {
 			case o.venueReported:
-				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. The venue's report is paged separately.",
-					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID)
+				paged := "The venue's report is paged separately."
+				if o.venueReportUnpaged {
+					paged = "The venue's report that may be about it raises no page of its own, so this notice may be the only word of it: check IBKR before acting."
+				}
+				body = fmt.Sprintf("Order %s was retired by %s at %s as not sent (reason: %s), but IBKR reported on it, so it may have reached the venue: check IBKR for an order whose orderRef is %s before acting on it. The engine has stopped counting it and re-plans at its next decision. %s",
+					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID, paged)
 			case isMomentum(strategy):
 				body = fmt.Sprintf("Order %s was never sent and was retired by %s at %s: %s. No venue received it, so none will acknowledge it; any earlier unacknowledged-order alert for it is answered. The engine re-plans at its next decision.",
 					order, o.RetiredBy, retiredAt, o.RetirementDetail)

@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3. Note ratified by the supervisor on 2026-12-24 for points 2 and 5, unexplained Momentum listings, rules version 1.48.0)
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0); noted 2026-12-23, ratified by the supervisor under the owner's standing permission: D7-L is retired by the owner's decision of 2026-12-17 and a configuration that names it is refused at start, points 2 "D7-L" and 8; noted 2026-12-24, ratified by the supervisor under the owner's standing permission: an IBKR listing names a released Momentum order, point 2 (rules version 1.47.0); amended 2026-12-24 by the owner: the adapter's hard limits are its own, not a mirror of the engine's, point 3. Note ratified by the supervisor on 2026-12-24 for points 2 and 5, unexplained Momentum listings, rules version 1.48.0; noted 2026-12-26, ratified by the supervisor under the owner's standing permission: a settled operator record carries its hash, and records are written 0440, amending the amendment of 2026-10-18 "the operator inbox has a writer of its own")
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -2747,6 +2747,56 @@ They switch only after the slices that cover unseen sales and the settlement
 calendar land. Installing 1.52.0 waits until the month-end rebalance's orders
 are terminal, and the IRA needs a fresh-run approval at install, as with every
 Momentum rules boundary.
+
+## Note (2026-12-26, ratified by the supervisor): a settled record carries its hash, and records are written 0440
+
+The supervisor ratified this stricter rule under the owner's standing
+permission (#1441, decision of 2026-12-25 23:50Z: "detect it, and stop ...
+re-hash every settled file against the hash recorded when it settled. On
+any change, stop for a person, naming the file and both hashes, and never
+re-read or re-apply it ... the hash check is the guarantee"; #1945, decision
+of 2026-12-26 01:00Z). It amends the amendment of 2026-10-18 ("the operator
+inbox has a writer of its own") in two places.
+
+**Records are written `0440`.** The operator tool writes each record `0440`
+in the inbox's group (it was `0640`). The engine never changes a record's
+mode: it cannot write the inbox, and it refuses to run as root. A record
+written `0640` by an earlier tool is still read through the group. The mode
+is a courtesy; the hash is the guarantee.
+
+**A settled record carries its hash.** Every note the engine writes in
+`<inbox>-notes` (`.delivered`, `.refused`) begins with the line
+`sha256:<hex>`, the SHA-256 of the bytes it decoded when it settled the
+record. At every scan, before it delivers anything, and at every start, the
+engine hashes each settled record again without decoding it. The run stops
+for a person, or the start is refused, naming the record and both hashes,
+when the bytes differ or the record is missing, is not a regular file, or
+cannot be read. The same applies when a note holds no valid hash or two
+notes disagree. The first start of the build that adds the hash is refused,
+listing every note without one, so a record possibly edited before that
+build is never blessed by hashing it then.
+
+**Recovery: the record first, then its notes.** A refusal for a record
+that changed ends with the recovery a person follows: stop the adapter, then the
+engine; as root, move the record, unchanged, out of the inbox into the
+folder beside it named `<inbox>-old`, overwriting nothing; confirm it is no
+longer in the inbox; only then move its notes there. A note is never
+deleted, edited, or moved alone while its record is in the inbox (the
+record would then be read again, and one refused for a time ahead delivered
+once that time passed), and the notes folder is never moved aside to clear
+a refusal. Interrupted between the two moves, the record is gone and its
+note stays, which the check refuses again. A record that is missing is
+already out of the inbox: a copy renamed within the inbox moves into
+`<inbox>-old` first, then its notes. A record that cannot be read first
+gets back its owner and mode (`ti-operator:ti-trader`, `0440`) without its
+bytes changing; if the next check still fails, the record moves first, then
+its notes.
+
+Nothing is journalled differently, so no rules version changes.
+
+Implementation follows in steps. The manual's "Built today and not built
+yet" table and `docs/manual/operator.md`, "When a settled record fails its
+check", say which parts are built.
 
 ## Note (2026-12-26, ratified by the supervisor): a queued retirement is checked at IBKR again before it is sent
 

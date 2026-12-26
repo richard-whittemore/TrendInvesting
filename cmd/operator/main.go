@@ -330,8 +330,14 @@ func publish(path string, raw []byte, prepare func(file *os.File, dir string) er
 }
 
 // install writes raw at path, refusing to replace anything there. The
-// record is mode 0640 in the inbox's group, the engine's: the engine reads
-// it through that group, and only its writer can change it. at is the
+// record is mode 0440 in the inbox's group, the engine's: the engine reads
+// it through that group, and nobody changes it by mistake (ADR 0026, note
+// of 2026-12-26). The mode is only a courtesy: what stops a hand edit is
+// the engine's check, at each scan of a run, of the records that run
+// settled; the same check across a restart comes when each note records the
+// hash (docs/manual/operator.md, "When a settled record fails its check").
+// The bytes go through the descriptor already
+// opened, so the read-only mode does not stop the write. at is the
 // record's stated time, which with its kind names the file.
 func install(path string, raw []byte, at time.Time) error {
 	dir := filepath.Dir(path)
@@ -363,7 +369,7 @@ func install(path string, raw []byte, at time.Time) error {
 }
 
 // readableByTheInboxsGroup gives file the group of the folder dir and mode
-// 0640. A new file takes its writer's group, not its folder's, so the
+// 0440. A new file takes its writer's group, not its folder's, so the
 // group is set explicitly.
 func readableByTheInboxsGroup(file *os.File, dir string) error {
 	info, err := os.Stat(dir)
@@ -375,7 +381,7 @@ func readableByTheInboxsGroup(file *os.File, dir string) error {
 			return err
 		}
 	}
-	return file.Chmod(0o640)
+	return file.Chmod(0o440)
 }
 
 func approve(args []string, out io.Writer) error {
