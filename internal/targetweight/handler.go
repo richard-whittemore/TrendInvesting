@@ -450,8 +450,9 @@ import (
 //     retired as never sent, with a stopping strategy.input.refused version
 //     1 record, before the risk gate or any book reads it, where 1.50.0
 //     accepted it and named the order, or refused it for another reason
-//     (scale, shared venue ID, account, as-of order) with that reason
-//     recorded instead. Where the snapshot would also have withheld an
+//     (scale, shared venue ID, as-of order) with that reason recorded
+//     instead; a snapshot of another account never reaches the rule and
+//     is refused for its account as before. Where the snapshot would also have withheld an
 //     incident's sale back to 98% as unknown-working-sell, the refusal
 //     replaces that withhold. A journal holding a retirement and a later
 //     listing of that order stops here (ADR 0026, note of 2026-12-26;

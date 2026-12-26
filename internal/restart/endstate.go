@@ -168,6 +168,16 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 			end.KillSwitchEngaged, lastKillAt = p.Engaged, p.AsOf
 		}
 	}
+	// A Boost log is read back for its listings too, after every other
+	// refusal: one that lists an order it retired as never sent, unmarked
+	// because the run stopped before the mark was written, is refused as
+	// the engine refuses it, so no fresh run is approved from it (ADR 0026,
+	// note of 2026-12-26; fail closed, AGENTS.md).
+	if !end.Momentum {
+		if err := CheckBoostListings(entries, logName); err != nil {
+			return EndState{}, err
+		}
+	}
 	return end, nil
 }
 

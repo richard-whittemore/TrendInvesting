@@ -1,6 +1,8 @@
 package targetweight_test
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -655,7 +657,35 @@ func TestRulesVersionDeclaresMomentumListingRefusal(t *testing.T) {
 func TestRulesVersionDeclaresBoostListingRefusal(t *testing.T) {
 	t.Parallel()
 
-	if targetweight.RulesVersion == "1.50.0" {
-		t.Fatal("want 1.53.0 or later once a joint listing of a retired order stops a Boost run")
+	if !rulesAtLeast(t, targetweight.RulesVersion, "1.53.0") {
+		t.Fatalf("RulesVersion = %s, want 1.53.0 or later once a joint listing of a retired order stops a Boost run", targetweight.RulesVersion)
 	}
+}
+
+// rulesAtLeast reports whether rules version got is want or later, read as
+// major.minor.patch numbers, never as text.
+func rulesAtLeast(t *testing.T, got, want string) bool {
+	t.Helper()
+	parse := func(v string) [3]int {
+		var n [3]int
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			t.Fatalf("rules version %q is not major.minor.patch", v)
+		}
+		for i, part := range parts {
+			x, err := strconv.Atoi(part)
+			if err != nil || x < 0 {
+				t.Fatalf("rules version %q is not major.minor.patch", v)
+			}
+			n[i] = x
+		}
+		return n
+	}
+	g, w := parse(got), parse(want)
+	for i := range g {
+		if g[i] != w[i] {
+			return g[i] > w[i]
+		}
+	}
+	return true
 }

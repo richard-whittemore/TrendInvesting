@@ -344,10 +344,10 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		// explain a tw- ID (ADR 0026, points 2 and 5, notes of 2026-12-24),
 		// and so in any log not read as Boost's; a Boost log read here
 		// keeps the listing rule of 1.47.0 (event.OrderReports'
-		// CheckListings). The engine's own Boost rule of 1.53.0 is not
-		// applied on this read-back, a stated limit: no Boost version below
-		// 1.53.0 is listed as recoverable until it is (ADR 0016; ADR 0026,
-		// note of 2026-12-26; keep strategies separate, AGENTS.md).
+		// CheckListings), which refuses, as the engine's Boost rule of
+		// 1.53.0 does, a listing of an order the log retired as never sent,
+		// even one left unmarked by a stop before its mark (ADR 0026, note
+		// of 2026-12-26; keep strategies separate, AGENTS.md).
 		if env.Type == event.BrokerSnapshotEventType {
 			var p event.BrokerSnapshotPayload
 			if json.Unmarshal(env.Payload, &p) == nil && p.AccountID == accountID {
@@ -356,7 +356,7 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 						return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/momentum.md, \"IBKR lists an order, and its retirement\")", env.ID, err))
 					}
 				} else if err := reports.CheckListings(p); err != nil {
-					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (same section)", env.ID, err))
+					return nil, "", cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/boost.md, \"IBKR lists a retired order\")", env.ID, err))
 				}
 				reports.LearnListings(p)
 			}
@@ -455,6 +455,73 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		return nil, "", cannotReadBack(logName, fmt.Errorf("it holds orders of %s not terminal but not that decision", tag))
 	}
 	return &event.RebalanceInProgress{DecisionID: tag, DecisionTime: decision.DecisionTime, Phase: phase, ClientOrderIDs: working}, accountID, nil
+}
+
+// CheckBoostListings refuses a Boost log, naming logName, that holds a
+// broker snapshot of its account listing, by account, client order ID and
+// instrument, an order the log released and then retired as never sent,
+// whether or not the run marked that snapshot refused: a stop before the
+// mark leaves the listing unmarked. It reads the log's releases, its venue
+// reports and its retirements as RebalanceAtEnd does, and nothing else, so a
+// fresh run is never approved past a listing the engine refuses (ADR 0026,
+// note of 2026-12-26; fail closed, AGENTS.md). Each row is matched on the
+// account of the release it names, so a log whose own account is unread is
+// still checked; a damaged mark is left to the reads that refuse it. A log
+// not read as Boost's is left to RebalanceAtEnd.
+func CheckBoostListings(entries []journal.Entry, logName string) error {
+	reports := event.NewOrderReports()
+	refusals := journal.Refusals(entries)
+	for i, entry := range entries {
+		env := entry.Envelope
+		_, marked := refusals[i]
+		if entry.Kind == journal.KindDecision {
+			if env.Type == event.OrderReleasedEventType {
+				p, err := readRecord[event.OrderReleasedPayload](env, event.OrderReleasedVersions(), logName)
+				if err != nil {
+					return err
+				}
+				reports.Release(p)
+			}
+			continue
+		}
+		if env.Type == event.BrokerSnapshotEventType {
+			var p event.BrokerSnapshotPayload
+			if json.Unmarshal(env.Payload, &p) == nil {
+				if err := reports.CheckListings(p); err != nil {
+					return cannotReadBack(logName, fmt.Errorf("broker snapshot %s %w. No run starts from this log: leave the log unchanged and open an issue (docs/manual/boost.md, \"IBKR lists a retired order\")", env.ID, err))
+				}
+				reports.LearnListings(p)
+			}
+		}
+		if marked {
+			reports.Refused(env)
+			continue
+		}
+		switch env.Type {
+		case event.OrderLifecycleEventType:
+			var p event.LimitOrderLifecyclePayload
+			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.LimitOrderLifecycleInputVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil {
+				if _, err := reports.Lifecycle(p); err == nil {
+					continue
+				}
+			}
+			reports.Refused(env)
+		case event.FillEventType:
+			var p event.TargetWeightFillPayload
+			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.TargetWeightFillVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil {
+				if _, _, err := reports.Fill(p); err == nil {
+					continue
+				}
+			}
+			reports.Refused(env)
+		case event.OrderRetiredEventType:
+			var p event.OrderRetiredPayload
+			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil {
+				_, _ = reports.Retire(p)
+			}
+		}
+	}
+	return nil
 }
 
 // CheckRebalanceInProgress refuses an IRA approval whose rebalance in

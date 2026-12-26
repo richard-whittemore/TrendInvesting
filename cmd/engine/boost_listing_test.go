@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // A paper Boost broker snapshot of the joint account that lists an order the
@@ -93,6 +94,23 @@ func TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts(t *testing.T) {
 	if got := refusal(t, retry); !strings.Contains(got, "broker:listed did not reproduce") {
 		t.Errorf("an unmarked listing resumed without the expected divergence: %s", got)
 	}
+	// Nor does a fresh run start after it: the read-back applies the same
+	// listing rule to the log, so a fresh -approval and `operator approve
+	// -log`, whose end-state read is restart.ReadEndState, both stop for a
+	// person, as on the marked log (ADR 0026, note of 2026-12-26).
+	unmarkedRecovery := recoverFile(t, unmarked)
+	if _, err := restart.ReadEndState(unmarkedRecovery.Entries, cfg.AccountID, filepath.Base(unmarked)); err == nil ||
+		!strings.Contains(err.Error(), order.ClientOrderID) || !strings.Contains(err.Error(), want) {
+		t.Errorf("the end state of the unmarked log = %v, want a refusal naming %s as %s", err, order.ClientOrderID, want)
+	}
+	freshAfter := boostOptions(t, filepath.Dir(unmarked))
+	freshAfter.mode, freshAfter.configPath, freshAfter.asOf = modePaper, opts.configPath, laterAsOf
+	freshAfter.outPath, freshAfter.logPath = filepath.Join(filepath.Dir(unmarked), "fresh.journal"), filepath.Join(filepath.Dir(unmarked), "fresh.log")
+	freshAfter.approvalPath = writeJSON(t, "fresh-after-unmarked.json", event.OperatorRunApprovedPayload{
+		AccountID: cfg.AccountID, PreviousLog: filepath.Base(unmarked), PreviousLogFinalHash: unmarkedRecovery.FinalRecordHash,
+		ApprovedBy: "owner", ApprovedAt: at.Add(time.Hour), Boost: event.BoostStateInForce{Latched: new(false)},
+	})
+	refuse(t, "fresh run after the unmarked log", freshAfter, want)
 
 	// Under the earlier rules the listing was read; replayed on this build
 	// it stops, and no declaration can make it pass (docs/manual/shadow-replay.md).
