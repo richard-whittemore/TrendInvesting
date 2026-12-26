@@ -768,9 +768,11 @@ ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
 the failed unit is paged anyway (the wait tries the lock every 50
-milliseconds, cuts its last pause to the time left, and makes no try after
-the 10 seconds, so a holder that lets go just after them is not waited
-for): on every channel, routed as
+milliseconds, cuts its last pause to the time left and makes exactly one
+final try after it, at the end of the 10 seconds give or take the system's
+scheduling delay; if that try fails it gives up, with no further pause or
+try, so a holder that lets go later is not waited for): on every channel,
+routed as
 if a session were near, never held (with no record there is nowhere to keep a
 hold), and its full text says the page could not be recorded, so it may repeat
 and no all-clear may follow. The record file is left as it was, and nothing
@@ -963,10 +965,11 @@ Gateway's outage, and closing that hold), that tries the lock during it
 meets it once and retries after its usual 50-millisecond step, within its
 10-second lock wait, so it is delayed by at most that step. A stalled disk would stall the hook's own read of the same record
 anyway. The one exception is a hook whose last try lands on the look's hold.
-The 10-second wait makes no try after its end (its last pause is cut to the
-time left), so its last try comes at the latest at that end (another holder
-kept the lock that long); when it meets the hold, the hook gives up instead
-of retrying, so its page still goes on time but unrecorded, and may repeat
+The 10-second wait cuts its last pause to the time left and makes exactly
+one final try after it, at that end give or take the system's scheduling
+delay (another holder kept the lock that long); when that final try meets
+the hold, the hook gives up instead of retrying, with no further pause or
+try, so its page still goes on time but unrecorded, and may repeat
 later. A sibling reporter's unit check, all-clear or Gateway hold
 bookkeeping that meets the hold on its last try the same way fails its
 firing, and that firing's own failure hook pages. The tries

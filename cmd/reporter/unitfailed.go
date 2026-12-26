@@ -149,10 +149,12 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 			return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock: %w", err)}
 		}
 	} else {
-		// No try is made after the deadline: each pause is cut to the time
-		// left, and the time is checked again before the next try, so a
-		// holder that lets go after the deadline is not got (the page then
-		// goes unrecorded, on time).
+		// The lock is tried every 50 ms. The last pause is cut to the time
+		// left, and exactly one final try follows it: it lands at the
+		// deadline, within the scheduler's delay. If that try fails the
+		// wait gives up, with no further pause or try (the page then goes
+		// unrecorded, on time). A pause of the full 50 ms that ends past the
+		// deadline is followed by no try at all.
 		deadline := unitLockNow().Add(wait)
 		for {
 			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -163,7 +165,14 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 			if !errors.Is(err, syscall.EWOULDBLOCK) || left <= 0 {
 				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
 			}
-			unitLockSleep(min(50*time.Millisecond, left))
+			if left <= 50*time.Millisecond {
+				unitLockSleep(left)
+				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
+				}
+				break
+			}
+			unitLockSleep(50 * time.Millisecond)
 			if unitLockNow().After(deadline) {
 				return lockError{error: fmt.Errorf("reporter: the unit-failure record's lock was not got within %s: %w", wait, err)}
 			}

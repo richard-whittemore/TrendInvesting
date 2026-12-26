@@ -556,12 +556,20 @@ func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
 // time after each pause.
 func fakeUnitLockClock(t *testing.T, start time.Time, onSleep func(now time.Time)) {
 	t.Helper()
+	overshootingUnitLockClock(t, start, 0, func(now time.Time, _ time.Duration) { onSleep(now) })
+}
+
+// overshootingUnitLockClock is fakeUnitLockClock with each pause ending over
+// past its length, as a real sleep ends a little late; onSleep sees the new
+// time and the length asked for.
+func overshootingUnitLockClock(t *testing.T, start time.Time, over time.Duration, onSleep func(now time.Time, d time.Duration)) {
+	t.Helper()
 	wasNow, wasSleep := unitLockNow, unitLockSleep
 	now := start
 	unitLockNow = func() time.Time { return now }
 	unitLockSleep = func(d time.Duration) {
-		now = now.Add(d)
-		onSleep(now)
+		now = now.Add(d + over)
+		onSleep(now, d)
 	}
 	t.Cleanup(func() { unitLockNow, unitLockSleep = wasNow, wasSleep })
 }
@@ -629,5 +637,111 @@ func TestTheUnitLockWaitTriesAtItsDeadline(t *testing.T) {
 	}
 	if !latest.Equal(deadline) {
 		t.Errorf("the last pause ended at %s; want it cut to the deadline %s", latest.Format(time.StampMilli), deadline.Format(time.StampMilli))
+	}
+}
+
+// The Gateway's step reads the same record before its outage page, to forget
+// a hold: a FIFO at the record's path never holds that page. The page is
+// delivered, the record is refused as unreadable and the firing fails (ADR
+// 0019, "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
+func TestTheGatewayPagesItsOutageWhenTheRecordIsAFIFO(t *testing.T) {
+	g, path, _ := pagingGatewayFixture(t)
+	g.logout()
+	record := fifoRecord(t)
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &policyRecorder{channel: "pushover"}
+	step := func(at time.Time) error {
+		return boundedCall(t, func() error {
+			return gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), gatewayUnitSampler(filepath.Join(g.dir, "systemctl")),
+				"synthetic", sched, nil, record, nil, []sender{p}, nil, func() time.Time { return at }, &pagingPolicy{session: true})
+		})
+	}
+	_ = step(tuesday(4, 30))
+	err = step(tuesday(5, 40))
+	if len(p.alerts) != 1 {
+		t.Errorf("the Gateway-outage page was sent %d times; want once though the record is a FIFO", len(p.alerts))
+	}
+	if err == nil {
+		t.Error("the firing succeeded on a record it could not read; want it failed")
+	}
+	checkStillFIFO(t, record)
+}
+
+// With a real clock the last pause, cut to the time left, ends a little past
+// the deadline. One final try is still made then, so a holder that let go by
+// the deadline is got.
+func TestTheUnitLockWaitMakesItsFinalTryAfterAnOvershotPause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	release := heldLock(t, path)
+	const wait = 120 * time.Millisecond
+	deadline := lockSaturday.Add(wait)
+	released := false
+	overshootingUnitLockClock(t, lockSaturday, 5*time.Millisecond, func(now time.Time, _ time.Duration) {
+		if !now.Before(deadline) && !released {
+			released = true
+			release()
+		}
+	})
+	ran := false
+	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+		ran = true
+		return nil
+	})
+	if err != nil || !ran {
+		t.Errorf("a lock let go by the deadline was not got by the final try after an overshot pause (ran %v): %v", ran, err)
+	}
+}
+
+// A holder that still holds at the final try is not waited on further: the
+// wait gives up after that one try, with no pause after the cut one.
+func TestTheUnitLockWaitGivesUpAfterItsFinalTry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	heldLock(t, path)
+	const wait = 120 * time.Millisecond
+	var pauses []time.Duration
+	overshootingUnitLockClock(t, lockSaturday, 5*time.Millisecond, func(_ time.Time, d time.Duration) {
+		pauses = append(pauses, d)
+	})
+	ran := false
+	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+		ran = true
+		return nil
+	})
+	var le lockError
+	if err == nil || !errors.As(err, &le) || le.unreadable || ran {
+		t.Errorf("the wait returned %v (ran %v); want a lockError for a lock still held at the final try", err, ran)
+	}
+	want := []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 10 * time.Millisecond}
+	if len(pauses) != len(want) || pauses[0] != want[0] || pauses[1] != want[1] || pauses[2] != want[2] {
+		t.Errorf("the wait paused %v; want %v: no pause after the one cut to the time left", pauses, want)
+	}
+}
+
+// A full 50 ms pause that ends past the deadline is followed by no try: a
+// holder that let go after the deadline is not got.
+func TestTheUnitLockWaitMakesNoTryAfterAFullPausePastItsDeadline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	release := heldLock(t, path)
+	const wait = 120 * time.Millisecond
+	deadline := lockSaturday.Add(wait)
+	released := false
+	overshootingUnitLockClock(t, lockSaturday, 15*time.Millisecond, func(now time.Time, _ time.Duration) {
+		if now.After(deadline) && !released {
+			released = true
+			release()
+		}
+	})
+	ran := false
+	err := withUnitStateWait(path, lockSaturday, wait, func(*unitState) error {
+		ran = true
+		return nil
+	})
+	var le lockError
+	if err == nil || !errors.As(err, &le) || ran {
+		t.Errorf("the wait returned %v (ran %v); want a lockError, the lock let go after the deadline not got", err, ran)
 	}
 }
