@@ -71,13 +71,17 @@ schedule. A clock correction cannot lower the stage for the same expiry
 date or trigger a second urgent page.
 Only a channel's first delivery inside a window carries the marking; a channel
 already told before the window opened gets no further message about the
-incident until the window closes, when its reminders resume.
+incident until the window closes, when its reminders resume. Pushover's
+reminders also wait for the escalation delay, as the next sentences describe.
 With a duration setting, an open incident's escalation delay starts at the
 window's exact end; `session` waits for session-near. Overlapping
 windows form one continuous window. Capital-safety is never quieted by this rule.
 For incident kinds that support them, operational reminders are never shorter than the existing hourly interval;
 a longer escalation period lengthens that interval. The escalation delay governs
-only the first Pushover. Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
+the first Pushover; a scheduled IBKR window that closes after a Pushover was told
+also restarts that delay from the window's end, so Pushover's reminders resume
+only then plus the delay (ntfy and the alerts repository resume when the window
+closes). Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
 earliest kind's clock, so its Pushover page is no later than it would have
 been had the kind not changed ("The history across restarts").
 On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover
@@ -257,7 +261,8 @@ ten minutes back from its end (a hand-over at 23:50 inside the nightly restart
 window pages at 00:40, and a reminder of an evening hand-over that falls due
 inside that window also waits until 00:40), and a scheduled
 IBKR window open at the hand-over or opening later brings the escalation delay
-back from its end. Adapter process sampling and sampling
+back from its end, for Pushover's reminders too when the hand-over already
+paged it. Adapter process sampling and sampling
 incidents are not part of this check. The only state-file key added is `ibkr_unreachable` (above). Previous-build
 state loads normally: obsolete notice and adapter-loss fields are ignored, while the Gateway outage,
 delivery records, clocks and receipt-specific cancellations remain usable.

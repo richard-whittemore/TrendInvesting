@@ -2589,7 +2589,9 @@ from the window's or night's end: a refused login at 23:50, inside the nightly
 restart window, pages at 00:40, and a reminder of an evening hand-over that
 falls due inside that window also waits until 00:40. A
 scheduled IBKR window open at the hand-over, or one that opens later, brings
-the escalation delay back, counted from the window's end. An
+the escalation delay back, counted from the window's end, for Pushover's first
+page and also for its reminders when the hand-over's page already reached
+Pushover (ntfy and the alerts repository resume when the window closes). An
 outage the journal evidenced from its first observation (a refused login, a
 login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If
