@@ -990,7 +990,12 @@ not checked against the folder.
 
 **A resume, for both strategies.** Before Boost's check above, a `-resume X`
 reads the start of each entry in `quarantine/` (every spelling), opening only
-a regular file and never following a link, and only to refuse (ADR 0027, "An
+a regular file and never following a link (an entry swapped for a pipe or a
+link after it was checked is refused for an IRA, `not a regular file, not
+read` or the open's error, never waited on or read through; the opened file
+itself is checked, so a pipe put back as a regular file after the open is
+still refused), and only to
+refuse (ADR 0027, "An
 unrecoverable log is set aside", note of 2026-12-26). Nothing is created by a
 refusal, and it repeats the same way at every restart until a person acts:
 
@@ -1017,8 +1022,10 @@ an entry left in `quarantine/`, but `-resume F` is then refused while it sits
 there: an entry of X's start is another start than F's, never shown to hold
 nothing beyond F. The refusal's way on holds here too: stop for a person and
 keep every log unchanged. A fresh run approved from F, or a resume of F that
-cannot be read from its first record, gets the same refusal (a readable resume
-of F gets the continuation refusal above instead), so never move an entry out
+cannot be read from its first record, gets the same refusal (a resume of F
+whose first record reads, and that holds anything beyond F, differs from it,
+ends in a clean stop or a torn tail, or cannot be read past its start, gets
+the continuation refusal above instead), so never move an entry out
 on the message alone. Only once a person has established,
 from its records, that no run after F released an order or recorded a
 decision (for example, that every entry is of X's start, X's history and not
