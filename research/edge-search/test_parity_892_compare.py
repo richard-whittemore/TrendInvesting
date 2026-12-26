@@ -797,6 +797,22 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(code, 2, out)
                 self.assertIn("order 1", out)
 
+    def test_a_nan_or_infinite_quantity_is_refused_in_the_file_and_by_check_fills(self):
+        # The results file's reader refuses NaN and Infinity as JSON; the
+        # fill check refuses them on its own too, so neither guard rests on
+        # the other.
+        for name, quantity, fills in (("a NaN fill", 4.0, [float("nan")]),
+                                      ("an infinite fill", 4.0, [float("inf")]),
+                                      ("a NaN quantity", float("nan"), [4.0]),
+                                      ("an infinite quantity", -float("inf"), [4.0])):
+            with self.subTest(name=name):
+                code, out = self._fills(quantity, 3, fills)
+                self.assertEqual(code, 2, out)
+                order = {"id": 1, "quantity": quantity, "status": 3,
+                         "events": [{"fillQuantity": f} for f in fills]}
+                with self.assertRaisesRegex(c.InputError, "order 1"):
+                    c.check_fills([order], "results")
+
     def test_nested_events_get_the_checks_of_listed_events(self):
         for events, why in (([_event(1, 1), _event(2, 2)], "another order"),
                             ([dict(_event(1, 1), orderId=None)], "orderId"),
