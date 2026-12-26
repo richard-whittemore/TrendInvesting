@@ -486,7 +486,9 @@ stand_line=${line//\/usr\/local\/libexec\/trend-investing\/clock-check.sh/$stand
 test "$stand_line" != "$line" || fail "the reporter's ExecStart names no installed clock check to stand in for"
 # shellcheck disable=SC2086
 sudo -u ti-trader env -i PATH="$sysd:/usr/bin:/bin" $stand_line >/dev/null || fail "the reporter, run as its unit runs it (as ti-trader), failed"
-{ grep -qx 'show -p ActiveState -p InvocationID ti-engine@boost.service' "$sysd/calls" && grep -qx 'show -p ActiveState -p InvocationID ti-adapter-boost.service' "$sysd/calls"; } ||
+# The argument list is the one showUnit builds in cmd/reporter/unitfailed.go.
+show_args='show -p ActiveState -p SubState -p InvocationID'
+{ grep -qx "$show_args ti-engine@boost.service" "$sysd/calls" && grep -qx "$show_args ti-adapter-boost.service" "$sysd/calls"; } ||
   fail "the reporter did not ask systemd for the engine's and the adapter's state: $(cat "$sysd/calls")"
 test -s "$rep/reports/boost.reporter.json" || fail "the reporter wrote no state file"
 test "$(stat -c %U "$rep/reports/boost.reporter.json")" = ti-trader || fail "the reporter's state file is not ti-trader's"
