@@ -824,7 +824,10 @@ one exception after a fresh run, described below.
 For that check a commission posting is a fill's own, and so not a cost,
 when its transaction ID is the execution ID, or a correction of the
 execution, of a fill the chain's logs hold: any fill this run logged, any
-still waiting in the adapter's queue, and any fill an earlier run of the
+still waiting in the adapter's queue (except a queued fill that is only the
+queued copy of an input an earlier run's log already holds: that fill is
+matched as the logged fill is, so not when it is stamped before both books;
+ADR 0019, note of 2026-12-26, "A fill before both bases"), and any fill an earlier run of the
 chain logged that is stamped at or after either book the check starts from (the previous close,
 and the book the cash was last explained at) and was logged after that book. It is one list for both
 comparisons, so a fill stamped between those two books, whose commission is

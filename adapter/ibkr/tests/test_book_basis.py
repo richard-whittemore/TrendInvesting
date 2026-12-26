@@ -1278,16 +1278,17 @@ class DuplicateExecutionTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.root = Path(self.dir.name)
 
-    def earlier(self, name, *copies):
+    def earlier(self, name, *copies, book=None):
         """A chain: name-a.log states a starting book, then commits copies ((input ID, payload, version)) after
-        it; name-b.log is a fresh run stating no book. (fresh log, kept file path)."""
+        it; name-b.log is a fresh run stating book ((positions, total cash); none when None). (fresh log, kept file
+        path)."""
         first, fresh = str(self.root / (name + "-a.log")), str(self.root / (name + "-b.log"))
         engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         for ident, payload, version in copies:
             engine.committed.pop(ident, None)
             commit(engine, ident, kind="execution.fill", version=version, payload=payload)
         LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
-                                                  previous_log_final_hash=final_hash(first)))
+                                                  previous_log_final_hash=final_hash(first), starting_book=book))
         return fresh, str(self.root / (name + ".basis"))
 
     @staticmethod
@@ -1457,6 +1458,27 @@ class DuplicateExecutionTests(unittest.TestCase):
                 self.assertIn(said, message)
                 self.assertIn("differing in fill_id", message)
                 self.assertFalse(Path(cache).exists(), "a refusal keeps nothing")
+
+    def test_a_fresh_run_stating_a_book_leaves_an_earlier_runs_pair_unread(self):
+        # The stated book is both bases, so the walk reads no earlier log
+        # when no order asks it to (docs/manual/reconciliation.md, "What can
+        # go wrong").
+        fresh, cache = self.earlier("stated-pair", ("fill-a", FILL, 5), ("fill-b", FILL, 5), book=({}, 100.0))
+        daily, unexplained = previous_close(fresh, cache, account_id=ACCOUNT)
+        self.assertEqual((daily.fills, daily.booked, unexplained.fills), ([], [], []))
+        self.assertEqual(daily.source, "the starting book the owner stated in the Run approval of stated-pair-b.log")
+
+    def test_a_queued_copy_beside_an_earlier_runs_fill_after_a_stated_book_stops(self):
+        # The queued fill's order sends the walk back to the earlier run's
+        # log to complete it (_complete), which reads the logged copy under
+        # another input ID (docs/manual/reconciliation.md, "What can go wrong").
+        fresh, cache = self.earlier("stated-queued", ("fill-a", FILL, 5), book=({}, 100.0))
+        message = self.refusal(fresh, cache, pending=self.queued(("fill-q", dict(FILL))),
+                               orders={FILL["client_order_id"]})
+        self.assertIn("input {} at line".format(_shown_name("fill-a")), message)
+        self.assertIn("in stated-queued-a.log", message)
+        self.assertIn("outbox entry {}".format(_shown_name("fill-q")), message)
+        self.assertIn("with the same content", message)
 
     def test_a_chain_with_neither_basis_still_refuses_a_duplicate(self):
         engine = LoggedEngine(str(self.root / "a.log"))
