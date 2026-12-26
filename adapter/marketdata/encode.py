@@ -265,6 +265,8 @@ def load_retraction(path):
 
 def _read_retraction(path):
     rec = record.read(path)
+    if not isinstance(rec, dict):
+        raise Malformed("{} is not a retraction recording: its record is not an object".format(path))
     if rec.get("kind") != "retraction" or rec.get("source") != RETRACTION_SOURCE:
         raise Malformed("{} is not a retraction recording: its kind or source is not the one record_retraction "
                         "writes".format(path))

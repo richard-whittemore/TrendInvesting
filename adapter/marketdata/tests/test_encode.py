@@ -853,6 +853,16 @@ class LoadRetractionsTest(unittest.TestCase):
                     encode.load_retractions(self.dir)
                 self.assertNotIn(value, str(caught.exception).replace(self.dir, ""))
 
+    def test_a_retraction_file_whose_record_is_not_an_object_is_refused(self):
+        for value in (["retraction"], "retraction", 7, None):
+            with self.subTest(value=value):
+                text = record.canonical(value)
+                doc = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": value}
+                Path(self.dir, "retraction_2026-11-25.json").write_text(json.dumps(doc))
+                with self.assertRaisesRegex(encode.Malformed, "retraction_2026-11-25.json is not a retraction "
+                                                              "recording"):
+                    encode.load_retractions(self.dir)
+
     def test_two_recordings_of_one_session_are_refused(self):
         path = self.retract(D(2026, 11, 25))
         Path(self.dir, "retraction_copy.json").write_bytes(Path(path).read_bytes())

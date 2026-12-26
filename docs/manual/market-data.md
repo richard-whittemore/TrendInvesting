@@ -2965,6 +2965,10 @@ including a file whose directory sync failed after the hard link.
   folder that cannot be listed: it is never read as "no retractions". A
   folder not made yet has none. These checks apply wherever retractions are
   read: `encode`, `backfill`, `verify` and both data jobs.
+  Both data jobs refuse every firing until a person acts: leave the files
+  as they are, keep the message and **stop for a person**, as for
+  [a recorded retraction with a bad fetch time](#a-recorded-retraction-with-a-bad-fetch-time).
+  Never delete a retraction file to get past the refusal.
 - **The NYSE calendar does not reach the year asked for** (it covers
   2022-2030). Refused; extend it and check it against NYSE's published
   holidays and early closes. A momentum stream's calendar lists a session
