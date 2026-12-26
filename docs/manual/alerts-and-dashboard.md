@@ -1248,7 +1248,8 @@ The delivery rules:
   alert it is sent, so it is sent incidents only. The daily summary is routine
   and carries your balances, so it goes to your own ntfy server and nowhere
   else: never to Pushover, and never to the public ntfy.sh relay (however its
-  address is spelled, including with a trailing dot), which
+  address is spelled: a trailing dot, or any non-ASCII address, counts as the
+  public relay), which
   anyone who learns the topic can read. A summary never opens an incident and
   is never resolved.
 - With no ntfy server of your own taking the summary (ntfy absent, only the

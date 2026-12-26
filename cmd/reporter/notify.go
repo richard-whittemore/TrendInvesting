@@ -56,13 +56,20 @@ const kindSummaryNoChannel report.Kind = "daily-summary-no-channel"
 
 // publicNtfy reports whether an ntfy server is the public ntfy.sh relay. A
 // trailing dot on the host names the same server, so it is stripped before the
-// comparison: any spelling that reaches the public relay is the public relay
-// and never takes the summary (docs/manual/alerts-and-dashboard.md, "The
-// delivery rules").
+// comparison. A host with any non-ASCII byte is treated as public too: it may
+// name ntfy.sh once net/http converts it (a Unicode full stop, fullwidth
+// letters), and it cannot be proved otherwise. Any spelling that reaches the
+// public relay is the public relay and never takes the summary
+// (docs/manual/alerts-and-dashboard.md, "The delivery rules").
 func publicNtfy(server string) (bool, error) {
 	u, err := url.Parse(server)
 	if err != nil || u.Host == "" {
 		return false, errors.New("reporter: TI_NTFY_SERVER must be an absolute URL such as https://ntfy.example.org")
+	}
+	for i := 0; i < len(u.Host); i++ {
+		if u.Host[i] >= 0x80 {
+			return true, nil
+		}
 	}
 	host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	return host == "ntfy.sh" || strings.HasSuffix(host, ".ntfy.sh"), nil
