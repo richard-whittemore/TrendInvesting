@@ -2865,10 +2865,14 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   unlike a job, the guard is never resolved by being inactive. The same holds
   if the guard is listed under `-units` instead. While its incident is kept
   this way, each firing logs `reporter: ti-gateway-guard.service is <state>
-  (<substate>) and not active (exited): its incident is kept open`. A guard
+  (<substate>) and not active (exited): its incident is kept open`. An
+  incident already resolved, whose close one channel has yet to take, is not
+  kept open: its close is retried at each firing whatever the guard's state,
+  and no such line is logged for it. A guard
   failure held by a maintenance window is paged at the first firing after the
   window closes unless the guard is `active (exited)` by then; a guard stopped
-  meanwhile does not silence it. Fix the rules and load the guard as described under
+  meanwhile does not silence it, and a channel that missed that page is sent
+  it again at each later firing until it takes it. Fix the rules and load the guard as described under
   "The server's own guard on the Gateway's ports".
 - The reason is the failed run's own last journal line. A run that wrote
   nothing (a start systemd refused, such as a missing `run.env`) is explained

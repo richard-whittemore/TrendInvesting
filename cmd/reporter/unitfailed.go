@@ -1028,15 +1028,40 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// window held is not over either: once the window has closed
 				// it pages as a failed run, never left silent (ADR 0019,
 				// "Alerting"; docs/manual/server.md, "A failed unit";
-				// alerts-and-dashboard.md, "Maintenance windows").
+				// alerts-and-dashboard.md, "Maintenance windows"). Every
+				// firing after the window pages each open episode again, so a
+				// channel that missed its page gets it; one that took it is
+				// sent nothing (pageRun). The guard rule decides no new
+				// resolve, but an ended episode's close still waiting on a
+				// channel is retried here as it is anywhere (closeOver, which
+				// failedRun runs after a page).
+				var runs []string
 				if window == nil || window().IsZero() {
 					prefix := report.UnitFailedKeyPrefix(unit)
 					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
 						changed = true
-						fail("page", failedRun(u, unit, strings.TrimPrefix(h.alertKey, prefix), journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
+						runs = append(runs, strings.TrimPrefix(h.alertKey, prefix))
+					}
+					for invocation := range unitRecords(u, unit) {
+						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
+							runs = append(runs, invocation)
+						}
+					}
+					slices.Sort(runs)
+					for _, run := range runs {
+						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
 					}
 				}
-				if note != nil && len(unitRecords(u, unit)) > 0 {
+				if len(runs) == 0 {
+					var over []string
+					for invocation := range unitRecords(u, unit) {
+						if episodeOver(u, unit, invocation) {
+							over = append(over, invocation)
+						}
+					}
+					fail("resolve", closeOver(u, unit, over, senders, setAside, at))
+				}
+				if note != nil && episodeOpen(u, unit) {
 					note(fmt.Sprintf("%s is %s (%s) and not active (exited): its incident is kept open", unit, sample.state, sample.subState))
 				}
 				continue
