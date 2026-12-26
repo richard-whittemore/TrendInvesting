@@ -808,6 +808,7 @@ class CompareTest(unittest.TestCase):
             with self.subTest(name=name):
                 code, out = self._fills(quantity, 3, fills)
                 self.assertEqual(code, 2, out)
+                self.assertIn("not a JSON number", out)
                 order = {"id": 1, "quantity": quantity, "status": 3,
                          "events": [{"fillQuantity": f} for f in fills]}
                 with self.assertRaisesRegex(c.InputError, "order 1"):
