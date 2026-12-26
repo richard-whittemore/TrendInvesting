@@ -942,3 +942,40 @@ func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
 		}
 	}
 }
+
+// Only strictly overlapping occurrences of a redacted key merge into one
+// redaction: an occurrence that only touches an overlapping pair is its own
+// redaction, so the word beside it stays readable, and no account digit
+// reaches the phone (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyAdjacentOccurrenceBesideOverlapStaysSeparate(t *testing.T) {
+	const key = "x:U1234567:x"
+	for _, tc := range []struct{ body, want string }{
+		{"keepx:U1234567:xx:U1234567:x:U1234567:x", "keep[redacted][redacted]"},
+		{"x:U1234567:x:U1234567:xx:U1234567:xkeep", "[redacted][redacted]keep"},
+		{"see keepx:U1234567:xx:U1234567:x:U1234567:x now", "see keep[redacted][redacted] now"},
+		{"x:U1234567:x:U1234567:xx:U1234567:xx:U1234567:x:U1234567:x", "[redacted][redacted][redacted]"},
+	} {
+		got := phoneCopy(report.Alert{Key: key, Body: tc.body}).Body
+		if got != tc.want {
+			t.Errorf("body %q: got %q, want %q", tc.body, got, tc.want)
+		}
+		if strings.ContainsAny(got, "0123456789") {
+			t.Errorf("body %q: a digit reached the phone: %q", tc.body, got)
+		}
+	}
+}
+
+// A configured nine-digit live account inside a word, after another live
+// number, is masked with no digit left on either phone channel (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredNineDigitAccountInsideWord(t *testing.T) {
+	const configured = "U123456789"
+	const delivery = "U1234567U123456789"
+	for _, accounts := range [][]string{{configured}, nil} {
+		got := phoneCopy(report.Alert{Key: "delivery:node1", Body: "Waiting for " + delivery}, accounts...).Body
+		if strings.ContainsAny(got, "0123456789") {
+			t.Errorf("configured %q: a digit reached the phone: %q", accounts, got)
+		}
+	}
+	checkPhoneDelivery(t, configured, delivery, "[redacted][redacted]")
+}

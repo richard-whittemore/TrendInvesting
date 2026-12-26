@@ -1651,8 +1651,9 @@ of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
 `\[redacted]`. Beside a redaction the reporter checks the remaining letters,
 digits and backslashes together. If any part between backslashes ends in an
-account number, it masks the whole run, even the text before the escape.
-For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+account number, it masks the whole run, even the text before or after an
+escape. For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
+`xU1234567U12345\nend` as `x[redacted][redacted]`,
 `U12345DU1234567x` as `[redacted][redacted]x` and `bad\nU12345DU1234567`
 as `[redacted][redacted]`.
 
@@ -1662,7 +1663,11 @@ Each place the key appears ends a word, so an account number written right
 before or after it is still masked. Where the key and an account number
 overlap, the two are replaced by a single `[redacted]`. If two copies of the
 key overlap, the same redaction also covers the letters and digits touching
-either end, since they may be part of an account number. The start and end
+either end, since they may be part of an account number. A copy that only
+touches an overlapping pair, without sharing a character, is its own
+`[redacted]` and ends that reach: with the key `x:U1234567:x`,
+`keepx:U1234567:xx:U1234567:x:U1234567:x` goes as
+`keep[redacted][redacted]`. The start and end
 of every place the key appears are word edges on their own, whatever the
 other places are, and so is every letter or digit inside a copy of the key.
 An account number that starts anywhere inside one copy of the key and ends
