@@ -221,7 +221,22 @@ before=$(sums)
 if lines_then "not the passphrase" "$new" "$new" -- ti-secrets passphrase >/dev/null 2>&1; then fail "ti-secrets passphrase accepted a wrong current passphrase"; fi
 if lines_then "$pass" "$new" "$new but different" -- ti-secrets passphrase >/dev/null 2>&1; then fail "ti-secrets passphrase accepted a confirmation that differs"; fi
 if lines_then "$pass" short short -- ti-secrets passphrase >/dev/null 2>&1; then fail "ti-secrets passphrase accepted a passphrase shorter than 12 characters"; fi
+# The new passphrase the same as the current one is refused before anything is
+# written: the manual says the old one stops working, which it would not.
+# The directories' listings with their modification and change times are kept
+# too: a journal or a temporary copy made and removed again leaves no file
+# behind but moves those times.
+dir_state() { find "$etc" -mindepth 0 -printf '%p %y %s\n' | sort; stat -c '%n %y %z' "$etc" "$etc/accounts"; }
+unlocked_before=$(unlocked_files)
+dirs_before=$(dir_state)
+if lines_then "$pass" "$pass" "$pass" -- ti-secrets passphrase >/dev/null 2>"$err"; then fail "ti-secrets passphrase accepted a new passphrase the same as the current one"; fi
+grep -qF 'same as the old one' "$err" || fail "the refusal of an unchanged passphrase does not say why: $(cat "$err")"
+grep -qF 'nothing changed' "$err" || fail "the refusal of an unchanged passphrase does not say nothing changed: $(cat "$err")"
+if grep -qF -- "$pass" "$err"; then fail "the refusal of an unchanged passphrase echoed the passphrase"; fi
+test ! -e "$etc/.passphrase-change" || fail "the refused unchanged passphrase left a journal"
+test "$(unlocked_files)" = "$unlocked_before" || fail "the refused unchanged passphrase changed the unlocked state"
 test "$(sums)" = "$before" || fail "a refused passphrase change changed a file"
+test "$(dir_state)" = "$dirs_before" || fail "the refused unchanged passphrase wrote and removed something in $etc"
 declare -A was
 for n in $names; do was[$n]=$(sha256sum <"$etc/$n.gpg"); done
 lines_then "$pass" "$new" "$new" -- ti-secrets passphrase >/dev/null || fail "ti-secrets passphrase failed"
@@ -490,6 +505,15 @@ rm -rf "$mvdir" /dev/shm/ti-mv-count
 test -f "$etc/.passphrase-change" || fail "the cut-short passphrase change left no journal"
 if with "$pass" ti-unlock >/dev/null 2>"$err"; then fail "ti-unlock ran mid passphrase change"; fi
 grep -qF -- "--resume" "$err" || fail "ti-unlock mid passphrase change does not name --resume: $(cat "$err")"
+# Resuming with the old passphrase given as the new one too is refused, and the
+# files and the journal stay exactly as the cut-short change left them.
+before=$(sums)
+journal_before=$(sha256sum <"$etc/.passphrase-change")
+if lines_then "$pass" "$pass" "$pass" -- ti-secrets passphrase --resume >/dev/null 2>"$err"; then fail "ti-secrets passphrase --resume accepted a new passphrase the same as the old one"; fi
+grep -qF 'same as the old one' "$err" || fail "the refusal of an unchanged passphrase on resume does not say why: $(cat "$err")"
+if grep -qF -- "$pass" "$err"; then fail "the refusal on resume echoed the passphrase"; fi
+test "$(sha256sum <"$etc/.passphrase-change")" = "$journal_before" || fail "the refused resume changed the journal"
+test "$(sums)" = "$before" || fail "the refused resume changed a file"
 lines_then "$pass" "$new" "$new" -- ti-secrets passphrase --resume >/dev/null 2>"$err" || fail "ti-secrets passphrase --resume failed: $(cat "$err")"
 if test -e "$etc/.passphrase-change"; then fail "the resumed change left its journal"; fi
 test -z "$(find "$etc" -name '*.tmp*')" || fail "the resumed change left temporary files: $(find "$etc" -name '*.tmp*')"
@@ -497,7 +521,7 @@ ti-secrets lock >/dev/null
 if with "$pass" ti-unlock >/dev/null 2>&1; then fail "the old passphrase unlocks after the resumed change"; fi
 with "$new" ti-unlock >/dev/null || fail "the new passphrase does not unlock after the resumed change"
 lines_then "$new" "$pass" "$pass" -- ti-secrets passphrase >/dev/null || fail "changing the passphrase back failed"
-pass "a passphrase change cut short is resumed with ti-secrets passphrase --resume; then only the new passphrase unlocks"
+pass "a passphrase change cut short is resumed with ti-secrets passphrase --resume (the old passphrase given as the new one is refused, changing nothing); then only the new passphrase unlocks"
 
 # --- Provisioning again, with nothing to migrate, asks for nothing and
 # changes nothing (no descriptor and no terminal: a prompt would fail it).

@@ -1,0 +1,318 @@
+"""Tests of run.py: the sharded Go package's tests are split so every test go
+test -list reports runs in exactly one shard, and the shards' coverage
+profiles merge into one whose counters are summed (docs/development.md,
+"Sharded Go tests")."""
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+RUN = Path(__file__).resolve().parent / "run.py"
+spec = importlib.util.spec_from_file_location("go_test_shards_run", RUN)
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+
+
+class ListTest(unittest.TestCase):
+    def test_reads_tests_examples_and_fuzz_targets_but_not_benchmarks(self):
+        out = "TestB\nTestA\nExampleX\nFuzzY\nBenchmarkZ\nok  \texample.com/p\t0.01s\n"
+        self.assertEqual(run.parse_list(out), ["ExampleX", "FuzzY", "TestA", "TestB"])
+
+    def test_a_line_that_is_no_test_name_is_refused(self):
+        # A name glued to other output would otherwise be dropped, its test in no shard.
+        with self.assertRaisesRegex(run.ShardError, "loading fixturesTestA"):
+            run.parse_list("TestB\nloading fixturesTestA\nok  \texample.com/p\t0.01s\n")
+
+    def test_the_package_summary_lines_go_prints_are_read_past(self):
+        out = "TestA\n\nok  \texample.com/p\t(cached)\n"
+        self.assertEqual(run.parse_list(out), ["TestA"])
+        with self.assertRaises(run.ShardError):  # no names: refused as empty, not as a bad line
+            run.parse_list("?   \texample.com/p\t[no test files]\n")
+
+    def test_an_empty_listing_is_refused(self):
+        with self.assertRaises(run.ShardError):
+            run.parse_list("ok  \texample.com/p\t0.01s\n")
+
+
+class PartitionTest(unittest.TestCase):
+    def test_every_test_falls_in_exactly_one_shard(self):
+        names = [f"Test{i:03d}" for i in range(17)]
+        shards = run.partition(names, 4)
+        self.assertEqual(len(shards), 4)
+        self.assertEqual(sorted(n for s in shards for n in s), names)
+        run.check_partition(names, shards)
+
+    def test_a_test_in_no_shard_is_reported(self):
+        with self.assertRaisesRegex(run.ShardError, "TestC"):
+            run.check_partition(["TestA", "TestB", "TestC"], [["TestA"], ["TestB"]])
+
+    def test_a_test_in_two_shards_is_reported(self):
+        with self.assertRaisesRegex(run.ShardError, "TestA"):
+            run.check_partition(["TestA", "TestB"], [["TestA"], ["TestA", "TestB"]])
+
+    def test_a_shard_naming_an_unlisted_test_is_reported(self):
+        with self.assertRaisesRegex(run.ShardError, "TestGhost"):
+            run.check_partition(["TestA"], [["TestA"], ["TestGhost"]])
+
+    def test_an_empty_shard_is_refused(self):
+        with self.assertRaises(run.ShardError):
+            run.check_partition(["TestA"], [["TestA"], []])
+
+    def test_more_shards_than_tests_leaves_none_empty(self):
+        shards = run.partition(["TestA", "TestB"], 4)
+        self.assertEqual(shards, [["TestA"], ["TestB"]])
+
+    def test_the_run_pattern_matches_only_its_own_top_level_names(self):
+        self.assertEqual(run.run_pattern(["TestA", "TestB"]), "^(TestA|TestB)$")
+
+
+class MergeTest(unittest.TestCase):
+    def write(self, d, name, text):
+        p = Path(d) / name
+        p.write_text(text)
+        return p
+
+    def test_counters_of_one_block_are_summed_and_others_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(d, "a", "mode: atomic\nx/a.go:1.1,2.2 1 0\nx/a.go:3.1,4.2 2 5\n")
+            b = self.write(d, "b", "mode: atomic\nx/a.go:1.1,2.2 1 3\nx/a.go:3.1,4.2 2 0\n")
+            c = self.write(d, "c", "mode: atomic\ny/b.go:1.1,2.2 1 1\n")
+            out = Path(d) / "out"
+            run.merge_profiles([a, b, c], out)
+            self.assertEqual(out.read_text(),
+                             "mode: atomic\nx/a.go:1.1,2.2 1 3\nx/a.go:3.1,4.2 2 5\ny/b.go:1.1,2.2 1 1\n")
+
+    def test_profiles_of_different_modes_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(d, "a", "mode: atomic\n")
+            b = self.write(d, "b", "mode: set\n")
+            with self.assertRaises(run.ShardError):
+                run.merge_profiles([a, b], Path(d) / "out")
+
+    def test_a_missing_or_empty_profile_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(d, "a", "")
+            with self.assertRaises(run.ShardError):
+                run.merge_profiles([a], Path(d) / "out")
+
+    def test_a_profile_that_does_not_exist_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(d, "a", "mode: atomic\nx/a.go:1.1,2.2 1 1\n")
+            with self.assertRaisesRegex(run.ShardError, "absent"):
+                run.merge_profiles([a, Path(d) / "absent"], Path(d) / "out")
+            self.assertFalse((Path(d) / "out").exists())
+
+
+class ParallelismTest(unittest.TestCase):
+    def test_the_other_packages_get_the_processors_the_shards_leave(self):
+        self.assertEqual(run.rest_parallelism(8, 4), 4)
+        self.assertEqual(run.rest_parallelism(10, 4), 6)
+
+    def test_at_least_two_build_or_test_actions_run_at_a_time(self):
+        # -p bounds build actions too: at one, every other package would compile and test one at a time.
+        self.assertEqual(run.rest_parallelism(4, 4), 2)
+        self.assertEqual(run.rest_parallelism(2, 4), 2)
+        self.assertEqual(run.rest_parallelism(None, 4), 2)
+
+
+class RunJobsTest(unittest.TestCase):
+    def test_a_job_that_cannot_start_fails_with_its_reason_and_the_others_still_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            ok = run.Job("fine", None, [sys.executable, "-c", "print('ran fine')"])
+            broken = run.Job("broken", None, [str(Path(d) / "no-such-program")])
+            run.run_jobs([broken, ok], d)
+            self.assertIsNone(ok.problem)
+            self.assertIn("ran fine", ok.output)
+            self.assertRegex(broken.problem, "no-such-program")
+
+    def test_a_job_exiting_non_zero_is_a_failure_and_its_output_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = run.Job("bad", None, [sys.executable, "-c", "import sys; print('out'); sys.stderr.write('err'); sys.exit(3)"])
+            run.run_jobs([job], d)
+            self.assertRegex(job.problem, "exit status 3")
+            self.assertIn("out", job.output)
+            self.assertIn("err", job.output)
+
+    def test_a_listing_keeps_its_stderr_out_of_the_names_and_prints_only_on_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            code = "import sys; print('TestA'); sys.stderr.write('ld: warning: something\\n')"
+            job = run.Job("list", None, [sys.executable, "-c", code], listing=True)
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                run.run_jobs([job], d)
+            self.assertIsNone(job.problem)
+            self.assertEqual(run.parse_list(job.output), ["TestA"])
+            self.assertEqual(out.getvalue(), "")
+            failing = run.Job("list", None, [sys.executable, "-c", code + "; sys.exit(2)"], listing=True)
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                run.run_jobs([failing], d)
+            self.assertIn("ld: warning: something", out.getvalue())
+
+    def test_a_signal_recorded_after_the_last_sweep_still_fails_the_run(self):
+        self.addCleanup(run.INTERRUPTED.clear)
+        with tempfile.TemporaryDirectory() as d:
+            job = run.Job("last", None, [sys.executable, "-c", "pass"])
+
+            class Ended:  # ends, and a signal arrives in the same sweep, after its check
+                returncode = 0
+
+                def poll(self):
+                    run.interrupted(signal.SIGTERM, None)
+                    return 0
+
+            def start(folder, index):
+                job.path = Path(folder) / "job.log"
+                job.path.write_text("")
+                job.path.with_suffix(".err").write_text("")
+                job.process = Ended()
+
+            job.start = start
+            with mock.patch("sys.stdout", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    run.run_jobs([job], d)
+            self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+
+
+# A stand-in for go, first on PATH in the runner's environment: it records each invocation's arguments as one
+# JSON line in STANDIN_LOG and behaves as its environment asks. STANDIN_FAIL, STANDIN_NO_PROFILE and STANDIN_HANG
+# each name a substring of the invocation's target: "rest" for the other packages, or a shard's -run pattern.
+STANDIN = """#!{python}
+import json, os, signal, sys, time
+args = sys.argv[1:]
+with open(os.environ["STANDIN_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[0] == "list":
+    if os.environ.get("STANDIN_LIST_FAIL"):
+        sys.stderr.write("go: cannot list: exploded\\n")
+        sys.exit(1)
+    print("example.com/m/cmd/engine" if args[1] == "./cmd/engine" else "example.com/m/a\\nexample.com/m/cmd/engine")
+    sys.exit(0)
+if "-list" in args:
+    print("TestA\\nTestB\\nTestC\\nBenchmarkD\\nok  \\texample.com/m/cmd/engine\\t0.01s")
+    sys.exit(0)
+target = args[args.index("-run") + 1] if "-run" in args else "rest"
+def wanted(name):
+    value = os.environ.get(name)
+    return bool(value) and value in target
+if wanted("STANDIN_HANG"):
+    folder = os.environ["STANDIN_DIR"]
+    def ended(signum, frame):
+        open(os.path.join(folder, "%d.terminated" % os.getpid()), "w").close()
+        sys.exit(143)
+    signal.signal(signal.SIGTERM, ended)
+    open(os.path.join(folder, "%d.started" % os.getpid()), "w").close()
+    time.sleep(30)  # a backstop: the test fails, and nothing lingers, if no TERM comes
+    sys.exit(0)
+if not wanted("STANDIN_NO_PROFILE"):
+    profile = next(a.split("=", 1)[1] for a in args if a.startswith("-coverprofile="))
+    with open(profile, "w") as out:
+        out.write("mode: atomic\\n%s.go:1.1,2.2 1 1\\n" % ("rest" if target == "rest" else "engine"))
+print("ok  \\t" + target)
+sys.exit(1 if wanted("STANDIN_FAIL") else 0)
+"""
+
+FLAGS = ["-race", "-timeout", "20m", "-covermode=atomic"]
+
+
+class MainTest(unittest.TestCase):
+    """run.py itself, run as make runs it, with a stand-in go."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        (self.dir / "bin").mkdir()
+        go = self.dir / "bin" / "go"
+        go.write_text(STANDIN.format(python=sys.executable))
+        go.chmod(0o755)
+        self.log = self.dir / "log"
+        self.profile = self.dir / "coverage.out"
+
+    def env(self, **extra):
+        return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
+                    STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
+
+    def command(self, shards=2):
+        return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", "./cmd/engine",
+                "--profile", str(self.profile), "--", *FLAGS]
+
+    def run_main(self, shards=2, **extra):
+        return subprocess.run(self.command(shards), cwd=self.dir, env=self.env(**extra), text=True,
+                              capture_output=True, timeout=60)
+
+    def invocations(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_a_passing_run_merges_every_profile(self):
+        r = self.run_main()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.profile.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
+
+    def test_one_failing_invocation_fails_the_run_and_writes_no_profile(self):
+        r = self.run_main(STANDIN_FAIL="TestB")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("shard", r.stderr)
+        self.assertFalse(self.profile.exists())
+
+    def test_every_test_invocation_gets_the_flags_passed(self):
+        r = self.run_main()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        tests = [args for args in self.invocations() if args[0] == "test"]
+        self.assertEqual(len(tests), 4)  # the listing, the other packages, two shards
+        for args in tests:
+            for flag in FLAGS:
+                self.assertIn(flag, args)
+
+    def test_the_other_packages_run_beside_the_shards_with_the_processors_left(self):
+        self.run_main()
+        rest = [args for args in self.invocations() if args[0] == "test" and "example.com/m/a" in args]
+        self.assertEqual(len(rest), 1)
+        self.assertEqual(rest[0][rest[0].index("-p") + 1], str(max(2, (os.cpu_count() or 1) - 2)))
+
+    def test_a_shard_that_writes_no_profile_fails_the_run(self):
+        r = self.run_main(STANDIN_NO_PROFILE="TestB")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(self.profile.exists())
+
+    def test_a_failing_go_list_shows_go_s_error_and_no_traceback(self):
+        r = self.run_main(STANDIN_LIST_FAIL="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("go: cannot list: exploded", r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_an_interrupt_ends_every_go_test_it_started_and_fails_the_run(self):
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(signal=number.name):
+                for f in self.dir.glob("*.started"):
+                    f.unlink()
+                for f in self.dir.glob("*.terminated"):
+                    f.unlink()
+                runner = subprocess.Popen(self.command(), cwd=self.dir, env=self.env(STANDIN_HANG="e"),
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    until = time.monotonic() + 30
+                    # "e" is in "rest" and in both shards' patterns: three go tests hang.
+                    while len(list(self.dir.glob("*.started"))) < 3 and time.monotonic() < until:
+                        time.sleep(0.05)
+                    self.assertEqual(len(list(self.dir.glob("*.started"))), 3)
+                    runner.send_signal(number)  # the runner this test started, by its own handle
+                    out, err = runner.communicate(timeout=30)
+                finally:
+                    if runner.poll() is None:
+                        runner.kill()
+                        runner.wait()
+                self.assertNotEqual(runner.returncode, 0)
+                started = sorted(f.stem for f in self.dir.glob("*.started"))
+                ended = sorted(f.stem for f in self.dir.glob("*.terminated"))
+                self.assertEqual(ended, started, out + err)
+                self.assertFalse(self.profile.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

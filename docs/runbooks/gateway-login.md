@@ -197,8 +197,21 @@ snapshot. See [the margin warning runbook](margin-warning.md).
    journal says login retries stopped (it says so too when the count cannot be
    trusted), delete `/var/lib/ti-gateway/login-failures`. Then start it again.
 5. **A long outage during market hours with the joint account boosted**:
-   check the account in IBKR's own app. If Excess Liquidity is falling, act
-   there (the program cannot). [Engage Boost's kill switch](../manual/states-and-kill-switch.md#the-kill-switch).
+   first read each urgent alert of the account's in full, on your private
+   ntfy server or the dashboard (Pushover shows only the title). An alert is
+   blocked if its text says approval from this history is blocked or its
+   title says "check IBKR by orderRef first"; if you cannot read an alert,
+   treat it as blocked, as `reconciliation.md`, "First, in every case",
+   step 5 does. Blocked history belongs to the account's log, not to one
+   alert: **if any of the account's urgent alerts is blocked, the rest of
+   this step is not for this account**, whatever its other alerts say.
+   Follow the blocked page alone. Cancel nothing, sell nothing by hand,
+   write no approval and start no fresh run; take the stop and orderRef
+   steps as `halted-account.md`, "First, in every case", step 1 gives them,
+   its default for an alert you cannot read included
+   ([states and kill switch](../manual/states-and-kill-switch.md#selling-by-hand-safely),
+   "Selling by hand safely"). Only when none of the account's urgent alerts
+   is blocked, check the account in IBKR's own app. If Excess Liquidity is falling, act there (the program cannot). [Engage Boost's kill switch](../manual/states-and-kill-switch.md#the-kill-switch).
    It waits for the next adapter input and cannot stop an order already
    released or the sale back to 98%. If you need orders stopped or cannot
    [confirm acceptance](../manual/operator.md#checking-the-switch), stop the

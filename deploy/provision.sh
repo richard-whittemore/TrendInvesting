@@ -1332,7 +1332,11 @@ CONF
     publish_program ti-data "$bin"
     log "installed the data step from $data_job"
   else
-    log "no $data_job: the data step is not installed (deploy/build-data.sh builds it)"
+    if test -x "$bin/ti-data"; then
+      log "no $data_job: the installed ti-data is kept unchanged (deploy/build-data.sh builds a new one)"
+    else
+      log "no $data_job: the data step is not installed (deploy/build-data.sh builds it)"
+    fi
   fi
   # The engine, the reporter, the dashboard, the owner's two tools and universe-rank (the
   # Go ranker the IRAs' data job runs: ti-data@.service), built for the
@@ -1415,7 +1419,11 @@ $busy"
       fi
       log "installed $b from $dist"
     else
-      log "no $dist/$b: $b is not installed (deploy/build-engine.sh builds it)"
+      if test -x "$bin/$b"; then
+        log "no $dist/$b: the installed $b is kept unchanged (deploy/build-engine.sh builds a new one)"
+      else
+        log "no $dist/$b: $b is not installed (deploy/build-engine.sh builds it)"
+      fi
     fi
   done
   # Only after ti-engine is installed, so a failed engine install never
@@ -1424,7 +1432,11 @@ $busy"
     publish_program operator "$bin" "$op_stamp"
     log "installed operator from $dist"
   elif test -z "$current" && case " $programs " in *" operator "*) true ;; *) false ;; esac && ! test -f "$snapshot/operator"; then
-    log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
+    if test -x "$bin/operator"; then
+      log "no $dist/operator: the installed operator is kept unchanged (deploy/build-engine.sh builds a new one)"
+    else
+      log "no $dist/operator: operator is not installed (deploy/build-engine.sh builds it)"
+    fi
   fi
   for b in operator journal-query; do
     if test -x "/opt/trend-investing/bin/$b"; then
