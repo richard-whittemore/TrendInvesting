@@ -29,3 +29,10 @@ func SameBooksBesideNames(a, b *Handler) bool {
 	}
 	return reflect.DeepEqual(ac, bc)
 }
+
+// MomentumBudgetCash returns the cash a momentum run's buy phase is budgeted
+// from for snapshot s under its cash rule (ADR 0026, point 2, "Budget"), for
+// tests outside the package.
+func (h *Handler) MomentumBudgetCash(s event.AccountCashSnapshotPayload) float64 {
+	return h.momentum.cash(s)
+}

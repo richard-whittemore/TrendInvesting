@@ -35,6 +35,13 @@ const (
 	// OrderSkippedHeldByWorkingSells: a sell finds its whole holding already
 	// committed to working or pending sells.
 	OrderSkippedHeldByWorkingSells = "held-by-working-sells"
+	// OrderSkippedCashAccountSold: under the cash-account rule a rebalance
+	// that sells plans no buy phase; each planned buy is recorded skipped
+	// (ADR 0026, amendment of 2026-12-25).
+	OrderSkippedCashAccountSold = "cash-account-sold"
+	// OrderSkippedNegativeCash: under the cash-account rule a snapshot
+	// reading negative total or settled cash plans no buy.
+	OrderSkippedNegativeCash = "negative-cash"
 )
 
 // OrderSkippedPayload is one skipped trade: the order it would have been,
@@ -61,6 +68,12 @@ type OrderSkippedPayload struct {
 	NetLiquidation      float64 `json:"net_liquidation"`
 	HeldQuantity        int64   `json:"held_quantity"`
 	ReferencePrice      float64 `json:"reference_price"`
+}
+
+// wholeOrderSkip reports whether a skip reason records a whole planned
+// trade, which may be a share or more.
+func wholeOrderSkip(reason string) bool {
+	return reason == OrderSkippedHeldByWorkingSells || reason == OrderSkippedCashAccountSold || reason == OrderSkippedNegativeCash
 }
 
 // Validate checks identity, the reason and the figures.
@@ -103,10 +116,15 @@ func (p OrderSkippedPayload) Validate() error {
 		if p.Side != OrderSideBuy || !(p.Scale >= 0 && p.Scale < 1) {
 			errs = append(errs, errors.New("a scaled skip is a buy with a scale in [0, 1)"))
 		}
+	case OrderSkippedCashAccountSold, OrderSkippedNegativeCash:
+		// ADR 0026, amendment of 2026-12-25: sells are never held back.
+		if p.Side != OrderSideBuy || p.Scale != 0 {
+			errs = append(errs, errors.New("a cash-account skip is a whole planned buy with no scale"))
+		}
 	default:
 		errs = append(errs, fmt.Errorf("skip reason %q is not recognised", p.Reason))
 	}
-	if !isFinite(p.Shares) || p.Shares < 0 || (p.Reason != OrderSkippedHeldByWorkingSells && p.Shares >= 1) {
+	if !isFinite(p.Shares) || p.Shares < 0 || (!wholeOrderSkip(p.Reason) && p.Shares >= 1) {
 		errs = append(errs, errors.New("shares must be finite, not negative, and below one share unless held by working sells"))
 	}
 	if !isFinite(p.TargetWeight) || p.TargetWeight < 0 {

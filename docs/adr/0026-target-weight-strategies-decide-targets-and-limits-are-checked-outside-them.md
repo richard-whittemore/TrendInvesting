@@ -2674,3 +2674,76 @@ decodable snapshot of the account in log order by the same checks, even
 under earlier rules and even without a refusal mark. No IDs are copied
 between runs. This cannot detect an omitted listing or distinguish an old
 order if the run has already released the same ID.
+
+## Amendment (2026-12-25, ratified by the supervisor): the cash-account budget source for a Cash-type IRA
+
+Ratified 2026-12-25 by the supervisor under the owner's standing permission to
+record stricter, fail-closed notes. The owner approved the target design
+(design B, with a recorded settlement calendar) the same day. This amendment
+is its first slice. Under ADR 0016 Momentum moves to **1.52.0** (1.49.0 and
+1.50.0 are Boost's, and 1.51.0 is already used). Boost stays at **1.50.0**.
+
+**Configuration.** `execution.cash_rule` gains the value `cash-account`, and
+`execution` gains the field `account_type`, `cash` or `margin`. The engine and
+the adapter's reading of the hashed configuration accept only these
+combinations: `cash` with `cash-account`; `margin` with `total-cash` or
+`settled-cash`; no `account_type` with `total-cash` or `settled-cash` (every
+configuration recorded before this amendment). Anything else is refused at
+load with the combination named, and so is an `account_type` on a Boost
+configuration. `account_type` enters the configuration hash only when it is
+set, so every earlier configuration hashes byte for byte as before.
+
+**Live refusals.** A `mode: live` Momentum configuration that states no
+`account_type` is refused at load. A `mode: live` configuration with
+`cash-account` is also refused, until sales the run cannot see are covered.
+Those are a previous run's sales before a fresh run, a hand sale, and a sale
+seen only in IBKR's Flex statement. No paper or dry-run configuration is
+affected.
+
+**The rule (point 2, "IRA execution" and "Budget", for `cash-account` only).**
+
+- A rebalance whose plan has any sell, or that meets a sell still working or
+  skipped as held by working sells, never plans its buy phase. Its sells run
+  as before. Each planned buy is recorded as `strategy.order.skipped` with
+  reason `cash-account-sold`, and its weight stays in cash until the next
+  monthly decision. No sale proceeds are credited to any budget. Two selling
+  months in a row therefore each buy nothing. That cash drag appears in no
+  backtest or parity run.
+- A decision snapshot that reads negative total cash, or a settled cash that
+  is present and negative, plans no buy. Each planned buy is skipped with
+  reason `negative-cash`, which takes precedence. Sells are never held back.
+- A buy phase (only a plan with no sells) is budgeted from
+  min(total cash − U, settled cash), with the settled cash used only when the
+  snapshot carries it. The existing deductions then apply: the unexplained
+  cash drop, the pending cash increase and the 1% buffer. U is the sum, over
+  every sell fill this run has journalled that is inside the settlement
+  window, of the fill's gross value rounded **up** to the cent with no
+  commission netted. That is an upper bound on any credit IBKR could post for
+  the sale. The budget is never above the `total-cash` budget for the same
+  inputs.
+
+**Settlement window (stand-in).** Proceeds from a sell fill whose `FilledAt`
+is within the 7 calendar days before the snapshot's as-of, inclusive, count as
+unsettled. A fill whose `FilledAt` is zero or after the as-of also counts as
+unsettled. Primary sources: IBKR's cash-account documentation (in a cash
+account, buying with unsettled sale proceeds and selling before they settle
+can be a free-riding violation), and SEC Rule 15c6-1 as amended
+(Release No. 34-96930, compliance date 2024-05-28), which sets regular-way
+settlement at T+1. Seven calendar days covers T+1 plus a weekend and market
+holidays, so it excludes more cash than IBKR does, never less. The recorded
+settlement calendar of a later slice replaces it.
+
+**Determinism.** U, the skips and the negative-cash outcome are read only from
+journalled fills and snapshots, never the wall clock, so a replay or a resumed
+run derives the same state (point 5).
+
+**The adapter.** In this slice the adapter's own cash limit has no column for
+`cash-account`, so it refuses every buy under it (`cash` unreadable, fail
+closed). Mapping it is a later slice.
+
+**The paper IRA is not switched.** `deploy/etc/engines/trad-ira.config` and the
+Roth example keep `total-cash`, with their bytes and their hashes unchanged.
+They switch only after the slices that cover unseen sales and the settlement
+calendar land. Installing 1.52.0 waits until the month-end rebalance's orders
+are terminal, and the IRA needs a fresh-run approval at install, as with every
+Momentum rules boundary.

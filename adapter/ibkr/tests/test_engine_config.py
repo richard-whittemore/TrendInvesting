@@ -12,7 +12,8 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 tests_dir = str(Path(__file__).resolve().parent)
@@ -20,7 +21,9 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import engine_config
+import limits
 from engine_config import ConfigurationRefused, configuration_hash, load_limits
+from relay import CommittedInput
 
 # The engine's validTargetWeightConfiguration (Boost), as its configuration file would carry it.
 BOOST = {
@@ -53,6 +56,15 @@ MOMENTUM = {
 }
 MOMENTUM_HASH = "sha256:b0a3a1bf3e326d830695020d2727adb223f51e2532586c8f69d785cb0f9b30ba"
 MOMENTUM_FRACTIONAL_HASH = "sha256:c3bd4e8bb887afd22067c6d11683a35a4540011edbf56c871866c15e7e92487d"
+# The engine's cashAccountConfiguration: account type cash with the cash-account rule (ADR 0026, 2026-12-25).
+CASH_ACCOUNT_HASH = "sha256:a37e3ac03ecbd1898f911cce355d0b708da8b7d53cf69bb0e74f1ff1f9e19416"
+
+
+def cash_account():
+    cfg = copy.deepcopy(MOMENTUM)
+    cfg["execution"]["account_type"] = "cash"
+    cfg["execution"]["cash_rule"] = "cash-account"
+    return cfg
 
 
 class GoldenHashes(unittest.TestCase):
@@ -119,6 +131,102 @@ class Load(unittest.TestCase):
         cfg["limits"]["max_notional"] = 1
         with self.assertRaisesRegex(ConfigurationRefused, "max_notional"):
             configuration_hash(cfg)
+
+
+
+class AccountType(unittest.TestCase):
+    """ADR 0026, amendment of 2026-12-25: the adapter accepts and refuses the combinations the engine does."""
+
+    def write(self, cfg):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(Path(handle.name).unlink)
+        with handle:
+            json.dump(cfg, handle)
+        return handle.name
+
+    def test_account_type_hash_matches_go(self):
+        self.assertEqual(configuration_hash(cash_account()), CASH_ACCOUNT_HASH)
+        # Absent, the field leaves the legacy hash byte-identical.
+        self.assertEqual(configuration_hash(MOMENTUM), MOMENTUM_HASH)
+
+    def test_cash_account_loads(self):
+        cfg = cash_account()
+        cfg["execution"]["cash_buffer_fraction"] = 0.01
+        lim = load_limits(self.write(cfg), configuration_hash(cfg))
+        self.assertEqual(lim.cash_rule, "cash-account")
+
+    def test_account_type_combinations_refused(self):
+        cases = {
+            "unknown type": ({"account_type": "portfolio-margin"}, "momentum"),
+            "cash-account without type": ({"cash_rule": "cash-account"}, "momentum"),
+            "cash with total-cash": ({"account_type": "cash", "cash_rule": "total-cash"}, "momentum"),
+            "cash with settled-cash": ({"account_type": "cash", "cash_rule": "settled-cash"}, "momentum"),
+            "margin with cash-account": ({"account_type": "margin", "cash_rule": "cash-account"}, "momentum"),
+            "unknown cash rule": ({"cash_rule": "borrowed"}, "momentum"),
+            "account type on boost": ({"account_type": "margin"}, "boost"),
+        }
+        for name, (fields, strategy) in cases.items():
+            with self.subTest(name):
+                cfg = copy.deepcopy(BOOST if strategy == "boost" else MOMENTUM)
+                cfg["execution"].update(fields)
+                cfg["execution"]["cash_buffer_fraction"] = 0.01 if strategy == "momentum" else None
+                if cfg["execution"]["cash_buffer_fraction"] is None:
+                    del cfg["execution"]["cash_buffer_fraction"]
+                with self.assertRaisesRegex(ConfigurationRefused, "account type|cash rule"):
+                    load_limits(self.write(cfg), configuration_hash(cfg))
+        for rule in ("total-cash", "settled-cash"):
+            for account_type in (None, "margin"):
+                with self.subTest(rule=rule, account_type=account_type):
+                    cfg = copy.deepcopy(MOMENTUM)
+                    cfg["execution"].update(cash_rule=rule, cash_buffer_fraction=0.01)
+                    if account_type:
+                        cfg["execution"]["account_type"] = account_type
+                    load_limits(self.write(cfg), configuration_hash(cfg))
+
+    def test_live_refusals(self):
+        live = copy.deepcopy(MOMENTUM)
+        live["mode"] = "live"
+        live["execution"]["cash_buffer_fraction"] = 0.01
+        with self.assertRaisesRegex(ConfigurationRefused, "names its account type"):
+            load_limits(self.write(live), configuration_hash(live))
+        live_cash = cash_account()
+        live_cash["mode"] = "live"
+        live_cash["execution"]["cash_buffer_fraction"] = 0.01
+        with self.assertRaisesRegex(ConfigurationRefused, "until sales the run cannot see are covered"):
+            load_limits(self.write(live_cash), configuration_hash(live_cash))
+        live["execution"]["account_type"] = "margin"
+        load_limits(self.write(live), configuration_hash(live))
+
+    def test_cash_account_refuses_every_buy_and_passes_a_sell(self):
+        # ADR 0026, amendment of 2026-12-25: the adapter's cash limit reads no
+        # cash under cash-account, so it refuses every buy (fail closed), however
+        # much cash the snapshot carries; a sell needs no cash and still passes.
+        cfg = cash_account()
+        cfg["execution"]["cash_buffer_fraction"] = 0.01
+        lim = load_limits(self.write(cfg), configuration_hash(cfg))
+        now = datetime(2030, 1, 7, 15, 0, tzinfo=timezone.utc)
+        at = "2030-01-07T14:55:00Z"
+        snapshot = {"account_id": "ira-traditional", "as_of": at, "net_liquidation": 100000.0, "currency": "USD",
+                    "positions": [{"instrument_id": "AAA", "quantity": 10}],
+                    "settled_cash": 90000.0, "total_cash": 90000.0}
+        mark = {"instrument_id": "AAA", "as_of": at, "price": 100.0, "source": "ibkr"}
+        inputs = [CommittedInput("in:1", "account.snapshot", 4, 1, snapshot),
+                  CommittedInput("in:2", "market.mark.recorded", 2, 2, mark)]
+        account = limits.account_from_inputs(inputs, lim.cash_rule)
+        self.assertIsNone(account.cash)
+
+        def order(side, quantity, reducing):
+            price = 100.0
+            return limits.Order(client_order_id="d1-AAA-" + side, tag="d1", instrument_id="AAA", side=side,
+                                quantity=Decimal(quantity), reference_price=price, risk_reducing=reducing,
+                                limit_price=price * (1.01 if side == "buy" else 0.99))
+
+        for quantity in (1, 10, 100):
+            with self.subTest(buy=quantity):
+                with self.assertRaises(limits.LimitRefused) as refused:
+                    limits.check(order("buy", quantity, False), lim, account, orders_in_decision=1, at=now)
+                self.assertEqual(refused.exception.limit, limits.CASH)
+        limits.check(order("sell", 10, True), lim, account, orders_in_decision=1, at=now)
 
 
 if __name__ == "__main__":

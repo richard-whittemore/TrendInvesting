@@ -584,14 +584,14 @@ func fractionalSkip(order event.OrderPlannedPayload, reason string, requested *b
 	return event.OrderSkippedPayload{
 		AccountID: order.AccountID, Tag: order.Tag, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID,
 		Side: order.Side, Phase: order.Phase, Reason: reason, QuantityScale: order.QuantityScale, FractionalIncrement: order.FractionalIncrement,
-		RequestedValue: finiteDecimal(requested), Scale: scale, TargetWeight: order.TargetWeight, NetLiquidation: order.NetLiquidation,
+		RequestedValue: FiniteDecimal(requested), Scale: scale, TargetWeight: order.TargetWeight, NetLiquidation: order.NetLiquidation,
 		HeldQuantity: order.HeldQuantity, ReferencePrice: order.ReferencePrice,
 	}
 }
 
-// finiteDecimal writes exact requested monetary evidence for a skipped D7-F
+// FiniteDecimal writes exact requested monetary evidence for a skipped D7-F
 // order; every input denominator is a power of ten (ADR 0026, ADR 0015).
-func finiteDecimal(value *big.Rat) string {
+func FiniteDecimal(value *big.Rat) string {
 	denominator := new(big.Int).Set(value.Denom())
 	counts := [2]int{}
 	for i, factor := range []int64{2, 5} {

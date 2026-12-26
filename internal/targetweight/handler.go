@@ -474,8 +474,13 @@ func BoostRecoverableRules() []string { return nil }
 // refused names every order released before it; the mark of a payload
 // deeper than event.LivePayloadKeyDepth is never durable, so that run stops
 // on the recording failure instead (ADR 0027, "How it is read"); 1.49.0 and
-// 1.50.0 are skipped because they are Boost's.
-const MomentumRulesVersion = "1.51.0"
+// 1.50.0 are skipped because they are Boost's. From 1.52.0 a configuration
+// may state execution.account_type and the cash-account rule: a rebalance
+// that sells plans no buy phase, a buy-only phase is funded from total cash
+// less the gross of in-window sales, and a negative cash snapshot plans no
+// buy (ADR 0026, amendment of 2026-12-25); every earlier configuration
+// decides as before.
+const MomentumRulesVersion = "1.52.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
