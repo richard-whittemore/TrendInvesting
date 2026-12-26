@@ -18,6 +18,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+import book_basis
 from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
 from relay import RELEASED, ResolveRefused, read_engine_log
 from engine_double import LoggedEngine, final_hash, run_approval
@@ -497,6 +498,7 @@ class BookCashTests(unittest.TestCase):
         # Only cash that was not stated may be stated afresh by the owner;
         # malformed evidence or another currency approves nothing
         # (docs/manual/restart.md, "Starting a fresh run").
+        self.assertEqual(book_basis.APPROVABLE, APPROVABLE)
         for reason in APPROVABLE:
             with self.subTest(reason=reason):
                 message = refusal("daily", "a.log", "X", reason)
@@ -504,11 +506,32 @@ class BookCashTests(unittest.TestCase):
                 self.assertNotIn("approve nothing", message)
         for reason in ("not an object", "invalid unreadable list", "ambiguous total_cash", "not a number",
                        "missing currency", "empty currency", "currency not text", "currency 'CAD'",
-                       "ambiguous currency"):
+                       "ambiguous currency", "malformed pairing"):
             with self.subTest(reason=reason):
+                self.assertNotIn(reason, book_basis.APPROVABLE)
                 message = refusal("daily", "a.log", "X", reason)
                 self.assertNotIn("approve a fresh run", message)
                 self.assertIn("approve nothing and ask the developer", message)
+
+    def test_malformed_unstated_cash_escalates(self):
+        # A reading whose cash was not stated is approvable only when nothing
+        # else in it is malformed or in another currency; the refusal names
+        # the malformed field.
+        cases = (({"Total_Cash": 90, "currency": "USD", "unreadable": []}, "ambiguous total_cash"),
+                 ({"total_cash": None, "TOTAL_CASH": 90, "currency": "USD", "unreadable": []},
+                  "ambiguous total_cash"),
+                 ({"total_cash": None, "currency": "CAD", "unreadable": "total-cash"}, "invalid unreadable list"),
+                 ({"total_cash": None, "currency": "CAD", "unreadable": []}, "currency 'CAD'"),
+                 ({"currency": "CAD", "unreadable": []}, "currency 'CAD'"),
+                 ({"total_cash": 90, "currency": "CAD", "unreadable": ["total-cash"]}, "currency 'CAD'"))
+        ident = "b1:account.reconciliation"
+        for n, (fields, reason) in enumerate(cases):
+            with self.subTest(fields=fields):
+                engine = self.fresh(f"m{n}.log")
+                commit(engine, ident, kind="account.reconciliation",
+                       payload={"as_of": "2027-01-13T21:00:00Z", **fields})
+                self.close(engine)
+                self.refused(engine, "daily", engine.path.name, ident, reason)
 
     def test_daily_zero_requires_unambiguous_readability(self):
         ident = "b1:account.reconciliation"
@@ -569,10 +592,21 @@ class BookCashTests(unittest.TestCase):
         self.refused(engine, "daily", "b.log", "operator-run-approved:" + digest, "ambiguous currency")
 
     def test_unpaired_snapshot(self):
-        for ident in ("b1:account.snapshot", "no-suffix"):
-            with self.subTest(ident=ident):
-                self.close(self.first, ident)
-                self.refused(self.first, "daily", "a.log", ident, "unpaired")
+        self.close(self.first)
+        self.refused(self.first, "daily", "a.log", "b1:account.snapshot", "unpaired")
+
+    def test_malformed_pairing_escalates(self):
+        # The adapter derives a snapshot's ID from its reconciliation's; an ID
+        # without the suffix, or a mate of another input type, is malformed.
+        with self.subTest(case="no suffix"):
+            self.close(self.first, "no-suffix")
+            self.refused(self.first, "daily", "a.log", "no-suffix", "malformed pairing")
+        with self.subTest(case="mate of another type"):
+            engine = self.fresh("mate.log")
+            commit(engine, "b1:account.reconciliation", kind="account.snapshot", version=3, payload={
+                "as_of": "2027-01-13T21:00:00Z", "positions": []})
+            self.close(engine)
+            self.refused(engine, "daily", "mate.log", "b1:account.snapshot", "malformed pairing")
 
     def test_historical_matched_missing(self):
         snapshot(self.first, "valid", {}, 90)
