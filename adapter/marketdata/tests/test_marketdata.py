@@ -349,6 +349,40 @@ class KeyTest(unittest.TestCase):
                 f.write(KEY + "\n")
             self.assertEqual(massive.load_key(env={}, secrets_file=p, keychain=None), KEY)
 
+    def secrets(self, d, text):
+        p = os.path.join(d, "secrets")
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def assert_refused_naming_only_the_file(self, p, text):
+        with self.assertRaises(massive.MarketDataError) as caught:
+            massive.load_key(env={}, secrets_file=p, keychain=lambda: "keychain-key")
+        message = str(caught.exception)
+        self.assertIn(p, message)
+        for part in set(text.replace("=", "\n").split()) - {"MASSIVE_API_KEY"}:
+            self.assertNotIn(part, message)
+
+    def test_a_bare_key_file_of_more_than_one_line_is_refused_without_its_contents(self):
+        with tempfile.TemporaryDirectory() as d:
+            text = KEY + "\nSECOND-LINE-entry\n"
+            self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
+    def test_the_key_is_the_massive_line_of_a_key_value_secrets_file(self):
+        # The server's secrets.env layout (deploy/etc/secrets.env.example):
+        # comments and other programs' entries are never returned.
+        text = ("# Market data.\nMASSIVE_API_KEY=" + KEY + "\n\n# Alerts.\n"
+                "TI_NTFY_TOPIC=synthetic-topic\nTI_PUSHOVER_APP_TOKEN=synthetic-token\n")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(massive.load_key(env={}, secrets_file=self.secrets(d, text), keychain=None), KEY)
+
+    def test_a_key_value_secrets_file_without_the_massive_value_is_refused(self):
+        for text in ("MASSIVE_API_KEY=\nTI_NTFY_TOPIC=synthetic-topic\n",
+                     "TI_NTFY_TOPIC=synthetic-topic\n",
+                     "MASSIVE_API_KEY=" + KEY + "\nMASSIVE_API_KEY=other-synthetic\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                self.assert_refused_naming_only_the_file(self.secrets(d, text), text)
+
     def test_environment_wins_then_file_then_keychain(self):
         self.assertEqual(massive.load_key(env={"MASSIVE_API_KEY": KEY}, secrets_file=None,
                                           keychain=lambda: "other"), KEY)

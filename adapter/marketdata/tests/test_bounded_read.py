@@ -8,6 +8,7 @@ import http.server
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -161,6 +162,72 @@ class OneRedirectPolicy(unittest.TestCase):
         kinds = {type(h) for o in (massive.OPENER, sectors.OPENER, fx.OPENER) for h in o.handlers
                  if isinstance(h, urllib.request.HTTPRedirectHandler) and type(h) is not urllib.request.HTTPRedirectHandler}
         self.assertEqual(kinds, {massive.HostOnlyRedirect})
+
+
+class UnboundedBody:
+    """A redirect response's body whose unbounded ``read()`` is the defect:
+    it records any read with no size, and whether the body was closed."""
+
+    def __init__(self):
+        self.unbounded_reads, self.closed = 0, False
+
+    def read(self, amt=None):
+        if amt is None or amt < 0:
+            self.unbounded_reads += 1
+        return b""
+
+    def close(self):
+        self.closed = True
+
+
+class Parent:
+    """The opener a followed redirect goes back to; records the next hop."""
+
+    def __init__(self):
+        self.opened = []
+
+    def open(self, req, timeout=None):
+        self.opened.append(req.full_url)
+        return "next hop"
+
+
+class RedirectBodiesAreNotDrained(unittest.TestCase):
+    """A redirect hop's body is closed unread, never drained with an
+    unrestricted read: only the final response is read, by read_bounded under
+    its byte cap and deadline (docs/manual/market-data.md, "What can go wrong")."""
+
+    CLIENTS = ((massive._is_massive, "https://api.massive.com/v3/x", "https://api.massive.com/v3/y"),
+               (sectors._is_source, "https://www.ishares.com/x.csv", "https://www.ishares.com/y.csv"),
+               (fx._source, fx.URL, "https://www.ecb.europa.eu/y.zip"))
+
+    def hop(self, allowed, url, location, code):
+        handler = massive.HostOnlyRedirect(allowed, "refused")
+        handler.parent = Parent()
+        req = urllib.request.Request(url)
+        req.timeout = 60
+        body = UnboundedBody()
+        result = getattr(handler, "http_error_{}".format(code))(req, body, code, "Moved", {"location": location})
+        return handler.parent, body, result
+
+    def test_an_allowed_redirect_is_followed_without_reading_its_body(self):
+        for allowed, url, location in self.CLIENTS:
+            for code in (301, 302, 303, 307, 308):
+                with self.subTest(url=url, code=code):
+                    parent, body, result = self.hop(allowed, url, location, code)
+                    self.assertEqual(result, "next hop")
+                    self.assertEqual(parent.opened, [location])
+                    self.assertEqual(body.unbounded_reads, 0)
+                    self.assertTrue(body.closed)
+
+    def test_a_redirect_off_the_source_is_still_refused_without_reading_its_body(self):
+        for allowed, url, _ in self.CLIENTS:
+            for code in (301, 302, 303, 307, 308):
+                with self.subTest(url=url, code=code):
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        self.hop(allowed, url, "https://evil.example/x", code)
+                    caught.exception.close()
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertEqual(caught.exception.reason, "refused")
 
 
 if __name__ == "__main__":
