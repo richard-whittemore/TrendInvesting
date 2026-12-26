@@ -112,6 +112,11 @@ func TestCorrectionSaveFailureStillDeliversAndSaysSo(t *testing.T) {
 					if len(d.Keys) != 0 {
 						t.Errorf("the first write must include pruning: %+v", d)
 					}
+					// A channel added at this firing has its start time in
+					// the same write.
+					if _, had := original.Baselines["incidents"]; !had && strings.Contains(channels, "incidents") && d.Baselines["incidents"].IsZero() {
+						t.Errorf("the first write must include the added channel's start time: %+v", d)
+					}
 				}
 				return saved(file)
 			}
@@ -157,7 +162,7 @@ func TestCorrectionSaveFailureStillDeliversAndSaysSo(t *testing.T) {
 		original := delivered{Baselines: map[string]time.Time{"ntfy": future},
 			Keys: []string{channelKey(receiptChannel("pushover", "expired", t0.Add(-24*time.Hour)), "old")}}
 		// Pushover has no secrets, so its channel fault is in the error too;
-		// incidents is added in the same write.
+		// incidents is added in the same write (checked in failed).
 		b, f, err := failed(t, "directory", original, "ntfy,incidents,pushover")
 		checkFailedFiring(t, b, err, failure)
 		if err == nil || !strings.Contains(err.Error(), "pushover") {
@@ -311,4 +316,78 @@ func TestASaveBeforeAPageMarksTheLaterPages(t *testing.T) {
 		t.Errorf("want only the refusal, got %q", got)
 	}
 	checkNoted(t, got, stateNotWritten)
+}
+
+// TestASaveBetweenChannelsMarksTheLaterChannels: one alert sent to two
+// channels, whose first state write fails after the first channel took it,
+// reaches the second channel marked, since that page is sent after the
+// failed save (ADR 0019, "Alerting"; alerts-and-dashboard.md, "The delivery
+// rules": every page sent after the failure says so).
+func TestASaveBetweenChannelsMarksTheLaterChannels(t *testing.T) {
+	past := t0.Add(-2 * time.Hour)
+	failure := errors.New("sync failed")
+	b := newBaselineRun(t, haltedEntries(t)[:4], delivered{Baselines: map[string]time.Time{"ntfy": past, "pushover": past}})
+	b.channels = "ntfy,pushover"
+	b.getenv = withHeartbeat(withPushover)
+	f := &failingFlushes{files: true, only: 1}
+	f.dir = filepath.Dir(b.state)
+	f.install(t, failure)
+	// betweenChannels is whether the failing write came after ntfy took a
+	// page and before Pushover took one.
+	betweenChannels := false
+	syncFile = func(saved func(*os.File) error) func(*os.File) error {
+		return func(file *os.File) error {
+			if file.Name() != f.dir && f.writes == 0 {
+				betweenChannels = len(b.to(ntfyHost)) == 1 && len(b.to("api.pushover.net")) == 0
+			}
+			return saved(file)
+		}
+	}(syncFile)
+	err := b.fire(func() time.Time { return t0.Add(time.Minute) }, b.relay)
+	checkFailedFiring(t, b, err, failure)
+	if !betweenChannels {
+		t.Fatalf("the failing write did not come between the two channels' pages: ntfy %q", b.to(ntfyHost))
+	}
+	forms := pushoverForms(t, b.relay)
+	if len(forms) != 1 || !strings.Contains(forms[0].Get("title"), "order refused") {
+		t.Fatalf("want the refusal on Pushover once, got %v", forms)
+	}
+	// Pushover sends no body, so the title says it.
+	if title := forms[0].Get("title"); !strings.HasPrefix(title, report.StateNotSavedTitle) || strings.Count(title, report.StateNotSavedTitle) != 1 {
+		t.Errorf("the Pushover page sent after the failed save does not say so: %q", title)
+	}
+}
+
+// TestARoutingSaveMarksThePagesAfterIt: under the paging policy an
+// operational alert's escalation clock is saved before any channel is sent
+// it; when that save fails, every page of the alert says the state was not
+// saved (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestARoutingSaveMarksThePagesAfterIt(t *testing.T) {
+	failure := errors.New("sync failed")
+	n := &policyRecorder{channel: "ntfy"}
+	a := report.Alert{Key: "history:synthetic", Kind: report.KindHistoryUnavailable, Severity: report.Routine, Title: "history", Body: "body"}
+	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
+	at := time.Date(2026, 10, 31, 18, 0, 0, 0, time.UTC)
+	note, saves := "", 0
+	record := func() error {
+		saves++
+		if saves == 1 {
+			note = stateNotWritten
+			return failure
+		}
+		return nil
+	}
+	err := deliverNoted([]sender{n}, a, seen, sent, repeats, at, time.Hour, record, &pagingPolicy{after: 30 * time.Minute}, func() string { return note })
+	if !errors.Is(err, failure) {
+		t.Errorf("want the routing save's error, got %v", err)
+	}
+	if saves < 2 {
+		t.Fatalf("want the routing save and the delivery save, got %d saves", saves)
+	}
+	if len(n.alerts) != 1 {
+		t.Fatalf("want the alert delivered once, got %v", n.alerts)
+	}
+	if got := n.alerts[0]; !strings.HasPrefix(got.Title, report.StateNotSavedTitle) || strings.Count(got.Body, stateNotWritten) != 1 {
+		t.Errorf("the page sent after the failed routing save does not say so: %+v", got)
+	}
 }

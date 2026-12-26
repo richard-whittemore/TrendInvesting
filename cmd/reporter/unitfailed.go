@@ -264,7 +264,7 @@ func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []se
 		a.PublicBody += note
 	}
 	unrecorded := func() error { return nil }
-	return deliverClassified(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, every, unrecorded, policy.classified(true), true)
+	return deliverClassified(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, every, unrecorded, policy.classified(true), true, nil)
 }
 
 // notifyUnitFailed is `reporter notify-unit-failed <unit>`, run by the
@@ -737,7 +737,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	}
 	// No paging policy here: it has already routed this page above, and its
 	// senders, text and interval are the ones passed on.
-	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at)), u.record())
+	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at), nil), u.record())
 }
 
 // unitReason is the failed run's own last journal line

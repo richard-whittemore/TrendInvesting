@@ -257,9 +257,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	// stateNote is the fixed note every account page of the firing carries
 	// once a state write failed: the first failure sets it, and noted reads
-	// it at each page, so every page after a failed save says so, whichever
-	// save it was (ADR 0019, "Alerting": a page is never withheld, and a
-	// state that cannot be saved is said; server.md, "After a clock step").
+	// it at each send (deliverNoted), so every page after a failed save says
+	// so, whichever save it was, a routing save or one between two channels
+	// of the same alert included (ADR 0019, "Alerting": a page is never
+	// withheld, and a state that cannot be saved is said; server.md, "After
+	// a clock step").
 	stateNote := ""
 	setNote := func(note string) {
 		if stateNote == "" {
@@ -365,12 +367,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			setNote(stateNotFlushed)
 		}
 	}
-	noted := func(a report.Alert) report.Alert {
-		if stateNote != "" {
-			return withStateNotSaved(a, stateNote)
-		}
-		return a
-	}
+	noted := func() string { return stateNote }
 	label := *accountName
 	if label == "" {
 		label = filepath.Base(*journalPath)
@@ -573,7 +570,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			continue
 		}
 		if !waiting && refused == nil {
-			if err := tellStateAtStart(group, envelopes, alerts, baselines, seen, sent, repeats, at, *repeat, stateAtStartUnits, record, stateNote); err != nil {
+			if err := tellStateAtStart(group, envelopes, alerts, baselines, seen, sent, repeats, at, *repeat, stateAtStartUnits, record, noted); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -586,13 +583,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				continue
 			}
 			current, starting := sendersFor(group, a, baselines, seen)
-			if err := deliver(current, noted(a), seen, sent, repeats, at, *repeat, record, policy); err != nil {
+			if err := deliverNoted(current, a, seen, sent, repeats, at, *repeat, record, policy, noted); err != nil {
 				failures = append(failures, err)
 			}
 			if len(starting) > 0 {
 				marked := a
 				marked.Title = report.StateAtStartTitle + a.Title
-				if err := deliver(starting, noted(marked), seen, sent, repeats, at, *repeat, record, policy); err != nil {
+				if err := deliverNoted(starting, marked, seen, sent, repeats, at, *repeat, record, policy, noted); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -842,9 +839,9 @@ func sendersFor(senders []sender, a report.Alert, baselines map[string]time.Time
 // once to each channel whose baseline follows the log's first event or
 // was corrected to zero (ADR 0019, "Alerting"; server.md, "After a clock
 // step"). Record a quiet standing too, so a later incident reaches the
-// channel only as itself. With a stateNote the standing says the reporter's
-// state could not be saved (withStateNotSaved).
-func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error, stateNote string) error {
+// channel only as itself. Once note answers, each page of the standing sent
+// after that says the reporter's state could not be saved (deliverNoted).
+func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []report.Alert, baselines map[string]time.Time, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, failedUnits []string, record func() error, note func() string) error {
 	var first time.Time
 	for _, e := range envelopes {
 		if first.IsZero() || e.EventTime.Before(first) {
@@ -880,10 +877,7 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 	// No paging policy: the standing is capital-safety, which the policy sends
 	// to every channel at once (alerts-and-dashboard.md, "Paging invariant").
 	// The caller leaves out the failed units whose own page the policy delays.
-	if stateNote != "" {
-		return deliver(due, withStateNotSaved(a, stateNote), seen, sent, repeats, at, every, record, nil)
-	}
-	return deliver(due, a, seen, sent, repeats, at, every, record, nil)
+	return deliverNoted(due, a, seen, sent, repeats, at, every, record, nil, note)
 }
 
 // withStateNotSaved is a page delivered after the reporter's state could not

@@ -2254,8 +2254,10 @@ the firing sends from the corrected start time, so a refusal logged before
 the old start time still reaches you. The same holds when any other write of
 the reporter file before or between the account's alerts fails (an expired
 receipt pruned, a channel added, a records set-aside ended, a history
-forget, a delivery record). From then on, the account's alerts and the
-state-at-start page of that firing have titles starting "Reporter state not
+forget, a paging-delay clock, a delivery record), even one between two
+channels of the same alert. From then on, the account's alerts and the
+state-at-start page of that firing, on every channel sent them after the
+failure, have titles starting "Reporter state not
 saved." and bodies that say a write to the state file failed. The firing
 fails without pinging the outside heartbeat, and the unit's failure hook
 pages separately, subject to maintenance, an earlier page for the same

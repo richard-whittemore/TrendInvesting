@@ -378,6 +378,9 @@ func TestLoadedZeroFlushFailureStillDeliversAndSaysSo(t *testing.T) {
 				t.Errorf("an ntfy page does not say the state was not saved: %q", m)
 			}
 		}
+		// Only the folder flush failed, so each page carries the flush's
+		// note and not the failed write's.
+		checkNoted(t, got, stateNotFlushed)
 		// Pushover sends no body: the title says it, and the instruction is
 		// the one the page takes without the failure.
 		do := map[string]string{}
