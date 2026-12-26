@@ -29,6 +29,7 @@ from engine_client import EngineRejected
 from engine_double import LoggedEngine
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from incomplete_read import EPISODE_SUFFIX
+from loop import AdapterLoop
 from margin_reading import MARGIN_READING_TYPE
 from relay import OUTBOX_SUFFIX, EngineUnavailable, Outbox, OutboxInvalid, PendingInput, retire_order
 from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, TOTAL_CASH, Money
@@ -809,12 +810,10 @@ def queued_retirement(input_id):
 
 
 def as_pending(entry):
-    """An outbox entry as the envelope that waits in the pending file (AdapterLoop._envelope's fields)."""
-    return {"id": entry["id"], "type": entry["event_type"], "envelope_version": 1,
-            "schema_version": entry["schema_version"], "event_time": entry["event_time"],
-            "recorded_at": "2026-10-16T20:30:00Z", "sequence": 9, "source": "adapter/ibkr",
-            "strategy_version": "boost/1.40.0+test", "configuration_hash": "0" * 64, "payload_hash": "0" * 64,
-            "payload": entry["payload"]}
+    """An outbox entry as the envelope that waits in the pending file, built as the loop builds it."""
+    loop = SimpleNamespace(_now=lambda: datetime(2026, 10, 16, 20, 30, tzinfo=timezone.utc))
+    engine_log = SimpleNamespace(next_sequence=9, strategy_version="boost/1.40.0+test", configuration_hash="0" * 64)
+    return AdapterLoop._envelope(loop, entry, engine_log)
 
 
 class UrgentInputTests(unittest.TestCase):
@@ -912,6 +911,34 @@ class UrgentInputTests(unittest.TestCase):
                 waiting = as_pending(entry)
                 del waiting[field]
                 self.assertEqual(self.verdict(waiting, "pending"), "refused")
+
+    def test_an_extra_snapshot_typed_entry_named_as_a_retirement_is_refused(self):
+        # An entry named as a retirement (relay.RETIRED_ID) is judged as a
+        # retirement only, whatever its type and payload say: one that is not
+        # one as retire_order queues it is a person's to decide (fail closed,
+        # AGENTS.md; docs/manual/ibkr-adapter.md, "The margin ratio").
+        reconciliation, snap = urgent_pair()
+        named = "order-retired:tw-paper-1:" + snap["id"]
+        recon_named = named + ":" + RECONCILIATION_TYPE
+        cases = {"snapshot": dict(snap, id=named),
+                 "reconciliation": dict(reconciliation, id=recon_named,
+                                        payload=dict(reconciliation["payload"], reconciliation_id=recon_named))}
+        for name, entry in cases.items():
+            for where in ("outbox", "pending"):
+                with self.subTest(case=name, where=where):
+                    item = as_pending(entry) if where == "pending" else entry
+                    self.assertEqual(self.verdict(item, where), "refused")
+            with self.subTest(case=name, where="drop_unsent"):
+                box, urgent = self.snapshots(urgent_pair() + [entry], None)
+                with self.assertRaises(OutboxInvalid) as stop:
+                    urgent.drop_unsent()
+                self.assertIn("cannot be judged", str(stop.exception))
+                self.assertEqual(box.load(), urgent_pair() + [entry], "nothing struck")
+
+    def test_an_entry_with_no_type_is_refused_not_a_key_error(self):
+        snap = urgent_pair()[1]
+        untyped = {k: v for k, v in snap.items() if k != "event_type"}
+        self.assertEqual(self.verdict(untyped), "refused")
 
     def test_a_non_text_id_is_never_suffix_tested(self):
         snap = urgent_pair()[1]

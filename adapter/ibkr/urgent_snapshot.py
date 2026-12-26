@@ -71,7 +71,8 @@ from collections import namedtuple
 from delivery import market_open, nyse_calendar
 from flex import _write_whole
 from margin_reading import MARGIN_READING_TYPE, _time
-from relay import LOG_INPUT, OUTBOX_FIELDS, OutboxInvalid, _committed_groups, _is_queued_retirement, _is_text
+from relay import (LOG_INPUT, OUTBOX_FIELDS, RETIRED_ID, RETIRED_TYPE, OutboxInvalid, _committed_groups,
+                   _is_queued_retirement, _is_text)
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, broker_snapshot_record, reconciliation_record
 
 log = logging.getLogger("ibkr")
@@ -109,11 +110,14 @@ def urgent_input(item, where):
     is known by its type, its ID and _record's own evidence together, never
     by its ID alone: a retirement named after one (relay._is_queued_retirement)
     is not one, and goes to the engine as any retirement does (ADR 0026,
-    amended 2026-10-22, "The adapter"). It raises UrgentIdentityUnclear, and
-    nothing else, for an item with no usable ID, one that states an extra
-    snapshot's evidence under another ID, and one that ends as an extra
-    snapshot's input does but is not one as the adapter records it: which it
-    is, is a person's to decide (fail closed, AGENTS.md;
+    amended 2026-10-22, "The adapter"). An item named or typed as a
+    retirement (relay.RETIRED_ID, relay.RETIRED_TYPE) is judged as a
+    retirement only, whatever else it states. It raises UrgentIdentityUnclear,
+    and nothing else, for an item with no usable ID or no type, one that
+    states an extra snapshot's evidence under another ID, one named or typed
+    as a retirement that is not one as retire_order queues it, and one that
+    ends as an extra snapshot's input does but is not one as the adapter
+    records it: which it is, is a person's to decide (fail closed, AGENTS.md;
     docs/manual/ibkr-adapter.md, "The margin ratio").
     """
     ident = item.get("id")
@@ -127,7 +131,7 @@ def urgent_input(item, where):
         entry = item
         whole = tuple(sorted(item)) == OUTBOX_FIELDS
     head = item.get("envelope") if where != "pending" and isinstance(item.get("envelope"), dict) else entry
-    kind = head.get("type") if head is not entry else entry["event_type"]
+    kind = head.get("type") if head is not entry else entry.get("event_type")
     payload = head.get("payload")
     payload = payload if isinstance(payload, dict) else {}
     if not ident.endswith(SENT_IDS):
@@ -136,6 +140,12 @@ def urgent_input(item, where):
                 or kind == RECONCILIATION_TYPE and _is_text(reference) and reference.endswith(SENT_IDS)):
             raise UrgentIdentityUnclear("it states an extra full snapshot's identity under an ID that is not one's")
         return False
+    if ident.startswith(RETIRED_ID) or kind == RETIRED_TYPE:
+        # Named or typed as a retirement, it is judged as one only, never as an extra snapshot's input
+        # (relay._queued_retirements: one that is not one as retire_order queues it is a person's to decide).
+        if _retirement(entry):
+            return False
+        raise UrgentIdentityUnclear("it is named or typed as a retirement but is not one as the relay queues it")
     suffix = SENT_IDS[1] if ident.endswith(SENT_IDS[1]) else SENT_IDS[0]
     if whole and len(ident) > len(suffix):
         if suffix == ID_SUFFIX and kind == BROKER_SNAPSHOT_TYPE and payload.get("as_of_close") is False and payload.get(
@@ -143,12 +153,15 @@ def urgent_input(item, where):
             return True
         if suffix != ID_SUFFIX and kind == RECONCILIATION_TYPE and payload.get("reconciliation_id") == ident:
             return True
-    try:
-        if _is_queued_retirement(entry):
-            return False
-    except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError):
-        pass  # an entry its check cannot read is no retirement as retire_order queues one
     raise UrgentIdentityUnclear("it ends as an extra full snapshot's input does but is not one as the adapter records it")
+
+
+def _retirement(entry):
+    """Whether entry is a retirement as retire_order queues one (relay._is_queued_retirement); False if unreadable."""
+    try:
+        return _is_queued_retirement(entry)
+    except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError):
+        return False  # an entry its check cannot read is no retirement as retire_order queues one
 
 
 Episode = namedtuple("Episode", "alarm alarm_at instrument sale answered")

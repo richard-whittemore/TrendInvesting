@@ -170,23 +170,28 @@ def urgent_ambiguities():
     recon = dict(id=recon_id, event_type="account.reconciliation", schema_version=1, event_time=AT,
                  payload=dict(account_id=ACCOUNT, reconciliation_id=recon_id, trigger="morning", as_of=AT,
                               unreadable=[], positions=[], total_cash=0))
+    retired_recon = "order-retired:tw-1:" + recon_id
     return {
-        # Row 6: another type under an urgent suffix.
+        # Another type under an urgent suffix (docs/manual/ibkr-adapter.md, "The margin ratio").
         "margin_reading": reading("r" + ID_SUFFIX),
         "fill": dict(reading("f" + ID_SUFFIX), event_type="execution.fill"),
         "swapped_suffix": dict(urgent, id=recon_id),
-        # Row 7b: urgent evidence under an ordinary ID.
+        # Urgent evidence under an ordinary ID.
         "evidence_snapshot": dict(urgent, id="daily-x"),
         "evidence_reconciliation": dict(recon, id="morning:1"),
-        # Row 8: the type and suffix, contradicting _record.
+        # The type and suffix, contradicting _record.
         "other_reconciliation_id": dict(recon, payload=dict(recon["payload"], reconciliation_id="morning:1")),
         "market_closed": dict(urgent, payload=dict(urgent["payload"], market_open=False)),
         "other_why": dict(urgent, payload=dict(urgent["payload"], not_as_of_close="a later fill")),
         "bare_suffix": dict(urgent, id=ID_SUFFIX),
         "with_run": dict(urgent, run=fixtures.RUN),
-        # Row 11: a retirement named after one that retire_order would not queue.
+        # A retirement named after one that retire_order would not queue.
         "malformed_retirement": dict(reading("order-retired:tw-1:u" + ID_SUFFIX), event_type="execution.order.retired",
                                      event_time="0001-01-01T00:00:00Z"),
+        # Named as a retirement but typed and filled as an extra snapshot's input: judged as a retirement only.
+        "retirement_named_snapshot": dict(urgent, id="order-retired:tw-1:u" + ID_SUFFIX),
+        "retirement_named_reconciliation": dict(recon, id=retired_recon,
+                                                payload=dict(recon["payload"], reconciliation_id=retired_recon)),
     }
 
 
@@ -273,9 +278,9 @@ class StartTests(unittest.TestCase):
         self.refused("daily", "outbox")
 
     def test_an_ambiguous_urgent_entry_is_refused_at_start(self):
-        # Rows 6, 7b, 8 and 11 of the extra snapshot's identity: refused
-        # before resume, either drop or any send, with an unsent margin
-        # reading kept beside it.
+        # An entry whose extra-snapshot identity is unclear is refused before
+        # resume, either drop or any send, with an unsent margin reading kept
+        # beside it (docs/manual/ibkr-adapter.md, "The margin ratio").
         for name, entry in urgent_ambiguities().items():
             for where in ("outbox", "pending", "pending_struck"):
                 if name == "with_run" and where != "outbox":
@@ -290,8 +295,9 @@ class StartTests(unittest.TestCase):
                     self.refused(_shown(entry["id"]), "pending" if where != "outbox" else "outbox", "cannot be judged")
 
     def test_an_ambiguous_urgent_entry_in_a_move_stops_before_resume(self):
-        # Row 9: a staged line carries its batch's run, so a suffixed one is
-        # never _record's; judged in both copies before delivery.resume.
+        # A staged line carries its batch's run, so a suffixed one is never
+        # _record's; judged in both copies before delivery.resume
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
         for in_outbox in (True, False):
             with self.subTest(in_outbox=in_outbox):
                 loop = self.fresh()
@@ -310,9 +316,27 @@ class StartTests(unittest.TestCase):
             self.assertIsNone(outbox_guard._problem(test_urgent.as_pending(entry), "pending"))
         loop.close()
 
+    def test_a_pending_retirement_named_after_an_extra_snapshot_is_asked_again_once(self):
+        # A retirement named after an extra snapshot's input goes to the
+        # engine as any retirement does: one a stop left awaiting its reply is
+        # asked for again byte for byte at the restart, never struck unsent
+        # (ADR 0027 section 4; docs/manual/ibkr-adapter.md, "The margin ratio").
+        for present in (True, False):
+            with self.subTest(outbox_copy=present):
+                loop = self.fresh()
+                retirement = test_urgent.queued_retirement(test_urgent.urgent_pair()[1]["id"])
+                envelope = self.waiting(retirement)
+                if present:
+                    loop.outbox.append(retirement)
+                loop.start()
+                asked = [e for e in self.engine.received if e["id"] == retirement["id"]]
+                self.assertEqual(asked, [envelope])
+                self.assertEqual(loop.outbox.load(), [])
+                loop.close()
+
     def test_pending_with_no_usable_id_beside_an_urgent_pair_stops_first(self):
-        # Row 10, the loop: the pending-ID refusal stops before either drop,
-        # the pair kept byte for byte.
+        # The pending-ID refusal stops before either drop, the pair kept byte
+        # for byte (docs/manual/ibkr-adapter.md, "The margin ratio").
         for ident in (None, "", 5, True, [], {}):
             with self.subTest(ident=ident):
                 loop = self.fresh()

@@ -401,7 +401,13 @@ summary is no longer used.
   input does but is not one as the adapter records it". So is an input that
   states an extra snapshot's own reason or reconciliation ID under any
   other ID ("states an extra full snapshot's identity under an ID that is
-  not one's"). Every such staged line is refused, since a staged line
+  not one's"). An input with such an ending whose ID is named as a
+  retirement (`order-retired:`), or whose type is a retirement's, is judged
+  as a retirement only, whatever else it states: one that is not a
+  retirement exactly as the adapter queues one is refused as "cannot be
+  judged: it is named or typed as a retirement but is not one as the relay
+  queues it", and never dropped as an extra snapshot's input. Every such
+  staged line is refused, since a staged line
   carries its batch's run and the adapter never stages one. The same rule
   decides what the clean-up drops, so an input it would drop by mistake
   stops the adapter instead. These checks read the exact field names; the
