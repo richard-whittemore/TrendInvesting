@@ -6,7 +6,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"math"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -127,5 +130,60 @@ func TestCashAccountRunReplays(t *testing.T) {
 	}
 	if d := replay.Equivalent(decisions, replayed); d != nil {
 		t.Fatalf("replay diverged: %+v", d)
+	}
+}
+
+// TestCashAccountBudgetExcludesUnsettledProceeds: after February's sells
+// fill, a buy-only decision inside the settlement window is budgeted from
+// total cash less the fills' gross rounded up to the cent, capped by settled
+// cash when the snapshot reads it, and from total cash once the window has
+// passed (ADR 0026, amendment of 2026-12-25, "Budget" and "Settlement
+// window"). Figures are synthetic.
+func TestCashAccountBudgetExcludesUnsettledProceeds(t *testing.T) {
+	r := simulateMomentum(t, momentumOptions{mutate: cashAccount})
+	var first, last time.Time
+	u := new(big.Rat)
+	for _, e := range ofType(r.venue, event.FillEventType) {
+		var f event.TargetWeightFillPayload
+		decode(t, e, &f)
+		if f.Side != event.OrderSideSell {
+			continue
+		}
+		gross := new(big.Rat).Mul(new(big.Rat).SetInt64(f.Quantity), new(big.Rat).SetFloat64(f.Price))
+		cents := new(big.Rat).Mul(gross, big.NewRat(100, 1))
+		c := new(big.Int).Quo(cents.Num(), cents.Denom())
+		if new(big.Rat).SetInt(c).Cmp(cents) < 0 {
+			c.Add(c, big.NewInt(1))
+		}
+		u.Add(u, new(big.Rat).SetFrac(c, big.NewInt(100)))
+		if first.IsZero() || f.FilledAt.Before(first) {
+			first = f.FilledAt
+		}
+		if f.FilledAt.After(last) {
+			last = f.FilledAt
+		}
+	}
+	unsettled, _ := u.Float64()
+	if unsettled <= 0 {
+		t.Fatal("the run journalled no sell fill")
+	}
+	const total = 100000.0
+	within := first.Add(event.CashAccountSettlementWindow)
+	if got := r.handler.MomentumBudgetCash(event.AccountCashSnapshotPayload{TotalCash: total, AsOf: within}); math.Abs(got-(total-unsettled)) > 1e-6 {
+		t.Errorf("budget inside the window %.4f, want total less U %.4f", got, total-unsettled)
+	}
+	// Exact fit against one cent short: settled cash a cent below total
+	// less U caps the budget; a cent above leaves total less U.
+	for _, d := range []float64{-0.01, 0.01} {
+		settled := total - unsettled + d
+		want := min(total-unsettled, settled)
+		got := r.handler.MomentumBudgetCash(event.AccountCashSnapshotPayload{TotalCash: total, SettledCash: &settled, AsOf: within})
+		if math.Abs(got-want) > 1e-6 {
+			t.Errorf("settled %.4f: budget %.4f, want %.4f", settled, got, want)
+		}
+	}
+	after := last.Add(event.CashAccountSettlementWindow + time.Nanosecond)
+	if got := r.handler.MomentumBudgetCash(event.AccountCashSnapshotPayload{TotalCash: total, AsOf: after}); got != total {
+		t.Errorf("budget a nanosecond past the window %.4f, want total %.4f", got, total)
 	}
 }

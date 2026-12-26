@@ -69,4 +69,13 @@ func TestCashAccountSkipsBuysBesideASellHeldByWorkingSells(t *testing.T) {
 	if r.cashAccountSkips(b, orderplan.IRAPlan{Buys: []event.OrderPlannedPayload{buy}, Skipped: []event.OrderSkippedPayload{{Side: event.OrderSideBuy}}}, nil) {
 		t.Error("a buy-only plan with non-negative cash skipped its buy phase")
 	}
+	// A sell skipped for rounding to nothing sold nothing and is not held by
+	// a working sell: the note names only planned, working and held sells.
+	for _, reason := range []string{event.OrderSkippedBelowIncrement, event.OrderSkippedBelowOneShare} {
+		b = &emissions{h: h, at: at}
+		small := event.OrderSkippedPayload{Side: event.OrderSideSell, Reason: reason}
+		if r.cashAccountSkips(b, orderplan.IRAPlan{Buys: []event.OrderPlannedPayload{buy}, Skipped: []event.OrderSkippedPayload{small}}, nil) {
+			t.Errorf("a plan whose only sell was skipped %s skipped its buy phase", reason)
+		}
+	}
 }

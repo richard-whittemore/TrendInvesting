@@ -1101,8 +1101,8 @@ func (r *momentumRun) cash(s event.AccountCashSnapshotPayload) float64 {
 // cashAccountSkips applies the cash-account rule at a decision (ADR 0026,
 // amendment of 2026-12-25): a snapshot reading negative total or settled
 // cash plans no buy (negative-cash), and a rebalance that sells, or meets
-// sells still working, plans no buy phase (cash-account-sold). Each planned
-// buy is recorded skipped, so none disappears silently; sells are never held
+// sells still working or skipped as held by working sells, plans no buy
+// phase (cash-account-sold). Each planned buy is recorded skipped, so none disappears silently; sells are never held
 // back. It reports whether the buy phase was skipped.
 func (r *momentumRun) cashAccountSkips(b *emissions, plan orderplan.IRAPlan, working map[string]int64) bool {
 	if r.exec.CashRule != event.CashRuleCashAccount || len(plan.Buys) == 0 {
@@ -1113,7 +1113,9 @@ func (r *momentumRun) cashAccountSkips(b *emissions, plan orderplan.IRAPlan, wor
 	switch {
 	case s.TotalCash < 0 || (s.SettledCash != nil && *s.SettledCash < 0):
 		reason = event.OrderSkippedNegativeCash
-	case len(plan.Sells) > 0 || len(working) > 0 || slices.ContainsFunc(plan.Skipped, func(p event.OrderSkippedPayload) bool { return p.Side == event.OrderSideSell }):
+	case len(plan.Sells) > 0 || len(working) > 0 || slices.ContainsFunc(plan.Skipped, func(p event.OrderSkippedPayload) bool {
+		return p.Side == event.OrderSideSell && p.Reason == event.OrderSkippedHeldByWorkingSells
+	}):
 		reason = event.OrderSkippedCashAccountSold
 	default:
 		return false

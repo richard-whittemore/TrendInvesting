@@ -225,7 +225,11 @@ section 5; ADR 0026, point 2):
    snapshot (rounded up to the cent, no commission taken off), and never
    more than the settled cash when IBKR sends it. A snapshot with negative
    cash buys nothing (`negative-cash`). Sells are never held back. A
-   `mode: live` Momentum configuration must state `account_type`, and
+   `mode: live` Momentum configuration must state `account_type`. That
+   field is your declaration of the account's type: neither the engine nor
+   the adapter checks it against the type IBKR reports, so a Cash-type
+   account written as `margin` runs on `total-cash` with none of this
+   protection. Check the type at IBKR before you write it. Also,
    `mode: live` with `cash-account` is refused at load until sales this run
    cannot see (a previous run's, a hand sale, a Flex-only sale) are covered.
    Until a later slice, the adapter's cash limit refuses every buy under
