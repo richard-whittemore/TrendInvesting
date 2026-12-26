@@ -2860,7 +2860,23 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   could not deliver, a firing retries the page. It never reminds or holds back
   the heartbeat. A firing that sees it `active (exited)` after a successful
   load resolves the incident; this is the normal state of its oneshot with
-  `RemainAfterExit=yes`. Fix the rules and load the guard as described under
+  `RemainAfterExit=yes`. Any other state keeps the incident open: `inactive`
+  (stopped, or never loaded) is not evidence that the rules loaded, so,
+  unlike a job, the guard is never resolved by being inactive. The same holds
+  if the guard is listed under `-units` instead. While its incident is kept
+  this way, each firing logs `reporter: ti-gateway-guard.service is <state>
+  (<substate>) and not active (exited): its incident is kept open`. An
+  incident already resolved, whose close one channel has yet to take, is not
+  kept open: its close is retried at each firing whatever the guard's state,
+  and no such line is logged for it. A guard
+  failure held by a maintenance window is paged at the first firing after the
+  window closes unless the guard is `active (exited)` by then; a guard stopped
+  meanwhile does not silence it, and a channel that missed that page is sent
+  it again at each later firing until it takes it. A held failure the guard
+  recovered from (`active (exited)`) inside the window is over even if the
+  guard is stopped afterwards: the firing after the window logs `held during
+  maintenance and recovered: ti-gateway-guard.service (<window end>)`, pages
+  nothing and keeps no incident open, and a later failure pages as its own. Fix the rules and load the guard as described under
   "The server's own guard on the Gateway's ports".
 - The reason is the failed run's own last journal line. A run that wrote
   nothing (a start systemd refused, such as a missing `run.env`) is explained
@@ -2882,7 +2898,11 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   state-at-start page is separate: it can still name a failed unit whose
   answer was usable. For a unit that is only resolved (the data job, the Flex reader,
   the port guard), such an answer is logged and retried at the next firing,
-  keeps its page, and holds back nothing. The page of a unit that was not
+  keeps its page, and holds back nothing. The log line names the unit and,
+  for a page or a resolve that could not be delivered, which of the two:
+  `reporter: a resolve-only unit's (a job's or the Gateway port guard's)
+  page or resolve could not be completed and is retried at the next firing:
+  <unit>: page: ...`. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
   the same failure recorded, after the firing started is left for the next
   firing, so a unit that fails again while a firing runs keeps its failure record
