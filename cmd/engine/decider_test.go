@@ -323,6 +323,16 @@ func awaitGoroutineID(t *testing.T, ch <-chan goroutineIDResult) int {
 	}
 }
 
+// isBlockedOnMutexHeader reports whether a goroutine-dump header line belongs
+// to goroutine id and names a sync.Mutex.Lock wait state. The ID is parsed
+// rather than matched as a literal prefix because the runtime prints
+// "goroutine N gp=... m=... [" instead of "goroutine N [" at traceback levels
+// of 2 and above (GOTRACEBACK=system or crash).
+func isBlockedOnMutexHeader(header string, id int) bool {
+	got, err := parseGoroutineID(header)
+	return err == nil && got == id && strings.Contains(header, " [") && strings.Contains(header, "sync.Mutex.Lock")
+}
+
 // awaitBlockedOnMutex returns once the goroutine with the given ID is parked
 // acquiring a sync.Mutex and the first frame below the sync and runtime
 // frames is one whose function name contains frame. Tying the match to the
@@ -336,7 +346,6 @@ func awaitGoroutineID(t *testing.T, ch <-chan goroutineIDResult) int {
 func awaitBlockedOnMutex(t *testing.T, id int, frame string) {
 	t.Helper()
 	deadline := time.Now().Add(testWaitBound(t))
-	prefix := fmt.Sprintf("goroutine %d [", id)
 	for {
 		var dump strings.Builder
 		if err := pprof.Lookup("goroutine").WriteTo(&dump, 2); err != nil {
@@ -344,7 +353,7 @@ func awaitBlockedOnMutex(t *testing.T, id int, frame string) {
 		}
 		for _, stack := range strings.Split(dump.String(), "\n\n") {
 			lines := strings.Split(stack, "\n")
-			if !strings.HasPrefix(lines[0], prefix) || !strings.Contains(lines[0], "sync.Mutex.Lock") {
+			if !isBlockedOnMutexHeader(lines[0], id) {
 				continue
 			}
 			for _, line := range lines[1:] {
@@ -1071,5 +1080,27 @@ func TestParseGoroutineIDToleratesExtraHeaderFields(t *testing.T) {
 	}
 	if _, err := parseGoroutineID("not a stack"); err == nil {
 		t.Error("parseGoroutineID accepted a header that is not a goroutine line")
+	}
+}
+
+func TestIsBlockedOnMutexHeaderToleratesExtraHeaderFields(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		id     int
+		want   bool
+	}{
+		{"goroutine 42 [sync.Mutex.Lock]:", 42, true},
+		{"goroutine 42 [sync.Mutex.Lock, 2 minutes]:", 42, true},
+		{"goroutine 42 gp=0xc000102000 m=nil [sync.Mutex.Lock]:", 42, true},
+		{"goroutine 42 gp=0xc000102000 m=3 mp=0xc000100008 [sync.Mutex.Lock, 1 minutes]:", 42, true},
+		{"goroutine 42 [running]:", 42, false},
+		{"goroutine 42 gp=0xc000102000 m=nil [chan receive]:", 42, false},
+		{"goroutine 4 [sync.Mutex.Lock]:", 42, false},
+		{"goroutine 421 gp=0xc000102000 m=nil [sync.Mutex.Lock]:", 42, false},
+		{"not a stack", 42, false},
+	} {
+		if got := isBlockedOnMutexHeader(tc.header, tc.id); got != tc.want {
+			t.Errorf("isBlockedOnMutexHeader(%q, %d) = %v, want %v", tc.header, tc.id, got, tc.want)
+		}
 	}
 }
