@@ -3018,16 +3018,19 @@ class RetireTests(unittest.TestCase):
         # ADR 0026, note of 2026-12-26: a queued retirement is matched on the
         # relay's own record before IBKR is read; anything outside the table
         # stops for a person with nothing read, sent or struck.
-        def decide(decision, input_id):
-            return lambda: self.pending.record_decision({
+        def decide(decision, input_id, **more):
+            return lambda: self.pending.record_decision(dict({
                 "client_order_id": "tw-1", "decision": decision, "input_id": input_id, "reason": "by hand",
-                "at": "2026-10-17T13:40:00Z", "session_date": "2026-10-17"})
+                "at": "2026-10-17T13:40:00Z", "session_date": "2026-10-17"}, **more))
         cases = (
             ("retired_never_sent_read", [], "read"),
             ("at_broker_decision_stops", [decide("at-broker", "session:0")], "stop"),
             ("retired_marked_at_broker", [lambda: self.pending.mark("tw-1", "at-broker")], "stop"),
             ("owners_sent_part_way", [decide("sent", None), lambda: self.pending.mark("tw-1", "at-broker")], "stop"),
             ("last_decision_never_sent", [decide("never-sent", "session:0")], "invalid"),
+            # A never-sent decision carrying the ended run's log is a
+            # settle-ended-run a stop left part way: the message names the way on.
+            ("settlement_left_part_way", [decide("never-sent", "session:0", log="/state/engine-1.log")], "invalid"),
             ("mark_sent", [lambda: self.pending.mark("tw-1", "sent")], "invalid"),
         )
         for name, changes, outcome in cases:
@@ -3050,9 +3053,17 @@ class RetireTests(unittest.TestCase):
                     self.assertEqual(reads, [], "the record wins: no read")
                     self.assertEqual(self.pending.handovers(), {"tw-1": "at-broker"})
                 else:
-                    with self.assertRaises(HandoverRecordInvalid):
+                    with self.assertRaises(HandoverRecordInvalid) as caught:
                         relay.check_queued_retirement(entry)
                     self.assertEqual(reads, [])
+                    message = str(caught.exception)
+                    self.assertIn("does not match it to one order and its retiring input", message)
+                    self.assertIn("leave the adapter stopped, change no file", message)
+                    way_on = "run relay.py settle-ended-run again for /state/engine-1.log to finish the settlement"
+                    if name == "settlement_left_part_way":
+                        self.assertIn(way_on, message)
+                    else:
+                        self.assertNotIn("settle-ended-run", message)
                 self.assertEqual(Path(self.outbox.path).read_bytes(), before, "never struck by the check")
 
     def test_an_order_whose_session_is_over_is_retired_by_the_relay_which_goes_on(self):

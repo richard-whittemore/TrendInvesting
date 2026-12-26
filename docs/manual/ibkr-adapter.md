@@ -1700,10 +1700,17 @@ adapter checks it again:
   order due, and the third outside the nightly window stops the adapter for
   a person. While it is held, every entry behind it waits too (fills and
   reports included). Only a read kept in full resets the cut-off count.
+  A hold because the link went, was not reconciled, or changed during the
+  read is not counted at all: it lasts until a reconcile and a read both
+  complete, with no stop of its own, so a link that keeps changing under
+  every read holds the retirement, and everything behind it, for as long as
+  it does. The link's own alerts and the reconcile's cut-off count are what
+  tell you.
 - If IBKR shows the order (an open row of any status, `Cancelled` included,
   or only an execution today), the adapter records it at the broker, keeps
   the retirement queued and unsent, and stops. Every later start reaches it
-  first and stops again, whatever IBKR shows then, until you run
+  first, ahead of any fill or report recorded behind it, and stops again,
+  with none of them delivered, whatever IBKR shows then, until you run
   `relay.py resolve <pending> <order> --sent`, which strikes off every
   retirement of the order.
 - If IBKR shows nothing, it is sent once, as before.

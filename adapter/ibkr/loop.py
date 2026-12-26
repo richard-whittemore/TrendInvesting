@@ -3096,7 +3096,13 @@ class AdapterLoop:
 
         The input stays on disk awaiting its reply and is asked for again
         (_settle_waiting) once the link is back and reconciled, whether it
-        was being sent by a step or by the start (ADR 0025 point 5).
+        was being sent by a step or by the start (ADR 0025 point 5). A
+        queued retirement has no input saved: it stays in the outbox, unsent,
+        with every entry behind it, and is checked at IBKR again by the next
+        _drain once the link is reconciled. Only a cut-off read counts
+        towards RECONCILE_CUTOFFS (_order_due_cut_off); a hold for a link
+        that went, was not reconciled or changed during the read is not
+        counted, and lasts until a reconcile and a read both complete.
         """
         if isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing:
             self._order_due_cut_off(err)
@@ -3151,6 +3157,10 @@ class AdapterLoop:
         stays counted until a read for the order due completes, so a
         Gateway that never ends that read stops the adapter for a person
         (ReconcileIncomplete; fail closed and tell a person, AGENTS.md).
+        For a queued retirement no input is saved: it stays in the outbox,
+        unsent, and is checked again by the next _drain once the link is
+        reconciled; a kept read for it (_order_due_read) also ends the run
+        of cut-offs.
         An unended open-order list carries no request ID, so the link is
         made again first (_read_again_unended). Inside the nightly restart
         window the read waits through it at once, as a reconcile's does.

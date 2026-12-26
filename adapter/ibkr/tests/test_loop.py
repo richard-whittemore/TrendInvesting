@@ -3121,19 +3121,37 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), outbox, "the retirement is kept, unsent")
         self.assertEqual(PendingInput(self.pending).handovers(), {"tw-paper-1": "at-broker"})
         self.assertEqual([d.get("input_id") for d in self.at_broker_decisions()], [input_id])
+        return loop
 
     def test_a_queued_retirement_is_checked_at_ibkr_before_it_is_sent(self):
+        # Every case shows the order only from the check's own read on
+        # (ShowsOnTheRelaysRead): the start's reconcile read showed nothing,
+        # so a check that judged the reconcile's read would send it.
         cases = {"open": ("open", "plain", "session:0"), "cancelled_row": ("cancelled_row", "plain", "session:0"),
                  "execution_only": ("execution_only", "plain", "session:0"),
                  "input_named": ("open", "input_named", "session:0"), "both_forms": ("open", "both_forms", "session:0"),
-                 "input_less": ("open", "plain", None), "stale_reconcile_read": ("open", "plain", "session:0")}
+                 "input_less": ("open", "plain", None)}
         for name, (show, form, input_id) in cases.items():
             with self.subTest(case=name):
                 self.setUp()
                 outbox = self.queue_cleared_retirement(input_id, form)
                 fake = ShowsOnTheRelaysRead("tw-paper-1", show)
                 fake.summary = list(SUMMARY)
-                self.assert_stops_at_it(fake, outbox, input_id)
+                loop = self.assert_stops_at_it(fake, outbox, input_id)
+                self.assertNotIn("tw-paper-1", {r.client_order_id for r in loop._last_broker.open_orders}
+                                 | {r.client_order_id for r in loop._last_broker.executions},
+                                 "the reconcile's read showed nothing: the stop came from the check's own read")
+                if form == "both_forms":
+                    # The owner's --sent strikes every retirement of the
+                    # order, in either form (ADR 0026, note of 2026-12-26).
+                    self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
+                                                 "IBKR shows it working"]), 0)
+                    self.assertEqual(self.queued_retirements(), [])
+                    loop = self.loop()
+                    loop.start()
+                    self.settle(loop, steps=5)
+                    loop.close()
+                    self.assertEqual(self.delivered_retirements(), [])
         with self.subTest(case="nothing_shown"):
             self.setUp()
             self.queue_cleared_retirement()
@@ -3264,11 +3282,46 @@ class LoopTests(unittest.TestCase):
             while not calls:
                 loop.step()
             self.assertEqual(self.delivered_retirements(), [])
-            self.assertEqual(loop._order_due_cutoffs, 1, "a discarded read leaves the cut-off counted")
+            self.assertEqual(loop._order_due_cutoffs, 1, "a check held before its read leaves the cut-off counted")
             self.settle(loop, steps=10)
             loop.close()
             self.assertEqual(self.delivered_retirements(), ["order-retired:tw-paper-1"])
             self.assertEqual(loop._order_due_cutoffs, 0, "reset by the read kept")
+        with self.subTest(case="cutoff_count_kept_through_a_read_the_link_changed_under"):
+            # A read that completes on a link that changed under it is
+            # discarded after it is made, and it too leaves the cut-offs
+            # counted (RECONCILE_CUTOFFS; ADR 0025 point 5).
+            self.setUp()
+            self.queue_cleared_retirement()
+            fake, loop = self.order_due_read()
+            loop.step()
+            self.assertEqual((loop._order_due_cutoffs, loop._reconcile_cutoffs), (1, 1))
+            real_check = loop.relay.check_queued_retirement
+            real_read = loop_module.collect_broker_orders
+            calls = []
+
+            def changed_under(conn):
+                broker = real_read(conn)
+                conn.link_changes += 1
+                return broker
+
+            def link_changed_first(entry):
+                calls.append(entry["id"])
+                if len(calls) > 1:
+                    return real_check(entry)
+                with mock.patch.object(loop_module, "collect_broker_orders", changed_under):
+                    return real_check(entry)
+            loop.relay.check_queued_retirement = link_changed_first
+            while not calls:
+                loop.step()
+            self.assertEqual(self.delivered_retirements(), [])
+            self.assertTrue(loop.conn.needs_reconciliation, "the read is discarded")
+            self.assertEqual((loop._order_due_cutoffs, loop._reconcile_cutoffs), (1, 1),
+                             "a read discarded after it is made leaves the cut-offs counted")
+            self.settle(loop, steps=10)
+            loop.close()
+            self.assertEqual(self.delivered_retirements(), ["order-retired:tw-paper-1"])
+            self.assertEqual((loop._order_due_cutoffs, loop._reconcile_cutoffs), (0, 0), "reset by the read kept")
         with self.subTest(case="nightly_window"):
             self.setUp()
             self.received = datetime(2026, 11, 18, 5, 30, tzinfo=timezone.utc)
@@ -3369,6 +3422,17 @@ class LoopTests(unittest.TestCase):
                                                           order_type="LMT", lmt_price=401.5),
                                      SimpleNamespace(status="Submitted"))]
             self.assert_stops_at_it(fake, outbox, "session:0")
+        # A report on the order recorded behind the kept retirement waits
+        # behind it too: the start reaches the retirement first and stops,
+        # with neither delivered (docs/manual/ibkr-adapter.md).
+        Outbox(self.pending + OUTBOX_SUFFIX).append({
+            "id": "ibkr:execution.order.lifecycle:behind", "event_type": LIFECYCLE_TYPE, "schema_version": 2,
+            "event_time": "2026-10-16T20:31:00Z",
+            "payload": {"client_order_id": "tw-paper-1", "status": "canceled", "occurred_at": "2026-10-16T20:31:00Z"}})
+        behind = Path(self.pending + OUTBOX_SUFFIX).read_bytes()
+        self.assert_stops_at_it(self.gateway(), behind, "session:0")
+        self.assertEqual([e["type"] for e in self.engine.received if e["type"] == LIFECYCLE_TYPE], [],
+                         "the report behind the kept retirement is not delivered")
 
     def test_a_queued_retirement_found_at_ibkr_is_settled_by_sent_with_no_input_waiting(self):
         outbox = self.queue_cleared_retirement()
@@ -3525,7 +3589,16 @@ class LoopTests(unittest.TestCase):
 
         def mark_handing_over(pending):
             pending.mark("tw-paper-1", "handing-over")
-        for change in (malformed, no_decision, other_input, last_decision_resend, mark_handing_over):
+        # The shape is checked first (OutboxInvalid); a well-formed entry the
+        # record does not match is refused by the closed table
+        # (HandoverRecordInvalid). Each stops at the check itself, after the
+        # start's reconcile (three open-order reads) and before any read of
+        # its own.
+        not_a_retirement = (OutboxInvalid, "is named or typed as a retirement but is not one")
+        not_matched = (HandoverRecordInvalid, "does not match it to one order and its retiring input")
+        for change, (error, text) in ((malformed, not_a_retirement), (no_decision, not_matched),
+                                      (other_input, not_matched), (last_decision_resend, not_matched),
+                                      (mark_handing_over, not_matched)):
             with self.subTest(case=change.__name__):
                 self.setUp()
                 self.queue_cleared_retirement()
@@ -3533,15 +3606,17 @@ class LoopTests(unittest.TestCase):
                 outbox = Path(self.pending + OUTBOX_SUFFIX).read_bytes()
                 loop = self.loop()
                 try:
-                    with self.assertRaises((OutboxInvalid, HandoverRecordInvalid)):
+                    with self.assertRaises(error) as caught:
                         loop.start()
                         self.settle(loop, steps=5)
                 finally:
                     loop.close()
+                self.assertIn(text, str(caught.exception))
+                self.assertIn("leave the adapter stopped, change no file", str(caught.exception))
                 self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), outbox)
                 self.assertEqual(self.delivered_retirements(), [])
-                self.assertLessEqual(self.fake.calls.count(("req_all_open_orders",)), 3,
-                                     "nothing is read at IBKR at the check")
+                self.assertEqual(self.fake.calls.count(("req_all_open_orders",)), 3,
+                                 "nothing is read at IBKR at the check")
         with self.subTest(case="damaged_decisions"):
             # A decisions file that cannot be read stops the start before
             # anything is drained (already so before this check).
