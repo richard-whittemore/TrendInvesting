@@ -191,6 +191,7 @@ func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
 		{"snapshot-unreadable", true},
 		{"snapshot-record-unread", true},
 		{"close-reading-failed", true},
+		{"history-blocked", true},
 		{report.KindUnitFailed, false},
 		{report.KindGatewayLoggedOut, false},
 		{report.KindStateAtStart, false},

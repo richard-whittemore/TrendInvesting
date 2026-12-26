@@ -10,7 +10,8 @@ package report
 // refusal), a Halted or Degraded account, a reconciliation that did not
 // match, a decision withheld, an order the venue did not acknowledge, a sale
 // that failed or must be made by hand, a margin alarm, a broker snapshot that
-// could not be read, or one of whose values could not, a momentum sell that
+// could not be read, or one of whose values could not, a listing that blocks
+// approval from the history, a momentum sell that
 // ended without filling in full (ADR 0026, amendment of 2026-12-05) and one
 // held back for shares counted as being sold (its point 2.5) all
 // concern the money and wait for no one (AGENTS.md, rule 5; ADR 0019,
@@ -18,7 +19,7 @@ package report
 var NeverHeld = []Kind{
 	KindRefusal, KindHalted, KindDegraded, KindReconciliation, KindWithheld, KindUnacknowledged,
 	KindSaleFailed, KindSaleByHand, KindMarginAlarm, KindSellEnded, KindSellHeldBack,
-	KindSnapshotUnreadable, KindSnapshotRecordUnread,
+	KindSnapshotUnreadable, KindSnapshotRecordUnread, KindHistoryBlocked,
 }
 
 // heldDuringMaintenance lists the only kinds eligible for a hold.

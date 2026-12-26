@@ -822,6 +822,8 @@ var blockedLines = []string{
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|unknown-working-sell",
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|non-positive-broker-values",
 	"%s: sale of %s withheld, check IBKR by orderRef first (%s)|synthetic",
+	"%s: approval from this history is blocked, check IBKR by orderRef first",
+	"%s: state at reporter start (approval from this history is blocked): %s",
 }
 
 // fallbackLines are the lines that are the fallback alone, which places no
@@ -1138,6 +1140,30 @@ func TestTheEveryAlertOpenerIsOneSentenceWithNoSaleAndFailsClosed(t *testing.T) 
 	for _, want := range []string{"or you cannot read them all", "place no order", "cancel nothing", "start no fresh run", "never resume a stopped run", "or start the engine or the adapter", "by orderRef", "\"check IBKR by orderRef first\""} {
 		if !strings.Contains(opener, want) {
 			t.Errorf("the opener lacks %q: %q", want, opener)
+		}
+	}
+}
+
+// TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine: the page a listing
+// that blocks the history raises, and the state at reporter start that names
+// such a block, take the blocked line alone, with no stop: a running engine
+// is unchanged by the block and a stop would strand its own protective sale
+// (ADR 0019, amended 2026-10-17, reading 4; docs/manual/restart.md, "A
+// listing that could name the sale"). Behind StateAtStartTitle the same holds.
+func TestTheBlockedHistoryPagesPhoneLineIsTheBlockedLine(t *testing.T) {
+	const want = "Approval from this history is blocked: place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run; read the full alert on your private ntfy server or the dashboard, check IBKR's open orders and executions by orderRef for every order reference it gives, and raise it (docs/manual/restart.md)."
+	cases := map[string]string{
+		"joint: approval from this history is blocked, check IBKR by orderRef first":       "%s: approval from this history is blocked, check IBKR by orderRef first",
+		"joint: state at reporter start (approval from this history is blocked): Degraded": "%s: state at reporter start (approval from this history is blocked): %s",
+	}
+	for title, format := range cases {
+		for _, shown := range []string{title, StateAtStartTitle + title} {
+			if got := matchFormat(strings.TrimPrefix(shown, StateAtStartTitle)); got != format {
+				t.Errorf("%q matches %q, want %q", shown, got, format)
+			}
+			if got := WhatToDo(shown); got != want {
+				t.Errorf("%q: phone line\n%s\nwant\n%s", shown, got, want)
+			}
 		}
 	}
 }
