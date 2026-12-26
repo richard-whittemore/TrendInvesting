@@ -53,7 +53,7 @@ func TestTheSummarySaysARetiredOrderWasNeverSent(t *testing.T) {
 			p.Reason, p.RetiredBy = reason, by
 			s.retired(p)
 			got, text := summaryText(t, s, "2024-01-02")
-			if want := "tw-a buy 9 SPY limit 101.00: retired without being sent (" + reason + ")\n"; !contains(text, want) {
+			if want := "tw-a buy 9 SPY limit 101.00: " + boostRetired + " (" + reason + ")\n"; !contains(text, want) {
 				t.Errorf("summary lacks %q:\n%s", want, text)
 			}
 			if len(got.Orders) != 1 || got.Refusals != 0 || got.RejectedInputs != 0 {
@@ -100,7 +100,7 @@ func TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded(t *testing.T) {
 	if _, text := summaryText(t, s, "2024-01-02"); text != report.RenderText(before) || !contains(text, "released (send requested)") {
 		t.Errorf("a later retirement changed the release day's summary:\n%s", text)
 	}
-	if _, text := summaryText(t, s, "2024-01-03"); !contains(text, "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)") {
+	if _, text := summaryText(t, s, "2024-01-03"); !contains(text, "tw-a buy 9 SPY limit 101.00: "+boostRetired+" (session over)") {
 		t.Errorf("the day it is recorded does not list it:\n%s", text)
 	}
 	if got, _ := summaryText(t, s, "2024-01-04"); len(got.Orders) != 0 {
@@ -190,7 +190,7 @@ func TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent(t *testing.T) {
 // the order was not sent. The day the retirement is recorded says both facts;
 // a report of a later day is that day's, and never changes it.
 func TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent(t *testing.T) {
-	const unsent = "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n"
+	const unsent = "tw-a buy 9 SPY limit 101.00: " + boostRetired + " (session over)\n"
 	const contradicted = "tw-a buy 9 SPY limit 101.00: released (send requested) (retired as session over, but IBKR reported on it: check IBKR)\n"
 	for name, reportOn := range map[string]func(*stream, event.OrderReleasedPayload, time.Time){
 		"submitted": func(s *stream, o event.OrderReleasedPayload, at time.Time) {
@@ -215,7 +215,7 @@ func TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent(t *testing.T
 				}
 				s, o := start()
 				reportOn(s, o, at.Add(time.Minute))
-				if _, text := summaryText(t, s, date); !contains(text, contradicted) || contains(text, "without being sent") {
+				if _, text := summaryText(t, s, date); !contains(text, contradicted) || saysRetired(text) {
 					t.Errorf("summary lacks %q:\n%s", contradicted, text)
 				}
 				if _, text := summaryText(t, s, next); contains(text, "tw-a") {
@@ -226,7 +226,7 @@ func TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent(t *testing.T
 				if _, text := summaryText(t, s, date); !contains(text, unsent) {
 					t.Errorf("a report of a later day changed the day:\n%s", text)
 				}
-				if got, text := summaryText(t, s, next); len(got.Orders) != 0 || contains(text, "without being sent") {
+				if got, text := summaryText(t, s, next); len(got.Orders) != 0 || saysRetired(text) {
 					t.Errorf("the next day's summary:\n%s", text)
 				}
 			})
@@ -257,7 +257,7 @@ func TestARecordOutOfPlaceNeverRefusesARetirementsSummary(t *testing.T) {
 			spoil(s, o)
 			s.retired(sessionOver(o, day(1).Add(time.Minute)))
 			for _, date := range []string{"2024-01-03", "2024-01-04"} {
-				if _, text := summaryText(t, s, date); contains(text, "without being sent") {
+				if _, text := summaryText(t, s, date); saysRetired(text) {
 					t.Errorf("%s says the order was not sent:\n%s", date, text)
 				}
 			}
@@ -274,7 +274,7 @@ func TestARetirementRecordedAgainIsListedOnce(t *testing.T) {
 	p := sessionOver(s.toSend(0, "tw-a"), day(0).Add(time.Minute))
 	s.retired(p)
 	s.add(event.OrderRetiredEventType, p.SchemaVersion(), "retired again", day(1), p)
-	if _, text := summaryText(t, s, "2024-01-02"); !contains(text, "retired without being sent (session over)") {
+	if _, text := summaryText(t, s, "2024-01-02"); !contains(text, boostRetired+" (session over)") {
 		t.Errorf("the day it was retired:\n%s", text)
 	}
 	if got, _ := summaryText(t, s, "2024-01-03"); len(got.Orders) != 0 {
@@ -294,5 +294,71 @@ func TestADryRunOrderIsNeverRetired(t *testing.T) {
 	s.retired(sessionOver(o, day(0).Add(time.Minute)))
 	if _, text := summaryText(t, s, "2024-01-02"); !contains(text, "tw-a buy 9 SPY limit 101.00: released (not sent)\n") {
 		t.Errorf("summary:\n%s", text)
+	}
+}
+
+// boostRetired is the summary's and the dashboard's status for a retired
+// order of a run that is not Momentum's: the retirement is recorded, but a
+// broker listing the summary does not read may have named the order, so the
+// line never says it was not sent and asks for the IBKR check by orderRef
+// first, as the retirement notice does (fail closed, AGENTS.md;
+// docs/manual/alerts-and-dashboard.md, "Reading the figures").
+const boostRetired = "retired, may have reached IBKR: check IBKR open orders and executions by orderRef before acting"
+
+// saysRetired reports whether a rendered summary lists any order as retired,
+// in either strategy's wording.
+func saysRetired(text string) bool { return contains(text, ": retired") }
+
+// TestOnlyMomentumsRetiredOrderIsCalledNeverSent: the status is read with the
+// summary's strategy. Momentum's says the order was retired without being
+// sent; Boost's, or one whose strategy is not given or not known, says it may
+// have reached IBKR and asks for the orderRef check, and never says it was
+// not sent (fail closed, AGENTS.md; docs/manual/order-lifecycle.md).
+func TestOnlyMomentumsRetiredOrderIsCalledNeverSent(t *testing.T) {
+	line := report.OrderLine{ClientOrderID: "tw-a", Side: event.OrderSideBuy, Quantity: 9, InstrumentID: "SPY", LimitPrice: 101,
+		Status: report.OrderRetired, Reason: event.OrderRetiredSessionOver}
+	for strategy, want := range map[string]string{
+		event.TargetWeightStrategyMomentum: "retired without being sent",
+		event.TargetWeightStrategyBoost:    boostRetired,
+		"":                                 boostRetired,
+		"another":                          boostRetired,
+	} {
+		t.Run(strategy, func(t *testing.T) {
+			if got := line.StatusText(strategy); got != want {
+				t.Errorf("status %q, want %q", got, want)
+			}
+			text := report.RenderText(report.Summary{AccountID: "joint", StrategyID: strategy, Date: "2024-01-02", Benchmark: "SPY", Orders: []report.OrderLine{line}})
+			if want := "tw-a buy 9 SPY limit 101.00: " + want + " (session over)\n"; !contains(text, want) {
+				t.Errorf("summary lacks %q:\n%s", want, text)
+			}
+			if strategy != event.TargetWeightStrategyMomentum && (contains(text, "without being sent") || contains(text, "never sent")) {
+				t.Errorf("a %q summary says the order was not sent:\n%s", strategy, text)
+			}
+		})
+	}
+}
+
+// TestARetiredSaleDatedBeforeAnAmbiguousListingKeepsTheCheck: the incident's
+// sale X is released, its retirement T applied a day later, and a broker
+// listing U that could name it without identifying it comes the day after
+// (the operator tool then refuses approval from the log; docs/manual/
+// restart.md, "A listing that could name the sale"). T's explicitly dated
+// summary lists the sale retired with the orderRef check, never as not sent;
+// U's day lists no line for it.
+func TestARetiredSaleDatedBeforeAnAmbiguousListingKeepsTheCheck(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.retiredUnsent("sale-1", "joint")
+	s.unreadableListing(2)
+	_, text := summaryText(t, s, "2024-01-03")
+	if want := "sale-1 sell 20 SPY limit 95.00: " + boostRetired + " (session over)\n"; !contains(text, want) {
+		t.Errorf("T's day lacks %q:\n%s", want, text)
+	}
+	if contains(text, "without being sent") {
+		t.Errorf("T's day says the sale was not sent:\n%s", text)
+	}
+	if got, text := summaryText(t, s, "2024-01-04"); len(got.Orders) != 0 || saysRetired(text) {
+		t.Errorf("U's day lists the sale:\n%s", text)
 	}
 }

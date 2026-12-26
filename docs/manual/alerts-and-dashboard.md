@@ -3038,11 +3038,20 @@ account or does not follow the last accepted snapshot replaces none of them.
   sent)". The engine records a release before it sends, so a release is only
   possibly sent; the summary does not yet say a broker confirmed it. A dry-run
   releases orders without sending them.
-- An order released but never sent says "retired without being sent" and the
+- An order whose retirement the engine applied is listed as retired, with the
   recorded reason: `session over` (its day ended before the adapter could
-  send it) or `owner retired` (you retired it). Nothing of it is at IBKR
-  ([order lifecycle](order-lifecycle.md)). The dashboard's Orders card says
-  the same. If IBKR also reported on that order by the end of that day, the
+  send it) or `owner retired` (you retired it). For the Traditional IRA
+  (Momentum) the line says "retired without being sent". For Boost, or for a
+  run whose strategy the summary does not know, it says "retired, may have
+  reached IBKR: check IBKR open orders and executions by orderRef before
+  acting", as the routine "order ... retired" message does: a broker listing
+  the summary does not read may have named the order, so the line never says
+  it was not sent ([order lifecycle](order-lifecycle.md)). Check IBKR by
+  orderRef before you act on it, and never approve a fresh run from this line;
+  heed any page saying approval from this history is blocked. The dashboard's
+  Orders card says the same. The dashboard shows the log's latest day, so a
+  retirement recorded on an earlier day, say before a listing that could name
+  the order, is only in that day's own daily summary. If IBKR also reported on that order by the end of that day, the
   retirement was wrong: the line then says "released (send requested)" and
   "retired as session over, but IBKR reported on it: check IBKR". The urgent
   "venue report ... not read" page comes with it, whether or not the report
@@ -3052,7 +3061,7 @@ account or does not follow the last accepted snapshot replaces none of them.
   nothing: on the release's day the order still says "released (send
   requested)", and a refused retirement on a later day adds no line for it to
   that day's summary. Only a later retirement the engine applies lists the
-  order as "retired without being sent", on its own day. One the program
+  order as retired, on its own day. One the program
   cannot read is counted in "Inputs not read".
   A mark saying the engine failed on an input is different: the reporter
   then sends no daily summary for that log, and pages you urgently that the

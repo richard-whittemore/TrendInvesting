@@ -53,11 +53,20 @@ type OrderLine struct {
 // only "send requested": the log is written before the send, so a durable
 // release is possibly sent, never known to be (ADR 0027, section 4). A
 // dry-run releases orders with send false and never sends them (ADR 0026,
-// point 3). A retired order reached no venue (ADR 0026, point 2, "Boost",
-// amended 2026-10-22).
-func (o OrderLine) StatusText() string {
+// point 3). A retired order is read with the summary's strategy (the
+// Summary's StrategyID): only Momentum's says it was retired without being
+// sent (ADR 0026, point 2, "Boost", amended 2026-10-22). Boost's, or one
+// whose strategy is not given or not known, says it may have reached IBKR
+// and asks for the IBKR check by orderRef first, as the retirement notice
+// does: a broker listing the summary does not read may have named the order,
+// so the line never certifies non-delivery (fail closed, AGENTS.md;
+// docs/manual/alerts-and-dashboard.md, "Reading the figures").
+func (o OrderLine) StatusText(strategy string) string {
 	if o.Status == OrderRetired {
-		return "retired without being sent"
+		if isMomentum(strategy) {
+			return "retired without being sent"
+		}
+		return "retired, may have reached IBKR: check IBKR open orders and executions by orderRef before acting"
 	}
 	if o.Status != OrderReleased {
 		return o.Status
