@@ -334,26 +334,53 @@ func TestPredecessorDiagnostics(t *testing.T) {
 		AccountID: "trad-ira", Tag: incident, ClientOrderID: "private-order", InstrumentID: "SPY",
 		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Reason: event.SaleWithheldUnreadable, Detail: "synthetic",
 	})
-	pending := decision("cash", event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
+	// A whole pending group: the reconciliation input that caused it and its
+	// own result, which carries the ID risklimit gives it and the reading's
+	// reconciliation ID (ADR 0019, note of 2026-12-25).
+	reading := first
+	reading.Kind = journal.KindInput
+	reading.Envelope.ID, reading.Envelope.Type, reading.Envelope.SchemaVersion = "private-input", event.ReconciliationEventType, event.ReconciliationSchemaVersion
+	reading.Envelope.Payload = encode(t, event.ReconciliationPayload{
+		AccountID: "trad-ira", ReconciliationID: "private-reading", Trigger: "synthetic", AsOf: first.Envelope.EventTime,
+		Unreadable: []string{}, Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD",
+	})
+	pending := decision("reconciliation-result:trad-ira:private-input", event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
 		AccountID: "trad-ira", ReconciliationID: "private-reading", InputID: "private-input",
 		Classification: event.ReconciliationPendingCashRead, Action: event.ReconciliationActionAlert, CashCompared: true, Currency: "USD",
 		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}},
 		Detail:     "synthetic",
 	})
+	pending.Envelope.CausationID = reading.Envelope.ID
+	// A settlement of no open pending: a broken reconciliation group fails
+	// the month check with the pending-cash line, a stated book or not (ADR
+	// 0019, note of 2026-12-25).
+	settlement := decision("reconciliation-result:trad-ira:private-trigger:pending-cash:private-input", event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
+		AccountID: "trad-ira", ReconciliationID: "private-reading", InputID: "private-input",
+		Classification: event.ReconciliationExplained, Action: event.ReconciliationActionContinue, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 50000, Observed: 50000, Explained: true, Explanations: []string{"cash-movement:x"}}},
+		Detail:     "synthetic",
+	})
+	book := &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 500, Currency: "USD"}
 	for _, tc := range []struct {
 		name      string
 		decisions []journal.Entry
 		inForce   *event.IncidentInForce
 		want      string
+		book      *event.StartingBook
 	}{
-		{"damaged", nil, nil, "predecessor log 1: invalid durable log header"},
-		{"incident", []journal.Entry{halted}, nil, "approval differs from predecessor state (incident in force, log 1)"},
-		{"sale", []journal.Entry{halted, sale}, &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)}, "approval differs from predecessor state (sale attempt, log 1)"},
-		{"cash", []journal.Entry{pending}, nil, "approval differs from predecessor state (pending cash, log 1)"},
+		{"damaged", nil, nil, "predecessor log 1: invalid durable log header", nil},
+		{"incident", []journal.Entry{halted}, nil, "approval differs from predecessor state (incident in force, log 1)", nil},
+		{"sale", []journal.Entry{halted, sale}, &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: new(false)}, "approval differs from predecessor state (sale attempt, log 1)", nil},
+		{"cash", []journal.Entry{reading, pending}, nil, "approval differs from predecessor state (pending cash, log 1)", nil},
+		// The book stated supersedes a whole pending difference, where it
+		// does not get round a broken group (ADR 0019, amended 2026-10-21).
+		{"cash, book stated", []journal.Entry{reading, pending}, nil, "", book},
+		{"broken reconciliation group", []journal.Entry{settlement}, nil, "approval differs from predecessor state (pending cash, log 1)", nil},
+		{"broken reconciliation group, book stated", []journal.Entry{settlement}, nil, "approval differs from predecessor state (pending cash, log 1)", book},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			a := event.OperatorRunApprovedPayload{AccountID: "trad-ira", PreviousLog: "private.log", Momentum: &event.MomentumStateInForce{}, IncidentInForce: tc.inForce}
+			a := event.OperatorRunApprovedPayload{AccountID: "trad-ira", PreviousLog: "private.log", Momentum: &event.MomentumStateInForce{}, IncidentInForce: tc.inForce, StartingBook: tc.book}
 			prev := filepath.Join(dir, a.PreviousLog)
 			if tc.decisions == nil {
 				write(t, prev, []byte("private-data\n"))
@@ -362,7 +389,7 @@ func TestPredecessorDiagnostics(t *testing.T) {
 			}
 			path := filepath.Join(dir, "selected.log")
 			write(t, path, contents(t, monthLog))
-			if err := history(path, log, a); err == nil || err.Error() != tc.want {
+			if err := history(path, log, a); tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
 				t.Fatalf("history = %v, want %q", err, tc.want)
 			}
 		})
