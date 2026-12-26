@@ -555,7 +555,7 @@ def _handover(pending, path, current, unread=None):
     try:
         waiting = pending.load()
     except (ValueError, OSError) as err:
-        return f"pending input could not be read to check released orders: {err}"
+        return f"pending input could not be read to check released orders: {err}; {_CHECK_ANY}"
 
     warning = ""
     try:

@@ -2426,6 +2426,8 @@ Choose between them only with help.
   a log from the backup, do not follow that part; stop for the owner as this
   chapter says.
 
+The adapter reads each staged line strictly. A line that states one field twice, states a number whose digits are not all zero but which reads as zero (`1e-400`), or holds an envelope with two field names that differ only in case stops delivery at that line, naming it, before anything of it is queued. Such a stop is raised at the line, so a damaged file may stop with the line's reason and not the digest check's.
+
 ## Dividend currencies
 
 The momentum data job fetches the ECB's [full history of euro reference

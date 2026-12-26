@@ -1912,7 +1912,7 @@ class DeliveryTests(unittest.TestCase):
             staged["sha256"] = hashlib.sha256(text.encode()).hexdigest()
             record_path.write_text(json.dumps(record, separators=(",", ":")))
 
-    def assert_restart_refused(self, where, pattern, damage=None):
+    def assert_restart_refused(self, where, pattern, damage=None, refusal=OutboxInvalid):
         """A restart after folded_bar_left_at(where, damage) raises OutboxInvalid matching pattern, with the Gateway
         unused, nothing replayed or sent and every file as it was."""
         import delivery
@@ -1924,7 +1924,7 @@ class DeliveryTests(unittest.TestCase):
         calls = len(self.fake.calls)
         with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
             restarted = self.loop()
-            with self.assertRaisesRegex(OutboxInvalid, pattern) as caught:
+            with self.assertRaisesRegex(refusal, pattern) as caught:
                 restarted.start()
             restarted.close()
         self.assertEqual([c for c in self.fake.calls[calls:] if c != ("disconnect",)], [], "the Gateway is not used")
@@ -1969,6 +1969,12 @@ class DeliveryTests(unittest.TestCase):
             for spelling in ("close", "\\u0063lose"):
                 with self.subTest(where=where, spelling=spelling):
                     self.setUp()
+                    if where == "staged":
+                        # The staged reader is strict itself, so the line is refused as it is read.
+                        import delivery
+                        self.assert_restart_refused(where, 'line [0-9]+ states the field "close" twice',
+                                                    self.repeat_close(spelling), delivery.DeliveryRecordInvalid)
+                        continue
                     self.assert_restart_refused(where, '{} [^\n]*states "close" more than once under the engine\'s '
                                                        'case-insensitive match'.format(where),
                                                 self.repeat_close(spelling))

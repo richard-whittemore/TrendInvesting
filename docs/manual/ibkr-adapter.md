@@ -324,6 +324,18 @@ summary is no longer used.
 
   A saved zero of either sign could have rounded to zero before it was
   saved. The adapter therefore stops on **any readable zero** at restart.
+  A zero must also be a zero the file states. The outbox, pending input and
+  staged-batch readers refuse any number whose digits are not all zero but
+  which reads as zero (`1e-400`, `-1e-400`), in any field of any entry, at
+  start and while running. The stop names the file (or the staged line) and
+  the number, cut to 40 characters, and nothing is struck, moved, sent or
+  rewritten first. The readers also refuse a market-data entry whose saved
+  envelope states two field names that differ only in case (`Type` beside
+  `type`): the engine would refuse that input and stop its run. These refusals
+  leave the files as they were; `resolve --run-ended` and `settle-ended-run`
+  refuse the same files, so the fix is the developer's. A pending input the
+  start check cannot read still ends with "check IBKR for any order this
+  input released."
   A snapshot can list either balance as unreadable. Its placeholder must
   carry no value: absent, `null` or zero, as the engine requires (ADR 0019,
   "An unavailable balance is not zero"); `true`, `false`, text, a list, an
