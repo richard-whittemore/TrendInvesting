@@ -312,6 +312,22 @@
     },
     {
       "file": "internal/restart/endstate.go",
+      "function": "latestSnapshotMissingCash",
+      "statement": "return false, err",
+      "occurrence": 1,
+      "category": "unreachable-by-invariant",
+      "reason": "latestSnapshotMissingCash refuses a paired input of any type but account.reconciliation before this read (TestAPairedInputOfAnotherTypeIsRefused), and ReadEndState calls it only after pendingCashAtEnd, where every account.reconciliation input in the log has a result of its own (pendingCashAtEnd refuses one with none) and inGroup reads that input at its recorded version and decodes it, with the same words, before latestSnapshotMissingCash reads it (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that a caller ever skipping pendingCashAtEnd fails closed (ADR 0015) rather than reading a cash it cannot decode."
+    },
+    {
+      "file": "internal/restart/endstate.go",
+      "function": "latestSnapshotMissingCash",
+      "statement": "return false, fmt.Errorf(\"engine: decode %s in %s: %w\", reading.ID, logName, err)",
+      "occurrence": 1,
+      "category": "unreachable-by-invariant",
+      "reason": "latestSnapshotMissingCash refuses a paired input of any type but account.reconciliation before this read (TestAPairedInputOfAnotherTypeIsRefused), and ReadEndState calls it only after pendingCashAtEnd, where every account.reconciliation input in the log has a result of its own (pendingCashAtEnd refuses one with none) and inGroup reads that input at its recorded version and decodes it, with the same words, before latestSnapshotMissingCash reads it (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that a caller ever skipping pendingCashAtEnd fails closed (ADR 0015) rather than reading a cash it cannot decode."
+    },
+    {
+      "file": "internal/restart/endstate.go",
       "function": "pendingCashAtEnd",
       "statement": "return nil, err",
       "occurrence": 8,

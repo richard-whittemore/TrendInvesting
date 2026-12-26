@@ -966,31 +966,28 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 	}
 }
 
-// TestAPairedInputOfAnotherTypeIsRefusedWhenUnreadable: the latest
-// snapshot's paired reading is found by its ID alone (docs/manual/
-// reconciliation.md), so an input of another type under that ID, which no
-// reconciliation result names, reaches the cash reader: one this build
-// cannot read at its version or decode is refused, never taken as cash
-// evidence (ADR 0015; ADR 0019).
-func TestAPairedInputOfAnotherTypeIsRefusedWhenUnreadable(t *testing.T) {
+// TestAPairedInputOfAnotherTypeIsRefused: the latest snapshot's paired
+// reading is found by its ID (docs/manual/reconciliation.md), so an input of
+// another type under that ID is a log whose IDs and types disagree: it is
+// refused as a broken group whatever its version or payload, never taken as
+// cash evidence (ADR 0015; ADR 0019, note of 2026-12-25).
+func TestAPairedInputOfAnotherTypeIsRefused(t *testing.T) {
 	snapshot := recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion,
 		map[string]string{"account_id": "joint"})
 	other := func(version uint32, payload any) journal.Entry {
 		return recorded(t, journal.KindInput, "a:account.reconciliation", "synthetic.other", version, payload)
 	}
 	readable := event.ReconciliationPayload{ReconciliationID: "morning:2026-10-20", Unreadable: []string{}}
-	unread := event.ReconciliationFractionalVersion + 1
 	undecodable := other(event.ReconciliationSchemaVersion, readable)
 	undecodable.Envelope.Payload = json.RawMessage(`not json`)
-	for name, tc := range map[string]struct {
-		entry journal.Entry
-		want  string
-	}{
-		"unread version": {other(unread, readable), fmt.Sprintf("a:account.reconciliation in run-1.log is at schema version %d", unread)},
-		"undecodable":    {undecodable, "engine: decode a:account.reconciliation in run-1.log"},
+	want := "a:account.reconciliation: the latest snapshot a:account.snapshot pairs with it, and it is a synthetic.other input, not account.reconciliation"
+	for name, entry := range map[string]journal.Entry{
+		"readable":       other(event.ReconciliationSchemaVersion, readable),
+		"unread version": other(event.ReconciliationFractionalVersion+1, readable),
+		"undecodable":    undecodable,
 	} {
-		if _, err := restart.ReadEndState(started(snapshot, tc.entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, tc.want)
+		if _, err := restart.ReadEndState(started(snapshot, entry), "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run-1.log") {
+			t.Errorf("%s: ReadEndState = %v, want a refusal saying %q", name, err, want)
 		}
 	}
 }

@@ -174,7 +174,8 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 // latestSnapshotMissingCash reads the previous close's paired cash evidence
 // (docs/manual/reconciliation.md; ADR 0019 and ADR 0027). Pairing replaces
 // only the final :account.snapshot suffix with :account.reconciliation;
-// inputs count even without decisions, and only total-cash unread blocks it.
+// inputs count even without decisions, and only total-cash unread blocks it;
+// a paired input of another type refuses.
 // The latest snapshot is taken whatever account it names, as the adapter's
 // book basis takes it: a log is one account's.
 func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, error) {
@@ -200,6 +201,13 @@ func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, e
 	reading, ok := byID[paired]
 	if !ok {
 		return true, nil
+	}
+	// An input of another type under the paired ID is a log whose IDs and
+	// types disagree; it is never read as cash evidence (ADR 0019, note of
+	// 2026-12-25). Invariant: only an account.reconciliation reaches the
+	// cash reader.
+	if reading.Type != event.ReconciliationEventType {
+		return false, brokenGroup(logName, reading.ID, fmt.Sprintf("the latest snapshot %s pairs with it, and it is a %s input, not %s", latest.ID, reading.Type, event.ReconciliationEventType))
 	}
 	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
 		return false, err
