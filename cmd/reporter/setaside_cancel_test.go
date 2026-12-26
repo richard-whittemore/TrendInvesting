@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -262,23 +263,145 @@ func TestACountRefusedAgainWhileTheCancelIsPendingPagesOnNtfyAndPushover(t *test
 }
 
 func TestACountRefusedAgainAfterAnEndWithPushoverSetAsidePagesOnNtfyAndPushover(t *testing.T) {
-	lb, _ := newCancelBench(t)
+	lb, desk := newCancelBench(t)
 	posted := refuseOnce(t, lb)
+	first := lb.asideReceiptIDs()
 	lb.setCount(posted)
 	lb.env["TI_PUSHOVER_APP_TOKEN"] = ""
 	if err := lb.fire(4); err == nil {
 		t.Fatal("want the firing with Pushover set aside to fail")
 	}
-	if got := lb.asideReceipts(); got != 1 {
-		t.Fatalf("ended with Pushover set aside: %d set-aside receipts kept, want 1 to cancel when it returns", got)
+	if got := lb.asideReceiptIDs(); !slices.Equal(got, first) {
+		t.Fatalf("ended with Pushover set aside: receipts %v kept, want %v to cancel when it returns", got, first)
+	}
+	// The receipt is kept with its cancel request, so the emergency is
+	// cancelled once Pushover is back (alerts-and-dashboard.md, "repeat
+	// counts in the state file are refused").
+	var receipt string
+	for _, k := range lb.state().Keys {
+		if ch, key, _ := strings.Cut(k, "|"); strings.HasPrefix(ch, "receipt:pushover:"+first[0]+":") && strings.Contains(key, issuesChannel) {
+			receipt = k
+		}
+	}
+	if !slices.Contains(lb.state().Keys, "cancel:"+receipt) {
+		t.Fatalf("ended with Pushover set aside: no cancel request kept with the receipt %q (keys %v)", receipt, lb.state().Keys)
 	}
 	lb.env["TI_PUSHOVER_APP_TOKEN"] = "synthetic"
 	lb.setCount(-1)
+	from := len(desk.events())
 	if err := lb.fireAt(withinTheReceiptsLife(1)); err == nil {
 		t.Fatal("want the firing under the second refused count to fail")
 	}
 	if got, gotPushover := lb.pages(), lb.pushoverPages(); got != 2 || gotPushover != 2 {
 		t.Fatalf("second refused count after Pushover was set aside: %d set-aside pages on ntfy and %d on Pushover, want 2 each: the ended incident withheld a page", got, gotPushover)
+	}
+	both := lb.asideReceiptIDs()
+	second := slices.DeleteFunc(slices.Clone(both), func(id string) bool { return slices.Contains(first, id) })
+	if len(second) != 1 {
+		t.Fatalf("after the second refused count: receipts %v kept, want the new page's beside the ended %v", both, first)
+	}
+	got := desk.events()[from:]
+	if !slices.Contains(got, "cancel "+first[0]) {
+		t.Fatalf("Pushover back: the ended incident's emergency %s was not cancelled (desk %v)", first[0], got)
+	}
+	if slices.Contains(got, "cancel "+second[0]) {
+		t.Fatalf("Pushover back: the new incident's emergency %s was cancelled (desk %v)", second[0], got)
+	}
+	if got := lb.asideReceiptIDs(); !slices.Equal(got, second) {
+		t.Fatalf("after the cancel: receipts %v kept, want only the new incident's %v", got, second)
+	}
+}
+
+// A set-aside page sent under one label is cancelled when the count is
+// corrected under the other: the incident ends under every label its page
+// can have carried, and each label's receipts are cancelled
+// (alerts-and-dashboard.md, "repeat counts in the state file are refused").
+func TestACorrectedCountUnderTheOtherLabelCancelsTheSetAsideEmergency(t *testing.T) {
+	for name, pagedRefused := range map[string]bool{
+		"paged under the instance label, corrected under the journal's account": true,
+		"paged under the journal's account, corrected under the instance label": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			lb, desk := newCancelBench(t)
+			posted := lb.warmUp()
+			lb.setCount(-1)
+			lb.refuse = pagedRefused
+			if err := lb.fire(3); err == nil {
+				t.Fatal("want the firing under the refused count to fail")
+			}
+			if got, gotPushover := lb.pages(), lb.pushoverPages(); got != 1 || gotPushover != 1 {
+				t.Fatalf("refused count: %d set-aside pages on ntfy and %d on Pushover, want 1 each", got, gotPushover)
+			}
+			first := lb.asideReceiptIDs()
+			if len(first) != 1 {
+				t.Fatalf("refused count: receipts %v kept, want 1", first)
+			}
+			label := "joint"
+			if pagedRefused {
+				label = "boost"
+			}
+			if !slices.ContainsFunc(lb.state().Keys, func(k string) bool {
+				return strings.HasPrefix(k, channelKey("ntfy", "channel-refused:"+label+":"+issuesChannel))
+			}) {
+				t.Fatalf("refused count: the set-aside page did not go out under %q (keys %v)", label, lb.state().Keys)
+			}
+			lb.setCount(posted)
+			lb.refuse = !pagedRefused
+			from := len(desk.events())
+			err := lb.fire(4)
+			if !pagedRefused && err == nil {
+				t.Fatal("want the firing under the refused journal to fail")
+			}
+			if pagedRefused && err != nil {
+				t.Fatalf("firing after the count was corrected: %v", err)
+			}
+			if got := desk.events()[from:]; !slices.Contains(got, "cancel "+first[0]) {
+				t.Fatalf("the corrected count under the other label did not cancel the emergency %s (desk %v)", first[0], got)
+			}
+			if got := lb.asideReceipts(); got != 0 {
+				t.Fatalf("after the cancel: %d set-aside receipts kept, want 0", got)
+			}
+		})
+	}
+}
+
+// The end drops every paging channel's record of the set-aside page,
+// including the paging policy's observed and escalation times, so the next
+// refused count's page starts its escalation afresh (ADR 0019, "Alerting":
+// once per incident).
+func TestTheSetAsideEndDropsTheObservedAndEscalationRecords(t *testing.T) {
+	lb, _ := newCancelBench(t)
+	posted := refuseOnce(t, lb)
+	d := lb.state()
+	var aside []string
+	for _, k := range d.Keys {
+		if ch, key, _ := strings.Cut(k, "|"); ch == "ntfy" && strings.Contains(key, issuesChannel) {
+			aside = append(aside, key)
+		}
+	}
+	if len(aside) != 1 {
+		t.Fatalf("refused count: set-aside keys %v, want 1", aside)
+	}
+	at := t0.Add(3 * defaultRepeatInterval)
+	seeded := []string{channelKey("observed", aside[0]), channelKey("escalation", aside[0])}
+	for _, k := range seeded {
+		d.Sent[k] = at
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lb.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lb.setCount(posted)
+	if err := lb.fire(4); err != nil {
+		t.Fatalf("firing after the count was corrected: %v", err)
+	}
+	for _, k := range seeded {
+		if _, kept := lb.state().Sent[k]; kept {
+			t.Fatalf("the set-aside end kept %q", k)
+		}
 	}
 }
 
