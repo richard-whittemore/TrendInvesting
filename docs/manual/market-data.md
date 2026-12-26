@@ -942,7 +942,13 @@ peaks at about 0.2 MB beyond the record itself (holding three whole copies,
 as before 2026-12-26, it peaked at about 76 MB). The price is time again:
 the file is encoded twice by Python's slower step-by-step encoder, so that
 write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
-recording, about 1 MB, takes about 0.2 s. Measured on synthetic
+recording, about 1 MB, takes about 0.2 s. A window's split and dividend
+recordings found already recorded, on a rerun or when another job records
+one first, are checked against their digests a row at a time too, so a
+rerun's check of a synthetic 29.4 MB dividend recording peaks at about
+0.5 MB (read whole, as before 2026-12-26, about 144 MB); a recording that
+fails that check is read whole once, so it is accepted or refused exactly
+as before, with the same message. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456

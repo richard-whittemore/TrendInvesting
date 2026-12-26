@@ -1228,5 +1228,53 @@ class EndToEndTest(unittest.TestCase):
                 self.assertNotIn(KEY, f.read())
 
 
+class RecordVerifyTest(unittest.TestCase):
+    """record.verify checks a recording a row at a time and accepts or refuses exactly what record.read does,
+    with the same exception and message."""
+
+    def outcome(self, call, path):
+        try:
+            call(path)
+        except Exception as e:   # the refusal, compared by type and message
+            return type(e), str(e)
+        return None
+
+    def test_verify_accepts_and_refuses_exactly_what_read_does(self):
+        rec = {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",
+               "fetched_at": "x", "rows": [{"id": "D{}".format(n), "cash_amount": 0.5 + n} for n in range(3000)]}
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, rec)
+            with open(path) as f:
+                text = f.read()
+            doc = json.loads(text)
+            tampered = json.loads(text)
+            tampered["record"]["rows"][-1]["cash_amount"] = 9.0
+            repeated = text.replace('"kind": "dividends"', '"kind": "splits", "kind": "dividends"', 1)
+            cases = {
+                "intact": text,
+                "a row changed": json.dumps(tampered, sort_keys=True),
+                "a stated digest changed": text.replace(doc["sha256"], "0" * 64),
+                "truncated after rows": text[:len(text) * 2 // 3],
+                "truncated at the end": text[:-1],
+                "empty": "",
+                "not JSON": "not json",
+                "no record": json.dumps({"sha256": doc["sha256"]}),
+                "a repeated field": repeated,
+                "fields out of order": json.dumps(doc),
+                "too deeply nested": "[" * 100000 + "]" * 100000,
+            }
+            for name, body in cases.items():
+                with self.subTest(case=name):
+                    with open(path, "w") as f:
+                        f.write(body)
+                    self.assertEqual(self.outcome(record.verify, path), self.outcome(record.read, path))
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertIsNone(record.verify(path))
+            with open(path, "wb") as f:
+                f.write(b"\xff\xfe" + text.encode())
+            self.assertEqual(self.outcome(record.verify, path), self.outcome(record.read, path))
+
+
 if __name__ == "__main__":
     unittest.main()

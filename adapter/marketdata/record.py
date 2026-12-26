@@ -308,3 +308,19 @@ def iter_rows(path, header, key="rows"):
         yield from rows
         fields = {k: v for k, v in whole.items() if k != key}
     header.update(fields)
+
+
+def verify(path, key="rows"):
+    """Checks the recording at ``path`` against its digest, as read does, holding one row of its ``key`` list
+    and CHUNK characters, never the whole file: it accepts and refuses exactly what read does, with the same
+    exception and message. Used where a recording is checked and not used, as when a rerun or another job's
+    write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
+
+    iter_rows refuses some files read accepts (a repeated field, say) and stops on some text read reports
+    as Corrupt (text that is not UTF-8, or nested too deeply), so any refusal of iter_rows is decided by
+    read itself: only a recording that fails the row-at-a-time check is ever read whole."""
+    try:
+        for _ in iter_rows(path, {}, key):
+            pass
+    except (Corrupt, ValueError, RecursionError):
+        read(path)
