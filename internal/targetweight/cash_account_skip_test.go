@@ -35,6 +35,9 @@ func TestCashAccountSkipOfAFractionalBuyValidates(t *testing.T) {
 	if p := wholeBuySkip(long, event.OrderSkippedCashAccountSold); p.Validate() != nil || p.RequestedValue != "9.954678000000002468" {
 		t.Errorf("requested %q; want the exact 9.954678000000002468", p.RequestedValue)
 	}
+	// The scale-0 branch is defensive: validation refuses cash-account with
+	// minimum-lot, so no cash-account run plans a whole-share buy (ADR 0026,
+	// note of 2026-12-26, "cash-account is D7-F only").
 	whole := o
 	whole.Quantity, whole.QuantityScale, whole.FractionalIncrement = 12, 0, ""
 	if p := wholeBuySkip(whole, event.OrderSkippedCashAccountSold); p.Validate() != nil || p.Shares != 12 {
@@ -65,13 +68,22 @@ func TestCashAccountSkipsBuysBesideASellHeldByWorkingSells(t *testing.T) {
 	r.snapshot = &event.AccountCashSnapshotPayload{TotalCash: 100}
 	buy := event.OrderPlannedPayload{
 		AccountID: cfg.AccountID, Tag: "t", ClientOrderID: "t-buy", InstrumentID: "AAA",
-		Side: event.OrderSideBuy, Phase: event.OrderSideBuy, Quantity: 2, TargetWeight: 0.1,
+		Side: event.OrderSideBuy, Phase: event.OrderSideBuy, Quantity: 20000,
+		QuantityScale: event.FractionalQuantityScale, FractionalIncrement: "1", TargetWeight: 0.1,
 		NetLiquidation: 1000, ReferencePrice: 10,
 	}
 	held := event.OrderSkippedPayload{Side: event.OrderSideSell, Reason: event.OrderSkippedHeldByWorkingSells}
 	b := &emissions{h: h, at: at}
 	if !r.cashAccountSkips(b, orderplan.IRAPlan{Buys: []event.OrderPlannedPayload{buy}, Skipped: []event.OrderSkippedPayload{held}}, nil) {
 		t.Fatal("a plan with a sell held by working sells planned its buy phase")
+	}
+	// Under D7-F the skip names the buy's requested value, not shares.
+	var s event.OrderSkippedPayload
+	if len(b.out) != 1 || b.out[0].Type != event.OrderSkippedEventType || json.Unmarshal(b.out[0].Payload, &s) != nil {
+		t.Fatalf("the skipped buy phase emitted %+v; want one order skipped", b.out)
+	}
+	if s.Reason != event.OrderSkippedCashAccountSold || s.RequestedValue != "20" || s.Shares != 0 {
+		t.Errorf("skip %+v; want cash-account-sold naming requested value 20 and no shares", s)
 	}
 	b = &emissions{h: h, at: at}
 	if r.cashAccountSkips(b, orderplan.IRAPlan{Buys: []event.OrderPlannedPayload{buy}, Skipped: []event.OrderSkippedPayload{{Side: event.OrderSideBuy}}}, nil) {

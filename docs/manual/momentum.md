@@ -221,8 +221,9 @@ section 5; ADR 0026, point 2):
    `"minimum-lot"` (D7-L) the engine and the adapter both refuse it, with
    `execution cash rule "cash-account" with share quantity "minimum-lot" is
    refused: a cash-account configuration is D7-F ("fractional") only`. A
-   replayed log is checked the same way. No recorded log holds this pair:
-   D7-L was refused at start before `cash-account` existed. Under it, a month
+   replayed log is checked the same way (ADR 0026, note of 2026-12-26,
+   "cash-account is D7-F only"). No recorded log holds this pair: D7-L was
+   refused at start before `cash-account` existed. Under it, a month
    that sells anything buys nothing: each planned buy is recorded skipped
    as `cash-account-sold`, and its weight waits in cash for the next
    month. Two selling months in a row both buy nothing, a cash drag no

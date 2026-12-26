@@ -191,8 +191,12 @@ class AccountType(unittest.TestCase):
         cfg["execution"]["share_quantity"] = "minimum-lot"
         cfg["execution"].pop("fractional_increment", None)
         cfg["execution"]["cash_buffer_fraction"] = 0.01
-        with self.assertRaisesRegex(ConfigurationRefused, 'cash rule .cash-account. with share quantity .minimum-lot. is refused'):
+        with self.assertRaises(ConfigurationRefused) as refused:
             load_limits(self.write(cfg), configuration_hash(cfg))
+        # The manual quotes one message for both (docs/manual/momentum.md,
+        # "From targets to orders: the order planner").
+        self.assertEqual(str(refused.exception), 'execution cash rule "cash-account" with share quantity "minimum-lot" '
+                         'is refused: a cash-account configuration is D7-F ("fractional") only')
 
     def test_live_refusals(self):
         live = copy.deepcopy(MOMENTUM)
