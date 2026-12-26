@@ -954,13 +954,20 @@ func TestRedactedKeyAdjacentOccurrenceBesideOverlapStaysSeparate(t *testing.T) {
 		{"x:U1234567:x:U1234567:xx:U1234567:xkeep", "[redacted][redacted]keep"},
 		{"see keepx:U1234567:xx:U1234567:x:U1234567:x now", "see keep[redacted][redacted] now"},
 		{"x:U1234567:x:U1234567:xx:U1234567:xx:U1234567:x:U1234567:x", "[redacted][redacted][redacted]"},
+		// The overlapping pair's redaction still takes the letters and digits
+		// touching either end when no touching copy shields them.
+		{"keepx:U1234567:x:U1234567:x", "[redacted]"},
+		{"x:U1234567:x:U1234567:xkeep", "[redacted]"},
+		{"k9x:U1234567:x:U1234567:xk9", "[redacted]"},
+		{"k9x:U1234567:xx:U1234567:x:U1234567:xk9", "k9[redacted][redacted]"},
 	} {
 		got := phoneCopy(report.Alert{Key: key, Body: tc.body}).Body
 		if got != tc.want {
 			t.Errorf("body %q: got %q, want %q", tc.body, got, tc.want)
 		}
-		if strings.ContainsAny(got, "0123456789") {
-			t.Errorf("body %q: a digit reached the phone: %q", tc.body, got)
+		// The key's account digits are 1 to 7; the 9 in "k9" is ordinary text.
+		if strings.ContainsAny(got, "1234567") {
+			t.Errorf("body %q: an account digit reached the phone: %q", tc.body, got)
 		}
 	}
 }
