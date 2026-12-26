@@ -2,7 +2,9 @@
 # Tests of make fmt-check (docs/development.md, "Local checks"): it passes on
 # formatted files and fails, naming the file, on an unformatted one and on one
 # gofmt cannot parse, with or without a space in the path; and make fmt
-# formats a file with a space in its path. Each case runs in a fresh folder.
+# formats a file with a space in its path. make fmt also fails on a file gofmt
+# cannot parse, and, naming gofmt, when gofmt is not on the PATH. Each case runs
+# in a fresh folder.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -59,10 +61,17 @@ mkdir "$work/wb"
 printf '%s' "$broken" >"$work/wb/a.go"
 if "$here/gofmt.sh" write "$work/wb" >"$work/out" 2>&1; then fail "write: expected a failure on an unparsable file"; fi
 
-# make fmt fails when gofmt is not on the PATH (a folder of links to the tools the script uses).
-mkdir "$work/nobin"
+# make fmt fails, naming gofmt, when it is not on the PATH. The PATH is a
+# folder of links to the tools the script uses; with gofmt linked in too, the
+# same PATH must succeed, so the failure is gofmt's absence and nothing else.
+mkdir "$work/nobin" "$work/ok"
+printf '%s' "$good" >"$work/ok/a.go"
 for tool in bash env find xargs mktemp rm cat dirname; do
   ln -s "$(command -v "$tool")" "$work/nobin/$tool"
 done
-if PATH="$work/nobin" "$here/gofmt.sh" write "$work/w" >"$work/out" 2>&1; then fail "write: expected a failure without gofmt"; fi
+ln -s "$(command -v gofmt)" "$work/nobin/gofmt"
+PATH="$work/nobin" "$here/gofmt.sh" write "$work/ok" >"$work/out" 2>&1 || fail "write: failed with gofmt on the stand-in PATH"
+rm "$work/nobin/gofmt"
+if PATH="$work/nobin" "$here/gofmt.sh" write "$work/ok" >"$work/out" 2>&1; then fail "write: expected a failure without gofmt"; fi
+grep -Eiq 'gofmt.*(not found|no such file)' "$work/out" || fail "write: output does not say gofmt is missing"
 echo "test-fmt-check: ok"
