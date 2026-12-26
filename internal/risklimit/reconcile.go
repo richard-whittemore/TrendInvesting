@@ -454,13 +454,7 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 	if g.flex.State == event.FlexStateRead {
 		read = "has read IBKR's cash transactions only through " + g.flex.CoveredTo
 	}
-	// A cash increase may be reversed, so buys are sized without it while it
-	// pends (PendingCashIncrease); a decrease may be a withdrawal, so every
-	// buy is withheld while it pends (withheldOnCash).
-	direction := fmt.Sprintf("it is a cash increase of %s %s, like a deposit: this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested", event.FormatCents(cash.Residual), r.Currency)
-	if cash.Residual < 0 {
-		direction = fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue", formatDecrease(cash.Residual), r.Currency)
-	}
+	direction := PendingCashDirection(cash.Residual, r.Currency)
 	// A repeat of a difference already pending is that difference: it is
 	// judged against the first reading's day and decided with it, so its
 	// increase is left out of the budget once (ADR 0019, amended
@@ -484,6 +478,29 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 	}
 	g.pendingCash = append(g.pendingCash, pendingCash{inputID: id, result: r, cash: cash, from: from, to: p.AsOf, counted: counted, transfers: transfers})
 	return r
+}
+
+// The effect a pending cash read has on buys on its own, as its detail
+// states it after the direction (PendingCashDirection). A cash increase may
+// be reversed, so buys are sized without it while it pends
+// (PendingCashIncrease); a decrease may be a withdrawal, so every buy is
+// withheld while it pends (withheldOnCash). Each holds only on a Normal
+// account with the kill switch off, so a reader that states another state
+// cuts them by these exact texts.
+const (
+	PendingCashIncreaseEffect = "this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested"
+	PendingCashDecreaseEffect = "buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue"
+)
+
+// PendingCashDirection is the clause of a pending-cash-read detail that
+// states the cash residual in currency, which way it moved, and its effect
+// on buys: "<direction>: <effect>" (PendingCashIncreaseEffect,
+// PendingCashDecreaseEffect).
+func PendingCashDirection(residual int64, currency string) string {
+	if residual < 0 {
+		return fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: %s", formatDecrease(residual), currency, PendingCashDecreaseEffect)
+	}
+	return fmt.Sprintf("it is a cash increase of %s %s, like a deposit: %s", event.FormatCents(residual), currency, PendingCashIncreaseEffect)
 }
 
 // stateClause states the account's engine state as a pending cash read
