@@ -2617,6 +2617,11 @@ class AdapterLoop:
     def _book_bases(self, inputs=None):
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
 
+        pending leaves out a queued fill whose execution a basis's booked list
+        holds: the book basis lets it pass only as the very input a log of the
+        chain commits under its ID, so it is counted once, as that logged copy
+        (book_basis._refuse_duplicates).
+
         inputs, the engine log's committed inputs, are read here when not
         given. Each fill in the outbox is checked before any is used, a copy
         of a committed input as well, so the start and every reading take
@@ -2783,7 +2788,12 @@ class AdapterLoop:
         # A commission posting is a fill's own when it names any fill the
         # engine holds: every fill this run has journalled, and those still in
         # the outbox, which reach it first; not only those since a basis
-        # (_transfers; the engine's reconcile.fillCommissions).
+        # (_transfers; the engine's reconcile.fillCommissions). A queued fill
+        # left out of pending as an earlier run's logged copy, stamped before
+        # both bases, names none here: its commission is counted as a cost, a
+        # false difference in the drift and the unexplained cash, as for a
+        # fill that was never queued (ADR 0019, amendment of 2026-12-04,
+        # "Commissions"; AGENTS.md: fail closed).
         executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
         if daily is None:
             reasons.append("no account snapshot of a previous close is committed in this run or the runs its Run "

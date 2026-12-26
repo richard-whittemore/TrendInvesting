@@ -1403,9 +1403,10 @@ class DuplicateExecutionTests(unittest.TestCase):
         with self.subTest("other content under that ID is no such copy"):
             self.assertIn("differing in price", self.refusal(str(self.root / "a.log"),
                                                               pending=self.queued(("fill", dict(FILL, price=1.0)))))
-        with self.subTest("an earlier run's input left queued is its own stop's (relay.EarlierRunInput)"):
+        with self.subTest("an earlier run's input left queued as the very input its log commits is counted once"):
             fresh, cache = self.earlier("earlier-left", ("fill", FILL, 5))
-            previous_close(fresh, cache, pending=self.queued(("fill", dict(FILL))), account_id=ACCOUNT)
+            daily, _ = previous_close(fresh, cache, pending=self.queued(("fill", dict(FILL))), account_id=ACCOUNT)
+            self.assertEqual(daily.fills, [FILL])
         with self.subTest("other version under that ID is no such copy"):
             fresh, cache = self.earlier("earlier-version", ("fill", FILL, 5))
             self.refusal(fresh, cache, pending=self.queued(("fill", dict(FILL), 6)))
