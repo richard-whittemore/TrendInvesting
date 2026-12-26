@@ -232,11 +232,29 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
 
 
 def load_retractions(directory):
-    """{day: recording} for every recorded retraction."""
-    out = {}
-    for path in sorted(glob.glob(os.path.join(directory, "retraction_*.json"))):
-        day, rec = _read_retraction(path)
-        out[day] = rec
+    """{day: recording} for every recorded retraction (record_retraction),
+    each ``retraction_*.json`` read by the session it records, whatever its
+    file name (docs/manual/market-data.md, "A session the exchange cancels").
+
+    Fails closed: a folder that does not exist yet has no retractions, but
+    one that cannot be listed is Malformed, never read as none; so is a
+    retraction file that is not a retraction recording (its kind or source);
+    and two files recording one session are a Conflict (AGENTS.md rule 5)."""
+    try:
+        with os.scandir(directory) as it:
+            names = sorted(e.name for e in it if e.name.startswith("retraction_") and e.name.endswith(".json"))
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise Malformed("the retractions in {} cannot be listed ({})".format(
+            directory, e.strerror or type(e).__name__)) from None
+    out, names_of = {}, {}
+    for name in names:
+        day, rec = _read_retraction(os.path.join(directory, name))
+        if day in out:
+            raise Conflict("{} and {} in {} record a retraction of the same session {}".format(
+                names_of[day], name, directory, day))
+        out[day], names_of[day] = rec, name
     return out
 
 
@@ -247,6 +265,11 @@ def load_retraction(path):
 
 def _read_retraction(path):
     rec = record.read(path)
+    if not isinstance(rec, dict):
+        raise Malformed("{} is not a retraction recording: its record is not an object".format(path))
+    if rec.get("kind") != "retraction" or rec.get("source") != RETRACTION_SOURCE:
+        raise Malformed("{} is not a retraction recording: its kind or source is not the one record_retraction "
+                        "writes".format(path))
     try:
         day = dt.date.fromisoformat(rec.get("session"))
     except (TypeError, ValueError):
@@ -712,19 +735,6 @@ def _exclusions(span_days, out):
     return runs
 
 
-def _history(ticker, day, window, by_day, factors, left_out, base):
-    """The market.close.history payload of ``ticker`` at decision session
-    ``day``: its split- and dividend-adjusted close, computed exactly as its
-    bar's adjusted view would be, on each window session it traded and was
-    not left out of (see encode)."""
-    closes = []
-    for d in window:
-        s = by_day.get(d)
-        if s is not None and ticker in s.bars and d not in left_out:
-            closes.append({"session": d.isoformat(), "close": float(s.bars[ticker]["c"]) * factors[d][1]})
-    return {"instrument_id": ticker, "session": day.isoformat(), "adjusted_base": base.isoformat(), "closes": closes}
-
-
 class _Stream:
     def __init__(self, identity, first_sequence):
         if not all(identity):
@@ -831,6 +841,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     bars, and named in ``excluded`` the same way."""
     boost, compact, base = _check_request(first, last, required, optional, universe_members, base, ahead,
                                           engine, ranker)
+    # The compact stream is written by _compact; everything below is the bars stream.
     if compact:
         return list(_compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
                              max_sector_age_days, excluded, ranker))
@@ -839,7 +850,6 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     # instruments of each recording are not kept.
     loaded = load_sessions(directory, base, last, retractions, set(required) if boost else None)
     days = [s.day for s in loaded]
-    by_day = {s.day: s for s in loaded}
     span = [s for s in loaded if s.day >= first]
     if not span:
         raise MissingData("no session in {}..{}".format(first, last))
@@ -881,19 +891,19 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
             raise MissingData("{} has no bar on {}".format(ticker, ", ".join(missing)))
 
     stream = _Stream(identity, first_sequence)
-    after = nyse_calendar.sessions_after(last, ahead)
-    while len([d for d in after if d not in retractions]) < ahead:
-        after = nyse_calendar.sessions_after(last, len(after) + 1)
-    through = after[-1]
-    opening = steps.utc_stamp(nyse_calendar.session_close(span[0].day))
-    # A compact stream's histories reach back to the base, so its calendar
-    # does too: the engine refuses a close on a date its calendar does not list.
-    # The calendar is written from the NYSE rules, as every run writes it,
-    # and each recorded retraction it covers follows it; the rest of the
-    # stream treats a retracted day as no session.
-    rules = nyse_calendar.sessions(base if compact else span[0].day, through)
-    calendar = [d for d in rules if d not in retractions]
+    # Boost reads no calendar (module docstring), so only a momentum stream
+    # looks ``ahead`` past ``last``: its calendar lists that many sessions
+    # that are not retracted, and the NYSE rules refuse (OutOfRange) when
+    # they cannot see that far. The calendar is written from the NYSE rules,
+    # as every run writes it, and each recorded retraction it covers follows
+    # it; the rest of the stream treats a retracted day as no session.
     if not boost:
+        after = nyse_calendar.sessions_after(last, ahead)
+        while len([d for d in after if d not in retractions]) < ahead:
+            after = nyse_calendar.sessions_after(last, len(after) + 1)
+        through = after[-1]
+        opening = steps.utc_stamp(nyse_calendar.session_close(span[0].day))
+        rules = nyse_calendar.sessions(span[0].day, through)
         stream.add(CALENDAR, "marketdata:calendar:{}:{}".format(rules[0], through), opening, opening,
                    {"source": CALENDAR_SOURCE, "sessions": [d.isoformat() for d in rules]})
         for day in sorted(d for d in retractions if rules[0] <= d <= through):
@@ -907,16 +917,6 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     # for bars can require a bar for every member it ranks (ADR 0026 point 5).
     universes = {day: ([r for r in rows if day not in out.get(r["instrument_id"], ())], skipped)
                  for day, (rows, skipped) in universes.items()}
-    answers = {}
-    if compact and universes:
-        requests = [{"universe": {"session": day.isoformat(), "source": by_day[day].universe.get("source"),
-                                  "rows": rows},
-                     "next_session": calendar[calendar.index(day) + 1].isoformat()}
-                    for day, (rows, _) in sorted(universes.items())]
-        for req, ans in zip(requests, _check_answers(requests, ranker(requests))):
-            answers[dt.date.fromisoformat(req["universe"]["session"])] = ans
-        # Each member ranked is a row of its snapshot (_check_answers), so a
-        # listed ticker with a bar that session, checked above.
     for s in span:
         end, session = steps.utc_stamp(nyse_calendar.session_close(s.day)), s.day.isoformat()
         ids = sorted(t for t in wanted if t in s.bars and s.day not in out.get(t, ()))
@@ -938,12 +938,6 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
             fetched = _fetched_at(s.universe, "universe " + session)
             stream.add(UNIVERSE, "marketdata:universe:{}".format(session), end, fetched,
                        {"session": session, "source": s.universe.get("source"), "rows": rows})
-            answer = answers.get(s.day)
-            if answer is not None and answer["decision_session"]:
-                window = [d for d in calendar if d <= s.day][-answer["window"]:]
-                for ticker in sorted(answer["members"]):
-                    stream.add(HISTORY, "marketdata:history:{}:{}".format(ticker, session), end, fetched,
-                               _history(ticker, s.day, window, by_day, factors[ticker], out.get(ticker, {}), base))
         stream.add(SESSION_CLOSED, "marketdata:session-closed:{}".format(session), end, s.fetched_at,
                    {"period_end": end, "instrument_ids": ids})
     if excluded is not None:
@@ -1292,8 +1286,11 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
 
 
 def _held_history(ticker, day, window, held, named, factors, closes, days, by_ticker, out, base, rates=None):
-    """_history from the closes pass 3 held for ``ticker`` (see _compact): a
-    named instrument's factors are its own, a member's come from
+    """The market.close.history payload of ``ticker`` at decision session
+    ``day``: its split- and dividend-adjusted close, computed exactly as its
+    bar's adjusted view would be, on each window session it traded and was
+    not left out of (see encode), from the closes pass 3 held for it (see
+    _compact). A named instrument's factors are its own, a member's come from
     _member_factors_from over its pass-1 closes and the held ones (the
     factors do not depend on the sessions left out, so none are passed)."""
     if ticker in named:
