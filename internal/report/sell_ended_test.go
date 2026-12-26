@@ -783,7 +783,8 @@ func TestAnEndedSellWhoseSupersessionCannotBeToldIsNotWordedAsHeldNow(t *testing
 			}
 			for _, want := range []string{
 				"10 of its 10 shares were unsold when it ended",
-				"A later decided record of this account follows the sell's end, but the reporter cannot tell whether it is of a later decision session than this rebalance's, so it may be a later month-end rebalance, decided from IBKR's holdings, that has already sold them: the share count is as of the sell's end, not now. First check the actual position in IBKR.",
+				"A later decided record of this account follows the sell's end, but the reporter cannot tell whether it is of a later decision session than this rebalance's, so it may be a later month-end rebalance, decided from IBKR's holdings, that has already sold them: the share count is as of the sell's end, not now.",
+				"First check the actual position in IBKR. Either leave any shares that remain to a later rebalance",
 			} {
 				if !strings.Contains(a.Body, want) {
 					t.Fatalf("body = %q, want it to contain %q", a.Body, want)
@@ -792,10 +793,52 @@ func TestAnEndedSellWhoseSupersessionCannotBeToldIsNotWordedAsHeldNow(t *testing
 			if strings.Contains(a.Body, "shares are still held") {
 				t.Fatalf("body = %q, must not state the shares as held now", a.Body)
 			}
+			// The record may be a later rebalance that decided to keep or
+			// re-buy the instrument, so neither the hand-sale size from the
+			// sell's own rebalance, its buy phase nor the wait for the next
+			// month-end is stated as current; the choice is the history
+			// page's (ADR 0026, point 5, amended 2026-10-22).
+			for _, banned := range []string{"Sell by hand only what the rebalance still needs", "buy phase", "The buys wait", "next month-end decides afresh"} {
+				if strings.Contains(a.Body, banned) {
+					t.Fatalf("body = %q, must not contain %q", a.Body, banned)
+				}
+			}
+			for _, want := range []string{
+				"Either leave any shares that remain to a later rebalance, or, if you do not want them, sell them by hand",
+				"(3) only then sell the shares by hand;",
+			} {
+				if !strings.Contains(a.Body, want) {
+					t.Fatalf("body = %q, want it to contain %q", a.Body, want)
+				}
+			}
 			if got := report.WhatToDo(a.Title); !strings.HasPrefix(got, "Check the account's actual position at IBKR first: a later decision may already have sold the shares;") {
 				t.Fatalf("WhatToDo(%q) = %q, want the IBKR position checked first", a.Title, got)
 			}
 		})
+	}
+}
+
+// TestAnUntoldSellBecomesHistoryOnATellableLaterDecision: when only a later
+// decision's session cannot be told, the sell's own session still is, so a
+// following decision of a told later session ends the card, and the history
+// wording takes precedence over the untold one
+// (docs/manual/alerts-and-dashboard.md, the sell-ended row).
+func TestAnUntoldSellBecomesHistoryOnATellableLaterDecision(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:next", 4, event.TargetsOutcomeDecided)
+	run.momentumDecision("targets:m5", 5, event.TargetsOutcomeDecided)
+	got := sellEnded(t, run)
+	if len(got) != 1 || !got[0].History {
+		t.Fatalf("pages = %+v, want the ended sell made history", got)
+	}
+	if !strings.HasSuffix(got[0].Title, "a later rebalance has since been decided") {
+		t.Fatalf("title = %q, want the history title", got[0].Title)
 	}
 }
 

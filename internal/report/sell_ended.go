@@ -146,9 +146,9 @@ func (l sellLog) buyPhase(tag string) string {
 // and time are the same, so the order still pages once per channel (ADR 0026,
 // amendment of 2026-12-05, "a Momentum sell that ends unfilled pages once").
 // An untold page (sellLog.untold) is current, but states the share count as
-// of the sell's end, not as held now, and asks for the position at IBKR
-// first: a later decided record follows whose session cannot be compared, so
-// it may be a later rebalance that already sold the shares.
+// of the sell's end, not as held now, and gives the history page's choice and
+// steps: a later decided record follows whose session cannot be compared, so
+// it may be a later rebalance that already sold, kept or re-bought the shares.
 func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPhase string, history, untold bool) Alert {
 	r := o.Released
 	unsold := event.FormatQuantity(r.Quantity-o.Filled, r.QuantityScale)
@@ -168,21 +168,27 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 		}
 	}
 	label, stop := stopUnits(instance)
-	held := "are still held. "
-	if untold {
-		held = "were unsold when it ended. A later decided record of this account follows the sell's end, but the reporter cannot tell whether it is of a later decision session than this rebalance's, so it may be a later month-end rebalance, decided from IBKR's holdings, that has already sold them: the share count is as of the sell's end, not now. First check the actual position in IBKR. "
-	}
 	// Urgent even when retired: ADR 0026, amendment of 2026-12-05, "a Momentum
 	// sell that ends unfilled pages once".
 	a := Alert{
 		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, Severity: Urgent,
 		AccountID: r.AccountID, At: end.at.EventTime, History: history,
 		Title: fmt.Sprintf("%s: sell of %s ended %s, %s shares still held", label, r.InstrumentID, short, unsold),
-		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares %s%s The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. Either leave the shares, and the next month-end decides afresh from IBKR's holdings, or check how much to sell by hand now as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check this order's executions and the actual position. (3) "+iraHandSale+" (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.",
-			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), held, buyPhase, stop),
+		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares are still held. %s The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. Either leave the shares, and the next month-end decides afresh from IBKR's holdings, or check how much to sell by hand now as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check this order's executions and the actual position. (3) "+iraHandSale+" (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.",
+			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), buyPhase, stop),
+	}
+	// The history page's choice and steps, for a page whose holding is not
+	// current: no holding, buy phase, hand-sale size or wait for the next
+	// month-end is stated as current, since a later rebalance decided from
+	// IBKR's holdings may already have sold, kept or re-bought the shares
+	// (ADR 0026, point 5, amended 2026-10-22).
+	laterChoice := func(rebalance string) string {
+		return fmt.Sprintf("The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. First check the actual position in IBKR. Either leave any shares that remain to %s, or, if you do not want them, sell them by hand as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position again; (3) only then sell the shares by hand; (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.", rebalance, stop)
 	}
 	if untold {
 		a.Title = fmt.Sprintf("%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told", label, r.InstrumentID, short, unsold)
+		a.Body = fmt.Sprintf("Order %s, the rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares were unsold when it ended. A later decided record of this account follows the sell's end, but the reporter cannot tell whether it is of a later decision session than this rebalance's, so it may be a later month-end rebalance, decided from IBKR's holdings, that has already sold them: the share count is as of the sell's end, not now. %s",
+			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), laterChoice("a later rebalance"))
 	}
 	if history {
 		// The later decision read IBKR's holdings after this sell ended, so
@@ -190,8 +196,8 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 		// month-end may be stated as current (ADR 0026, point 5, amended
 		// 2026-10-22).
 		a.Title = fmt.Sprintf("%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided", label, r.InstrumentID, short, unsold)
-		a.Body = fmt.Sprintf("Order %s, a rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares were unsold when it ended. A later month-end rebalance of this account has since been decided, from IBKR's holdings, and may already have sold them: the share count is as of the sell's end, not now. The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. First check the actual position in IBKR. Either leave any shares that remain to the later rebalance, or, if you do not want them, sell them by hand as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position again; (3) only then sell the shares by hand; (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.",
-			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), stop)
+		a.Body = fmt.Sprintf("Order %s, a rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares were unsold when it ended. A later month-end rebalance of this account has since been decided, from IBKR's holdings, and may already have sold them: the share count is as of the sell's end, not now. %s",
+			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), laterChoice("the later rebalance"))
 	}
 	return a
 }
