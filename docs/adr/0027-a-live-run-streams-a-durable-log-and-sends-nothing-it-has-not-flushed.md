@@ -825,8 +825,9 @@ It amends the "An order's lifecycle state is read from the log" bullet of
 the 2026-10-17 amendment, whose text is kept.*
 
 - **One more record in every group.** That bullet says no new record type
-  is needed. From ADR 0030 the engine also writes its state record into
-  the group of every input after configuration, last in the group. A
+  is needed. Once ADR 0030's state record is installed, the engine also
+  writes it into the group of every input after configuration, last in
+  the group. A
   processing failure and a refusal that stops the run write none (ADR
   0030, sections 1 and 3).
 - **The reply is unchanged.** The state record is filtered out of the

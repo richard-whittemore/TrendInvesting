@@ -31,7 +31,8 @@ changed from v1 (2026-12-22):
   check of every broker snapshot at approval. Decision 3 is an install
   hold for both strategies. Decision 1 says what actually changes. The
   slice gate pins a state-bearing golden from slice 1. §3 cites the code
-  for the stopping refusal, and ADR 0027's note of 2026-12-26 records it.
+  for the stopping refusal, and ADR 0027's note of 2026-12-26 on the
+  stopping refusal records it.
 
 The supervisor ratified this design outside §7 on 2026-12-26. The owner
 accepted all five recommendations of §7 the same day, and ADR 0027's note
@@ -239,7 +240,7 @@ stopping refusal were stated first in the code (`event.RecordsRefusal` and
 [the restart manual](../manual/restart.md), "When the engine refuses a
 broker snapshot or reconciliation". ADR 0026's two notes of 2026-12-24
 record the stop only for the two Momentum listing refusals. ADR 0027's
-note of 2026-12-26 records the general rule, that every refused broker
+note of 2026-12-26 on the stopping refusal records the general rule, that every refused broker
 snapshot or reconciliation stops the run (rules 1.46.0), and that such a
 refusal writes no state record.
 
@@ -909,12 +910,12 @@ the slices of §6. Questions for the supervisor, with the answers:
    for a payload too deep to record.
    Answer (supervisor 2026-12-26): open. Slice 1 settles it with a
    red-first test that a stopping refusal's group is committed with its
-   mark before the run exits, and fails closed if it is not.
+   mark before the run exits; if it is not, the run fails closed.
 4. The stopping refusal of a broker snapshot or reconciliation (§3) is in
    the code and the restart manual but in no ADR. Ratifying this ADR
    records it here. Should it also get its own dated note in ADR 0027?
    Answer (supervisor 2026-12-26): yes; ADR 0027's note of 2026-12-26
-   records it.
+   on the stopping refusal records it.
 5. A repeated execution inside an earlier run's log is not refused by the
    book basis walk today (§5, reader 10); `_book_bases` checks this run's
    log and the outbox only. This ADR leaves that as it is. Confirm, or
