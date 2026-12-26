@@ -197,12 +197,14 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 	// IBKR's holdings may already have sold, kept or re-bought the shares
 	// (ADR 0026, point 5, amended 2026-10-22). A stopped engine's sentence
 	// comes first all the same, since step (4) starts a run (ADR 0027, note
-	// of 2026-12-17).
+	// of 2026-12-17). The prefix is built once, since an untold page that is
+	// also history builds the choice twice.
+	prefix := stopped
+	if prefix != "" {
+		prefix += " "
+	}
 	laterChoice := func(rebalance string) string {
-		if stopped != "" {
-			stopped += " "
-		}
-		return stopped + fmt.Sprintf("The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. First check the actual position in IBKR. Either leave any shares that remain to %s, or, if you do not want them, sell them by hand as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position again; (3) only then sell the shares by hand; (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.", rebalance, stop)
+		return prefix + fmt.Sprintf("The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. First check the actual position in IBKR. Either leave any shares that remain to %s, or, if you do not want them, sell them by hand as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position again; (3) only then sell the shares by hand; (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.", rebalance, stop)
 	}
 	if untold {
 		a.Title = fmt.Sprintf("%s: sell of %s ended %s, %s shares unsold at its end; a later decision's session cannot be told", label, r.InstrumentID, short, unsold)

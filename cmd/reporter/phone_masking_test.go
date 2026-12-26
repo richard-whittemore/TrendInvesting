@@ -603,6 +603,9 @@ func TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState(t *testing.T)
 // and keys. The synthetic reconciliation key spans fixed title text too,
 // so masking it first loses the match. Severity and attention are unchanged.
 func TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction(t *testing.T) {
+	// The opener of a line whose page cannot say approval from this history
+	// is blocked (alerts-and-dashboard.md, "Pushover details").
+	const everyAlertFirst = `Read this alert and every other alert first: if any says approval from this history is blocked or "check IBKR by orderRef first", or you cannot read them all, place no order, cancel nothing, start no fresh run, never resume a stopped run or start the engine or the adapter, and once you can, check IBKR by orderRef as that alert says, then raise it; otherwise `
 	const account = "DU0000001"
 	const embeddedKey = account + ": reconciliation"
 	for _, tc := range []struct {
@@ -612,18 +615,18 @@ func TestPushoverSelectsTheInstructionBeforeMaskingAndPagesOnlyForAction(t *test
 		{
 			report.Alert{Key: embeddedKey, Kind: report.KindReconciliation, AccountID: account, Severity: report.Urgent, Repeat: true,
 				Title: embeddedKey + " unexplained (morning:r)"},
-			`Follow docs/runbooks/reconciliation.md, "First, in every case".`, "2",
+			everyAlertFirst + `follow docs/runbooks/reconciliation.md, "First, in every case".`, "2",
 		},
 		{
 			report.Alert{Key: "engine-state:halted:reconciliation-unverifiable:||:2026-12-18T15:00:00Z@" + account,
 				Kind: report.KindHalted, AccountID: account, Severity: report.Urgent, Repeat: true,
 				Title: account + ": engine halted (reconciliation-unverifiable)"},
-			`Run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone"), then follow the halted-account runbook.`, "2",
+			everyAlertFirst + `run operator acknowledge with the full key, looking it up on the server if the phone shows [redacted] (alerts and dashboard, "Account numbers on the phone"), then follow the halted-account runbook.`, "2",
 		},
 		{
 			report.Alert{Key: "gateway-logged-out:host", Kind: report.KindGatewayLoggedOut, AccountID: "host", Severity: report.Urgent, Repeat: true,
 				Title: "host: IB Gateway is logged out"},
-			`Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, "The Gateway is logged out").`, "2",
+			everyAlertFirst + `check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, "The Gateway is logged out").`, "2",
 		},
 		{
 			report.Alert{Key: "reconciliation:reconciliation-result:" + account + ":r@" + account,

@@ -33,7 +33,16 @@ func heldBackPages(t *testing.T, r momentumResult) []report.Alert {
 			log = append(log, e)
 		}
 	}
-	alerts, err := report.Alerts(append(log, r.decisions...), "trad-ira")
+	// The handler's decisions are unstamped; the recorder stamps the
+	// acceptance with the approval it decided on, which every reader checks
+	// (docs/manual/restart.md, "The IRA records which approval it accepted").
+	for _, e := range r.decisions {
+		if e.Type == event.RunApprovalAcceptedEventType {
+			e.CausationID = log[len(log)-1].ID
+		}
+		log = append(log, e)
+	}
+	alerts, err := report.Alerts(log, "trad-ira")
 	if err != nil {
 		t.Fatal(err)
 	}
