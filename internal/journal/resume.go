@@ -3,59 +3,12 @@ package journal
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
-
-// UnmarshalJSON decodes one durable log line strictly: exactly one JSON
-// object (event.DecodeStrict). It keeps why the line is ambiguous, a key
-// stated twice in any case in the line, its record or commit, or the
-// record's envelope. encoding/json keeps the last copy and merges a
-// repeated object, so the chain can verify the decoded values while an
-// earlier copy says otherwise, whatever type the envelope decodes to. A
-// committed line so marked stops both starts for a person (ADR 0027,
-// docs/manual/restart.md).
-func (line *logLine) UnmarshalJSON(raw []byte) error {
-	type plain logLine
-	if err := event.DecodeStrict(raw, (*plain)(line)); err != nil {
-		return err
-	}
-	line.ambiguity = repeatedKey(raw, "durable log line", "record", "commit")
-	return nil
-}
-
-// repeatedKey reports the first key raw states twice, or, in a field named
-// one of within, below it; within ends at the record's envelope. It
-// returns "" when raw is unambiguous.
-func repeatedKey(raw []byte, what string, within ...string) string {
-	if err := event.RefuseDuplicateKeys(raw, what); err != nil {
-		return err.Error()
-	}
-	// raw decoded strictly, so it is valid JSON; a value that is not an
-	// object (null) leaves fields empty, with nothing below it to read.
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &fields)
-	for key, value := range fields {
-		for _, name := range within {
-			if !strings.EqualFold(key, name) {
-				continue
-			}
-			var below []string
-			if name == "record" {
-				below = []string{"envelope"}
-			}
-			if why := repeatedKey(value, name, below...); why != "" {
-				return why
-			}
-		}
-	}
-	return ""
-}
 
 // ResumeDivergenceError reports a restart whose handler, given a recorded
 // input, did not reproduce the records the durable log holds for it. The

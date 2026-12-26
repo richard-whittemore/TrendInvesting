@@ -190,8 +190,9 @@ func TestEveryPayloadStatingAKeyTwiceIsRefused(t *testing.T) {
 
 // TestALineStatingAKeyTwiceIsRefused: a record line or its envelope stating
 // a key twice (two payloads, say) verifies on the copy encoding/json kept, so
-// it is refused as ambiguous in both formats (ADR 0015, fail closed; the
-// durable reader's Envelope.Ambiguity).
+// it is refused as ambiguous in both formats (ADR 0015, fail closed): the
+// shared readers refuse the line before it is decoded (journal.Read,
+// journal.RecoverLog; journal.RepeatedKeyError).
 func TestALineStatingAKeyTwiceIsRefused(t *testing.T) {
 	fill := limitFill("one", "buy", 3, 0, wireAt)
 	for name, mutate := range map[string]func(string) string{

@@ -18,8 +18,7 @@ import (
 // pending cash or starting book.
 //
 // It holds only when the log's first entry is the engine's target-weight
-// configuration input at sequence 1 (ADR 0027, amended 2026-10-17), with no
-// ambiguous envelope; its payload repeats no top-level key, in any case
+// configuration input at sequence 1 (ADR 0027, amended 2026-10-17); its payload repeats no top-level key, in any case
 // (event.RefuseDuplicateKeys: a repeated key is ambiguous evidence, and the
 // identity is never read from whichever copy a decoder keeps) and states
 // "strategy_id" and "account_id" under exactly those names, each a
@@ -51,9 +50,6 @@ func previousRun(recovery journal.Recovery, accountID string) (string, error) {
 	env := opening.Envelope
 	if !engineInput(opening) || env.Type != event.TargetWeightConfigurationEventType || env.Sequence != 1 {
 		return "", fmt.Errorf("its first record %s is not the opening configuration the engine records at input sequence 1", env.ID)
-	}
-	if env.Ambiguity != "" {
-		return "", fmt.Errorf("its opening configuration %s is ambiguous: %s", env.ID, env.Ambiguity)
 	}
 	if err := event.RefuseDuplicateKeys(env.Payload, "its opening configuration "+env.ID); err != nil {
 		return "", err

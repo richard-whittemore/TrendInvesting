@@ -150,11 +150,6 @@ func TestPreviousRunRefusesAnotherOrUnreadableIdentity(t *testing.T) {
 			r.Entries = append([]journal.Entry{boostApproval(t, "approved", false, false)}, r.Entries...)
 			return r
 		}, "opening"},
-		{"ambiguous envelope", func() journal.Recovery {
-			r := own()
-			r.Entries[0].Envelope.Ambiguity = `it states "payload" twice`
-			return r
-		}, "ambiguous"},
 		{"stamp names another strategy", func() journal.Recovery {
 			return verifiedRun(t, boostOf(t, "joint"), momentumVersion)
 		}, "strategy version"},

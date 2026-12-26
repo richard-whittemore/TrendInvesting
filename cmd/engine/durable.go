@@ -222,18 +222,16 @@ func resumeRefusal(entries []journal.Entry) error {
 	return nil
 }
 
-// refusalStop blocks both starts on a refused observation, any mark
-// that cannot be verified in its own group, or any record whose line
-// repeats a key (docs/manual/restart.md).
+// refusalStop blocks both starts on a refused observation or any mark
+// that cannot be verified in its own group (docs/manual/restart.md). A log
+// with a line that repeats a key never reaches it: journal.RecoverLog
+// refuses it whole first (journal.RepeatedKeyError).
 func refusalStop(entries []journal.Entry) error {
 	var input event.Envelope
 	for _, entry := range entries {
 		e := entry.Envelope
 		if entry.Kind == journal.KindInput {
 			input = e
-		}
-		if e.Ambiguity != "" {
-			return fmt.Errorf("the run stopped for a person at %s %s: inspect ambiguous record %s, whose line in the log repeats a key (%s). Do not start on this log. Do not quarantine the log. See docs/manual/restart.md", input.Type, input.ID, e.ID, e.Ambiguity)
 		}
 		if e.Type != event.InputRefusedEventType {
 			continue

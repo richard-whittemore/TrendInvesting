@@ -4,19 +4,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
-
-// TestLinesThatDoNotMatchTheRecordsAreRefused: a record that cannot be
-// matched to its line cannot be checked for a repeated key, so the file is
-// refused rather than read (ADR 0015, fail closed).
-func TestLinesThatDoNotMatchTheRecordsAreRefused(t *testing.T) {
-	err := markAmbiguousLines([]byte("{}\n{}\n"), make([]journal.Record, 2))
-	if err == nil || !strings.Contains(err.Error(), "do not match") {
-		t.Errorf("got %v, want the mismatch refused", err)
-	}
-}
 
 // TestRepeatedKeysMatchAsEqualFoldDoes: a key repeats an earlier one exactly
 // when strings.EqualFold says the two are equal, the letter-case rule of the

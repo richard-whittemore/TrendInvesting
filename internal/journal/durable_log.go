@@ -96,8 +96,6 @@ func canonicalLogHeaderBytes(header LogHeader) []byte {
 type logLine struct {
 	Record *Record    `json:"record,omitempty"`
 	Commit *logCommit `json:"commit,omitempty"`
-
-	ambiguity string // why the line read back is ambiguous (UnmarshalJSON)
 }
 
 // logCommit closes a group by naming its last record and that record's
@@ -607,14 +605,8 @@ func (s *logScan) accept(line logLineRead, end int64) string {
 	}
 	switch {
 	case parsed.Record != nil && parsed.Commit == nil:
-		parsed.Record.Envelope.Ambiguity = parsed.ambiguity
 		return s.acceptRecord(*parsed.Record)
 	case parsed.Commit != nil && parsed.Record == nil:
-		// An ambiguous commit marks the group's last record, so the
-		// starts stop on it once it commits (docs/manual/restart.md).
-		if last := len(s.pending) - 1; last >= 0 && s.pending[last].Envelope.Ambiguity == "" {
-			s.pending[last].Envelope.Ambiguity = parsed.ambiguity
-		}
 		return s.acceptCommit(*parsed.Commit, end)
 	default:
 		return "a durable log line is exactly one of a record and a commit"

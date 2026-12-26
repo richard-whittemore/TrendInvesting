@@ -216,27 +216,6 @@
       "reason": "json.Decoder.Token returns a string for every object key, or a syntax error first; internal/event and internal/journal test every walk error."
     },
     {
-      "file": "internal/journal/resume.go",
-      "function": "repeatedKey",
-      "statement": "return err.Error()",
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
-      "file": "internal/journal/resume.go",
-      "function": "repeatedKey",
-      "statement": "return why",
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
-      "file": "internal/journalquery/decode.go",
-      "function": "decodeRecords",
-      "statement": "return nil, it.problem(\"ambiguous record\", errors.New(env.Ambiguity))",
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
       "file": "internal/journalquery/decode.go",
       "function": "decodeRecords",
       "statement": "break",
@@ -285,28 +264,6 @@
       "function": "repeatedKeyIn",
       "statement": "return err",
       "occurrence": 2,
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
-      "file": "internal/journalquery/load.go",
-      "function": "repeatedKey",
-      "statement": "return err.Error()",
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
-      "file": "internal/journalquery/load.go",
-      "function": "repeatedKey",
-      "statement": "return err.Error()",
-      "occurrence": 2,
-      "category": "unreachable-by-invariant",
-      "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
-    },
-    {
-      "file": "internal/journalquery/load.go",
-      "function": "refuseRepeatedTopLevelKeys",
-      "statement": "return fmt.Errorf(\"%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence\", what, key, earlier)",
       "category": "unreachable-by-invariant",
       "reason": "The shared journal reader refuses a file with a line that repeats a key at any depth, in any letter case or spelling, before this reader sees it (internal/journal RepeatedKeyError; ADR 0027, \"How it is read\"), so no repeat reaches this check; the superseded check stays until the ambiguity paths are removed together."
     },

@@ -69,13 +69,6 @@ type Envelope struct {
 	// exactly as stored, hex-encoded.
 	PayloadHash string          `json:"payload_hash"`
 	Payload     json.RawMessage `json:"payload"`
-
-	// Ambiguity says why the durable log line that held this envelope is
-	// ambiguous: it states a key twice at a level the restart scans read.
-	// The decoded values keep the last copy. It is never written, and a
-	// committed record carrying one stops both starts (ADR 0027,
-	// docs/manual/restart.md).
-	Ambiguity string `json:"-"`
 }
 
 // HashPayload returns the hex-encoded SHA-256 of payload, hashing the bytes

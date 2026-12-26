@@ -15,12 +15,10 @@ package journalquery
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -77,91 +75,6 @@ func journalLines(data []byte) []int {
 	return lines
 }
 
-// markAmbiguousLines sets each record's Envelope.Ambiguity, as the durable
-// log's reader does, when its line or its envelope states a key twice in any
-// case: journal.Read keeps the last copy, and the chain verifies the decoded
-// values, so an earlier copy could say otherwise (ADR 0015, fail closed).
-// records are data's lines after the header, blank lines skipped, as
-// journal.Read reads them and journalLines counts them; when the two
-// disagree no record can be matched to its line, so the file is refused.
-func markAmbiguousLines(data []byte, records []journal.Record) error {
-	var lines [][]byte
-	n := 0
-	for line := range bytes.Lines(data) {
-		n++
-		if n > 1 && len(bytes.TrimSpace(line)) != 0 {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != len(records) {
-		return fmt.Errorf("the journal's %d lines do not match its %d records", len(lines), len(records))
-	}
-	for i := range records {
-		records[i].Envelope.Ambiguity = repeatedKey(lines[i])
-	}
-	return nil
-}
-
-// headerAmbiguity refuses a file whose first line, its header, states a key
-// twice at any depth: the header names the rules the file is read under, and
-// the decoder keeps the last copy (ADR 0015, fail closed). It quotes nothing
-// recorded. A first line that is not JSON is left to the format's reader.
-func headerAmbiguity(name string, data []byte) error {
-	first, _, _ := bytes.Cut(data, []byte("\n"))
-	if !json.Valid(first) || refuseRepeatedKeys(first, "header") == nil {
-		return nil
-	}
-	return fmt.Errorf("%s: refused, the header states a key twice", name)
-}
-
-// repeatedKey is why line, one decoded record, is ambiguous, or "": a key
-// stated twice in the line or in its envelope.
-func repeatedKey(line []byte) string {
-	if err := refuseRepeatedTopLevelKeys(line, "journal line"); err != nil {
-		return err.Error()
-	}
-	// journal.Read decoded line as a record, so it is a valid object.
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(line, &fields)
-	for key, value := range fields {
-		if strings.EqualFold(key, "envelope") {
-			if err := refuseRepeatedTopLevelKeys(value, "envelope"); err != nil {
-				return err.Error()
-			}
-		}
-	}
-	return ""
-}
-
-// refuseRepeatedTopLevelKeys refuses raw when it states a top-level key twice
-// in any case, as encoding/json matches keys, with the durable log reader's
-// refusal and wording (ADR 0015, fail closed). Keys are looked up by their
-// folded spelling (foldKey), so the check is linear in the object's keys and
-// one long line of an end-of-run journal cannot stall a view
-// (docs/manual/journal-query.md, "Refused reports"). A durable log's record
-// lines are checked by internal/journal instead, whose key comparison is
-// quadratic but bounded there: strict decoding refuses an unknown field before
-// it, and it stops at the first repeated key. raw is a record line or its
-// envelope, which journal.Read has decoded, so it is valid JSON; anything but
-// an object holds no keys.
-func refuseRepeatedTopLevelKeys(raw []byte, what string) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	_, _ = decoder.Token()
-	seen := map[string]string{}
-	for decoder.More() {
-		token, _ := decoder.Token()
-		key, _ := token.(string)
-		folded := foldKey(key)
-		if earlier, ok := seen[folded]; ok {
-			return fmt.Errorf("%s: key %q is stated more than once (first as %q); a duplicated key is ambiguous evidence", what, key, earlier)
-		}
-		seen[folded] = key
-		var value json.RawMessage
-		_ = decoder.Decode(&value)
-	}
-	return nil
-}
-
 // withheldError keeps the cause for errors.Is and errors.As without printing
 // unverified file contents (docs/manual/journal-query.md, "Refused reports").
 type withheldError struct {
@@ -176,9 +89,6 @@ func (w withheldError) Unwrap() error { return w.err }
 // anything else is trusted, so a tampered or truncated-in-the-middle file is
 // refused with the record at which it breaks.
 func Load(name string, data []byte) (Journal, error) {
-	if err := headerAmbiguity(name, data); err != nil {
-		return Journal{}, err
-	}
 	if isDurableLog(data) {
 		return loadDurableLog(name, data)
 	}
@@ -186,10 +96,6 @@ func Load(name string, data []byte) (Journal, error) {
 	if err == nil {
 		var verification journal.Verification
 		verification, err = journal.VerifyRecords(header, records)
-		if err == nil {
-			// A mismatch is refused below as a journal that does not verify.
-			err = markAmbiguousLines(data, records)
-		}
 		if err == nil {
 			j := Journal{Name: name, Header: header, Records: records, Verification: &verification}
 			if j.needsLines() {
@@ -222,6 +128,11 @@ func repeatedKeyRefusal(name string, err error) (error, bool) {
 	what := "a key twice"
 	if repeated.NonASCII {
 		what = "a key outside ASCII"
+	} else if repeated.Line == 1 {
+		// The header names the rules the file is read under, so its refusal
+		// keeps its own wording (docs/manual/journal-query.md, "Refused
+		// reports").
+		return withheldError{name + ": refused, the header states a key twice", err}, true
 	}
 	return withheldError{fmt.Sprintf("%s: refused, line %d states %s (withheld)", name, repeated.Line, what), err}, true
 }
@@ -264,9 +175,6 @@ func LoadFrom(name string, r io.Reader) (Journal, error) {
 		return Journal{}, fmt.Errorf("%s: read: %w", name, readCause(name, reader.fault))
 	}
 	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
-		if err := headerAmbiguity(name, head); err != nil {
-			return Journal{}, err
-		}
 		loaded, err := loadDurableLogFrom(name, br)
 		// bufio can deliver a complete invalid line before exposing the
 		// read fault that came with it (io.Reader); the read fault is reported

@@ -178,3 +178,16 @@ func BenchmarkRefuseDuplicateKeys(b *testing.B) {
 		})
 	}
 }
+
+// TestRefuseDuplicateKeysExportedRefusesARepeat: the exported check, which
+// restart.PreviousRun applies to an opening configuration's payload, refuses
+// a top-level key stated twice in any case, as the unexported one does
+// (ADR 0015, fail closed).
+func TestRefuseDuplicateKeysExportedRefusesARepeat(t *testing.T) {
+	if err := RefuseDuplicateKeys([]byte(`{"account_id":"a","ACCOUNT_ID":"b"}`), "test"); err == nil {
+		t.Fatal("RefuseDuplicateKeys accepted a repeated key")
+	}
+	if err := RefuseDuplicateKeys([]byte(`{"account_id":"a"}`), "test"); err != nil {
+		t.Fatalf("RefuseDuplicateKeys = %v, want nil", err)
+	}
+}

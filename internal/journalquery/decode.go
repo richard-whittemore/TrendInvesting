@@ -3,7 +3,6 @@ package journalquery
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -211,12 +210,6 @@ func decodeRecords(j Journal, fillsTable bool) ([]item, error) {
 		it := j.position(i)
 		if record.Kind == journal.KindInput {
 			input = i
-		}
-		// A line or envelope stating a key twice verified on the copy the
-		// decoder kept, so what it records is ambiguous (ADR 0015, fail
-		// closed; event.Envelope.Ambiguity).
-		if env.Ambiguity != "" {
-			return nil, it.problem("ambiguous record", errors.New(env.Ambiguity))
 		}
 		it.at, it.recordedAt = env.EventTime, env.RecordedAt
 		var err error
