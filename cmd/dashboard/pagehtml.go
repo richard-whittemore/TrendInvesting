@@ -119,10 +119,12 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <div class="tiles">{{range .Accounts}}{{if not .Message}}{{with .Summary}}<a class="tile" href="#acct-{{.AccountID}}"><span class="row"><span class="mono">{{.AccountID}} &middot; {{.StrategyID}}</span><span class="{{stateClass .EngineState}}"><span class="dot {{stateClass .EngineState}}" aria-hidden="true"></span>{{.EngineState}}</span></span>{{if .HaveSnapshot}}<span class="big">{{money .NetLiquidation}}</span><span class="row">Net liquidation</span>{{else}}<span class="row">No account snapshot.</span>{{end}}</a>{{end}}{{end}}{{end}}</div>
 {{range .Accounts}}{{if .Message}}<section class="acct" id="{{.Anchor}}"><header><h2>{{.Name}}</h2></header>
 <p class="warn">{{.Message}}.</p>{{if .AdapterReading}}
-<p class="warn">{{.AdapterReading}}.</p>{{end}}</section>{{else}}{{$warning := .Warning}}{{$reading := .AdapterReading}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}{{$strategy := .StrategyID}}<section class="acct" id="acct-{{.AccountID}}">
+<p class="warn">{{.AdapterReading}}.</p>{{end}}{{if .DataJob}}
+<p class="sub">{{.DataJob}}.</p>{{end}}</section>{{else}}{{$warning := .Warning}}{{$reading := .AdapterReading}}{{$dataJob := .DataJob}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}{{$strategy := .StrategyID}}<section class="acct" id="acct-{{.AccountID}}">
 <header><h2>{{.AccountID}} <small>{{.StrategyID}}, {{.Date}}, engine {{.EngineState}}</small></h2></header>{{if $warning}}
 <p class="warn">{{$warning}}.</p>{{end}}{{if $reading}}
-<p class="warn">{{$reading}}.</p>{{end}}
+<p class="warn">{{$reading}}.</p>{{end}}{{if $dataJob}}
+<p class="sub">{{$dataJob}}.</p>{{end}}
 {{if or $skips $skipNote}}<div class="card"><h3>Dividends skipped for want of an exchange rate{{with $skips}}{{with index . 0}}{{if .AsOf}} <small>as of {{.AsOf}}</small>{{end}}{{end}}{{end}}</h3>{{if $skipNote}}<p class="warn">{{$skipNote}}.</p>{{end}}{{if $skips}}<table><tr><th>Ticker</th><th>Ex-date</th><th>Currency</th><th>Why</th></tr>
 {{range $skips}}<tr><td class="mono">{{.Ticker}}</td><td>{{.ExDate}}</td><td>{{.Currency}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}</div>{{end}}

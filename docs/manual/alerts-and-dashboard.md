@@ -2372,8 +2372,13 @@ the whole line):
   -engine-dir /var/lib/trend-investing/engines/boost \
   -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl \
   -incomplete-read /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/adapters/boost/pending.json.incomplete-read \
+  -data-job /var/lib/trend-investing/engines/boost=ti-data.service \
   -addr 127.0.0.1:8088
 ```
+
+`-data-job` names the account's daily data job (Boost's `ti-data.service`,
+an IRA's `ti-data@<instance>.service`), whose last run the card shows ("The
+data job's line"). An account given none shows no line.
 
 Port 8088 is the program's default, the unit's, and the one the Lightsail
 runbook publishes to your tailnet (`sudo tailscale serve --bg 8088`). It reads
@@ -3166,8 +3171,16 @@ The line is for information only. Reading it never fails the firing, sends
 no page and never holds back the heartbeat; the data job's failure pages
 exactly as before ("The reporter itself", the row `<host>: <unit> failed`).
 A reporter shows the line only for its own account's data job, and only when
-that job is among its `-resolve-units` (on the server it always is). The
-dashboard has no data job line yet.
+that job is among its `-resolve-units` (on the server it always is).
+
+Each account's dashboard card shows the same line, read afresh on every
+request, for the unit its `-data-job` names ("Running the dashboard"). The
+dashboard unit reads it with the reporter's privileges for the same reading:
+systemd answers any user, and the unit is in the journal group
+(`systemd-journal`) for the run's own lines. A unit that is not the
+account's own is not asked about: the card says `last run unknown (the unit
+is not the data job of <instance>, <unit>); not shown as success`. Like the
+summary's, the card's line is information only and pages nothing.
 
 ### Reading the figures
 
@@ -3712,6 +3725,9 @@ the other cards are unaffected.
 | An account's card says "waiting for a complete IBKR reading since <time> (<n> attempts, latest read <time>)" | The account's adapter has had no complete reading of positions or cash since its start or reconnect. It reads again on its own and sends nothing to the engine or IBKR until one is complete ("The adapter's wait on the card", above) | Check IB Gateway is logged in and reaches IBKR's servers (`docs/runbooks/gateway-login.md`), and that the adapter is running (`systemctl status ti-adapter-boost`, or `ti-adapter@<instance>`): one stopped by hand, or failed, can leave the line up. A latest read more than about 30 minutes old (the longest wait between reads) means the adapter has stopped, or its link to the Gateway is down or the Gateway is in its nightly restart. Never edit or remove the record |
 | An account's card says "adapter reading state unknown (<why>)" | The adapter's incomplete-read record is there but cannot be read or is not whole, or the adapter's folder is missing or cannot be reached, or the unit pairs the account with another account's record ("belongs to <x>, not <y>"), so the card cannot say whether the adapter waits | Read the adapter's journal for "waiting for a complete IBKR reading". Check the folder's owner and mode with `sudo ls -la /var/lib/trend-investing/adapters/<instance>/` (ti-trader), and tell the developer with the card's text. For "belongs to", correct the unit's `-incomplete-read` to the account's own folder. Never edit or remove the record |
 | It will not start: "dashboard: -incomplete-read ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no incomplete-read record" | It refuses to guess which account a record belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
+| An account's card says "Data job (<unit>): last run unknown (<why>); not shown as success" | The dashboard could not run `systemctl show` for the unit, systemd answered something that is not evidence, or the unit is not the account's own data job ("The data job's line", above). The other lines it can show are the summary's | Run `systemctl status <unit>` yourself. "systemctl show could not be run" on every card means the dashboard unit cannot reach systemd: check `systemctl cat ti-dashboard` has `SupplementaryGroups=systemd-journal` and the current `-data-job` flags, and tell the developer. For "not the data job of", correct the unit's `-data-job` |
+| An account's card says "Data job (<unit>): ... FAILED ..." | The account's last data job run failed; it was paged when it failed | As for the summary's line: `journalctl -u <unit>` gives the reason ([market data](market-data.md)) |
+| It will not start: "dashboard: -data-job ... is not a data job's unit ..." | Only `ti-data.service` and `ti-data@<instance>.service` are asked of systemd | Correct the unit's `-data-job`, naming it as `SOURCE=UNIT` like `-incomplete-read` |
 | It will not start: "dashboard: ... is neither loopback nor a Tailscale address ..." or "... is not an address of this host's Tailscale interface" | It refuses to listen anywhere but loopback or this machine's own Tailscale address | Use `-addr 127.0.0.1:8088` (the unit's) and publish it with `sudo tailscale serve --bg 8088` |
 
 ### The triage job

@@ -174,3 +174,47 @@ func TestDataJobLineForAStreamFileWithAnInvalidDateLeavesTheSessionsUnknown(t *t
 		t.Errorf("line\n got %q\nwant %q", got, want)
 	}
 }
+
+// readThrough answers systemctl with show (or showErr) and journalctl with
+// journal, recording each call, as ReadDataJob's seam.
+func readThrough(show, journal string, showErr error, calls *[]string) report.UnitCommand {
+	return func(bin string, args ...string) (string, error) {
+		*calls = append(*calls, bin+" "+strings.Join(args, " "))
+		if bin == "systemctl" {
+			return show, showErr
+		}
+		return journal, nil
+	}
+}
+
+const showSuccess = "LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainStatus=0\nInvocationID=0123456789abcdef0123456789abcdef\n" +
+	"ExecMainStartTimestamp=Thu 2026-12-24 11:05:01 UTC\nExecMainExitTimestamp=Thu 2026-12-24 11:06:40 UTC\n"
+
+func TestReadDataJobReadsTheRunsOwnJournalLines(t *testing.T) {
+	var calls []string
+	got := report.ReadDataJob(readThrough(showSuccess, "-- No entries --\n\n/var/lib/trend-investing/data/streams/boost/run-1/boost-2026-12-23.jsonl\n", nil, &calls), "systemctl", "journalctl", dataUnit)
+	want := "Data job (ti-data.service): last run ended 2026-12-24 11:06Z, succeeded; its stream file holds sessions through 2026-12-23"
+	if got != want {
+		t.Errorf("line\n got %q\nwant %q", got, want)
+	}
+	if len(calls) != 2 || !strings.Contains(calls[1], "_SYSTEMD_UNIT=ti-data.service _SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef") {
+		t.Errorf("calls %q", calls)
+	}
+}
+
+func TestReadDataJobTakesNothingFromASystemctlThatFailed(t *testing.T) {
+	var calls []string
+	got := report.ReadDataJob(readThrough(showSuccess, "", errors.New("exit status 1"), &calls), "systemctl", "journalctl", dataUnit)
+	if got != "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success" || len(calls) != 1 {
+		t.Errorf("line %q, calls %q", got, calls)
+	}
+}
+
+func TestReadDataJobReadsNoJournalForAnInvocationOfAnotherShape(t *testing.T) {
+	var calls []string
+	show := strings.Replace(showSuccess, "0123456789abcdef0123456789abcdef", "x; rm", 1)
+	got := report.ReadDataJob(readThrough(show, "", nil, &calls), "systemctl", "journalctl", dataUnit)
+	if !strings.Contains(got, "succeeded; the sessions it recorded are unknown (its journal lines could not be read)") || len(calls) != 1 {
+		t.Errorf("line %q, calls %q", got, calls)
+	}
+}

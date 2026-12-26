@@ -1,8 +1,10 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -111,4 +113,41 @@ func parseSystemdTime(stamp string) (string, error) {
 		return "", fmt.Errorf("systemd's time %q could not be read", stamp)
 	}
 	return at.UTC().Format("2006-01-02 15:04Z"), nil
+}
+
+// UnitCommand runs systemctl or journalctl (bin) with args and returns what
+// it printed; the reporter and the dashboard each bound it by their own
+// timeout.
+type UnitCommand func(bin string, args ...string) (string, error)
+
+// dataJobInvocation is the shape systemd gives an invocation ID; any other
+// answer is not put on journalctl's command line.
+var dataJobInvocation = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// ReadDataJob is DataJobLine for unit's last run, read through run: systemd's
+// answer for the unit and that run's own journal lines. The caller has
+// checked unit is a data job's name. The invocation is read only when it has
+// systemd's shape, and only when systemctl succeeded, so nothing a failed
+// systemctl printed is taken as evidence (AGENTS.md: fail closed). The
+// daily summary and the dashboard both show this line.
+func ReadDataJob(run UnitCommand, systemctl, journalctl, unit string) string {
+	out, err := run(systemctl, "show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
+	props := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
+	}
+	var lines []string
+	linesErr := errors.New("systemd named no invocation of the shape it gives, so no journal lines were read")
+	if inv := props["InvocationID"]; err == nil && dataJobInvocation.MatchString(inv) {
+		own, jerr := run(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+inv, "-o", "cat", "--no-pager")
+		for _, line := range strings.Split(own, "\n") {
+			if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "-- ") {
+				lines = append(lines, line)
+			}
+		}
+		linesErr = jerr
+	}
+	return DataJobLine(unit, props, err, lines, linesErr)
 }
