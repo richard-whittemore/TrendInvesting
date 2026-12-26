@@ -1031,16 +1031,25 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// alerts-and-dashboard.md, "Maintenance windows"). Every
 				// firing after the window pages each open episode again, so a
 				// channel that missed its page gets it; one that took it is
-				// sent nothing (pageRun). The guard rule decides no new
-				// resolve, but an ended episode's close still waiting on a
-				// channel is retried here as it is anywhere (closeOver, which
-				// failedRun runs after a page).
+				// sent nothing (pageRun). A released run is recorded observed
+				// before its held record is dropped, as the hook does, so a
+				// page every channel missed stays an open episode; with no
+				// channel at all the held records are kept. The guard rule
+				// decides no new resolve, but an ended episode's close still
+				// waiting on a channel is retried at every firing, as it is
+				// anywhere (closeOver; a repeat within the firing re-sends
+				// only to a channel whose resolve failed, as one that took
+				// it is forgotten).
 				var runs []string
-				if window == nil || window().IsZero() {
+				if (window == nil || window().IsZero()) && len(senders) > 0 {
 					prefix := report.UnitFailedKeyPrefix(unit)
 					for _, h := range takeHeld(u.sent, prefix, time.Time{}) {
 						changed = true
-						runs = append(runs, strings.TrimPrefix(h.alertKey, prefix))
+						run := strings.TrimPrefix(h.alertKey, prefix)
+						if !episodeOpen(u, unit) {
+							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
+						}
+						runs = append(runs, run)
 					}
 					for invocation := range unitRecords(u, unit) {
 						if !episodeOver(u, unit, invocation) && !slices.Contains(runs, invocation) {
@@ -1052,15 +1061,13 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, policy.classified(decided())))
 					}
 				}
-				if len(runs) == 0 {
-					var over []string
-					for invocation := range unitRecords(u, unit) {
-						if episodeOver(u, unit, invocation) {
-							over = append(over, invocation)
-						}
+				var over []string
+				for invocation := range unitRecords(u, unit) {
+					if episodeOver(u, unit, invocation) {
+						over = append(over, invocation)
 					}
-					fail("resolve", closeOver(u, unit, over, senders, setAside, at))
 				}
+				fail("resolve", closeOver(u, unit, over, senders, setAside, at))
 				if note != nil && episodeOpen(u, unit) {
 					note(fmt.Sprintf("%s is %s (%s) and not active (exited): its incident is kept open", unit, sample.state, sample.subState))
 				}

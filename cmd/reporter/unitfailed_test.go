@@ -249,7 +249,7 @@ func TestAChannelThatFailedIsRetriedAndTheOneThatTookItIsNot(t *testing.T) {
 type flakyRelay struct {
 	*relay
 	mu       sync.Mutex
-	failHost string
+	failHost string // "*" refuses every host
 	failBody string // when set, only a request whose body holds it is refused
 	healed   bool
 }
@@ -258,7 +258,7 @@ func (f *flakyRelay) setFailing(on bool) { f.mu.Lock(); f.healed = !on; f.mu.Unl
 
 func (f *flakyRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
-	down := req.URL.Host == f.failHost && !f.healed
+	down := (req.URL.Host == f.failHost || f.failHost == "*") && !f.healed
 	f.mu.Unlock()
 	if down && f.failBody != "" {
 		raw, _ := io.ReadAll(req.Body)
@@ -1827,6 +1827,52 @@ func TestAHeldGuardFailureWhosePageFailedIsPagedAtTheNextFiring(t *testing.T) {
 		}
 		if n := pagesFor(flaky.relay, pdHost, guard); n != 1 {
 			t.Errorf("monitored=%v: the incidents channel took %d pages, want 1", monitored, n)
+		}
+	}
+}
+
+// With no paging policy (the bypass fallback) and every channel down at the
+// first firing after the window, the held guard failure is still paged to each
+// channel at the next firing: the run is recorded observed before its held
+// record is dropped (ADR 0019, "Alerting"; docs/manual/server.md, "A failed
+// unit").
+func TestAHeldGuardFailureEveryChannelMissedIsPagedAtTheNextFiring(t *testing.T) {
+	const guard = "ti-gateway-guard.service"
+	for _, monitored := range []bool{false, true} {
+		flaky := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: "*", healed: true}
+		systemd := newStandInSystemd(t)
+		path := filepath.Join(t.TempDir(), "unit-failures.json")
+		senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: flaky}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := tuesday(20, 0)
+		open := func() time.Time { return at.Add(30 * time.Minute) }
+		step := func(sample unitSample, when time.Time, window func() time.Time) error {
+			t.Helper()
+			units, resolveOnly := []string(nil), []string{guard}
+			if monitored {
+				units, resolveOnly = []string{guard}, nil
+			}
+			soft, hard := unitStep(path, units, resolveOnly, map[string]unitSample{guard: sample}, when, systemd.journalctl(), nil, senders, setAside, when, nil, sessionNear(when), time.Hour, window, currentIs(sample), nil, nil)
+			return errors.Join(soft, hard)
+		}
+		if err := step(unitSample{failed: true, state: "failed", invocation: firstRun}, at, open); err != nil {
+			t.Fatal(err)
+		}
+		inactive := unitSample{state: "inactive", subState: "dead", invocation: "fedcba9876543210fedcba9876543210"}
+		flaky.setFailing(true)
+		if err := step(inactive, at.Add(40*time.Minute), nil); err == nil {
+			t.Fatalf("monitored=%v: the firing whose pages could not be delivered reported no error", monitored)
+		}
+		flaky.setFailing(false)
+		if err := step(inactive, at.Add(45*time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{ntfyHost, pdHost} {
+			if n := pagesFor(flaky.relay, host, guard); n != 1 {
+				t.Errorf("monitored=%v: %s took %d pages of a held guard failure every channel missed, want 1", monitored, host, n)
+			}
 		}
 	}
 }
