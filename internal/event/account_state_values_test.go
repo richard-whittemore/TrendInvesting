@@ -533,6 +533,9 @@ func stateFillInputTests(t *testing.T, boost string) {
 
 // ADR 0030 §§2, 4 keep application order and scope identities to their run.
 func stateHistoryTests(t *testing.T, boost string) {
+	first := stateAt(stateAt(stateFill, "fill_id", `"a"`), "input_id", `"second"`)
+	last := stateAt(stateFill, "input_sequence", "8")
+	twoFills := stateAt(strings.ReplaceAll(boost, stateHistory, "[]"), "fills", "["+first+","+last+"]")
 	for _, path := range []string{"book[0].window_fills", "book[0].fills_through_basis"} {
 		history := func(first, second string) string {
 			return stateAt(boost, path, "["+first+","+second+"]")
@@ -553,6 +556,23 @@ func stateHistoryTests(t *testing.T, boost string) {
 		})
 		t.Run("values/fillReference/"+path+"/local/fillInputSequence", func(t *testing.T) {
 			refuseBoth(t, history(prior, stateAt(original, "input_sequence", "8")), path+"[1].input_sequence")
+		})
+		lastRef := stateAt(original, "input_sequence", "8")
+		for _, tc := range []struct{ name, ref string }{{"first", local}, {"last", lastRef}} {
+			t.Run("values/fillReference/"+path+"/local/fillInputID/"+tc.name, func(t *testing.T) {
+				wrong := stateAt(tc.ref, "input_id", `"other"`)
+				refuseBoth(t, stateAt(twoFills, path, "["+wrong+"]"), path+"[0].input_id")
+			})
+		}
+		otherFill := stateAt(twoFills, path, "["+local+","+stateAt(lastRef, "fill_id", `"q"`)+"]")
+		t.Run("values/fillReference/"+path+"/local/reusedInput", func(t *testing.T) {
+			refuseBoth(t, otherFill, path+"[1].fill_id")
+		})
+		t.Run("values/fillReference/"+path+"/prior/sameInput", func(t *testing.T) {
+			stateRoundTrip(t, stateAt(otherFill, path+"[1].follow_approval", stateOrigin))
+		})
+		t.Run("values/fillReference/"+path+"/local/unchanged", func(t *testing.T) {
+			stateRoundTrip(t, stateAt(otherFill, path+"[1].input_id", `"other"`))
 		})
 		for _, tc := range []struct{ name, raw, ref string }{
 			{"marketBar", stateAt(stateAt(boost, "report", "null"), "input_type", `"market.bar.completed"`), matching},
