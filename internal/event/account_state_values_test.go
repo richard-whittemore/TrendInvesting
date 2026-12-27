@@ -237,6 +237,15 @@ func stateOtherCashRule(momentum, rule, accountType string) string {
 }
 
 func stateConsistencyTests(t *testing.T, boost, momentum string) {
+	t.Run("values/cashRuleAgreement", func(t *testing.T) {
+		const rule = "strategy.momentum.buy_budget.cash_rule"
+		refuseBoth(t, stateAt(momentum, "cash_account[0]", stateInitialCash), rule)
+		total := stateOtherCashRule(momentum, "total-cash", `"margin"`)
+		total = stateAt(total, "strategy.momentum.buy_budget.skip_reason", "null")
+		stateRoundTrip(t, total)
+		refuseBoth(t, stateAt(total, "cash_account[0]", stateCash), rule)
+		refuseBoth(t, stateAt(total, "cash_account[0].cash_rule", `"settled-cash"`), rule)
+	})
 	t.Run("presence/report", func(t *testing.T) {
 		refuseBoth(t, stateReplace(boost, stateReport, "null"), "report")
 		refuseBoth(t, stateReplace(boost, "execution.fill", "market.bar.completed"), "report")
@@ -382,7 +391,7 @@ func stateEnumExamples(boost, momentum, start string) []string {
 		boost, momentum, start,
 		stateApproval(start, "dry", "null"),
 		stateApproval(start, "required-approval-not-accepted", "null"),
-		stateWithReport(boost, "applied"),
+		stateAppliedFill(boost),
 		stateWithReport(boost, "refused"),
 		strings.ReplaceAll(boost, `"sell"`, `"buy"`),
 		stateReplace(boost, `"paper","send":true`, `"dry-run","send":false`),
@@ -475,12 +484,37 @@ func stateReplacementTests(t *testing.T, boost, momentum string) {
 	}
 }
 
+func stateCurrentFill() string {
+	fill := stateAt(stateFill, "input_sequence", "9")
+	return stateAt(fill, "input_id", `"input"`)
+}
+
+func stateAppliedFill(boost string) string {
+	return stateReplace(stateWithReport(boost, "applied"), stateFill, stateCurrentFill())
+}
+
 func stateFillInputTests(t *testing.T, boost string) {
 	applied := stateWithReport(boost, "applied")
-	current := stateAt(stateAt(applied, "fills[0].input_sequence", "9"), "fills[0].input_id", `"input"`)
+	current := stateAppliedFill(boost)
 	t.Run("values/fillInput/applied", func(t *testing.T) {
 		stateRoundTrip(t, current)
-		stateRoundTrip(t, applied)
+		stateRoundTrip(t, stateAt(current, "report.execution_id", "null"))
+		earlier := stateAt(stateFill, "fill_id", `"a"`)
+		stateRoundTrip(t, stateAt(current, "fills", "["+earlier+","+stateCurrentFill()+"]"))
+	})
+	t.Run("values/fillInput/empty", func(t *testing.T) {
+		refuseBoth(t, stateAt(current, "fills", "[]"), "fills")
+	})
+	t.Run("values/fillInput/earlierOnly", func(t *testing.T) {
+		refuseBoth(t, applied, "fills")
+	})
+	t.Run("values/fillInput/executionMismatch", func(t *testing.T) {
+		refuseBoth(t, stateAt(current, "report.execution_id", `"other"`), "fills[0].fill_id")
+	})
+	t.Run("values/fillInput/twoCurrent", func(t *testing.T) {
+		raw := stateAt(current, "report.execution_id", "null")
+		first := stateAt(stateCurrentFill(), "fill_id", `"a"`)
+		refuseBoth(t, stateAt(raw, "fills", "["+first+","+stateCurrentFill()+"]"), "fills[1].input_id")
 	})
 	for _, tc := range []struct{ name, raw, path string }{
 		{"future", stateAt(applied, "fills[0].input_sequence", "10"), "input_sequence"},
@@ -504,6 +538,19 @@ func stateHistoryTests(t *testing.T, boost string) {
 			return stateAt(boost, path, "["+first+","+second+"]")
 		}
 		prior, local := statePriorFillRef, stateLocalFillRef
+		t.Run("values/fillReference/"+path+"/local/current", func(t *testing.T) {
+			ref := stateAt(stateAt(local, "input_sequence", "9"), "input_id", `"input"`)
+			stateRoundTrip(t, stateAt(stateAppliedFill(boost), path, "["+stateAt(ref, "fill_id", `"z"`)+"]"))
+		})
+		for _, tc := range []struct{ name, ref, field string }{
+			{"future", stateAt(local, "input_sequence", "10"), "input_sequence"},
+			{"otherID", stateAt(local, "input_sequence", "9"), "input_id"},
+			{"otherSequence", stateAt(local, "input_id", `"input"`), "input_sequence"},
+		} {
+			t.Run("values/fillReference/"+path+"/local/"+tc.name, func(t *testing.T) {
+				refuseBoth(t, history(prior, tc.ref), path+"[1]."+tc.field)
+			})
+		}
 		for _, source := range []struct{ name, ref string }{{"prior", prior}, {"local", local}} {
 			ref := source.ref
 			t.Run("values/fillReference/"+path+"/"+source.name+"/duplicate", func(t *testing.T) {
@@ -516,6 +563,8 @@ func stateHistoryTests(t *testing.T, boost string) {
 			})
 		}
 		t.Run("values/fillReference/"+path+"/distinctRuns", func(t *testing.T) {
+			stateRoundTrip(t, history(stateAt(prior, "input_sequence", "10"), local))
+			stateRoundTrip(t, history(stateAt(prior, "input_sequence", "9"), local))
 			stateRoundTrip(t, history(prior, stateReplace(prior, "prior", "other")))
 			stateRoundTrip(t, history(prior, stateAt(prior, "follow_approval", "null")))
 		})
@@ -573,20 +622,23 @@ func stateTimestampTests(t *testing.T, boost, momentum string) {
 		})
 	}
 	t.Run("values/unknownFillTime", func(t *testing.T) {
-		unknown := stateAt(momentum, "fills[0].filled_at", zero)
-		stateRoundTrip(t, unknown)
-		stateRoundTrip(t, stateAt(stateAt(unknown, "cash_account", "[]"), "strategy.momentum.buy_budget", "null"))
-		other := stateOtherCashRule(momentum, "total-cash", `"margin"`)
-		other = stateAt(other, "strategy.momentum.buy_budget.skip_reason", "null")
-		for _, tc := range []struct{ path, empty string }{
-			{"cash_account", "[]"},
-			{"strategy.momentum.buy_budget", "null"},
-		} {
-			t.Run(tc.path, func(t *testing.T) {
-				raw := stateAt(other, tc.path, tc.empty)
-				stateRoundTrip(t, raw)
-				refuseBoth(t, stateAt(raw, "fills[0].filled_at", zero), "fills[0].filled_at")
-			})
+		const budget = "strategy.momentum.buy_budget"
+		for _, rule := range []string{"cash-account", "settled-cash", "total-cash"} {
+			raw := stateAt(momentum, "fills[0].filled_at", zero)
+			if rule != "cash-account" {
+				raw = stateOtherCashRule(raw, rule, `"margin"`)
+				raw = stateAt(raw, budget+".skip_reason", "null")
+			}
+			for _, tc := range []struct{ name, raw string }{
+				{"both", raw},
+				{"budget", stateAt(raw, "cash_account", "[]")},
+				{"account", stateAt(raw, budget, "null")},
+				{"neither", stateAt(stateAt(raw, "cash_account", "[]"), budget, "null")},
+			} {
+				t.Run(rule+"/"+tc.name, func(t *testing.T) {
+					stateRoundTrip(t, tc.raw)
+				})
+			}
 		}
 	})
 	t.Run("values/approvalCutoff", func(t *testing.T) {

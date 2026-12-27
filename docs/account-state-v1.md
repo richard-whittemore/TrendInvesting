@@ -116,8 +116,10 @@ Position
   is separate from affected orders. A null end means open. A null
   working sell quantity means unknown. Order quantities share one scale.
   Filled and remaining units together cannot exceed the release. A filled
-  order has zero remaining units. Only an applied fill may name this input
-  as its execution source. Earlier fills retain their input ID and sequence.
+  order has zero remaining units. An applied fill records exactly one
+  execution from this input. Its fill ID matches the report's execution ID
+  when stated. No other report credits this input. Earlier fills retain
+  their input ID and sequence.
 - After the start, empty replacement lists change nothing. Keys increase
   strictly by client order ID for orders and releases, instrument for working sells
   and positions, (account, fill ID) for fills, account for standing and
@@ -133,16 +135,22 @@ Position
 - The gate, daily comparison and cumulative comparison use separate
   `gate`, `daily` and `cumulative` entries. Each fill reference points
   to the counted execution with its original time. A run's fill ID can
-  appear only once within each history. A cross-run reference
-  always names both the approval link and the earlier committed group.
+  appear only once within each history. Same-run fills and references
+  cannot name a future input. A match on the current input's ID or
+  sequence requires a match on both.
+  A cross-run reference names both the approval link and the earlier
+  committed group and uses that run's sequences.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale
   10000. Fields ending in `_cents` are integer cents. Other monetary
-  figures retain the engine's finite dollar values. Only `cash-account`
-  carries settlement details. Unsettled proceeds are nonnegative.
+  figures retain the engine's finite dollar values. When both are present,
+  Momentum's cash account and buy budget must state the same cash rule.
+  Only `cash-account` carries settlement details. Unsettled proceeds
+  are nonnegative.
   Before the first reading, both proceeds and the snapshot time can be null.
 - Times use RFC 3339 with up to nine fractional digits. Broker reads,
   alarms, executions and snapshot or reconciliation cutoffs use whole
   seconds. Approval cutoffs can retain finer precision. A stated time
-  must be nonzero except for Momentum's unknown fill time under
-  `cash-account`, which counts inside the settlement window. When a later
-  record omits the unchanged rule, checking it requires the earlier records.
+  must be nonzero except for Momentum's unknown fill time. The codec
+  accepts that zero with or without a cash account or budget entry because
+  later records omit unchanged entries (ADR 0030 §2). Under `cash-account`,
+  an unknown sale time counts inside the settlement window.

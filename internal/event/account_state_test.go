@@ -31,11 +31,15 @@ func stateWithReport(raw, outcome string) string {
 
 func stateRoundTrip(t *testing.T, raw string) event.AccountStatePayload {
 	t.Helper()
+	var built event.AccountStatePayload
+	if err := json.Unmarshal([]byte(raw), &built); err != nil {
+		t.Fatalf("bad test mutation: %v", err)
+	}
+	if err := built.Validate(); err != nil {
+		t.Errorf("typed: %v", err)
+	}
 	p, err := event.DecodeAccountState([]byte(raw), 1)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err = p.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	encoded, err := json.Marshal(p)

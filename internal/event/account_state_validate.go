@@ -32,7 +32,10 @@ func (p *AccountStatePayload) validateStateValue(v reflect.Value, path, name str
 		if at, ok := v.Interface().(time.Time); ok {
 			switch name {
 			case "filled_at", "broker_read_at", "snapshot_as_of", "alarm_time":
-				if name == "filled_at" && at.IsZero() && writableTime(at) && p.mayUseCashAccount() {
+				// Momentum's settlement window includes unknown fill times.
+				// Later records omit unchanged cash rules, so the exemption
+				// cannot depend on a budget or account replacement (ADR 0030 §2).
+				if name == "filled_at" && at.IsZero() && writableTime(at) && p.StrategyID == TargetWeightStrategyMomentum {
 					return nil
 				}
 				return errors.Join(wholeSecondTime(path, at)...)
@@ -50,7 +53,7 @@ func (p *AccountStatePayload) validateStateValue(v reflect.Value, path, name str
 				return err
 			}
 		}
-		return checkStateRecord(v.Interface(), path)
+		return p.checkStateRecord(v.Interface(), path)
 	case reflect.Slice:
 		if v.IsNil() {
 			return fmt.Errorf("%s must be a list", path)
@@ -99,14 +102,6 @@ func (p *AccountStatePayload) validateStateValue(v reflect.Value, path, name str
 		}
 	}
 	return nil
-}
-
-// Momentum's cash-account window includes unknown fill times (ADR 0030 §2).
-// A later record can omit the unchanged rule. Only history can check it then.
-func (p *AccountStatePayload) mayUseCashAccount() bool {
-	m := p.Strategy.Momentum
-	return m != nil && (len(p.CashAccount) == 0 || p.CashAccount[0].CashRule == CashRuleCashAccount) &&
-		(m.BuyBudget == nil || m.BuyBudget.CashRule == CashRuleCashAccount)
 }
 
 // stateReplacementKey returns the components in comparison order (ADR 0030
@@ -163,8 +158,20 @@ func checkStateFillHistory(refs []StateFillReference, path string) error {
 	return nil
 }
 
+// checkStateFillSequence bounds a counted execution by this input and
+// matches its ID at the same sequence. Only compare within a run (ADR 0030 §2).
+func (p *AccountStatePayload) checkStateFillSequence(id string, sequence uint64, path string) error {
+	if sequence > p.InputSequence || (id == p.InputID && sequence != p.InputSequence) {
+		return fmt.Errorf("%s.input_sequence contradicts the state input", path)
+	}
+	if sequence == p.InputSequence && id != p.InputID {
+		return fmt.Errorf("%s.input_id must match the state input at its sequence", path)
+	}
+	return nil
+}
+
 // checkStateRecord checks local contradictions only (ADR 0030 §2).
-func checkStateRecord(record any, path string) error {
+func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 	switch s := record.(type) {
 	case AccountStatePayload:
 		if (s.Start == nil) == (s.PreviousStateID == nil) {
@@ -189,17 +196,24 @@ func checkStateRecord(record any, path string) error {
 		if report != (s.Report != nil) {
 			return fmt.Errorf("%s.report must match the input type", path)
 		}
-		// A late fill may replace earlier booked cents with their original
-		// identities. Only an applied fill can credit this input (ADR 0030 §§2–3).
+		// An applied fill counts one execution. A late fill may also replace
+		// earlier booked cents under their original identities (ADR 0030 §§2–3).
+		applied := s.InputType == FillEventType && s.Report.Outcome == "applied"
+		counted := false
 		for i, f := range s.Fills {
-			switch {
-			case f.InputSequence > s.InputSequence || (f.InputID == s.InputID && f.InputSequence != s.InputSequence):
-				return fmt.Errorf("%s.fills[%d].input_sequence contradicts the state input", path, i)
-			case f.InputSequence == s.InputSequence && f.InputID != s.InputID:
-				return fmt.Errorf("%s.fills[%d].input_id must match the state input at its sequence", path, i)
-			case f.InputID == s.InputID && (s.InputType != FillEventType || s.Report.Outcome != "applied"):
-				return fmt.Errorf("%s.fills[%d].input_id may name this input only for an applied fill", path, i)
+			if f.InputID != s.InputID {
+				continue
 			}
+			if !applied || counted {
+				return fmt.Errorf("%s.fills[%d].input_id may name this input only once for an applied fill", path, i)
+			}
+			if s.Report.ExecutionID != nil && f.FillID != *s.Report.ExecutionID {
+				return fmt.Errorf("%s.fills[%d].fill_id must match report.execution_id", path, i)
+			}
+			counted = true
+		}
+		if applied && !counted {
+			return fmt.Errorf("%s.fills must include the applied execution for this input", path)
 		}
 		if (s.Strategy.Momentum != nil) != momentum || (s.Strategy.Boost != nil) == momentum {
 			return fmt.Errorf("%s.strategy.%s must be the only strategy branch", path, s.StrategyID)
@@ -209,6 +223,11 @@ func checkStateRecord(record any, path string) error {
 		}
 		if (s.CashAccount != nil) != momentum {
 			return fmt.Errorf("%s.cash_account must be present only for momentum", path)
+		}
+		if len(s.CashAccount) == 1 {
+			if budget := s.Strategy.Momentum.BuyBudget; budget != nil && budget.CashRule != s.CashAccount[0].CashRule {
+				return fmt.Errorf("%s.strategy.momentum.buy_budget.cash_rule must match cash_account[0].cash_rule", path)
+			}
 		}
 	case StateStart:
 		if (s.ApprovalDisposition == "accepted") != (s.AcceptedApprovalID != nil) {
@@ -249,6 +268,11 @@ func checkStateRecord(record any, path string) error {
 		}
 		if s.Commission < 0 {
 			return fmt.Errorf("%s.commission cannot be negative", path)
+		}
+		return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
+	case StateFillReference:
+		if s.FollowApproval == nil {
+			return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
 		}
 	case StateStanding:
 		if s.KillSwitchEngaged && s.EngagementID == nil {
