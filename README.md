@@ -85,7 +85,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   that needs a final state, the recorder reads each account state using
   its own recorded version, and checks its original JSON bytes. It
   rejects repeated keys and missing required fields, even when their
-  value would be `null`. A valid final state cannot hide an unreadable
+  value would be `null`. It stops the whole group if any state gives
+  a different input ID, type or sequence number from the recorded input.
+  A valid final state cannot hide an unreadable
   earlier state. An invalid payload or unsupported version
   stops the whole group before any order can be released. If a state
   marked version 2 sits between two valid version 1 states, the error
