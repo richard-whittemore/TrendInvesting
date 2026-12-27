@@ -37,6 +37,11 @@ checked and approved, and the approval is recorded as the run's own input,
 so the record shows who allowed the restart, what they looked at, and what
 state the account was in.
 
+The [version 1 account state record](../account-state-v1.md) and a strict
+reader now exist in code ([ADR 0030](../adr/0030-engine-written-state.md)).
+Only tests use them. The engine does not write these records yet, and no
+running program reads them. Restart and approval checks are unchanged.
+
 ## When the engine refuses a broker snapshot or reconciliation
 
 From rules 1.46.0, refusing `account.broker.snapshot` or
