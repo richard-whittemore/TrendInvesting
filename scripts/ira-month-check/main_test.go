@@ -20,17 +20,13 @@ import (
 )
 
 const (
-	data     = "../../cmd/engine/testdata/"
-	monthLog = data + "shadow-replay/momentum-" + targetweight.MomentumRulesVersion + ".log"
-	// monthConfig is the configuration the current rules' committed log was
-	// recorded with: D7-F, since a D7-L configuration is refused at start
-	// (ADR 0026, point 2 "D7-L"; docs/manual/momentum-minimum-lot.md).
-	monthConfig = data + "momentum-d7f-dry-run.json"
-	monthClose  = "2025-01-31T21:00:00Z"
+	data       = "../../cmd/engine/testdata/"
+	monthLog   = data + "shadow-replay/momentum-" + targetweight.MomentumRulesVersion + ".log"
+	monthClose = "2025-01-31T21:00:00Z"
 )
 
 func TestInstalledMonth(t *testing.T) {
-	cfg := contents(t, monthConfig)
+	cfg := monthConfig(t, monthLog)
 	log := contents(t, monthLog)
 	committed, _, stopped := bytes.Cut(log, []byte(`{"stopped":`))
 	if !stopped {
@@ -61,6 +57,86 @@ func TestInstalledMonth(t *testing.T) {
 			checkMonth(t, path, tc.config, tc.build, tc.end, tc.want)
 		})
 	}
+}
+
+// TestMonthIsPairedWithItsOwnConfiguration checks that each log pairs with the
+// committed configuration its header names, never with a fixed one
+// (ADR 0016, ADR 0026 point 2 "D7-L").
+func TestMonthIsPairedWithItsOwnConfiguration(t *testing.T) {
+	d7l, d7f := data+"momentum-dry-run.json", data+"momentum-d7f-dry-run.json"
+	candidates := []string{d7l, d7f}
+	for _, tc := range []struct{ name, config string }{{"D7-L", d7l}, {"D7-F", d7f}} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := contents(t, tc.config)
+			cfg, err := targetweight.LoadConfiguration(tc.config, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := event.TargetWeightConfigurationHash(cfg)
+			log := fixture(t)
+			log.Header.ConfigurationHash = hash
+			for i := range log.Entries {
+				e := &log.Entries[i].Envelope
+				e.ConfigurationHash = hash
+				if i == 0 {
+					e.ID = "configuration:" + hash
+					e.Payload = encode(t, cfg)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "month.log")
+			record(t, path, log.Header, log.Entries)
+			got, err := configFor(path, candidates)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, raw) {
+				t.Fatalf("log recorded under %s was paired with other configuration bytes", tc.name)
+			}
+			checkMonth(t, path, got, "test-build", monthClose, "")
+		})
+	}
+	t.Run("no fixture matches", func(t *testing.T) {
+		log := fixture(t)
+		log.Header.ConfigurationHash = "sha256:" + strings.Repeat("0", 64)
+		path := filepath.Join(t.TempDir(), "month.log")
+		record(t, path, log.Header, log.Entries)
+		_, err := configFor(path, candidates)
+		if err == nil || !strings.Contains(err.Error(), "header names no committed configuration") {
+			t.Fatalf("configFor = %v, want a header-names-no-committed-configuration error", err)
+		}
+	})
+	t.Run("several fixtures match", func(t *testing.T) {
+		log := fixture(t)
+		log.Header.ConfigurationHash = event.TargetWeightConfigurationHash(mustLoad(t, d7f))
+		path := filepath.Join(t.TempDir(), "month.log")
+		record(t, path, log.Header, log.Entries)
+		copied := filepath.Join(t.TempDir(), "copy-of-d7f.json")
+		write(t, copied, contents(t, d7f))
+		_, err := configFor(path, []string{d7f, copied})
+		if err == nil || !strings.Contains(err.Error(), "several committed configurations") {
+			t.Fatalf("configFor = %v, want a several-committed-configurations error", err)
+		}
+	})
+	t.Run("broken fixture is an error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "month.log")
+		record(t, path, fixture(t).Header, fixture(t).Entries)
+		broken := filepath.Join(t.TempDir(), "broken.json")
+		write(t, broken, []byte("{not a configuration"))
+		_, err := configFor(path, []string{d7f, broken})
+		if err == nil || !strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), "names no committed") {
+			t.Fatalf("configFor = %v, want the load error naming %s", err, broken)
+		}
+	})
+}
+
+// mustLoad parses a committed configuration fixture.
+func mustLoad(t *testing.T, path string) event.TargetWeightConfigurationPayload {
+	t.Helper()
+	cfg, err := targetweight.LoadConfiguration(path, contents(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 // TestRecordedEvidence checks the IRA gate beyond replay equality
@@ -121,7 +197,7 @@ func TestRecordedEvidence(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "month.log")
 			record(t, path, log.Header, log.Entries)
-			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
+			checkMonth(t, path, monthConfig(t, monthLog), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -221,7 +297,7 @@ func TestApprovalHistory(t *testing.T) {
 			}
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, month)
-			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
+			checkMonth(t, path, monthConfig(t, monthLog), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -260,7 +336,7 @@ func TestFirstMonthHistory(t *testing.T) {
 			}
 			path := filepath.Join(dir, "month.log")
 			record(t, path, log.Header, log.Entries)
-			checkMonth(t, path, contents(t, monthConfig), "test-build", monthClose, tc.want)
+			checkMonth(t, path, monthConfig(t, monthLog), "test-build", monthClose, tc.want)
 		})
 	}
 }
@@ -304,7 +380,7 @@ func TestLogDiagnostics(t *testing.T) {
 				write(t, path, tc.raw)
 			}
 			config := filepath.Join(dir, "trad-ira.config")
-			write(t, config, contents(t, monthConfig))
+			write(t, config, monthConfig(t, monthLog))
 			if err := check(config, "test-build", path, monthClose); err == nil || err.Error() != tc.want {
 				t.Fatalf("check = %v, want %q", err, tc.want)
 			}
@@ -463,6 +539,54 @@ func record(t *testing.T, path string, header journal.LogHeader, entries []journ
 func encode(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// configFor returns the bytes of the one candidate configuration whose hash
+// (ADR 0016) the log's header names, and an error when none or several do, or when a candidate fails to load.
+func configFor(path string, candidates []string) ([]byte, error) {
+	log, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	var found []byte
+	var names []string
+	for _, candidate := range candidates {
+		raw, err := os.ReadFile(candidate)
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := targetweight.LoadConfiguration(candidate, raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", candidate, err)
+		}
+		if event.TargetWeightConfigurationHash(cfg) != log.Header.ConfigurationHash {
+			continue
+		}
+		found = raw
+		names = append(names, candidate)
+	}
+	switch len(names) {
+	case 1:
+		return found, nil
+	case 0:
+		return nil, fmt.Errorf("%s: header names no committed configuration (hash %s) among %v", path, log.Header.ConfigurationHash, candidates)
+	}
+	return nil, fmt.Errorf("%s: header names several committed configurations %v", path, names)
+}
+
+// monthConfig is the committed configuration the log's own header names;
+// the test fails when no committed fixture matches.
+func monthConfig(t *testing.T, logPath string) []byte {
+	t.Helper()
+	candidates, err := filepath.Glob(data + "momentum*dry-run.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := configFor(logPath, candidates)
 	if err != nil {
 		t.Fatal(err)
 	}

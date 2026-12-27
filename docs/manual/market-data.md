@@ -127,6 +127,17 @@ then the instance folder (`boost` or the Momentum instance), then the
 streams root and finally the root's parent (ADR 0018). This includes
 folders left by a refused or interrupted firing, even if Momentum wrote
 only the lock file and an empty manifest.
+Momentum also syncs its folders before the stream exists. Every firing,
+before it takes its lock, syncs the streams root and then the root's
+parent, the folders that hold the instance folder and the streams root
+(either may have just been made). If one of those syncs fails, the
+firing exits 1. The folders may stay, but nothing is written in them,
+and the next firing syncs them again before it writes anything. When it
+writes a run's first, empty manifest, it then syncs the instance folder
+too, whether the run folder is new or was left by an interrupted firing.
+If that sync fails, the firing exits 1 and the empty manifest stays; the
+next firing uses it and syncs the instance folder again once the stream
+is installed.
 The folder holding the streams root must already exist. The job
 creates at most the streams root itself, so the last folder it syncs
 already holds every name it creates. Otherwise it refuses and exits 1
@@ -135,7 +146,9 @@ before making any folder: create that folder, then run it again.
 If any of these directory syncs fails, the command reports `NotDurable`
 and exits 1. The file is already installed but its name may not survive
 a power cut. Check that it reads, keep it in place and resolve the disk
-fault. A second write to that name will be refused.
+fault. A second write to that name will be refused. A Momentum stream left
+this way is not in the run's manifest yet; the next firing takes it in and
+lists it before it links another stream ("A job for the IRAs", step 4).
 
 If all syncs succeed but the temporary file (`<random>.part` in the same
 folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
@@ -946,9 +959,12 @@ recording, about 1 MB, takes about 0.2 s. A window's split and dividend
 recordings found already recorded, on a rerun or when another job records
 one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
-0.5 MB (read whole, as before 2026-12-26, about 144 MB). Only a recording
-that fails that check is read whole, so it is accepted or refused exactly
-as before, with the same message. A valid recording not laid out as the job
+0.5 MB (read whole, as before 2026-12-26, about 144 MB). The sectors job's
+rerun check of the screener recording is a row at a time too (the iShares
+recording is one text with no list of rows, so it is always read whole). Of
+the recordings checked a row at a time, only one that fails that check is
+read whole, so it is accepted or refused exactly as before, with the same
+message. A valid recording not laid out as the job
 writes it is read whole once and accepted; it is read whole a second time
 only when that first read refuses it, it holds no list of rows, or its
 record is not an object. The second read starts once the first is freed,
@@ -1381,8 +1397,18 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    changed or gone (the newest included) stops the job; it is never written
    again from today's recordings and holdings. The files must form one
    unbroken chain from the warm-up. A newest file that the manifest does not
-   list yet (the job stopped between the two writes) is taken in only if it
-   encodes again byte for byte. One run of the instance's job at a time
+   list yet (the job stopped between the two writes, or a directory sync
+   after its link failed with `NotDurable`) is taken in only if it
+   encodes again byte for byte. Its folders are then synced and its entry
+   written to the manifest before the firing links any other file, so a
+   second sync failure still leaves only one file unlisted. If the sync of
+   the file's folders fails, the firing stops with `NotDurable`. If the
+   manifest write fails, it stops with the operating system's own error
+   (not `NotDurable`). Either way nothing more is linked. If the write
+   failed before the manifest was replaced, the next firing takes the file
+   in again. If the manifest was replaced and only the sync of its folder
+   failed, the file is already listed and the next firing reads it as
+   listed. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
    held writes nothing. It succeeds quietly until 08:00 New York on the
    trading day after the latest settled session, even if you asked for an

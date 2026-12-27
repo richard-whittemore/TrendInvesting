@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -248,15 +249,22 @@ func TestAMalformedSecretsLineSetsAsideOnlyWhatItLeavesUnset(t *testing.T) {
 // file is JSON, which cannot hold a name that is not UTF-8, so the fault
 // and its alert keys must carry the name in a form that reads back the same;
 // otherwise a later firing refuses the file the reporter wrote and silences
-// the working channel too (ADR 0019, "Alerting").
+// the working channel too (ADR 0019, "Alerting"). The first firing delivers
+// the journal's alerts and the fault, named quoted, to the working channel;
+// the next two deliver nothing again; the saved state loads, with the fault
+// recorded under one key that carries the quoted name.
 func TestAnUnknownChannelNameThatIsNotUTF8KeepsTheStateReadable(t *testing.T) {
 	n := &ntfyRecorder{}
 	server := httptest.NewServer(http.HandlerFunc(n.handler))
 	defer server.Close()
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pig\xff\xfeeon"}
+	statePath := filepath.Join(dir, "s.json")
+	args := []string{"-journal", writeJournal(t, dir), "-state", statePath, "-channel", "ntfy,pig\xff\xfeeon"}
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL})
 	now := func() time.Time { return t0.Add(time.Hour) }
+	quoted := strconv.Quote("pig\xff\xfeeon")
+	fault := "the reporter cannot deliver to " + quoted
+	var afterFirst []string
 	for firing := 1; firing <= 3; firing++ {
 		err := run(args, environment, now, &bytes.Buffer{}, server.Client())
 		if err == nil || !strings.Contains(err.Error(), "unknown channel") {
@@ -265,6 +273,42 @@ func TestAnUnknownChannelNameThatIsNotUTF8KeepsTheStateReadable(t *testing.T) {
 		if strings.Contains(err.Error(), "state file is unreadable") {
 			t.Fatalf("firing %d refused the state file the reporter wrote: %v", firing, err)
 		}
+		titles, _ := n.posted()
+		if firing == 1 {
+			// The working channel takes the journal's alerts and the fault,
+			// named in its quoted form.
+			if !anyContains(titles, "engine halted") || !anyContains(titles, fault) {
+				t.Fatalf("firing 1: ntfy took %q, want the journal's alerts and %q", titles, fault)
+			}
+			afterFirst = titles
+			continue
+		}
+		// Each page is delivered once: a later firing repeats none of them.
+		if !slices.Equal(titles, afterFirst) {
+			t.Fatalf("firing %d: ntfy took %q, want only the first firing's %q", firing, titles, afterFirst)
+		}
+	}
+	seen, sent, _, baselines, err := loadState(statePath)
+	if err != nil {
+		t.Fatalf("the saved state does not load: %v", err)
+	}
+	// The fault's key carries the quoted name, and the delivery to ntfy is
+	// recorded under that same key.
+	var faultKeys []string
+	for k := range seen {
+		if strings.HasPrefix(k, "ntfy|channel-refused:") && strings.Contains(k, quoted) {
+			faultKeys = append(faultKeys, k)
+		}
+	}
+	if len(faultKeys) != 1 {
+		t.Fatalf("the saved state holds %d ntfy keys for the fault carrying %s, want exactly one: seen = %v", len(faultKeys), quoted, seen)
+	}
+	faultKey := faultKeys[0]
+	if _, ok := sent[faultKey]; !ok {
+		t.Errorf("the fault's delivery to ntfy is not recorded under %q: sent = %v", faultKey, sent)
+	}
+	if _, ok := baselines["ntfy"]; !ok {
+		t.Errorf("the working channel has no baseline: %v", baselines)
 	}
 }
 

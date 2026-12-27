@@ -516,7 +516,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return fmt.Errorf("engine: %w", err)
 	}
 	if _, err := fmt.Fprintf(out, "listening on %s\n", server.Path()); err != nil {
-		return fmt.Errorf("engine: report readiness: %w", err)
+		// Until ServeContext owns shutdown, a return here must close the
+		// server itself, or its listener stays bound for the rest of this
+		// process, and a later Listen on that path in the same process is
+		// refused as "a server is already listening" (ADR 0014, decision 5).
+		// Nothing has been accepted yet, so no decision is lost.
+		return errors.Join(fmt.Errorf("engine: report readiness: %w", err), server.Close())
 	}
 
 	// # Decision 3: when the journal is written, and what a disconnect means

@@ -638,8 +638,9 @@ const spanFiller byte = 0
 // edges independently of the other occurrences: an account between any two
 // edges, a parsed escape's end or ordinary word boundaries is masked
 // (accountid.Bounded), so one that starts anywhere inside one occurrence and
-// ends at the next is read whole. Overlapping
-// spans merge into one redaction, so none cuts another short.
+// ends at the next is read whole. Strictly overlapping
+// spans merge into one redaction, so none cuts another short; key
+// occurrences that only touch stay separate redactions.
 // Last, a run with an account-shaped tail beside a span is masked
 // (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
 // the bounded pass, that last sweep and merging are linear in the length of text.
@@ -655,16 +656,19 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	}
 	accountPasses([]byte(text), record)
 	// Literal occurrences can overlap, so they are blanked by one sweep of
-	// a running count of the occurrences covering each byte.
+	// a running count of the occurrences covering each byte. Starts and ends
+	// are counted apart so an occurrence that only touches another closes its
+	// group before the next opens ("Account numbers on the phone").
 	if len(extra) > 0 {
-		cover := make([]int, len(text)+1)
+		opens := make([]int, len(text)+1)
+		closes := make([]int, len(text)+1)
 		edge := wordEdges(text)
 		for _, literal := range extra {
 			if literal != "" && len(literal) <= len(text) {
 				matchAccountLiteral(text, literal, func(start, end int) {
 					record(start, end)
-					cover[start]++
-					cover[end]--
+					opens[start]++
+					closes[end]++
 					edge[start], edge[end] = true, true
 				})
 			}
@@ -673,26 +677,28 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		covered := make([]bool, len(text))
 		start, overlap := 0, false
 		for i, open := 0, 0; i <= len(text); i++ {
-			if open == 0 {
-				start = i
-			}
-			if open += cover[i]; open > 0 {
-				bounded[i] = spanFiller
-				covered[i] = true
-				overlap = overlap || open > 1
-			} else if overlap {
-				// Overlapping keys hide internal word boundaries. Include both
-				// adjoining runs in the union, stopping at the next key so each
-				// gap is scanned at most twice ("Account numbers on the phone").
+			if open -= closes[i]; open == 0 && overlap {
+				// Strictly overlapping keys hide internal word boundaries.
+				// Include both adjoining runs in the union, stopping at any
+				// other key, even one that only touches it, so each gap is
+				// scanned at most twice ("Account numbers on the phone").
 				for start > 0 && !covered[start-1] && isWordByte(text[start-1]) {
 					start--
 				}
 				end := i
-				for end < len(text) && (end == i || cover[end] == 0) && isWordByte(text[end]) {
+				for end < len(text) && opens[end] == 0 && isWordByte(text[end]) {
 					end++
 				}
 				record(start, end)
 				overlap = false
+			}
+			if open == 0 {
+				start = i
+			}
+			if open += opens[i]; open > 0 {
+				bounded[i] = spanFiller
+				covered[i] = true
+				overlap = overlap || open > 1
 			}
 		}
 		// Every byte inside an occurrence is masked anyway, so an account may
@@ -710,20 +716,29 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// text and so must not be used here.
 	var upperText string
 	for _, id := range accounts {
-		// Only a configured ID with the shape of a broker account number is
-		// searched for; any other (a dry-run alias with digits) is not
-		// searched for at all, since it would redact unrelated hosts,
-		// instances and figures holding the same digits
-		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-		// The shape is read upper-cased, so an account configured in lower
-		// case is still masked (fail closed).
-		upperID := asciiUpper(id)
-		if len(id) <= len(text) && accountid.Is(upperID) {
-			if upperText == "" {
-				upperText = asciiUpper(text)
-			}
-			matchAccountLiteral(upperText, upperID, record)
+		// A configured ID with the shape of a broker account number is
+		// masked wherever it appears, inside words too. Any other configured
+		// ID holding a digit (a dry-run alias) is masked only as a whole
+		// word, so figures and names that merely contain its digits stay
+		// readable (docs/manual/alerts-and-dashboard.md, "Account numbers on
+		// the phone"). The shape is read upper-cased, so an account
+		// configured in lower case is still masked (fail closed).
+		if len(id) > len(text) || !strings.ContainsAny(id, "0123456789") {
+			continue
 		}
+		if upperText == "" {
+			upperText = asciiUpper(text)
+		}
+		upperID := asciiUpper(id)
+		if accountid.Is(upperID) {
+			matchAccountLiteral(upperText, upperID, record)
+			continue
+		}
+		matchAccountLiteral(upperText, upperID, func(start, end int) {
+			if (start == 0 || !isWordByte(text[start-1])) && (end == len(text) || !isWordByte(text[end])) {
+				record(start, end)
+			}
+		})
 	}
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
@@ -917,7 +932,7 @@ func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	// The shape is read upper-cased, so an account written in lower case is
 	// still masked (fail closed).
 	accounts := configured
-	if accountid.Is(strings.ToUpper(a.AccountID)) {
+	if accountid.Is(asciiUpper(a.AccountID)) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
 	mask := func(text string, extra ...string) string {

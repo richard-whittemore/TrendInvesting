@@ -417,8 +417,8 @@ class PaperSender:
         _require_paper(config)
         validate(request)
         if request.account_id != config.account_id:
-            raise ValueError("request for account {!r} on the connection to paper account {!r}".format(
-                request.account_id, config.account_id))
+            # Neither account number is named: the refusal is printed and logged (ADR 0028).
+            raise ValueError("a request for another account than this connection's paper account")
         if request.quantity_scale != quantity_scale(config):
             raise ValueError("released order quantity scale does not match adapter account policy; "
                              "check account_snapshot_version against the engine's quantity policy, "

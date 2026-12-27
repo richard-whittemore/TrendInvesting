@@ -1240,7 +1240,14 @@ def _instance_lock(streams, instance):
     (run_momentum; docs/live-trading/lessons-2026-10.md L2)."""
     folder = os.path.join(streams, instance)
     _require_streams_parent(streams)
+    # The instance folder later holds the run folders and the skip file, so the folders the job may have made
+    # for the lock (the instance folder and STREAMS; _require_streams_parent: no higher) are synced into their
+    # parents, innermost first, before anything is written in them (ADR 0018). Every firing does it, made here
+    # or left by an earlier firing whose sync failed. Nothing is installed yet: a failed sync stops the job
+    # before it reads the run's folder.
     os.makedirs(folder, exist_ok=True)
+    record._sync_dir(streams)
+    record._sync_dir(os.path.dirname(os.path.abspath(streams)))
     with open(os.path.join(folder, LOCK), "a") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1411,9 +1418,13 @@ def _write_skipped_dividends(folder, skipped, session, remove=False):
     record._sync_dir(folder)
 
 
-def _write_manifest(directory, manifest):
+def _write_manifest(directory, manifest, first=False):
     """The manifest, written whole or not at all (a synced temporary file renamed over it, then the folder
-    synced: ADR 0018)."""
+    synced: ADR 0018). The ``first`` manifest of a run also syncs the run folder's parent, the instance folder,
+    whether or not this firing made the run folder (ADR 0018: a created directory is a name in its parent). A
+    sync failure after the rename leaves the empty first manifest in place and the job exits 1; the next
+    firing finds it, and encode.sync_stream syncs the run folder and the instance folder again once the
+    stream is linked."""
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".manifest-", suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
@@ -1427,6 +1438,8 @@ def _write_manifest(directory, manifest):
             os.remove(tmp)
         raise
     record._sync_dir(directory)
+    if first:
+        record._sync_dir(os.path.dirname(os.path.abspath(directory)))
 
 
 def _manifest_span(directory, instance, entry, remedy):
@@ -1443,7 +1456,7 @@ def _manifest_span(directory, instance, entry, remedy):
 
 
 def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
-               rebuild=False):
+               rebuild=False, streams=None):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
     the engine may have read is never rewritten): every listed file is there with the length and digest the
     manifest gives, named for its last session and holding exactly the first and last sessions it lists
@@ -1452,8 +1465,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     manifest was updated (the first file included: the manifest is written before it), which is taken in
     only if it encodes again byte for byte and the adapter would not refuse it (_refuse_as_adapter). With
     ``rebuild`` (by hand, --rebuild-manifest) every file is
-    taken in by that rule, in chain order, into a new manifest. Returns (manifest, [(first, last, path)]);
-    refuses anything else, so a published file truncated, changed or gone, the newest included, is never
+    taken in by that rule, in chain order, into a new manifest. Without it the newest file taken in has its
+    folder chain under ``streams`` synced and its entry written to the manifest before anything else is linked
+    (ADR 0018), so a second sync failure on the firing still leaves only one file unlisted. Returns
+    (manifest, [(first, last, path)]); refuses anything else, so a published file truncated, changed or gone, the newest included, is never
     written again from today's recordings and holdings."""
     try:
         manifest = _read_manifest(directory)
@@ -1521,6 +1536,9 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                          without_universe=without)
         _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
+        if not rebuild:
+            encode.sync_stream(path, streams=streams)
+            _write_manifest(directory, manifest)
         spans.append((first, last, path))
         newest = last
     if rebuild:
@@ -1768,7 +1786,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     except massive.MarketDataError as e:
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
-                                 retracted, rebuild=rebuild_manifest)
+                                 retracted, rebuild=rebuild_manifest, streams=streams)
     previous = spans[-1][1] if spans else None
     after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
     # The cancelled days this firing steps over: those after the last file, up to the session asked for.
@@ -1846,7 +1864,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
         # in by the rule of _published (ADR 0018: each write is whole or not at all).
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
-        _write_manifest(directory, manifest)
+        _write_manifest(directory, manifest, first=True)
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.

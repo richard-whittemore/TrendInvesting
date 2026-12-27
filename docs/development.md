@@ -758,9 +758,8 @@ No row is added any more. The tests that computed a row, the decision corpus
 (ADR 0016, amendment of 2026-11-21; ADR 0026), in
 `internal/targetweight/handler.go`:
 
-- `targetweight.RulesVersion` is **Boost's** (it keeps its old name, from
-  when both strategies shared it). Bump it, and only it, when a change
-  alters Boost's rules.
+- `targetweight.BoostRulesVersion` is **Boost's**. Bump it, and only it,
+  when a change alters Boost's rules.
 - `targetweight.MomentumRulesVersion` is **Momentum's**. Bump it, and only
   it, when a change alters Momentum's rules.
 

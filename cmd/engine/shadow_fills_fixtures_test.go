@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +78,7 @@ func boostFilledPaperLog(t *testing.T) string {
 	}
 	partial := execution(1, part, at)
 	fill(feed, partial.FillID, partial)
-	feed.held, feed.cash = partial.Quantity, feed.cash-float64(float64(partial.Quantity)*partial.Price)
+	feed.held, feed.cash = partial.Quantity, lessCost(t, feed.cash, partial)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the first run: %v", err)
@@ -96,7 +97,7 @@ func boostFilledPaperLog(t *testing.T) string {
 	fill(after, partial.FillID+":redelivered", partial)
 	rest := execution(2, order.Quantity-part, at.Add(time.Hour))
 	fill(after, rest.FillID, rest)
-	after.held, after.cash = order.Quantity, after.cash-float64(float64(rest.Quantity)*rest.Price)
+	after.held, after.cash = order.Quantity, lessCost(t, after.cash, rest)
 	asOf := rest.FilledAt.Add(time.Minute)
 	after.send(event.ReconciliationEventType, event.ReconciliationSchemaVersion, "reconciliation:filled:1", asOf, event.ReconciliationPayload{
 		AccountID: order.AccountID, ReconciliationID: "filled:1", Trigger: event.ReconciliationTriggerMorning, AsOf: asOf, Unreadable: []string{},
@@ -108,6 +109,29 @@ func boostFilledPaperLog(t *testing.T) string {
 		t.Fatalf("stop the resumed run: %v", err)
 	}
 	return resumed.logPath
+}
+
+// lessCost is cash less what execution p cost, worked out in integer
+// cents: the broker states cash to the cent, and a fill's value is booked
+// rounded to the cent (ADR 0019, amendment 2026-12-02, "The booking
+// rule"), while subtracting the float product leaves a value no broker
+// states. It models only a buy with no commission, whose price is a whole
+// number of cents, from cash that is a whole number of cents, and refuses
+// any other fill or cash rather than state wrong cash.
+func lessCost(t *testing.T, cash float64, p event.TargetWeightFillPayload) float64 {
+	t.Helper()
+	if p.Side != event.OrderSideBuy || p.Commission != 0 {
+		t.Fatalf("fill %+v is not a buy with commission 0, the only fill lessCost models", p)
+	}
+	price := int64(math.Round(p.Price * 100))
+	if float64(price)/100 != p.Price {
+		t.Fatalf("fill price %v is not a whole number of cents", p.Price)
+	}
+	cents := int64(math.Round(cash * 100))
+	if float64(cents)/100 != cash {
+		t.Fatalf("cash %v is not a whole number of cents", cash)
+	}
+	return float64(cents-p.Quantity*price) / 100
 }
 
 // haltedSession is the session of the halted run before whose close the
@@ -180,10 +204,28 @@ func TestTheCommittedLogsReachAFillCountedOnce(t *testing.T) {
 			fills = append(fills, p)
 		}
 	}
-	if len(fills) != 3 || fills[0] != fills[1] || fills[0].ClientOrderID != order.ClientOrderID || fills[2].ClientOrderID != order.ClientOrderID ||
+	if len(fills) != 3 {
+		t.Fatalf("fills %+v of order %s, want three: a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID)
+	}
+	if fills[0] != fills[1] || fills[0].ClientOrderID != order.ClientOrderID || fills[2].ClientOrderID != order.ClientOrderID ||
 		fills[0].FillID == fills[2].FillID || fills[0].Quantity <= 0 || fills[0].Quantity >= order.Quantity ||
 		fills[0].Quantity+fills[2].Quantity != order.Quantity {
 		t.Errorf("fills %+v of order %s (%d shares), want a partial fill, the same execution redelivered, and the rest", fills, order.ClientOrderID, order.Quantity)
+	}
+	// The reading states the cash left from the 4,000 the Boost feed opens
+	// with after the two executions, to the cent, worked out as lessCost
+	// works it, which refuses any fill but a buy with commission 0.
+	want := lessCost(t, lessCost(t, 4000, fills[0]), fills[2])
+	for _, e := range recoverFile(t, path).Entries {
+		if e.Kind == journal.KindInput && e.Envelope.Type == event.ReconciliationEventType {
+			var p event.ReconciliationPayload
+			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.TotalCash != want {
+				t.Errorf("the reconciliation states total cash %v, want %v to the cent", p.TotalCash, want)
+			}
+		}
 	}
 	refused, states := committedSafetyRecords(t, id, filledShadowLogSuffix)
 	if len(refused) != 0 || len(states) != 0 {
@@ -306,6 +348,13 @@ func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 	// The replay masks the placeholder account as it masks every account ID.
 	const filledDifference = "difference: account <account …00>, session 2024-01-03"
 	const reconciliationDegraded = `payload.action: recorded "continue", candidate "degrade"`
+	// Each change is also replayed against the other of the two logs, which
+	// must stay a pass that leaves no declaration unseen. Neither change
+	// reaches the other log (the halted log records no fill and the filled
+	// log no move to Halted), so this check shows only that the other log
+	// still passes under the change. It does not show that a change made in
+	// one log is caught in the other.
+	other := map[string]string{filled: halted, halted: filled}
 	for _, c := range []struct {
 		name, log string
 		mutate    func(*testing.T)
@@ -331,7 +380,7 @@ func TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog(t *testing.T) {
 					t.Errorf("the replay of %s does not state %q:\n%s", c.log, want, report)
 				}
 			}
-			report, err = shadowReplayOf(t, append([]string{"-repo", filepath.Join("..", "..")}, others...)...)
+			report, err = shadowReplayOf(t, append([]string{"-repo", filepath.Join("..", ".."), other[c.log]}, others...)...)
 			if verdict := committedReplayVerdict(report, err); verdict != nil {
 				t.Errorf("the other committed logs fail under the same change = %v, want a pass:\n%s", verdict, report)
 			}

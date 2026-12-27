@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // The records set-aside page is labelled with the journal's account when the
@@ -207,5 +209,27 @@ func TestASetAsidePageEndedUnderTheOtherLabelPagesAgainOnPushoverAndNtfy(t *test
 	}
 	if got := lb.pushoverPages(); got != 2 {
 		t.Fatalf("second refused count: %d set-aside pages on Pushover, want 2: the corrected first incident withheld the page", got)
+	}
+}
+
+// Only the records set-aside page for this refusal ends under every label: a
+// set-aside page for another reason, such as missing secrets, keeps its
+// delivery records, so it is not paged again while its incident lasts (ADR
+// 0019, "Alerting": once per incident; alerts-and-dashboard.md, "What can go
+// wrong").
+func TestRecordsAsideKeysLeaveOtherSetAsidePagesAlone(t *testing.T) {
+	recordsErr := errors.New("its records in the state file are refused")
+	otherErr := errors.New("the secrets file names no token for the GitHub issue tracker")
+	keyFor := func(label string, err error) string {
+		return report.ChannelRecordsRefusedAlert(label, issuesChannel, err, time.Time{}).Key
+	}
+	instance, account := keyFor("boost", recordsErr), keyFor("DU0000001", recordsErr)
+	other := report.ChannelRefusedAlert("boost", issuesChannel, otherErr, time.Time{}).Key
+	otherChannel := report.ChannelRecordsRefusedAlert("boost", "pushover", recordsErr, time.Time{}).Key
+	seen := map[string]bool{channelKey("ntfy", instance): true, channelKey("ntfy", other): true, channelKey("ntfy", otherChannel): true}
+	sent := map[string]time.Time{channelKey("pushover", account): t0, channelKey("pushover", other): t0}
+	got := recordsAsideKeys(seen, sent, recordsErr)
+	if want := []string{account, instance}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want only this refusal's pages %q", got, want)
 	}
 }

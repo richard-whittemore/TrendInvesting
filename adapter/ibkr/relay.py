@@ -4391,6 +4391,15 @@ def _session_date(envelope):
     return at.astimezone(SESSION_ZONE).date()
 
 
+def _say(text, file=None):
+    """Print one line of the operator command's output with every account number masked as <account>.
+
+    Rule: ADR 0028 (the account numbers are secrets): what main prints is pasted into tickets and chats. Only the
+    printed line is masked; the files the command writes keep their full evidence.
+    """
+    print(mask_account_numbers(text), file=file)
+
+
 def main(argv=None, today=None):
     """The relay's operator command; returns the process exit status."""
     parser = argparse.ArgumentParser(prog="relay.py",
@@ -4465,41 +4474,41 @@ def main(argv=None, today=None):
         if args.command == "settle-ended-run":
             done = settle_ended_run(pending, args.journal, args.by, args.reason)
             if done.torn is not None:
-                print("dropped a torn last line of {} (a write cut short): {!r}".format(pending.never_sent_path,
-                                                                                       done.torn))
+                _say("dropped a torn last line of {} (a write cut short): {!r}".format(pending.never_sent_path,
+                                                                                      done.torn))
             for cid, why in done.withdrawn:
-                print("order {}'s settlement withdrawn: {}".format(cid, why))
+                _say("order {}'s settlement withdrawn: {}".format(cid, why))
             # Only the refusals the owner must act on are listed, so none is
             # lost among the orders simply sent, which are counted.
             for cid, why in done.refused:
-                print("order {} not settled: {}".format(cid, why))
+                _say("order {} not settled: {}".format(cid, why))
             if done.sent:
-                print("{} order(s) the ended run sent or its log already retires: nothing to settle".format(
+                _say("{} order(s) the ended run sent or its log already retires: nothing to settle".format(
                     len(done.sent)))
             if done.refused:
-                print("{} order(s) not settled above: each one's sale stays attempted in the fresh run until you act "
-                      "on it as its line says".format(len(done.refused)))
-            print("{} order(s) settled as never sent in {} ({} already settled); {}".format(
+                _say("{} order(s) not settled above: each one's sale stays attempted in the fresh run until you act "
+                     "on it as its line says".format(len(done.refused)))
+            _say("{} order(s) settled as never sent in {} ({} already settled); {}".format(
                 len(done.settled), pending.never_sent_path, len(done.kept),
                 "approve the fresh run with operator approve -never-sent {}".format(pending.never_sent_path)
                 if done.settled or done.kept else "approve the fresh run without -never-sent"))
             return 0
         if args.command == "retire":
             retire(pending, args.client_order_id, args.by, args.reason, today=today)
-            print("order {} retired: journalled for the engine as a refusal ({}), never sent; start the adapter "
-                  "and it goes on".format(args.client_order_id, RETIRED_BY_OWNER))
+            _say("order {} retired: journalled for the engine as a refusal ({}), never sent; start the adapter "
+                 "and it goes on".format(args.client_order_id, RETIRED_BY_OWNER))
             return 0
         if args.command == "acknowledge-late-fill":
             reports = journalled_reports(args.journal)
             acknowledge_late_fill(pending, args.exec_id, args.after, args.reason, reports.fills, reports.ended,
                                   reports.refused, reports.records_refusals)
-            print("execution {} acknowledged as a trade after order {} ended; it is not recorded as a fill: "
-                  "reconcile the account".format(args.exec_id, args.after))
+            _say("execution {} acknowledged as a trade after order {} ended; it is not recorded as a fill: "
+                 "reconcile the account".format(args.exec_id, args.after))
             return 0
         if args.command == "acknowledge-correction":
             acknowledge_correction(pending, args.exec_id, args.corrects, args.reason,
                                    journalled_fills(args.journal))
-            print("execution {} acknowledged as a correction of {}".format(args.exec_id, args.corrects))
+            _say("execution {} acknowledged as a correction of {}".format(args.exec_id, args.corrects))
             return 0
         if args.decision == DECIDE_RUN_ENDED:
             if not args.journal:
@@ -4508,8 +4517,8 @@ def main(argv=None, today=None):
             aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
                                       set_aside_malformed=args.set_aside_malformed)
             for text in aside:
-                print(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
-            print("input {} settled: refused for {}; nothing of it is sent".format(args.client_order_id, RUN_ENDED))
+                _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
+            _say("input {} settled: refused for {}; nothing of it is sent".format(args.client_order_id, RUN_ENDED))
             return 0
         if args.journal and args.decision != DECIDE_RESEND:
             raise ResolveRefused("--journal is only for --run-ended or --resend")
@@ -4517,9 +4526,9 @@ def main(argv=None, today=None):
             raise ResolveRefused("--set-aside-malformed is only for --run-ended")
         resolve(pending, args.client_order_id, args.decision, args.reason, today=today, engine_log_path=args.journal)
     except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid, FileNotEncodable) as err:
-        print("refused: {}".format(err), file=sys.stderr)
+        _say("refused: {}".format(err), file=sys.stderr)
         return 1
-    print("order {} resolved: {}".format(args.client_order_id, args.decision))
+    _say("order {} resolved: {}".format(args.client_order_id, args.decision))
     return 0
 
 

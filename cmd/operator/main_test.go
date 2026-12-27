@@ -344,7 +344,7 @@ func approvalOnlyGroups(t *testing.T, path, strategy string, groups ...[]journal
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	version := event.ComposeStrategyVersion(strategy, targetweight.RulesVersion, "test")
+	version := event.ComposeStrategyVersion(strategy, targetweight.BoostRulesVersion, "test")
 	open := derived(validOpening(t, strategy, "joint"))
 	log, err := journal.CreateLog(file, journal.NewLogHeader(open.hash, version))
 	if err != nil {

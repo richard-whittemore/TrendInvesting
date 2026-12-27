@@ -46,6 +46,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
                    main as relay_main, read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import loop as loop_module
 import relay as relay_module
+from masking import mask_account_numbers
 from reports import FILL_TYPE, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from urgent_snapshot import ID_SUFFIX
 from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
@@ -4226,8 +4227,9 @@ class LoopTests(unittest.TestCase):
                 with open(aside, encoding="utf-8") as f:
                     self.assertEqual(json.load(f), [damaged], "set aside whole, never deleted")
                 raw = json.dumps(damaged, separators=(",", ":"))
-                for part in ("order-retired:tw-paper-1", aside, "tw-paper-1", "by hand", raw):
+                for part in ("order-retired:tw-paper-1", aside, "tw-paper-1", "by hand", mask_account_numbers(raw)):
                     self.assertIn(part, printed.getvalue())
+                self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
                 self.assertEqual(self.queued_retirements(), [])
                 self.assertIsNone(PendingInput(self.pending).load())
                 [settled] = PendingInput(self.pending).run_ended()
@@ -4330,8 +4332,8 @@ class LoopTests(unittest.TestCase):
         # was read: one whose numbers the outbox's reader accepts but the
         # adapter never writes (an exponent past a float's range, NaN,
         # Infinity), or whose spacing is not the adapter's, is still set
-        # aside whole, printed as it is, and struck off (fail closed,
-        # AGENTS.md).
+        # aside whole, printed as it is with each account number masked
+        # (ADR 0028), and struck off (fail closed, AGENTS.md).
         cases = (('"limit_price":401.5', '"limit_price":1e309'),
                  ('"limit_price":401.5', '"limit_price":NaN'),
                  ('"limit_price":401.5', '"limit_price":-Infinity'),
@@ -4351,7 +4353,8 @@ class LoopTests(unittest.TestCase):
                 with contextlib.redirect_stdout(printed):
                     self.assertEqual(relay_main(self.set_aside_args(second)), 0)
                 self.assertIn(damaged, Path(path + ".set-aside").read_text(encoding="utf-8"))
-                self.assertIn(damaged, printed.getvalue())
+                self.assertIn(mask_account_numbers(damaged), printed.getvalue())
+                self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
                 [settled] = PendingInput(self.pending).run_ended()
                 self.assertEqual(settled["set_aside"], [damaged])
                 self.assertEqual(self.queued_retirements(), [])
@@ -4381,8 +4384,9 @@ class LoopTests(unittest.TestCase):
         with open(self.pending + OUTBOX_SUFFIX + ".set-aside", encoding="utf-8") as f:
             self.assertEqual(json.load(f), [damaged])
         self.assertEqual([e["set_aside"] for e in pending.run_ended()], [[raw]])
-        for part in (raw, "tw-paper-1", "by hand"):
+        for part in (mask_account_numbers(raw), "tw-paper-1", "by hand"):
             self.assertIn(part, printed.getvalue())
+        self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
         self.assertEqual(self.queued_retirements(), [])
         self.assertIsNone(pending.load())
 
@@ -4411,8 +4415,10 @@ class LoopTests(unittest.TestCase):
                 with contextlib.redirect_stdout(printed):
                     self.assertEqual(relay_main(self.set_aside_args(second)[:-1] + option), 0)
                 raw = json.dumps(damaged, separators=(",", ":"))
-                for part in (raw, "tw-paper-1", "by hand", self.pending + OUTBOX_SUFFIX + ".set-aside"):
+                for part in (mask_account_numbers(raw), "tw-paper-1", "by hand",
+                             self.pending + OUTBOX_SUFFIX + ".set-aside"):
                     self.assertIn(part, printed.getvalue())
+                self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
                 self.assertEqual([e["set_aside"] for e in pending.run_ended()], [[raw]])
                 self.assertIsNone(pending.load())
 
@@ -4446,8 +4452,9 @@ class LoopTests(unittest.TestCase):
                 with contextlib.redirect_stdout(printed):
                     self.assertEqual(relay_main(self.set_aside_args(second)[:-1] + option), 0)
                 self.assertEqual(printed.getvalue().count("by hand"), 1)
-                for part in (raw, "'tw-paper-1'", self.pending + OUTBOX_SUFFIX + ".set-aside"):
+                for part in (mask_account_numbers(raw), "'tw-paper-1'", self.pending + OUTBOX_SUFFIX + ".set-aside"):
                     self.assertIn(part, printed.getvalue())
+                self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
         self.assertEqual([e["set_aside"] for e in pending.run_ended()], [[raw]])
 
     def test_set_aside_malformed_keeps_line_ends_byte_for_byte(self):
@@ -4474,7 +4481,8 @@ class LoopTests(unittest.TestCase):
                 aside = Path(path + ".set-aside").read_bytes()
                 self.assertIn(damaged.encode(), aside)
                 self.assertIn(earlier.encode(), aside)
-                self.assertIn(damaged, printed.getvalue())
+                self.assertIn(mask_account_numbers(damaged), printed.getvalue())
+                self.assertNotIn("DU0000001", printed.getvalue(), "printed masked (ADR 0028)")
                 [settled] = PendingInput(self.pending).run_ended()
                 self.assertEqual(settled["set_aside"], [damaged])
 

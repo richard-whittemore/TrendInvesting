@@ -22,7 +22,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/boost"
 )
 
-// RulesVersion is Boost's rules version; 1.47.0 was the last version shared
+// BoostRulesVersion is Boost's rules version; 1.47.0 was the last version shared
 // by both strategies. Momentum now uses MomentumRulesVersion (ADR 0016).
 //
 //   - 1.1.0 reads configuration schema version 2 and refuses version 1
@@ -464,11 +464,11 @@ import (
 // A Boost rules bump also states whether recovery may read the previous
 // version's state, by listing it or not in BoostRecoverableRules (ADR 0016,
 // note of 2026-12-25).
-const RulesVersion = "1.53.0"
+const BoostRulesVersion = "1.53.0"
 
 // BoostRecoverableRules lists the earlier Boost rules versions whose recorded
 // latch, incident and sale attempt a restart may read as if recorded under
-// RulesVersion (ADR 0016, note of 2026-12-25). None is listed. A version
+// BoostRulesVersion (ADR 0016, note of 2026-12-25). None is listed. A version
 // joins only by its own reviewed change carrying the written statement that
 // the four restart readers (ReadEndState, CheckApprovedLatch,
 // CheckIncidentInForce, CheckSaleAttempt) give the same result under the new

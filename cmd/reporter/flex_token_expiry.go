@@ -9,11 +9,18 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// flexExpiryDates reads only the non-secret reporter settings for the two
-// paper logins with enabled readers (reconciliation.md, "Flex token expiry").
+// flexReaders are the two paper logins with enabled Flex readers
+// (reconciliation.md, "Flex token expiry"): a fixed list, not read from
+// reporter.env, so a fault in that file cannot switch off the no-reading
+// check (flexReadingStep); the token-expiry check still needs the file's
+// dates (flexTokenStep).
+var flexReaders = []string{"boost", "trad-ira"}
+
+// flexExpiryDates reads only the non-secret reporter settings for the
+// flexReaders (reconciliation.md, "Flex token expiry").
 func flexExpiryDates(getenv func(string) string) map[string]string {
 	dates := make(map[string]string)
-	for _, instance := range []string{"boost", "trad-ira"} {
+	for _, instance := range flexReaders {
 		dates[instance] = getenv(report.FlexExpirySetting(instance))
 	}
 	return dates

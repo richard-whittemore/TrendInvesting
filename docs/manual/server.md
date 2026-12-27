@@ -322,7 +322,7 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 | `ti-data.timer` and `ti-data.service` | The daily data job: records the day's market data from Massive and writes the Boost engine's input ([market data](market-data.md), "The daily data job") | Monday to Friday at 06:05, 07:05 and 08:05, for the previous session: Massive's free plan serves a session's prices only the next morning, and the adapter's morning reading stands for the session's close only with the Flex reader's executions proof, else the session is withheld ([market data](market-data.md), "The free plan's timing"; [reconciliation](reconciliation.md), "The executions proof"). A 403 at the first two firings is a quiet wait; one that persists at 08:05 fails the unit and pages you ("The free plan's timing" in [market data](market-data.md)). A firing missed while the server was off runs when it starts again. A run is stopped after an hour | Built and installed by `provision.sh services` when `dist/ti-data` is beside `deploy/`. Until the Boost engine has been started once (no `run.env` and no run log in its folder) a firing waits quietly and succeeds; it refuses, and the unit fails, for a real fault, including a `run.env` lost after a run (a run log or a run stream folder is the sign) ("The reporter before the first run", below) |
 | `ti-data@trad-ira.timer` and `ti-data@roth-ira.timer`, with `ti-data@<account>.service` | The same daily data job for each IRA: writes that account's momentum input | Monday to Friday: Traditional IRA 06:15, 07:15 and 08:15; Roth IRA 06:30, 07:30 and 08:30 | Installed and enabled by `provision.sh services`; each waits quietly until its account's engine has been started once |
 | `ti-flex@<account>.timer` and `ti-flex@<account>.service` | The Flex reader: each account's deposits, withdrawals and costs from IBKR, and the executions proof the morning delivery needs ([reconciliation](reconciliation.md)) | Monday to Friday: Boost 05:30, 06:30 and 07:30; Traditional IRA 05:45, 06:45 and 07:45; Roth IRA 06:00, 07:00 and 08:00. A run is stopped after 90 minutes | Installed but **not enabled** by `provision.sh services`: you enable each account's timer once its Flex token, query IDs and account number are filled in and its engine has run |
-| `ti-engine@boost.service` (and `@trad-ira`, `@roth-ira`) | One engine per account ([engine](engine.md)) | **Never by itself.** Not started at boot, never restarted by systemd (`Restart=no`): every start is yours ([restart](restart.md)) | Boost on IBKR paper trading since 2026-11-20; `@trad-ira` on paper trading since 2026-11-30 ([momentum](momentum.md)); `@roth-ira` has its configuration and starts in dry-run once you name its account and birth month |
+| `ti-engine@boost.service` (and `@trad-ira`, `@roth-ira`) | One engine per account ([engine](engine.md)); it waits for no Gateway, and starting it starts none: each account's adapter waits for its own | **Never by itself.** Not started at boot, never restarted by systemd (`Restart=no`): every start is yours ([restart](restart.md)) | Boost on IBKR paper trading since 2026-11-20; `@trad-ira` on paper trading since 2026-11-30 ([momentum](momentum.md)); `@roth-ira` has its configuration and starts in dry-run once you name its account and birth month |
 | `ti-reporter@boost.timer` and `ti-reporter@boost.service` | The reporter: alerts and the daily summary ([alerts and dashboard](alerts-and-dashboard.md)). One instance per account; Boost's and both IRA reporter timers are enabled | **Every 5 minutes, around the clock, seven days a week**, so an alert reaches you within 5 minutes, overnight and at weekends too. A firing missed while the server was down runs at boot. A run is stopped after 4 minutes | Built and installed by `provision.sh services`. It reads the log named by the Boost engine's `run.env` at every firing, until the engine has been started once it logs that it is waiting for the account's first run, skips only the reading of the log, and otherwise runs as usual ("The reporter before the first run", below); it fails, with a message, until the `secrets.env` entries below are filled in |
 | `ti-memory.timer` | Triggers the memory sampler ([Measuring the server](#measuring-the-server)) | Every five minutes in UTC; the sampler appends only within the selected week | Installed; the owner enables it for the measurement week |
 | `ti-memory.service` | Records server total memory, unit counters and installed schedules | On each memory timer firing or a manual start; stopped after two minutes | Requires `memory.env`; failed samples page once and a good run resolves the episode |
@@ -779,7 +779,15 @@ up, it can leave an encrypted temporary file beside the file, named
 `/etc/trend-investing/.secrets.env.gpg.tmp.Ab12Cd`): the next `ti-secrets`
 or `ti-unlock` removes it and names it, and `sudo ti-secrets passphrase`
 refuses while one is still there, so no copy under an old passphrase
-outlives a change. Only one `ti-secrets` or `ti-unlock` runs
+outlives a change. A command killed before its cleanup can also leave, in
+memory, a plain-text file named `.<name>.new.` and six characters (for example
+`/run/trend-investing/secrets/units/.data.env.new.Ab12Cd`), or a work folder
+named `.work.` and six characters (for example
+`/run/trend-investing/secrets/.work.Ab12Cd`, which can hold the decrypted text
+of every secret, or the file being edited). The next `ti-secrets` or
+`ti-unlock` removes those too and names each, without printing what it held.
+If the secrets folder, or its `accounts` or `units` folder, is a link, it
+sweeps nothing through that link and says so. Only one `ti-secrets` or `ti-unlock` runs
 at a time; a second says "another ti-secrets or ti-unlock is running" and
 changes nothing (an edit holds that lock until you quit the editor).
 
@@ -2144,8 +2152,8 @@ notice: the body says an adapter reports a lost link that has not been
 restored and names the adapters, without the three-hour sentence, since
 nothing then shows a completed login. With no current loss evidence (a
 restoration, a rotated journal), it says only that the incident is still open,
-that IBKR's servers were reported unreachable earlier in it and that this check
-shows no IBC logout, plus any continuing failure to start; no adapter is named.
+that IBKR's servers were reported unreachable, or treated as unreachable while
+the Gateway was starting, earlier in it and that this check shows no IBC logout, plus any continuing failure to start; no adapter is named.
 
 For the IBKR-unreachable notice that qualifying loss lines establish, IBKR's
 servers have been unreachable from a logged-in Gateway for over three hours (elapsed time, scheduled IBKR windows
@@ -2184,6 +2192,21 @@ state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
 `Login has completed`, `login retries stopped`, `gateway-start: starting IBC`,
 `gateway-start: cannot start IBC` and `gateway-start: reset wait:`.
 Unrelated `gateway-start:` diagnostics do not change the state.
+Only IBC's own lines are logout evidence: `Unrecognized Username or Password`,
+`login retries stopped`, a `gateway-start: reset wait: login refused at` record,
+and `LoginState is LOGGED_OUT` outside a start cycle (with no
+`gateway-start: starting IBC` since the last completed login or IBC's last
+refusal or stopped-retries line). When the newest
+login event is instead a start line, the login screen of a restart still
+waiting for its login, a `Login has completed` line that is not a login (below)
+or the start script's `gateway-start: reset wait: interrupted by stop`, the outage still opens and pages, titled “IB Gateway:
+IBKR's servers treated as unreachable (login status unknown)”, which refuses a
+hand restart: the journals do not establish whether the Gateway is logged in.
+An unreadable adapter journal does not suppress that page; the firing still
+fails. A failing start keeps paging through the
+unit-failure rule too. The logged-out page dates the outage from when it was
+first observed, and says the logout itself may be newer than that: a refusal that
+arrives inside an outage opened earlier is not dated from the outage's start.
 The reporter reads every line that holds `Login has completed`, but counts
 one as a completed login only by the healer's rule ("Gateway healer", above):
 after the journal's `<time> <host> <name>[<pid>]: ` prefix, the whole message
@@ -2191,8 +2214,9 @@ is `IBC: Login has completed`, with IBC's own date and time stamp allowed in
 front. Any other line holding the phrase, such as a quoted or negated
 mention, or a line with no `<name>[<pid>]: ` before its message, is an IBC
 login event that is not a completed login. As IBC's newest login event it
-raises the logged-out page or keeps it open, and it never resolves the page
-or supersedes a reset wait.
+opens or keeps open the outage, paged as starting (login status unknown, above)
+rather than logged out, and it never resolves the page or supersedes a reset
+wait.
 The reporter reads these lines in one go, in the order the journal wrote them,
 so a clock change cannot reorder them. A reset-wait record is superseded by
 any completed login written after it, whatever their dates say. It
@@ -2565,7 +2589,9 @@ from the window's or night's end: a refused login at 23:50, inside the nightly
 restart window, pages at 00:40, and a reminder of an evening hand-over that
 falls due inside that window also waits until 00:40. A
 scheduled IBKR window open at the hand-over, or one that opens later, brings
-the escalation delay back, counted from the window's end. An
+the escalation delay back, counted from the window's end, for Pushover's first
+page and also for its reminders when the hand-over's page already reached
+Pushover (ntfy and the alerts repository resume when the window closes). An
 outage the journal evidenced from its first observation (a refused login, a
 login screen, a lost link) keeps the journal's wording and remedy. This does not depend on the journal, so the 10-minute promise holds
 even when the journal takes nothing; a single restart pages nothing. If
@@ -2573,7 +2599,8 @@ even when the journal takes nothing; a single restart pages nothing. If
 failure is the firing's error.
 Each such start logs "cannot start IBC", as does every exit that leaves the
 unit down without contacting IBKR (the renderer's 64, 65 and 78); the health
-check reads that line as logged out when the journal works. The reporter also
+check reads that line as an outage when the journal works, paged as starting
+(login status unknown), not as logged out ("The Gateway is logged out"). The reporter also
 samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").

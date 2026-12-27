@@ -241,8 +241,10 @@ class MomentumOutputContractTest(unittest.TestCase):
         for firing in ("install", "reuse"):
             with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
                 self.warm_up()
+                # Every firing first syncs the folders made for the lock, then the chain after the link.
                 self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
-                                 [directory, directory.parent, self.job.streams, self.job.root, directory])
+                                 [self.job.streams, self.job.root,
+                                  directory, directory.parent, self.job.streams, self.job.root, directory])
 
     def test_a_failed_parent_sync_on_reuse_exits_1_before_the_manifest_is_written(self):
         directory = self.job.stream_dir()
@@ -288,6 +290,75 @@ class MomentumOutputContractTest(unittest.TestCase):
             self.warm_up()
         # The updated manifest syncs the run directory again after the stream (ADR 0018).
         self.assertEqual(synced, [directory, directory.parent, self.job.streams, self.job.root, directory])
+
+    def test_first_warm_up_syncs_the_parents_of_the_lock_and_run_folders_it_creates_innermost_first(self):
+        # ADR 0018: a directory the job created is a name in its parent, so each parent is synced, innermost
+        # first: the parents of the lock's folder and of the streams folder on every firing, the run folder's
+        # parent once the first manifest is installed in it, all before the stream is linked.
+        directory = self.job.stream_dir()
+        stream = self.job.path(self.previous)
+        manifest = directory / tidata.MANIFEST
+        lock = directory.parent / tidata.LOCK
+        tree = {self.job.root, self.job.streams, directory.parent, directory}
+        synced = []
+
+        def sync(path):
+            if Path(path) in tree and not stream.exists():
+                synced.append((Path(path), lock.exists(), manifest.exists()))
+
+        self.assertFalse(self.job.streams.exists())
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced, [(self.job.streams, False, False), (self.job.root, False, False),
+                                  (directory, True, True), (directory.parent, True, True)])
+
+    def test_a_failed_sync_of_a_folder_made_for_the_lock_exits_1_and_writes_nothing(self):
+        def sync(path):
+            if Path(path) == self.job.root:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            status, out, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        self.assertEqual(out, "")
+        self.assertEqual(sorted(p.name for p in self.job.streams.rglob("*")), [self.job.instance])
+
+    def test_a_firing_after_a_failed_lock_folder_sync_syncs_those_folders_again_before_anything_else(self):
+        # ADR 0018: the folders a failed firing made stay, unsynced, so the next firing syncs them again,
+        # innermost first, before it writes anything in them.
+        def fail(path):
+            if Path(path) == self.job.root:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=fail):
+            status, _, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        lock = self.job.stream_dir().parent / tidata.LOCK
+        synced = []
+
+        def sync(path):
+            synced.append((Path(path), lock.exists()))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced[:2], [(self.job.streams, False), (self.job.root, False)])
+
+    def test_the_first_manifest_in_a_run_folder_left_by_an_interrupted_firing_syncs_the_instance_folder(self):
+        # ADR 0018: a run folder an interrupted firing made, with no manifest yet, may not have survived as a
+        # name, so the firing that writes the first manifest in it syncs the instance folder.
+        directory = self.job.stream_dir()
+        directory.mkdir(parents=True)
+        stream = self.job.path(self.previous)
+        manifest = directory / tidata.MANIFEST
+        synced = []
+
+        def sync(path):
+            if not stream.exists() and manifest.exists():
+                synced.append(Path(path))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced[:2], [directory, directory.parent])
 
     def test_the_warm_up_is_the_encoders_compact_stream_from_the_base(self):
         self.warm_up()
@@ -1558,6 +1629,89 @@ class TakeInRefusalTest(unittest.TestCase):
     def test_an_unlisted_file_older_than_the_newest_listed_is_refused(self):
         shutil.copy(self.job.path(D(2026, 11, 27)), self.job.stream_dir() / "trad-ira-2026-11-26.jsonl")
         self.refused("does not list", "trad-ira-2026-11-26.jsonl")
+
+
+class UnlistedAfterSyncFailureTest(unittest.TestCase):
+    """A stream installed but not made durable (NotDurable, ADR 0018) is left out of the manifest; the next firing
+    takes it in and writes its entry before it links another stream, so a second sync failure still leaves only
+    one unlisted file (docs/manual/market-data.md, "When a file is installed")."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.job = warmed(self.tmp.name)
+        self.job.client = FakeMassive({d: bars_for(d) for d in (D(2026, 12, 1), D(2026, 12, 2))})
+        self.manifest = self.job.stream_dir() / "manifest.json"
+
+    def listed(self):
+        return [f["name"] for f in json.loads(self.manifest.read_text())["files"]]
+
+    def fire(self, day, fail_when=None):
+        """The firing for ``day``; with ``fail_when`` a path, the stream folder's first sync once it exists fails."""
+        sync_dir = record._sync_dir
+        failed = []
+
+        def sync(path):
+            if fail_when is not None and not failed and Path(path) == self.job.stream_dir() and fail_when.exists():
+                failed.append(path)
+                raise OSError("sync failed")
+            sync_dir(path)
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            return self.job.main(after_settle(day))
+
+    def test_two_firings_with_sync_failures_leave_one_unlisted_file_and_a_healthy_retry_carries_on(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        status, _, err = self.fire(D(2026, 12, 1), fail_when=first)
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertTrue(first.exists())
+        self.assertNotIn(first.name, self.listed())
+        status, _, err = self.fire(D(2026, 12, 2), fail_when=second)
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable", err)
+        self.assertTrue(second.exists())
+        self.assertEqual(self.listed()[-1], first.name)   # written before the next stream was linked
+        status, out, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(out.strip(), str(second))
+        names = self.listed()
+        self.assertEqual(names[-2:], [first.name, second.name])
+        self.assertEqual(len(names), len(set(names)))   # the recovered file is listed once
+
+    def test_a_failed_sync_of_the_recovered_entry_lists_nothing_new_and_a_later_firing_recovers_it(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        self.assertEqual(self.fire(D(2026, 12, 1), fail_when=first)[0], 1)
+        before = self.listed()
+        status, _, err = self.fire(D(2026, 12, 2), fail_when=first)   # the recovery's own sync fails
+        self.assertEqual(status, 1, err)
+        self.assertIn("NotDurable: {} is recorded".format(first), err)
+        self.assertFalse(second.exists())
+        self.assertEqual(self.listed(), before)
+        status, _, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-2:], [first.name, second.name])
+
+    def test_a_failed_manifest_write_of_the_recovered_entry_links_nothing_and_a_later_firing_recovers_it(self):
+        first, second = self.job.path(D(2026, 12, 1)), self.job.path(D(2026, 12, 2))
+        self.assertEqual(self.fire(D(2026, 12, 1), fail_when=first)[0], 1)
+        before, on_disk = self.listed(), self.manifest.read_bytes()
+        replace = os.replace
+
+        def replace_or_fail(src, dst, *args, **kw):
+            if os.path.basename(dst) == self.manifest.name:
+                raise OSError("manifest write failed")
+            return replace(src, dst, *args, **kw)
+        with mock.patch.object(os, "replace", side_effect=replace_or_fail):
+            status, out, err = self.job.main(after_settle(D(2026, 12, 2)))
+        self.assertEqual(status, 1, err)
+        self.assertIn("manifest write failed", err)
+        self.assertEqual(out.strip(), "")
+        self.assertFalse(second.exists())
+        self.assertEqual(self.manifest.read_bytes(), on_disk)
+        self.assertEqual(self.listed(), before)
+        status, _, err = self.fire(D(2026, 12, 2))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-2:], [first.name, second.name])
 
 
 class ManifestRecoveryTest(unittest.TestCase):

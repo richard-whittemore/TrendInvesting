@@ -597,7 +597,7 @@ func (a *saleAttempt) refuse(id string) {
 // earlier sale whose recorded retirement the log or this build refuses.
 // The next attempt requires a retirement (ADR 0019, amended 2026-10-17,
 // reading 4). Rules 1.41.0 and earlier could apply one after a refused
-// venue report (targetweight.RulesVersion). Even if a mark contradicts
+// venue report (targetweight.BoostRulesVersion). Even if a mark contradicts
 // the later plan, reserve the earlier client order ID against reuse
 // (ADR 0026, point 2, "Order identity").
 //

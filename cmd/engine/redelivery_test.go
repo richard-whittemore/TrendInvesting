@@ -323,7 +323,7 @@ func newReleasingRun(t *testing.T, strategy, dir string) releasingRun {
 	t.Helper()
 	if strategy == event.TargetWeightStrategyBoost {
 		opts, cfg := paperBoostOptions(t, dir)
-		return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
+		return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.BoostRulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
 			func(socketPath string) (*transport.Client, uint64, event.OrderReleasedPayload, time.Time) {
 				feed := newBoostFeed(t, socketPath, cfg, "test-build", paperFirstInput)
 				session := feedUntilReleased(t, feed)

@@ -99,7 +99,7 @@ func TestTheMakefileStampsTheBuildTheEngineRecords(t *testing.T) {
 		t.Fatalf("the stamped engine did not stop cleanly: %v", err)
 	}
 	header := recoverFile(t, opts.logPath).Header
-	if want := event.ComposeStrategyVersion("boost", targetweight.RulesVersion, "stamp-for-test"); header.StrategyVersion != want {
+	if want := event.ComposeStrategyVersion("boost", targetweight.BoostRulesVersion, "stamp-for-test"); header.StrategyVersion != want {
 		t.Errorf("the durable log's header records %q, want %q", header.StrategyVersion, want)
 	}
 

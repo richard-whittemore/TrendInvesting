@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -433,10 +434,46 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 	// A dry-run alias with digits is not an IBKR account number, so it is not
 	// matched inside other words: a host, an instance or a figure holding the
 	// same digits stays readable.
-	alias := report.IncompleteReadUnreadableAlert("boost2", "unreadable on host-0000007 after 10000007 ms", t0)
+	alias := report.IncompleteReadUnreadableAlert("boost2", "unreadable on host0000007 after 10000007 ms", t0)
 	got := phoneCopy(alias, "0000007")
 	if got.AccountID != "boost2" || got.Key != alias.Key || got.Body != alias.Body || got.Title != alias.Title {
 		t.Errorf("want text holding a digit-bearing alias kept, got %q, %q, %q", got.AccountID, got.Key, got.Body)
+	}
+}
+
+// A configured ID that is not an IBKR account number (a dry-run alias of
+// bare digits) is still masked where it stands as a whole word: only
+// in-word matching is limited to account shapes (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"account 0000007 failed", "account [redacted] failed"},
+		{"0000007", "[redacted]"},
+		{"(0000007)", "([redacted])"},
+		{"host-0000007 after 10000007 ms", "host-[redacted] after 10000007 ms"},
+		{"x0000007y", "x0000007y"},
+	} {
+		a := report.Alert{Title: tc.text, Body: tc.text, PublicBody: tc.text}
+		if got := phoneCopy(a, "0000007"); got.Title != tc.want || got.Body != tc.want {
+			t.Errorf("%q: want %q, got %q", tc.text, tc.want, got.Body)
+		}
+	}
+}
+
+// Non-ASCII text before a known account keeps every byte offset, so the
+// account after it is masked whole in either case (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneMasksKnownAccountAfterNonASCII(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"\u00e9t\u00e9 xU0000001y", "\u00e9t\u00e9 x[redacted]y"},
+		{"\u0130\u0130 xu0000001y", "\u0130\u0130 x[redacted]y"},
+	} {
+		text, _ := strconv.Unquote(`"` + tc.text + `"`)
+		want, _ := strconv.Unquote(`"` + tc.want + `"`)
+		a := report.Alert{Title: text, Body: text, PublicBody: text}
+		if got := phoneCopy(a, "U0000001"); got.Body != want {
+			t.Errorf("%q: want %q, got %q", text, want, got.Body)
+		}
 	}
 }
 
@@ -1031,4 +1068,48 @@ func TestMatchAccountLiteralFindsOverlappingOccurrences(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("want %v, got %v", want, got)
 	}
+}
+
+// Only strictly overlapping occurrences of a redacted key merge into one
+// redaction: an occurrence that only touches an overlapping pair is its own
+// redaction, so the word beside it stays readable, and no account digit
+// reaches the phone (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestRedactedKeyAdjacentOccurrenceBesideOverlapStaysSeparate(t *testing.T) {
+	const key = "x:U1234567:x"
+	for _, tc := range []struct{ body, want string }{
+		{"keepx:U1234567:xx:U1234567:x:U1234567:x", "keep[redacted][redacted]"},
+		{"x:U1234567:x:U1234567:xx:U1234567:xkeep", "[redacted][redacted]keep"},
+		{"see keepx:U1234567:xx:U1234567:x:U1234567:x now", "see keep[redacted][redacted] now"},
+		{"x:U1234567:x:U1234567:xx:U1234567:xx:U1234567:x:U1234567:x", "[redacted][redacted][redacted]"},
+		// The overlapping pair's redaction still takes the letters and digits
+		// touching either end when no touching copy shields them.
+		{"keepx:U1234567:x:U1234567:x", "[redacted]"},
+		{"x:U1234567:x:U1234567:xkeep", "[redacted]"},
+		{"k9x:U1234567:x:U1234567:xk9", "[redacted]"},
+		{"k9x:U1234567:xx:U1234567:x:U1234567:xk9", "k9[redacted][redacted]"},
+	} {
+		got := phoneCopy(report.Alert{Key: key, Body: tc.body}).Body
+		if got != tc.want {
+			t.Errorf("body %q: got %q, want %q", tc.body, got, tc.want)
+		}
+		// The key's account digits are 1 to 7; the 9 in "k9" is ordinary text.
+		if strings.ContainsAny(got, "1234567") {
+			t.Errorf("body %q: an account digit reached the phone: %q", tc.body, got)
+		}
+	}
+}
+
+// A configured nine-digit live account inside a word, after another live
+// number, is masked with no digit left on either phone channel (ADR 0028;
+// alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneSendersMaskConfiguredNineDigitAccountInsideWord(t *testing.T) {
+	const configured = "U123456789"
+	const delivery = "U1234567U123456789"
+	for _, accounts := range [][]string{{configured}, nil} {
+		got := phoneCopy(report.Alert{Key: "delivery:node1", Body: "Waiting for " + delivery}, accounts...).Body
+		if strings.ContainsAny(got, "0123456789") {
+			t.Errorf("configured %q: a digit reached the phone: %q", accounts, got)
+		}
+	}
+	checkPhoneDelivery(t, configured, delivery, "[redacted][redacted]")
 }
