@@ -1405,11 +1405,8 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 					t.Fatalf("matching prefix reported as a divergence: %v", divergence)
 				}
 			case position > 0:
-				id := source.Entries()[len(prior)+position-1].Envelope.ID
-				checkStampDivergence(t, err, in.ID, id, position, len(surviving))
-				var divergence *journal.ResumeDivergenceError
-				errors.As(err, &divergence)
-				wantDivergence = divergence.Error()
+				recorded := source.Entries()[len(prior):]
+				wantDivergence = checkStampDivergence(t, err, in.ID, position, recorded, surviving)
 			}
 		} else {
 			r.commit(t, steps[:last], intact)
@@ -1664,11 +1661,12 @@ func checkBuilderFailures(t *testing.T) {
 	}
 }
 
-// Every state in a completed group must decode, even before another
-// decision or an ordinary refusal mark (ADR 0030 §§1–4).
+// Every state in a completed group must decode at its own version, even
+// before another decision or an ordinary refusal mark (ADR 0030 §§1–4).
 func checkStateDecoding(t *testing.T) {
 	refused := stateSteps(t, "quiet_first")
 	status := refusalStep(t, refused[0].in, "lifecycle", "status", "plain", 3)
+	plainRefused := append(slices.Clone(refused), status)
 	status.prefix = append(fatalPrefix(t, status.in, "release"), status.prefix...)
 	refused = append(refused, status)
 	bar := stateSteps(t, "unmarked_bar_error")
@@ -1711,12 +1709,16 @@ func checkStateDecoding(t *testing.T) {
 		{"earlier_state/c", release, []int{0, 2}, 0, nullStateOrders},
 		{"earlier_state/c2", quiet, []int{0, 1}, 0, nullStateOrders},
 		{"earlier_state/d", refused, []int{1, 3}, 1, nullStateOrders},
+		{"middle_state_own_version/a", release, []int{1, 2, 3}, 2, unsupportedStateVersion},
+		{"middle_state_own_version/b", explained, []int{1, 3, 4}, 3, unsupportedStateVersion},
+		{"middle_state_own_version/c", plainRefused, []int{0, 2}, 0, unsupportedStateVersion},
 	}
 	// Release, S0, engine state, S1, S2, second release, S3.
 	positions := []int{1, 3, 4, 6}
 	for _, index := range positions {
-		name := fmt.Sprintf("every_position/orders_null/%d", index)
-		cases = append(cases, decodeCase{name, interleaved, positions, index, nullStateOrders})
+		cases = append(cases,
+			decodeCase{fmt.Sprintf("every_position/orders_null/%d", index), interleaved, positions, index, nullStateOrders},
+			decodeCase{fmt.Sprintf("every_position/version_2/%d", index), interleaved, positions, index, unsupportedStateVersion})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1795,9 +1797,12 @@ func checkStateDecoding(t *testing.T) {
 				fault = intact
 			}
 			steps[last].prefix = decisions[:len(decisions)-1]
-			// Resume diverges at the first state, even when only a later
-			// copy fails to decode. The input occupies group position 1.
+			// The input occupies group position 1. If the first state matches
+			// the recorded final state, the next decision is the first extra.
 			position := tc.positions[0] + 2
+			if reflect.DeepEqual(group[position-1], recorded[len(prior)+position-1]) {
+				position++
+			}
 			source.checkRejectedEmissions(t, steps, fault, decisions, prior, group, position, diagnostic, location+detail)
 		})
 	}

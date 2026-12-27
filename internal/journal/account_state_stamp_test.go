@@ -128,18 +128,24 @@ func checkResumedStamps(t *testing.T) {
 	}
 }
 
-// A missing decision lies beyond the surviving group. A changed one
-// lies inside it. Both positions count the input as record 1 (ADR 0030 §4).
-func checkStampDivergence(t *testing.T, err error, input, id string, position, surviving int) {
+// The first difference can be a missing, changed or extra decision.
+// Position 1 is the input in both groups (ADR 0030 §4).
+func checkStampDivergence(t *testing.T, err error, input string, position int, recorded, surviving []journal.Entry) string {
 	t.Helper()
-	want := fmt.Sprintf("the log records decision %s at position %d of the group", id, position)
-	if position <= surviving {
-		want = fmt.Sprintf("position %d of the group: the log records decision %s,", position, id)
+	var want string
+	switch {
+	case position > len(recorded):
+		want = fmt.Sprintf("the resumed run decided %s at position %d of the group, beyond what the log records", surviving[position-1].Envelope.ID, position)
+	case position > len(surviving):
+		want = fmt.Sprintf("the log records decision %s at position %d of the group", recorded[position-1].Envelope.ID, position)
+	default:
+		want = fmt.Sprintf("position %d of the group: the log records decision %s,", position, recorded[position-1].Envelope.ID)
 	}
 	var divergence *journal.ResumeDivergenceError
 	if !errors.As(err, &divergence) || divergence.Input != input || !strings.Contains(divergence.Reason, want) {
-		t.Fatalf("want divergence naming %s at group position %d for %s, got %v", id, position, input, err)
+		t.Fatalf("want divergence for %s containing %q, got %v", input, want, err)
 	}
+	return divergence.Error()
 }
 
 // The release keeps its ID and the mark stays intact. Canonical comparison
