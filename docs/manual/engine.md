@@ -1044,14 +1044,21 @@ input's mark never counts for this input, even when both inputs are
 retirements. Even on inputs that require no mark, the recorder rejects
 a nil `*ProcessingFailedError` anywhere in the error tree.
 
-For either outcome, the recorder checks every stamped decision in order.
-At the first invalid decision it reports the input, the decision's position
-(counting from zero) and the reason, such as a missing source or a payload
-hash that does not match. It keeps the original application error too.
-Even if a valid mark came just before the bad decision, the recorder
-commits nothing from that group. The original run's journal keeps the
-input and only the decisions before the fault. If the mark itself fails
-the check and was the only decision, just the input remains.
+The recorder checks every stamped decision in order, including any
+output from the opening configuration. The same check applies when a
+bar returns a `ProcessingFailedError` without a refusal mark and when
+the handler returns a plain refusal. At the first invalid decision the
+recorder reports the input, the decision's position (counting from zero)
+and the reason, such as a missing source or a payload hash that does
+not match. It keeps the original application error too.
+
+Nothing from that group reaches the durable log or the caller, even if
+a valid mark or state came first. The original run's journal keeps the
+input and only the decisions before the fault. For example, if a refusal
+mark fails the check, the journal keeps any earlier release and leaves
+out both the mark and the state that follows it. A fault on the first
+decision of the opening configuration leaves just the input in the
+journal and just the header in the log.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies
