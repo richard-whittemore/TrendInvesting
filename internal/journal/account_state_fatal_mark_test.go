@@ -20,7 +20,7 @@ func TestStateRecordingFatalFailureIdentity(t *testing.T) {
 		{"S/retirement", "retirement", "stopping"},
 	} {
 		for _, defect := range []string{"failure_input_id", "failure_input_type"} {
-			for _, wrapper := range []string{"wrapf", "join", "join_nested", "wrong_first", "matching_first"} {
+			for _, wrapper := range []string{"wrapf", "join", "join_nested", "wrong_first", "matching_first", "matching_cause", "matching_nested"} {
 				t.Run(tc.name+"/"+defect+"/"+wrapper, func(t *testing.T) {
 					steps := fatalSteps(t, tc.kind, "later", tc.outcome)
 					newStateRun(t, steps, true, intact).commit(t, steps, intact)
@@ -45,8 +45,27 @@ func TestStateRecordingFatalFailureIdentity(t *testing.T) {
 						step.err = errors.Join(errors.New("independent context"), fmt.Errorf("context: %w", wrong))
 					case "wrong_first":
 						step.err = errors.Join(wrong, original)
-					case "matching_first":
-						step.err = errors.Join(original, wrong)
+					case "matching_first", "matching_cause", "matching_nested":
+						switch wrapper {
+						case "matching_first":
+							step.err = errors.Join(original, wrong)
+						case "matching_cause":
+							outer := *original
+							outer.Err = fmt.Errorf("context: %w", wrong)
+							step.err = stateFailure(t, outer)
+							// Match the outer failure's exact reason for either outcome (ADR 0030 §3).
+							id, version, reason := fatalMarkExpectation(*step)
+							in := step.in
+							if outer.Refused {
+								step.prefix[0] = stateEnvelope(t, in, id, event.InputRefusedEventType, version,
+									event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: reason})
+							} else {
+								step.prefix[0] = stateEnvelope(t, in, id, event.InputRefusedEventType, version,
+									event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: reason})
+							}
+						case "matching_nested":
+							step.err = fmt.Errorf("context: %w", errors.Join(original, errors.Join(stateFailure(t, *original), wrong)))
+						}
 						for _, throughEngine := range []bool{false, true} {
 							checkHiddenFailure(t, steps, wrong, throughEngine)
 						}
@@ -86,8 +105,11 @@ func checkHiddenFailure(t *testing.T, steps []stateStep, wrong *event.Processing
 	for _, d := range r.emitted {
 		d.Payload[0] = '!'
 	}
-	want := fmt.Sprintf("event %s at input %d has type %s but the processing failure names %s of type %s",
-		in.ID, in.Sequence, in.Type, wrong.InputID, wrong.InputType)
+	want := fmt.Sprintf("event %s at input %d has conflicting processing failure Refused flags", in.ID, in.Sequence)
+	if wrong.InputID != in.ID || wrong.InputType != in.Type {
+		want = fmt.Sprintf("event %s at input %d has type %s but the processing failure names %s of type %s",
+			in.ID, in.Sequence, in.Type, wrong.InputID, wrong.InputType)
+	}
 	diagnostic := func(err error) bool {
 		return errors.Is(err, wrong) && strings.Contains(err.Error(), want) &&
 			!errors.Is(err, errBuildState) && !strings.Contains(err.Error(), "missing final") &&
@@ -99,6 +121,93 @@ func checkHiddenFailure(t *testing.T, steps []stateStep, wrong *event.Processing
 		return
 	}
 	r.checkRejectionEvidence(t, step, before, held, intact, diagnostic)
+}
+
+func TestStateRecordingFatalFailureOutcome(t *testing.T) {
+	for _, outcome := range []string{"counted", "stopping"} {
+		t.Run(outcome+"_first", func(t *testing.T) {
+			steps := fatalSteps(t, "fill", "later", outcome)
+			step := &steps[len(steps)-1]
+			var first *event.ProcessingFailedError
+			if !errors.As(step.err, &first) {
+				t.Fatal("expected a typed failure")
+			}
+			other := *first
+			other.Err = errors.New("distinct cause")
+			// commit checks the exact reason against the first failure (ADR 0030 §3).
+			step.err = fmt.Errorf("context: %w", errors.Join(first, errors.Join(stateFailure(t, other))))
+			newStateRun(t, steps, true, intact).commit(t, steps, intact)
+
+			other.Refused = !first.Refused
+			wrong := stateFailure(t, other)
+			step.err = errors.Join(first, wrong)
+			for _, throughEngine := range []bool{false, true} {
+				checkHiddenFailure(t, steps, wrong, throughEngine)
+			}
+		})
+	}
+}
+
+func TestStateRecordingFatalFailureNil(t *testing.T) {
+	for _, position := range []string{"later", "first"} {
+		t.Run(position, func(t *testing.T) {
+			steps := fatalSteps(t, "fill", "later", "stopping")
+			step := &steps[len(steps)-1]
+			var nilFailure *event.ProcessingFailedError
+			if position == "later" {
+				step.err = errors.Join(step.err, fmt.Errorf("context: %w", nilFailure))
+			} else {
+				step.err = nilFailure
+			}
+			r := newStateRun(t, steps, true, intact)
+			r.commit(t, steps[:len(steps)-1], intact)
+			before, prior := r.snapshot(t), r.Entries()
+			held := joined(prior, expectedGroup(*step, prior, step.prefix))
+			out, err := r.Apply(t.Context(), step.in)
+			diagnostic := func(err error) bool {
+				var got *event.ProcessingFailedError
+				return errors.Is(err, step.err) && errors.Is(err, nilFailure) && errors.As(err, &got) && (got == nil) == (position == "first")
+			}
+			if out != nil || !r.Failed() || !diagnostic(err) {
+				t.Fatalf("released %d, failed=%t, expected rejection preserving the typed nil", len(out), r.Failed())
+			}
+			r.checkRejectionEvidence(t, *step, before, held, intact, diagnostic)
+		})
+	}
+}
+
+func TestStateRecordingFatalFailureResume(t *testing.T) {
+	steps := fatalSteps(t, "fill", "later", "counted")
+	source := newStateRun(t, steps, true, intact)
+	source.commit(t, steps, intact)
+	original := source.snapshot(t)
+	recovery := recoverLog(t, source.disk.durable)
+	last := &steps[len(steps)-1]
+	wrong := stateFailure(t, event.ProcessingFailedError{InputID: last.in.ID, InputType: last.in.Type, Refused: true, Err: errors.New("refused")})
+	last.err = errors.Join(last.err, wrong)
+	dest := newStateRun(t, steps, true, intact)
+	var before stateSnapshot
+	var out []event.Envelope
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		if in.ID == last.in.ID {
+			before = dest.snapshot(t)
+		}
+		var err error
+		out, err = dest.through.Apply(ctx, in)
+		return out, err
+	})
+	err := journal.Resume(t.Context(), through, dest.Recorder, recovery)
+	if !reflect.DeepEqual(source.snapshot(t), original) || !reflect.DeepEqual(recovery, original.recovery) {
+		t.Fatal("resume changed its source")
+	}
+	var divergence *journal.ResumeDivergenceError
+	checkStateCause(t, *last, err, intact)
+	if out != nil || !dest.Failed() || errors.As(err, &divergence) || !errors.Is(err, wrong) {
+		t.Fatalf("matching group with contradictory failures: released %d, failed=%t, err=%v", len(out), dest.Failed(), err)
+	}
+	prior := original.recovery.Entries[:len(original.recovery.Entries)-2]
+	dest.checkRejectionEvidence(t, *last, before, prior, intact, func(err error) bool { return errors.Is(err, wrong) })
+	dest.checkLog(t, prior)
 }
 
 func TestStateRecordingFatalMarkVariants(t *testing.T) {

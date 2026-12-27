@@ -1034,10 +1034,10 @@ state anywhere in the group. If the handler returns a
 - If the engine counted the input and then failed, the input's version 2
   mark records `processing_failed` and the underlying cause.
 
-The recorder recognizes a processing failure even when another error
-wraps it or the handler joins it with a separate error. If several
-processing failures are joined, each must name the current input's ID
-and type. The recorder keeps the original error and all its causes.
+Every processing failure in a wrapped or joined error must be non-nil,
+name the current input's ID and type, and agree on whether the engine
+refused or counted the input. The recorder uses the first processing
+failure for the mark reason and keeps the original error and all its causes.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are

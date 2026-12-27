@@ -36,9 +36,15 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		return nil
 	}
 	var failed *event.ProcessingFailedError
-	if applyErr != nil && (errors.As(applyErr, &failed) || event.RefusalStopsRun(in.Type)) {
+	typed := errors.As(applyErr, &failed)
+	if applyErr != nil && (typed || event.RefusalStopsRun(in.Type)) {
 		if !event.RecordsRefusal(in.Type) {
 			return nil
+		}
+		if typed {
+			if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
+				return mismatch
+			}
 		}
 		return checkFatalGroup(group, failed, applyErr, stampErr)
 	}
@@ -65,24 +71,41 @@ func missingFinalState(in event.Envelope) error {
 	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
-// errors.As selects the first failure for the mark. Every branch of a
-// wrapped join must still name the same input (ADR 0030 §3).
-func checkFailureInput(in event.Envelope, err error, failed *event.ProcessingFailedError) error {
-	if failed.InputID != in.ID || failed.InputType != in.Type {
-		return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
-			in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
-	}
-	var joined interface{ Unwrap() []error }
-	if !errors.As(err, &joined) {
+// errors.As selects the first failure for the mark reason. All failures
+// must name the current input and agree on whether it was refused (ADR 0030 §3).
+func checkFailureInput(in event.Envelope, err error, first *event.ProcessingFailedError) error {
+	check := func(failed *event.ProcessingFailedError) error {
+		if failed == nil {
+			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+		}
+		if failed.InputID != in.ID || failed.InputType != in.Type {
+			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
+				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
+		}
+		if failed.Refused != first.Refused {
+			return fmt.Errorf("journal: event %s at input %d has conflicting processing failure Refused flags", in.ID, in.Sequence)
+		}
 		return nil
 	}
-	for _, branch := range joined.Unwrap() {
-		var other *event.ProcessingFailedError
-		if !errors.As(branch, &other) {
-			continue
-		}
-		if mismatch := checkFailureInput(in, branch, other); mismatch != nil {
-			return mismatch
+	if mismatch := check(first); mismatch != nil {
+		return mismatch
+	}
+	pending := []error{err}
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		node := pending[last]
+		pending = pending[:last]
+		// Inspect this node before unwrapping it, including a typed nil.
+		switch e := any(node).(type) {
+		case *event.ProcessingFailedError:
+			if mismatch := check(e); mismatch != nil {
+				return mismatch
+			}
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() error }:
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, e.Unwrap()...)
 		}
 	}
 	return nil
@@ -99,9 +122,6 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
 	reason := applyErr
 	if failed != nil {
-		if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
-			return mismatch
-		}
 		reason = failed
 		if !failed.Refused {
 			id, version = "input-processing-failed:"+in.ID, event.InputProcessingFailedVersion
