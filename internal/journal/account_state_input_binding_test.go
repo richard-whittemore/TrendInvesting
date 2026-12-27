@@ -58,6 +58,17 @@ func checkStateInputBinding(t *testing.T) {
 	for _, i := range []int{1, 3, 4, 6} {
 		cases = append(cases, bindingCase{fmt.Sprintf("id/d/%d", i), "input ID mismatch", interleaved, []int{1, 3, 4}, i, foreignID})
 	}
+	// Type and sequence are bound on an ordinary error and on every
+	// earlier state too, not only on a successful final state (ADR 0030 §§1–3).
+	barType := func(p *event.AccountStatePayload) { p.InputType = event.CompletedBarEventType }
+	closeType := func(p *event.AccountStatePayload) { p.InputType = event.SessionClosedEventType }
+	staleSequence := func(p *event.AccountStatePayload) { p.InputSequence = 2 }
+	cases = append(cases,
+		bindingCase{"type/error", "input type mismatch", bar, nil, 1, closeType},
+		bindingCase{"type/earlier", "input type mismatch", interleaved, []int{1, 3, 4}, 1, barType},
+		bindingCase{"sequence/error", "input sequence mismatch", bar, nil, 1, staleSequence},
+		bindingCase{"sequence/earlier", "input sequence mismatch", interleaved, []int{1, 3, 4}, 3, staleSequence},
+	)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := slices.Clone(tc.steps)

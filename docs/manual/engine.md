@@ -1030,7 +1030,7 @@ object has no accepted approval (`"approval_disposition": "dry"`), it
 must still include `"accepted_approval_id": null` exactly once.
 
 The recorder also stops if any state gives the wrong input ID, type
-or log sequence number. For an unreadable state or a mismatch, the error
+or input sequence number. For an unreadable state or a mismatch, the error
 names the input, the decision's position (counting from zero) and the
 reason. The recorder keeps any original error from `Apply`. Nothing from
 the group reaches the durable log or the caller. When all the envelopes
