@@ -766,7 +766,7 @@ func checkInvalidRefusalMarks(t *testing.T) {
 			}
 			steps[1] = step
 			rejectMissing(t, steps, invalidMark, false)
-			if name == "processing_failed" || name == "other_input_id" {
+			if name == "processing_failed" || name == "other_input_id" || name == "envelope_type" {
 				t.Run("without_state", func(t *testing.T) {
 					rejectMissing(t, steps, invalidMarkWithoutState, false)
 				})
