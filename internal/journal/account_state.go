@@ -28,8 +28,8 @@ type AccountStateWriter interface {
 // unmarked inputs are exempt, but a nil processing failure is refused even
 // there (ADR 0030 §3). Groups requiring a final state must decode every
 // state at its own version and match its input ID, type and sequence to
-// the recorded input before append (§§1, 2, 4). This does not enforce
-// §1's exactly-one rule.
+// the recorded input and its account and strategy to the run's first
+// state before append (§§1, 2, 4). This does not enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -70,6 +70,18 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	if !hasState {
 		problems = append(problems, missingFinalState(in))
 	}
+	// Live and resumed runs both hold the preceding committed groups here.
+	// A release or another decision can precede the first state (ADR 0030 §1).
+	var first event.AccountStatePayload
+	for _, entry := range r.entries {
+		d := entry.Envelope
+		if entry.Kind == KindDecision && d.Type == event.AccountStateEventType {
+			var err error
+			first, err = event.DecodeAccountState(d.Payload, d.SchemaVersion)
+			problems = append(problems, err)
+			break
+		}
+	}
 	for i, entry := range group[1:] {
 		d := entry.Envelope
 		if d.Type != event.AccountStateEventType {
@@ -82,17 +94,26 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			continue
 		}
 		mismatch := func(field string) error {
-			return fmt.Errorf("journal: event %s at input %d: %s at emission %d: input %s mismatch",
+			return fmt.Errorf("journal: event %s at input %d: %s at emission %d: %s mismatch",
 				in.ID, in.Sequence, d.Type, i, field)
 		}
 		if state.InputID != in.ID {
-			problems = append(problems, mismatch("ID"))
+			problems = append(problems, mismatch("input ID"))
 		}
 		if state.InputType != in.Type {
-			problems = append(problems, mismatch("type"))
+			problems = append(problems, mismatch("input type"))
 		}
 		if state.InputSequence != in.Sequence {
-			problems = append(problems, mismatch("sequence"))
+			problems = append(problems, mismatch("input sequence"))
+		}
+		if first.AccountID == "" {
+			first = state
+		}
+		if state.AccountID != first.AccountID {
+			problems = append(problems, mismatch("account"))
+		}
+		if state.StrategyID != first.StrategyID {
+			problems = append(problems, mismatch("strategy"))
 		}
 	}
 	return errors.Join(problems...)

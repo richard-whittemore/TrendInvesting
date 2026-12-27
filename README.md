@@ -87,6 +87,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   rejects repeated keys and missing required fields, even when their
   value would be `null`. It stops the whole group if any state gives
   a different input ID, type or sequence number from the recorded input.
+  Each state must name the same account and strategy as the run's first state.
   A valid final state cannot hide an unreadable
   earlier state. An invalid payload or unsupported version
   stops the whole group before any order can be released. If a state
