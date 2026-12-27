@@ -1,0 +1,108 @@
+package journal_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+)
+
+// A matching log proves reproduction only. The destination chooses whether
+// to check each state at its own version before commit (ADR 0030 §§1, 4).
+func checkStrictStateResume(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail                    string
+		version2, missingReport, optOut bool
+	}{
+		{name: "resume_matching_malformed/a", detail: "account state.orders must be a list"},
+		{name: "resume_matching_malformed/b", detail: "unsupported account state schema version 2", version2: true},
+		{name: "resume_matching_nullable", detail: "account state.report is required", missingReport: true},
+		{name: "resume_opted_out_control", detail: "account state.orders must be a list", optOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := stateSteps(t, "release_after_state")
+			last := len(steps) - 1
+			step := steps[last]
+			control, decisions := stateReleaseControl(t, steps)
+			recorded := control.Entries()
+			prior := recorded[:len(recorded)-1-len(decisions)]
+			state := &decisions[1]
+			switch {
+			case tc.version2:
+				state.SchemaVersion = 2
+			case tc.missingReport:
+				changeStateKeys(t, state, `,"report":null`, "")
+			default:
+				state.Payload = bytes.Replace(state.Payload, []byte(`"orders":[]`), []byte(`"orders":null`), 1)
+				state.PayloadHash = event.HashPayload(state.Payload)
+			}
+			group := expectedGroup(step, prior, decisions)
+			for _, e := range group {
+				stateCheck(t, e.Envelope.Validate())
+			}
+			bad := group[2].Envelope
+			if _, err := event.DecodeAccountState(bad.Payload, bad.SchemaVersion); err == nil || err.Error() != tc.detail {
+				t.Fatalf("expected only %q, got %v", tc.detail, err)
+			}
+
+			// Supply the pair to both handlers and drop the stub's extra state.
+			// Only an opted-out recorder can commit the malformed source.
+			steps[last].prefix = decisions
+			if tc.optOut {
+				checkStateResume(t, steps, false, dropState, dropState)
+				return
+			}
+			source := newStateRun(t, steps, false, dropState)
+			source.commit(t, steps, dropState)
+			assertEntries(t, source.Entries(), joined(prior, group))
+			checkResumeDecodeFailure(t, steps, source, prior, tc.detail, false)
+			t.Run("intact_source", func(t *testing.T) {
+				checkResumeDecodeFailure(t, steps, control, prior, tc.detail, true)
+			})
+		})
+	}
+}
+
+func checkResumeDecodeFailure(t *testing.T, steps []stateStep, source *stateRun, prior []journal.Entry, detail string, changed bool) {
+	t.Helper()
+	step := steps[len(steps)-1]
+	in := step.in
+	location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission 1: ", in.ID, in.Sequence)
+	for _, path := range []string{"recorder", "engine"} {
+		t.Run(path, func(t *testing.T) {
+			dest := newStateRun(t, steps, true, dropState)
+			if path == "recorder" {
+				dest.through = dest.Recorder
+			}
+			before, held, out, err := resumeStateRun(t, source, dest, step)
+			assertEntries(t, held, prior)
+			assertEntries(t, before.recovery.Entries, prior)
+			if !bytes.Equal(event.CanonicalEnvelopeBytes(dest.lastInput), event.CanonicalEnvelopeBytes(in)) ||
+				!reflect.DeepEqual(dest.emitted, step.prefix) {
+				t.Fatal("resume changed the input or the handler's release and state")
+			}
+			diagnostic := func(err error) bool {
+				var divergence *journal.ResumeDivergenceError
+				if changed {
+					checkStampDivergence(t, err, in.ID, step.prefix[1].ID, 3, 3)
+				} else if errors.As(err, &divergence) {
+					t.Fatalf("matching state reported as a divergence: %v", err)
+				}
+				return hasStampCause(err, location, detail)
+			}
+			checkStateCause(t, step, err, intact)
+			if out != nil || !dest.Failed() || !diagnostic(err) {
+				t.Fatalf("released=%d failed=%t err=%v, want %s%s", len(out), dest.Failed(), err, location, detail)
+			}
+			dest.checkLog(t, prior)
+			dest.checkRejectionEvidence(t, step, before, held, intact, diagnostic)
+			if _, ok := dest.Committed("next"); ok || !dest.Failed() {
+				t.Fatal("recorder advanced after a rejected state")
+			}
+		})
+	}
+}

@@ -48,26 +48,9 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 			last := len(steps) - 1
 			step := steps[last]
 			in := step.in
-			control := newStateRun(t, steps, true, intact)
-			control.commit(t, steps, intact)
-			decisions := slices.Clone(control.emitted)
-			if len(decisions) != 2 || decisions[0].Type != event.OrderReleasedEventType || decisions[1].Type != event.AccountStateEventType {
-				t.Fatal("expected a release followed by account state")
-			}
+			control, decisions := stateReleaseControl(t, steps)
 			state := &decisions[1]
-			original, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
-			stateCheck(t, err)
-			if bytes.Count(state.Payload, []byte(tc.from)) != 1 {
-				t.Fatalf("expected exactly one %s in the intact state", tc.from)
-			}
-			state.Payload = bytes.Replace(state.Payload, []byte(tc.from), []byte(tc.to), 1)
-			state.PayloadHash = event.HashPayload(state.Payload)
-			var ordinary event.AccountStatePayload
-			stateCheck(t, json.Unmarshal(state.Payload, &ordinary))
-			stateCheck(t, ordinary.Validate())
-			if !reflect.DeepEqual(ordinary, original) {
-				t.Fatal("mutation changed the decoded values")
-			}
+			changeStateKeys(t, state, tc.from, tc.to)
 
 			// Read refuses the whole journal on a repeated key. Build the
 			// expected bytes from the intact recording, changing only the
@@ -152,5 +135,37 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// stateReleaseControl commits an intact run and returns a copy of its
+// final emissions for a single change before stamping (ADR 0030 §§1, 4).
+func stateReleaseControl(t *testing.T, steps []stateStep) (*stateRun, []event.Envelope) {
+	t.Helper()
+	control := newStateRun(t, steps, true, intact)
+	control.commit(t, steps, intact)
+	decisions := slices.Clone(control.emitted)
+	if len(decisions) != 2 || decisions[0].Type != event.OrderReleasedEventType || decisions[1].Type != event.AccountStateEventType {
+		t.Fatal("expected a release followed by account state")
+	}
+	return control, decisions
+}
+
+// changeStateKeys alters the JSON while preserving the values that ordinary
+// decoding and validation see (ADR 0030 §§2, 4).
+func changeStateKeys(t *testing.T, state *event.Envelope, from, to string) {
+	t.Helper()
+	original, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
+	stateCheck(t, err)
+	if bytes.Count(state.Payload, []byte(from)) != 1 {
+		t.Fatalf("expected exactly one %s in the intact state", from)
+	}
+	state.Payload = bytes.Replace(state.Payload, []byte(from), []byte(to), 1)
+	state.PayloadHash = event.HashPayload(state.Payload)
+	var ordinary event.AccountStatePayload
+	stateCheck(t, json.Unmarshal(state.Payload, &ordinary))
+	stateCheck(t, ordinary.Validate())
+	if !reflect.DeepEqual(ordinary, original) {
+		t.Fatal("mutation changed the decoded values")
 	}
 }

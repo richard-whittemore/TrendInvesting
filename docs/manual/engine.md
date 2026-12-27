@@ -1102,20 +1102,31 @@ The recorder stops before writing the group or returning any decisions. It keeps
 the input and decisions with valid envelopes for the end-of-run journal. Keep the error
 with that journal. Only the durable log proves a commit.
 
-On resume, the same checks apply when the new recorder opts in. A missing
-state or required mark stops recording even if the source log has the
-same omission. An invalid stamp also stops replay, even if the source
-contains exactly the release and mark that survived the check. The new
-log and journal keep only the preceding groups. The failing input causes
-no write or flush, and the source stays unchanged.
+On resume, the new recorder uses the checks it was created with. If it
+opts in, it reads each account state using the version on that decision,
+even when replay matches the source exactly. A null `orders` list, an
+omitted `report` field (even when its value would be `null`) or a version 2
+decision carrying valid version 1 data stops replay. If the recorder opts
+out, it can reproduce the same log byte for byte without decoding the
+account state payload.
+
+With the checks enabled, a missing state or required mark stops recording
+even if the source log has the same omission. An invalid stamp also stops
+replay, even if the source contains exactly the release and mark that
+survived the check. The new log and journal keep only the preceding
+groups. The failing input causes no write or flush, and the source
+stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp or state error. It identifies the first difference by decision ID and group
-position, counting the input as position 1.
-For example, a missing sole mark is at position 2. A release at that
-position also differs if only its recording time changed, even when
-its payload and hash match ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
+stamp or state error. It identifies the first difference by decision ID
+and group position, counting the input as position 1. For example, if
+replay changes a valid state after an order release to one with
+`"orders": null`, the recorder reports both the invalid list and the
+changed state at position 3. A missing sole mark is at position 2. A
+release at that position also differs if only its recording time changed,
+even when its payload and hash match
+([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.
 
