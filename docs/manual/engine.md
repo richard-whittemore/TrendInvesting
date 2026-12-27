@@ -1019,10 +1019,12 @@ helper described below checks for a second account state in the group
 Before writing a group that needs a final state, the recorder reads each
 account state using the version on that decision. This includes a successful
 broker snapshot, an ordinary refusal and a second configuration that the
-engine rejects. Only version 1 is supported. An empty orders list is
-valid, but `null` stops the group even if a later state is valid. The
-check covers states on either side of an order release or engine state
-decision, and states before a refusal mark.
+engine rejects. Only version 1 is supported. Even a valid version 1
+payload stops the group if its envelope says version 2. The tests check
+this before a version 1 refusal mark and at each state in a group that
+also contains order releases and an engine state decision. An empty
+orders list is valid, but `null` stops the group even if a later state
+is valid.
 
 If a state cannot be read, the error names the input, the decision's
 position (counting from zero) and the reason. The recorder keeps any
