@@ -133,6 +133,9 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 			recorder.expected = nil
 			recorder.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the input was not recorded again"}
 			return errors.Join(recorder.failed, applyErr)
+		case recorder.failed != nil:
+			// Even a reproduced group can lack its required state (ADR 0030 §1).
+			return recorder.failed
 		case errors.As(applyErr, &failed):
 			return applyErr
 		}

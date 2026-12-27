@@ -321,6 +321,8 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// reproduced groups belong in the destination (ADR 0030 §§1, 4).
 		if r.expected == nil {
 			r.entries = append(r.entries, group...)
+		} else {
+			r.expected = nil
 		}
 		missing := fmt.Errorf("journal: event %s at input %d is missing final %s decision", input.ID, input.Sequence, event.AccountStateEventType)
 		r.failed = errors.Join(applyErr, stampErr, missing)

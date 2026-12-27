@@ -38,6 +38,7 @@ const (
 	intact stateFault = iota
 	dropState
 	failBuilder
+	noDecisions
 )
 
 var errBuildState = errors.New("synthetic state construction failed")
@@ -182,7 +183,7 @@ type stateRun struct {
 	*journal.Recorder
 	disk    disk
 	log     *journal.LogWriter
-	engine  *replay.Engine
+	through replay.Handler
 	calls   int
 	emitted []event.Envelope
 }
@@ -192,7 +193,7 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 	config := steps[0].in
 	var handler replay.Handler = replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 		r.calls++
-		if in.Sequence == 1 {
+		if fault == noDecisions || in.Sequence == 1 {
 			return nil, nil
 		}
 		step := steps[in.Sequence-1]
@@ -221,8 +222,14 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 	r.log, err = journal.CreateLog(&r.disk, journal.NewLogHeader(config.ConfigurationHash, config.StrategyVersion))
 	stateCheck(t, err)
 	r.Recorder = journal.NewDurableRecorder(handler, r.log, journal.DefaultMaxRecords)
-	r.engine, err = replay.New(r.Recorder)
-	stateCheck(t, err)
+	if fault == noDecisions {
+		// A repeated sequence must reach the opening check (ADR 0030 §1)
+		// before the engine can reject it as non-contiguous.
+		r.through = r.Recorder
+	} else {
+		r.through, err = replay.New(r.Recorder)
+		stateCheck(t, err)
+	}
 	return r
 }
 
@@ -251,6 +258,9 @@ func expectedGroup(step stateStep, prior []journal.Entry, decisions []event.Enve
 func (r *stateRun) checkJournal(t *testing.T, want []journal.Entry) {
 	t.Helper()
 	assertEntries(t, r.Entries(), want)
+	if len(want) == 0 {
+		return // A refusal on the first resumed input leaves no journal span.
+	}
 	for _, e := range r.Entries() {
 		stateCheck(t, e.Envelope.Validate())
 	}
@@ -353,7 +363,7 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 	var want []journal.Entry
 	for i, step := range steps {
 		in := step.in
-		out, err := r.engine.Apply(t.Context(), in)
+		out, err := r.through.Apply(t.Context(), in)
 		if !errors.Is(err, step.err) || r.Failed() || r.calls != i+1 {
 			t.Fatalf("control %s: failed=%t calls=%d err=%v", in.ID, r.Failed(), r.calls, err)
 		}
@@ -435,7 +445,7 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
 		t.Helper()
-		if _, ok := r.Committed(in.ID); ok || r.calls != int(in.Sequence) || !reflect.DeepEqual(r.snapshot(t), before) {
+		if _, ok := r.Committed(in.ID); ok || r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
 			t.Fatalf("committed, applied again or changed durable history after %s", in.ID)
 		}
 		r.checkJournal(t, held)
@@ -445,8 +455,9 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	next.ID, next.Sequence = "next", in.Sequence+1
 	for _, retry := range []event.Envelope{in, next} {
 		stateCheck(t, retry.Validate())
-		if got, retryErr := r.Apply(t.Context(), retry); got != nil || retryErr == nil {
-			t.Fatalf("accepted %s after recording stopped", retry.ID)
+		if got, retryErr := r.Apply(t.Context(), retry); got != nil || retryErr == nil ||
+			!strings.Contains(retryErr.Error(), "missing final strategy.account.state") {
+			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the missing state failure", retry.ID, len(got), retryErr)
 		}
 		checkStopped()
 	}
@@ -461,7 +472,7 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	want := joined(prior, expectedGroup(step, prior, step.prefix))
 	apply := r.Apply
 	if throughEngine {
-		apply = r.engine.Apply
+		apply = r.through.Apply
 	}
 	in := step.in
 	in.Payload = bytes.Clone(in.Payload)
@@ -494,14 +505,18 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, fault stateFa
 			before, prior = dest.snapshot(t), dest.Entries()
 		}
 		var err error
-		out, err = dest.engine.Apply(ctx, in)
+		out, err = dest.through.Apply(ctx, in)
 		return out, err
 	})
 	err := journal.Resume(t.Context(), through, dest.Recorder, recovery)
 	if !reflect.DeepEqual(source.snapshot(t), original) || !reflect.DeepEqual(recovery, original.recovery) {
 		t.Fatal("resume changed its source")
 	}
-	if optIn && fault == dropState {
+	if optIn && (fault == dropState || fault == noDecisions) {
+		var divergence *journal.ResumeDivergenceError
+		if errors.As(err, &divergence) {
+			t.Errorf("matching omission reported as a divergence: %v", err)
+		}
 		dest.checkRejected(t, last, before, prior, out, err, last.err)
 		return
 	}
@@ -519,7 +534,34 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, fault stateFa
 	}
 }
 
+// Vary one condition of the opening exemption at a time (ADR 0030 §1).
+func checkStateOpening(t *testing.T) {
+	steps := stateSteps(t, "quiet_first")
+	config, bar := steps[0].in, steps[1].in
+	bar.Sequence = 1
+	late := config
+	late.Sequence = 2
+	repeated := config
+	repeated.ID = "another-configuration"
+	for _, tc := range []struct {
+		name   string
+		inputs []stateStep
+	}{
+		{"first_bar", []stateStep{{in: bar}}},
+		{"first_configuration_at_two", []stateStep{{in: late}}},
+		{"configuration_at_one_after_group", []stateStep{{in: config}, {in: repeated}}},
+	} {
+		t.Run(tc.name+"/apply", func(t *testing.T) {
+			rejectMissing(t, tc.inputs, noDecisions, false)
+		})
+		t.Run(tc.name+"/resume", func(t *testing.T) {
+			checkStateResume(t, tc.inputs, true, noDecisions)
+		})
+	}
+}
+
 func TestStateRecording(t *testing.T) {
+	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, name := range []string{
 		"release", "quiet_first", "release_builder", "unmarked_bar_error", "release_after_state",
 		"second_configuration", "resume_matching", "engine_state_last", "unmarked_error_with_prefix",

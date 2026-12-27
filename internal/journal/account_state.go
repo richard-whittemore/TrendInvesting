@@ -15,9 +15,15 @@ type AccountStateWriter interface {
 	WritesAccountState()
 }
 
-// missingAccountState checks success and ordinary unmarked errors only
-// (ADR 0030 §§1, 3). Classify the outcome independently of the emissions:
-// even a type whose refusal stops the run needs state on success.
+// missingAccountState checks only whether the group ends in an account
+// state decision. It does not count state decisions (ADR 0030 §1).
+// Only the configuration at input 1 on an empty recorder is exempt as
+// the opening group (ADR 0030 §1, "The first group stays the configuration alone").
+//
+// Leave marked refusals (event.RecordsRefusal) and ProcessingFailedError
+// to the refusal rules (ADR 0030 §3). Classify the outcome independently
+// of the emissions: even a type whose refusal stops the run needs state
+// on success.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) bool {
 	in := group[0].Envelope
 	if len(r.entries) == 0 && in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
