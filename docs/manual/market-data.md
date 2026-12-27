@@ -127,14 +127,17 @@ then the instance folder (`boost` or the Momentum instance), then the
 streams root and finally the root's parent (ADR 0018). This includes
 folders left by a refused or interrupted firing, even if Momentum wrote
 only the lock file and an empty manifest.
-Momentum also syncs folders as soon as it creates them, before the
-stream exists. When it makes the instance folder for its lock (and the
-streams root, on the very first firing), it syncs the folder each one was
-made in, innermost first. If one of those syncs fails, nothing has been
-written yet: the firing exits 1 and the next one tries again. When it
-makes a new run folder, it syncs the instance folder right after it
-writes the run's first, empty manifest there, so the manifest's folder
-survives a power cut too.
+Momentum also syncs its folders before the stream exists. Every firing,
+before it takes its lock, syncs the streams root and then the root's
+parent, the folders that hold the instance folder and the streams root
+(either may have just been made). If one of those syncs fails, the
+firing exits 1. The folders may stay, but nothing is written in them,
+and the next firing syncs them again before it writes anything. When it
+writes a run's first, empty manifest, it then syncs the instance folder
+too, whether the run folder is new or was left by an interrupted firing.
+If that sync fails, the firing exits 1 and the empty manifest stays; the
+next firing uses it and syncs the instance folder again once the stream
+is installed.
 The folder holding the streams root must already exist. The job
 creates at most the streams root itself, so the last folder it syncs
 already holds every name it creates. Otherwise it refuses and exits 1

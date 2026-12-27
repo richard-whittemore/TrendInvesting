@@ -241,8 +241,10 @@ class MomentumOutputContractTest(unittest.TestCase):
         for firing in ("install", "reuse"):
             with self.subTest(firing=firing), mock.patch.object(record, "_sync_dir") as sync:
                 self.warm_up()
+                # Every firing first syncs the folders made for the lock, then the chain after the link.
                 self.assertEqual([Path(c.args[0]) for c in sync.call_args_list],
-                                 [directory, directory.parent, self.job.streams, self.job.root, directory])
+                                 [self.job.streams, self.job.root,
+                                  directory, directory.parent, self.job.streams, self.job.root, directory])
 
     def test_a_failed_parent_sync_on_reuse_exits_1_before_the_manifest_is_written(self):
         directory = self.job.stream_dir()
@@ -291,8 +293,8 @@ class MomentumOutputContractTest(unittest.TestCase):
 
     def test_first_warm_up_syncs_the_parents_of_the_lock_and_run_folders_it_creates_innermost_first(self):
         # ADR 0018: a directory the job created is a name in its parent, so each parent is synced, innermost
-        # first: the lock's folder and the streams folder when they are made, the run folder's parent once the
-        # first manifest is installed in it, all before the stream is linked.
+        # first: the parents of the lock's folder and of the streams folder on every firing, the run folder's
+        # parent once the first manifest is installed in it, all before the stream is linked.
         directory = self.job.stream_dir()
         stream = self.job.path(self.previous)
         manifest = directory / tidata.MANIFEST
@@ -320,6 +322,43 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.assertEqual(status, 1, err)
         self.assertEqual(out, "")
         self.assertEqual(sorted(p.name for p in self.job.streams.rglob("*")), [self.job.instance])
+
+    def test_a_firing_after_a_failed_lock_folder_sync_syncs_those_folders_again_before_anything_else(self):
+        # ADR 0018: the folders a failed firing made stay, unsynced, so the next firing syncs them again,
+        # innermost first, before it writes anything in them.
+        def fail(path):
+            if Path(path) == self.job.root:
+                raise OSError(5, "EIO")
+
+        with mock.patch.object(record, "_sync_dir", side_effect=fail):
+            status, _, err = self.job.main(after_settle(self.previous), "--backfill-from", CHURN_FIRST.isoformat())
+        self.assertEqual(status, 1, err)
+        lock = self.job.stream_dir().parent / tidata.LOCK
+        synced = []
+
+        def sync(path):
+            synced.append((Path(path), lock.exists()))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced[:2], [(self.job.streams, False), (self.job.root, False)])
+
+    def test_the_first_manifest_in_a_run_folder_left_by_an_interrupted_firing_syncs_the_instance_folder(self):
+        # ADR 0018: a run folder an interrupted firing made, with no manifest yet, may not have survived as a
+        # name, so the firing that writes the first manifest in it syncs the instance folder.
+        directory = self.job.stream_dir()
+        directory.mkdir(parents=True)
+        stream = self.job.path(self.previous)
+        manifest = directory / tidata.MANIFEST
+        synced = []
+
+        def sync(path):
+            if not stream.exists() and manifest.exists():
+                synced.append(Path(path))
+
+        with mock.patch.object(record, "_sync_dir", side_effect=sync):
+            self.warm_up()
+        self.assertEqual(synced[:2], [directory, directory.parent])
 
     def test_the_warm_up_is_the_encoders_compact_stream_from_the_base(self):
         self.warm_up()
