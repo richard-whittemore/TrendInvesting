@@ -272,7 +272,14 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
 	case StateFillReference:
 		if s.FollowApproval == nil {
-			return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
+			if err := p.checkStateFillSequence(s.InputID, s.InputSequence, path); err != nil {
+				return err
+			}
+			if s.InputID == p.InputID && !slices.ContainsFunc(p.Fills, func(f StateFill) bool {
+				return f.InputID == p.InputID && f.FillID == s.FillID
+			}) {
+				return fmt.Errorf("%s.fill_id may credit this input only with its applied execution", path)
+			}
 		}
 	case StateStanding:
 		if s.KillSwitchEngaged && s.EngagementID == nil {

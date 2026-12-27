@@ -138,6 +138,8 @@ Position
   appear only once within each history. Same-run fills and references
   cannot name a future input. A match on the current input's ID or
   sequence requires a match on both.
+  A same-run reference to the current input must match the fill ID
+  of that input's applied execution in `fills`.
   A cross-run reference names both the approval link and the earlier
   committed group and uses that run's sequences.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale

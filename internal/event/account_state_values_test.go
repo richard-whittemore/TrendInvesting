@@ -538,10 +538,21 @@ func stateHistoryTests(t *testing.T, boost string) {
 			return stateAt(boost, path, "["+first+","+second+"]")
 		}
 		prior, local := statePriorFillRef, stateLocalFillRef
+		current := stateAt(stateAt(local, "input_sequence", "9"), "input_id", `"input"`)
+		matching := stateAt(current, "fill_id", `"z"`)
 		t.Run("values/fillReference/"+path+"/local/current", func(t *testing.T) {
-			ref := stateAt(stateAt(local, "input_sequence", "9"), "input_id", `"input"`)
-			stateRoundTrip(t, stateAt(stateAppliedFill(boost), path, "["+stateAt(ref, "fill_id", `"z"`)+"]"))
+			stateRoundTrip(t, stateAt(stateAppliedFill(boost), path, "["+matching+"]"))
 		})
+		for _, tc := range []struct{ name, raw, ref string }{
+			{"marketBar", stateAt(stateAt(boost, "report", "null"), "input_type", `"market.bar.completed"`), matching},
+			{"refused", stateWithReport(boost, "refused"), matching},
+			{"repeated", boost, matching},
+			{"executionMismatch", stateAppliedFill(boost), stateAt(current, "fill_id", `"q"`)},
+		} {
+			t.Run("values/fillReference/"+path+"/local/"+tc.name, func(t *testing.T) {
+				refuseBoth(t, stateAt(tc.raw, path, "["+tc.ref+"]"), path+"[0].fill_id")
+			})
+		}
 		for _, tc := range []struct{ name, ref, field string }{
 			{"future", stateAt(local, "input_sequence", "10"), "input_sequence"},
 			{"otherID", stateAt(local, "input_sequence", "9"), "input_id"},
