@@ -38,6 +38,9 @@ const (
 	intact stateFault = iota
 	dropState
 	dropMark
+	dropFatalMark
+	invalidFatalMark
+	unexpectedState
 	invalidMark
 	invalidMarkWithoutState
 	dropBoth
@@ -212,11 +215,14 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		for i := range r.emitted {
 			r.emitted[i].Payload = bytes.Clone(r.emitted[i].Payload)
 		}
+		last := in.Sequence == uint64(len(steps))
 		var failed *event.ProcessingFailedError
 		if errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type) {
+			if last && fault == dropFatalMark {
+				r.emitted = r.emitted[:len(r.emitted)-1]
+			}
 			return r.emitted, step.err
 		}
-		last := in.Sequence == uint64(len(steps))
 		r.builds++
 		state, err := buildState(t, config.ID, step, last && fault == failBuilder)
 		if err != nil {
@@ -285,8 +291,11 @@ func (r *stateRun) checkJournal(t *testing.T, want []journal.Entry) {
 	if len(want) == 0 {
 		return // A refusal on the first resumed input leaves no journal span.
 	}
-	for _, e := range r.Entries() {
+	for i, e := range r.Entries() {
 		stateCheck(t, e.Envelope.Validate())
+		if !bytes.Equal(e.Envelope.Payload, want[i].Envelope.Payload) {
+			t.Fatalf("held payload changed at record %d", i+1)
+		}
 	}
 	h, err := r.Header(r.log.Header().ConfigurationHash, r.log.Header().StrategyVersion)
 	stateCheck(t, err)
@@ -313,6 +322,9 @@ func checkStateRecord(t *testing.T, got journal.Record, i int, want journal.Entr
 	}
 	stateCheck(t, got.Envelope.Validate())
 	assertEntries(t, []journal.Entry{{Kind: got.Kind, Envelope: got.Envelope}}, []journal.Entry{want})
+	if !bytes.Equal(got.Envelope.Payload, want.Envelope.Payload) {
+		t.Fatalf("recorded payload changed at record %d", i+1)
+	}
 }
 
 // Check the actual log lines including each commit. The journal's seed
@@ -391,6 +403,54 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 	}
 }
 
+// Check the original Apply result even through the recorder and engine
+// wrappers. A plain stopping observation must stay plain (ADR 0030 §3).
+func checkStateCause(t *testing.T, step stateStep, err error) {
+	t.Helper()
+	var want, got *event.ProcessingFailedError
+	errors.As(step.err, &want)
+	errors.As(err, &got)
+	if step.err != nil && !errors.Is(err, step.err) || got != want ||
+		got != nil && (got.InputID != step.in.ID || got.InputType != step.in.Type || !errors.Is(err, want.Err)) {
+		t.Fatalf("%s: lost or changed Apply error %v in %v", step.in.ID, step.err, err)
+	}
+}
+
+func fatalMarkExpectation(step stateStep) (id string, version uint32, reason string) {
+	var failed *event.ProcessingFailedError
+	if errors.As(step.err, &failed) {
+		if !failed.Refused {
+			return "input-processing-failed:" + step.in.ID, 2, failed.Err.Error()
+		}
+		return "input-refused:" + step.in.ID, 1, failed.Error()
+	}
+	return "input-refused:" + step.in.ID, 1, step.err.Error()
+}
+
+func (r *stateRun) checkFatalMark(t *testing.T, step stateStep, decisions []event.Envelope, index int) {
+	t.Helper()
+	id, version, reason := fatalMarkExpectation(step)
+	if len(decisions) == 0 {
+		t.Fatalf("no mark for %s", step.in.ID)
+	}
+	for _, d := range decisions {
+		if d.Type == event.AccountStateEventType {
+			t.Fatalf("unexpected account state on %s", step.in.ID)
+		}
+	}
+	mark := decisions[len(decisions)-1]
+	got, err := event.RefusalMarkReason(step.in, mark)
+	stateCheck(t, err)
+	if mark.Type != event.InputRefusedEventType || mark.ID != id || mark.SchemaVersion != version || got != reason {
+		t.Fatalf("expected %s version %d with reason %q, got %+v", id, version, reason, mark)
+	}
+	refusal, ok := journal.Refusals(r.Entries())[index]
+	if !ok || version == 2 && !errors.Is(refusal.Damaged, journal.ErrProcessingFailed) ||
+		version == 1 && (refusal.Damaged != nil || refusal.Reason != reason) {
+		t.Fatalf("wrong outcome at record index %d: %+v", index, refusal)
+	}
+}
+
 func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 	t.Helper()
 	var want []journal.Entry
@@ -402,18 +462,13 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 			t.Fatalf("control %s: failed=%t calls=%d err=%v", in.ID, r.Failed(), r.calls, err)
 		}
 		var failed *event.ProcessingFailedError
-		if errors.As(step.err, &failed) {
-			if r.builds != beforeBuilds {
-				t.Fatalf("built state for a processing failure on %s", in.ID)
-			}
-			var got *event.ProcessingFailedError
-			if !errors.As(err, &got) || got != failed || !errors.Is(err, failed.Err) ||
-				got.InputID != in.ID || got.InputType != in.Type {
-				t.Fatalf("lost processing failure for %s: %v", in.ID, err)
-			}
+		fatal := errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type)
+		checkStateCause(t, step, err)
+		if fatal && r.builds != beforeBuilds {
+			t.Fatalf("built state for a fatal error on %s", in.ID)
 		}
 		decisions := slices.Clone(step.prefix)
-		hasState := i != 0 && failed == nil && (step.err == nil || !event.RefusalStopsRun(in.Type))
+		hasState := i != 0 && !fatal
 		if i == len(steps)-1 {
 			if fault == dropMark || fault == dropBoth {
 				decisions = decisions[:len(decisions)-1]
@@ -441,6 +496,9 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 		}
 		if !ok || c.Refusal != refusal || c.Sent != 100+in.Sequence || !reflect.DeepEqual(c.Input, in) || !reflect.DeepEqual(c.Decisions, out) {
 			t.Fatalf("wrong committed reply for %s", in.ID)
+		}
+		if fatal && event.RecordsRefusal(in.Type) {
+			r.checkFatalMark(t, step, c.Decisions, len(want))
 		}
 		if hasState && step.err != nil && event.RecordsRefusal(in.Type) && (i != len(steps)-1 || fault != dropMark) {
 			if len(c.Decisions) < 2 {
@@ -495,16 +553,24 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	in := step.in
 	wantMark := fault == dropMark || fault == invalidMark || fault == invalidMarkWithoutState || fault == dropBoth
 	wantState := fault != dropMark && fault != invalidMark
-	const markDiagnostic = "has no valid strategy.input.refused mark. An ordinary refusal needs its own version 1 mark " +
+	markDiagnostic := "has no valid strategy.input.refused mark. An ordinary refusal needs its own version 1 mark " +
 		"immediately before the final state, with the exact error text from Apply as its reason"
+	switch fault {
+	case dropFatalMark, invalidFatalMark:
+		id, version, _ := fatalMarkExpectation(step)
+		markDiagnostic = fmt.Sprintf("missing final strategy.input.refused version %d mark %s", version, id)
+		wantMark, wantState = true, false
+	case unexpectedState:
+		wantState = false
+	}
 	diagnostic := func(err error) bool {
 		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("event %s at input %d", in.ID, in.Sequence)) &&
 			strings.Contains(err.Error(), markDiagnostic) == wantMark &&
+			strings.Contains(err.Error(), "unexpected strategy.account.state") == (fault == unexpectedState) &&
 			strings.Contains(err.Error(), "missing final strategy.account.state") == wantState
 	}
-	var failed *event.ProcessingFailedError
-	if out != nil || !r.Failed() || !diagnostic(err) || errors.As(err, &failed) ||
-		step.err != nil && !errors.Is(err, step.err) || errors.Is(err, errBuildState) != (fault == failBuilder) {
+	checkStateCause(t, step, err)
+	if out != nil || !r.Failed() || !diagnostic(err) || errors.Is(err, errBuildState) != (fault == failBuilder) {
 		t.Errorf("%s: released %d, failed=%t, err=%v, want mark diagnostic=%t state diagnostic=%t, cause %v, builder failure=%t",
 			in.ID, len(out), r.Failed(), err, wantMark, wantState, step.err, fault == failBuilder)
 		return
@@ -522,9 +588,11 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	next.ID, next.Sequence = "next", in.Sequence+1
 	for _, retry := range []event.Envelope{in, next} {
 		stateCheck(t, retry.Validate())
-		if got, retryErr := r.Apply(t.Context(), retry); got != nil || !diagnostic(retryErr) {
+		got, retryErr := r.Apply(t.Context(), retry)
+		if got != nil || !diagnostic(retryErr) {
 			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the original recording failure", retry.ID, len(got), retryErr)
 		}
+		checkStateCause(t, step, retryErr)
 		checkStopped()
 	}
 }
@@ -536,7 +604,7 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	step := steps[len(steps)-1]
 	before, prior := r.snapshot(t), r.Entries()
 	survivors := step.prefix
-	if fault == dropMark || fault == dropBoth {
+	if fault == dropMark || fault == dropBoth || fault == dropFatalMark {
 		survivors = survivors[:len(survivors)-1]
 	}
 	if fault == dropMark || fault == invalidMark {
@@ -552,7 +620,11 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	}
 	in := step.in
 	in.Payload = bytes.Clone(in.Payload)
+	beforeBuilds := r.builds
 	out, err := apply(t.Context(), in)
+	if fault == dropFatalMark && r.builds != beforeBuilds {
+		t.Fatal("built state for a fatal outcome")
+	}
 	// Reusing either producer's buffer must not alter the evidence.
 	in.Payload[0] = '!'
 	for _, d := range r.emitted {
@@ -652,9 +724,7 @@ func checkStateOpening(t *testing.T) {
 	}
 }
 
-// Each refusal starts with its own complete pair of decisions. The handler
-// drops emissions only after building them (ADR 0030 §§1–3).
-func refusalStep(t *testing.T, base event.Envelope, kind, id, variant string, seq uint64) stateStep {
+func markedInput(t *testing.T, base event.Envelope, kind, id string, seq uint64) event.Envelope {
 	t.Helper()
 	var in event.Envelope
 	source := "adapter"
@@ -678,6 +748,14 @@ func refusalStep(t *testing.T, base event.Envelope, kind, id, variant string, se
 			ClientOrderIDs: []string{"tw-1"}, Operator: "synthetic", Detail: "synthetic clearance"}
 		in = stateEnvelope(t, base, id, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, p)
 		source = "operator"
+	case "snapshot":
+		p := event.BrokerSnapshotPayload{AccountID: "synthetic-boost", AsOf: at(2),
+			Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+		in = stateEnvelope(t, base, id, event.BrokerSnapshotEventType, p.SchemaVersion(), p)
+		source = "broker"
+	case "reconciliation":
+		in = stateSteps(t, "engine_state_last")[2].in
+		in.ID, source = id, "broker"
 	default:
 		t.Fatalf("unknown report %q", kind)
 	}
@@ -685,6 +763,14 @@ func refusalStep(t *testing.T, base event.Envelope, kind, id, variant string, se
 	in.EventTime = at(2).Add(time.Duration(seq) * time.Second)
 	in.RecordedAt = in.EventTime.Add(time.Millisecond)
 	stateCheck(t, in.Validate())
+	return in
+}
+
+// Each refusal starts with its own complete pair of decisions. The handler
+// drops emissions only after building them (ADR 0030 §§1–3).
+func refusalStep(t *testing.T, base event.Envelope, kind, id, variant string, seq uint64) stateStep {
+	t.Helper()
+	in := markedInput(t, base, kind, id, seq)
 	step := stateStep{in: in, err: errors.New("synthetic report error")}
 	if variant == "stopping_text" {
 		stoppingErr := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: step.err, Refused: true}
@@ -806,8 +892,173 @@ func checkOrdinaryRefusals(t *testing.T) {
 	}
 }
 
+// The stub injects the outcome independently of the structural input.
+// No strategy counts a report or refuses an observation here (ADR 0030 §3).
+func fatalSteps(t *testing.T, kind, position, outcome string) []stateStep {
+	t.Helper()
+	steps := stateSteps(t, "quiet_first")
+	if position == "first" {
+		steps = steps[:1]
+	}
+	in := markedInput(t, steps[0].in, kind, kind, uint64(len(steps)+1))
+	cause := errors.New("synthetic observation error")
+	if !event.RefusalStopsRun(in.Type) {
+		cause = errors.New("synthetic report error")
+	}
+	step := stateStep{in: in, err: cause}
+	if outcome != "plain" {
+		original := event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: cause, Refused: outcome == "stopping"}
+		failed := original
+		step.err = &failed
+		t.Cleanup(func() {
+			if failed != original {
+				t.Errorf("changed processing failure for %s: %+v", in.ID, failed)
+			}
+		})
+	}
+	var mark event.Envelope
+	if outcome == "counted" {
+		mark = stateEnvelope(t, in, "input-processing-failed:"+in.ID, event.InputRefusedEventType, 2,
+			event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: cause.Error()})
+	} else {
+		mark = stateEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, 1,
+			event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: step.err.Error()})
+	}
+	step.prefix = []event.Envelope{mark}
+	return append(steps, step)
+}
+
+func checkMissingFatalMark(t *testing.T, steps []stateStep) {
+	t.Helper()
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+	rejectMissing(t, steps, dropFatalMark, false)
+	rejectMissing(t, steps, dropFatalMark, true)
+	checkStateResume(t, steps, true, intact, dropFatalMark)
+}
+
+// These prefixes test recording order only. They make no claim about
+// which inputs cause a real order release (ADR 0030 §§1, 3).
+func fatalPrefix(t *testing.T, in event.Envelope, name string) []event.Envelope {
+	t.Helper()
+	switch name {
+	case "release":
+		d := stateSteps(t, "release")[1].prefix[0]
+		d.EventTime, d.RecordedAt = in.EventTime, in.RecordedAt
+		return []event.Envelope{d}
+	case "margin_alarm":
+		p := event.MarginAlarmPayload{AccountID: "synthetic-boost", SnapshotID: in.ID, AsOf: at(2),
+			Level: event.MarginAlarmUrgent, Cause: event.MarginAlarmCauseRatio,
+			ExcessLiquidity: 1500, NetLiquidation: 8530, Ratio: 1500.0 / 8530, ReadingSet: true,
+			LastReadingAt: at(2), LastReadingSet: true, Warning: 0.4, Urgent: 0.2, StaleMinutes: 30,
+			Detail: "synthetic margin alarm"}
+		return []event.Envelope{stateEnvelope(t, in, "alarm", event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, p)}
+	}
+	state := stateEnvelope(t, in, "degraded", event.EngineStateEventType, event.EngineStateScopedVersion,
+		event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached,
+			ScopeInstrumentIDs: []string{"SPY"}, Detail: "order tw-1 refused: margin-exposure"})
+	if name == "engine_state" {
+		return []event.Envelope{state}
+	}
+	if name != "multi" {
+		t.Fatalf("unknown prefix %q", name)
+	}
+	order := event.OrderRefusedPayload{AccountID: "synthetic-boost", PlanID: "order-planned:tw-1", ClientOrderID: "tw-1",
+		Tag: "targets-decided:synthetic", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 3, LimitPrice: 10,
+		Reason: event.RefusedMarginExposure, Detail: "synthetic exposure limit", Figures: event.RiskFigures{
+			NetLiquidation: 100, ReferencePrice: 10, ExposureBefore: 1.3, ExposureAfter: 1.6, OrderFraction: 0.3,
+			Mark: 10, MarkSet: true, OrdersInDecision: 1}}
+	return []event.Envelope{stateEnvelope(t, in, "order-refused", event.OrderRefusedEventType, order.SchemaVersion(), order), state}
+}
+
+func checkFatalRefusals(t *testing.T) {
+	for _, tc := range []struct{ name, kind, outcome string }{
+		{"F_mark_only/fill", "fill", "counted"},
+		{"F_mark_only/snapshot", "snapshot", "counted"},
+		{"F_mark_only/reconciliation", "reconciliation", "counted"},
+		{"S_mark_only/typed", "snapshot", "stopping"},
+		{"S_mark_only/plain", "snapshot", "plain"},
+		{"S_reconciliation/typed", "reconciliation", "stopping"},
+		{"S_reconciliation/plain", "reconciliation", "plain"},
+	} {
+		for _, position := range []string{"first", "later"} {
+			t.Run(tc.name+"/"+position, func(t *testing.T) {
+				checkMissingFatalMark(t, fatalSteps(t, tc.kind, position, tc.outcome))
+			})
+		}
+	}
+	for _, kind := range []string{"fill", "lifecycle", "retirement", "clearance"} {
+		t.Run("S_report/"+kind, func(t *testing.T) {
+			checkMissingFatalMark(t, fatalSteps(t, kind, "later", "stopping"))
+		})
+		if kind != "fill" {
+			t.Run("F_report/"+kind, func(t *testing.T) {
+				checkMissingFatalMark(t, fatalSteps(t, kind, "later", "counted"))
+			})
+		}
+	}
+	for _, tc := range []struct{ name, kind, outcome string }{
+		{"F", "fill", "counted"}, {"S", "snapshot", "stopping"}, {"S/plain", "snapshot", "plain"},
+	} {
+		prefixes := []string{"release", "engine_state", "multi"}
+		if tc.outcome == "plain" {
+			prefixes = []string{"margin_alarm"}
+		}
+		for _, prefix := range prefixes {
+			t.Run(tc.name+"/"+prefix, func(t *testing.T) {
+				steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+				last := &steps[len(steps)-1]
+				last.in.CorrelationID = "synthetic-correlation"
+				last.prefix = append(fatalPrefix(t, last.in, prefix), last.prefix...)
+				checkMissingFatalMark(t, steps)
+			})
+		}
+	}
+}
+
+func checkInvalidFatalGroups(t *testing.T) {
+	for _, tc := range []struct{ kind, outcome string }{{"fill", "counted"}, {"snapshot", "stopping"}} {
+		for _, defect := range []string{"id", "type", "version", "input_id", "reason", "state_before_mark"} {
+			t.Run(tc.outcome+"/"+defect, func(t *testing.T) {
+				steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+				newStateRun(t, steps, true, intact).commit(t, steps, intact)
+				step := &steps[len(steps)-1]
+				mark := &step.prefix[0]
+				fault := invalidFatalMark
+				switch defect {
+				case "id":
+					mark.ID += "-other"
+				case "type":
+					mark.Type = event.EngineStateEventType
+				case "version":
+					mark.SchemaVersion = 3
+				case "input_id", "reason":
+					var fields map[string]string
+					stateCheck(t, json.Unmarshal(mark.Payload, &fields))
+					fields[defect] = "different"
+					raw, err := json.Marshal(fields)
+					stateCheck(t, err)
+					mark.Payload, mark.PayloadHash = raw, event.HashPayload(raw)
+				case "state_before_mark":
+					ordinary := *step
+					if event.RefusalStopsRun(step.in.Type) {
+						ordinary.err = nil
+					}
+					state, err := buildState(t, steps[0].in.ID, ordinary, false)
+					stateCheck(t, err)
+					step.prefix = []event.Envelope{state, *mark}
+					fault = unexpectedState
+				}
+				rejectMissing(t, steps, fault, false)
+				rejectMissing(t, steps, fault, true)
+			})
+		}
+	}
+}
+
 func TestStateRecording(t *testing.T) {
 	t.Run("conclusion", checkOrdinaryRefusals)
+	t.Run("conclusion/missing_fatal_mark", checkFatalRefusals)
+	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string
@@ -866,23 +1117,14 @@ func TestStateWriterUnmarkedErrors(t *testing.T) {
 	})
 }
 
-// The state check leaves stopping observations and typed processing
-// failures to the stopping rules (ADR 0030 §3).
+// Stopping refusals keep their mark without account state (ADR 0030 §3).
 func TestStateWriterRefusalExemptions(t *testing.T) {
 	for _, kind := range []string{"broker_snapshot", "reconciliation"} {
 		t.Run(kind, func(t *testing.T) {
-			steps := stateSteps(t, "engine_state_last")
-			in := steps[2].in
 			if kind == "broker_snapshot" {
-				p := event.BrokerSnapshotPayload{AccountID: "synthetic-boost", AsOf: at(2),
-					Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
-				in = stateEnvelope(t, in, "snapshot", event.BrokerSnapshotEventType, p.SchemaVersion(), p)
-				in.Sequence, in.Source = 3, "broker"
+				kind = "snapshot"
 			}
-			plain := errors.New("synthetic observation error")
-			mark := stateEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, 1,
-				event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: plain.Error()})
-			steps[2] = stateStep{in: in, prefix: []event.Envelope{mark}, err: plain}
+			steps := fatalSteps(t, kind, "later", "plain")
 			newStateRun(t, steps, true, intact).commit(t, steps, intact)
 		})
 	}
