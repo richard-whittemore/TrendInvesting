@@ -57,8 +57,9 @@ func run(args []string, out, diagnostic io.Writer) int {
 }
 
 // stateAt checks input order across the recording so a later group cannot
-// repeat the requested sequence (ADR 0030 §§4–5). Through the requested
-// input, a state decision must end its group (ADR 0030 §1).
+// repeat the requested sequence (ADR 0030 §§4–5), and refuses any record
+// before the first input (ADR 0030 §4). Through the requested input, a state
+// decision must end its group (ADR 0030 §1).
 func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, error) {
 	var input uint64
 	var seenState bool

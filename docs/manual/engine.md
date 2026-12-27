@@ -1016,7 +1016,8 @@ restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
 journal. Across the whole recording it refuses any repeated or decreasing
-input sequence and any account state filed as an input.
+input sequence, any account state filed as an input, and any decision
+before the first input.
 
 Each input starts a new group. Up to and including the requested group,
 the helper decodes each account state and refuses a second state or any
