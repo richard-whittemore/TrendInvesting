@@ -630,8 +630,11 @@ func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before s
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
 		t.Helper()
-		if _, ok := r.Committed(in.ID); ok || r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
-			t.Fatalf("committed, applied again or changed durable history after %s", in.ID)
+		if c, ok := r.Committed(in.ID); ok {
+			t.Fatalf("committed %s after rejection: decisions=%d sent=%d", in.ID, len(c.Decisions), c.Sent)
+		}
+		if r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
+			t.Fatalf("applied again or changed durable history after %s", in.ID)
 		}
 		r.checkJournal(t, held)
 	}
@@ -688,14 +691,10 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	r.checkRejected(t, step, before, want, out, err, fault)
 }
 
-func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, fault stateFault) {
+func resumeStateRun(t *testing.T, source, dest *stateRun, last stateStep) (stateSnapshot, []journal.Entry, []event.Envelope, error) {
 	t.Helper()
-	source := newStateRun(t, steps, optIn && sourceFault == intact, sourceFault)
-	source.commit(t, steps, sourceFault)
 	original := source.snapshot(t)
 	recovery := recoverLog(t, source.disk.durable)
-	dest := newStateRun(t, steps, optIn, fault)
-	last := steps[len(steps)-1]
 	var before stateSnapshot
 	var prior []journal.Entry
 	var out []event.Envelope
@@ -711,6 +710,17 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 	if !reflect.DeepEqual(source.snapshot(t), original) || !reflect.DeepEqual(recovery, original.recovery) {
 		t.Fatal("resume changed its source")
 	}
+	return before, prior, out, err
+}
+
+func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, fault stateFault) {
+	t.Helper()
+	source := newStateRun(t, steps, optIn && sourceFault == intact, sourceFault)
+	source.commit(t, steps, sourceFault)
+	original := source.snapshot(t)
+	dest := newStateRun(t, steps, optIn, fault)
+	last := steps[len(steps)-1]
+	before, prior, out, err := resumeStateRun(t, source, dest, last)
 	if optIn && fault != intact {
 		start := slices.IndexFunc(original.recovery.Entries, func(e journal.Entry) bool {
 			return e.Kind == journal.KindInput && e.Envelope.ID == last.in.ID
@@ -733,7 +743,7 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 		}
 		var divergence *journal.ResumeDivergenceError
 		if sourceFault == intact {
-			missingID := recovery.Entries[len(recovery.Entries)-1].Envelope.ID
+			missingID := original.recovery.Entries[len(original.recovery.Entries)-1].Envelope.ID
 			if fault == dropMark {
 				missingID = "input-refused:" + last.in.ID
 			}
@@ -1224,6 +1234,191 @@ func checkInvalidFatalGroups(t *testing.T) {
 	}
 }
 
+// The validation error must be a cause of the indexed stamp failure,
+// even when Apply and resume contribute other errors (ADR 0030 §1).
+func hasStampCause(err error, location, detail string) bool {
+	if err == nil {
+		return false
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		if location != "" && strings.HasPrefix(err.Error(), location) {
+			location = ""
+		}
+		return hasStampCause(cause, location, detail)
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		for _, child := range joined.Unwrap() {
+			if hasStampCause(child, location, detail) {
+				return true
+			}
+		}
+		return false
+	}
+	return location == "" && err.Error() == detail
+}
+
+// Start from a committed control. Only the faulty run can emit a decision
+// beyond the fatal mark. Nothing from the first bad stamp onward belongs
+// in the live journal, and none of the group belongs in the log (ADR 0030 §1).
+func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string) {
+	t.Helper()
+	source := newStateRun(t, steps, true, intact)
+	source.commit(t, steps, intact)
+	last := len(steps) - 1
+	steps = slices.Clone(steps)
+	step := &steps[last]
+	in := step.in
+	decisions := slices.Clone(step.prefix)
+	fault := badFatalStamp
+	if step.err == nil {
+		state, err := buildState(t, steps[0].in.ID, *step, false)
+		stateCheck(t, err)
+		decisions = append(decisions, state)
+		fault = intact
+	} else if index == len(decisions) {
+		decisions = append(decisions, fatalPrefix(t, in, "engine_state")...)
+	}
+	detail := "event source is required"
+	switch defect {
+	case "source":
+		decisions[index].Source = ""
+	case "payload_hash":
+		decisions[index].PayloadHash = event.HashPayload([]byte(`{}`))
+		detail = "payload hash does not match payload"
+	default:
+		t.Fatalf("unknown stamp defect %q", defect)
+	}
+	step.prefix = decisions
+	if step.err == nil {
+		// The handler builds the actual final state itself.
+		step.prefix = decisions[:len(decisions)-1]
+		if index == len(step.prefix) {
+			fault = badStateStamp
+		}
+	}
+	prior := source.Entries()
+	prior = prior[:slices.IndexFunc(prior, func(e journal.Entry) bool {
+		return e.Kind == journal.KindInput && e.Envelope.ID == in.ID
+	})]
+	group := expectedGroup(*step, prior, decisions)
+	for i, e := range group[1:] {
+		d := e.Envelope
+		if d.Type == event.AccountStateEventType {
+			_, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+			stateCheck(t, err)
+		}
+		err := d.Validate()
+		if i == index {
+			if err == nil || err.Error() != "invalid event envelope: "+detail {
+				t.Fatalf("wrong fault at emission %d: %v", i, err)
+			}
+		} else {
+			stateCheck(t, err)
+		}
+	}
+	location := fmt.Sprintf("journal: emission %d of event %s cannot be journalled: ", index, in.ID)
+	diagnostic := func(err error) bool {
+		return hasStampCause(err, location, detail) &&
+			(step.err != nil || strings.Contains(err.Error(), "missing final strategy.account.state decision"))
+	}
+	for _, path := range []string{"recorder", "engine", "resume"} {
+		r := newStateRun(t, steps, true, fault)
+		var before stateSnapshot
+		var held []journal.Entry
+		var out []event.Envelope
+		var err error
+		if path == "resume" {
+			before, held, out, err = resumeStateRun(t, source, r, *step)
+			assertEntries(t, held, prior)
+			r.checkLog(t, prior)
+		} else {
+			r.commit(t, steps[:last], intact)
+			before = r.snapshot(t)
+			held = joined(r.Entries(), group[:index+1])
+			apply := r.Apply
+			if path == "engine" {
+				apply = r.through.Apply
+			}
+			input := in
+			input.Payload = bytes.Clone(in.Payload)
+			out, err = apply(t.Context(), input)
+			input.Payload[0] = '!'
+		}
+		for _, d := range r.emitted {
+			d.Payload[0] = '!'
+		}
+		checkStateCause(t, *step, err, fault)
+		if out != nil || !r.Failed() || !diagnostic(err) {
+			t.Fatalf("%s: released %d, failed=%t, want %s%q in %v", path, len(out), r.Failed(), location, detail, err)
+		}
+		if step.err != nil && r.builds != last-1 {
+			t.Fatalf("%s: built state for a fatal outcome", path)
+		}
+		r.checkRejectionEvidence(t, *step, before, held, fault, diagnostic)
+	}
+}
+
+func checkStamps(t *testing.T) {
+	afterMark := func(name string, steps []stateStep, index int) {
+		t.Run("after_mark/"+name, func(t *testing.T) {
+			checkStampFailure(t, steps, index, "source")
+		})
+		t.Run("after_mark/"+name+"/payload_hash", func(t *testing.T) {
+			checkStampFailure(t, steps, index, "payload_hash")
+		})
+	}
+	for _, tc := range []struct{ name, kind, outcome string }{
+		{"F", "fill", "counted"}, {"S", "snapshot", "stopping"},
+	} {
+		for _, position := range []string{"first", "later"} {
+			t.Run("mark_only/"+tc.name+"/"+position, func(t *testing.T) {
+				checkStampFailure(t, fatalSteps(t, tc.kind, position, tc.outcome), 0, "source")
+			})
+			afterMark("mark_only/"+tc.name+"/"+position, fatalSteps(t, tc.kind, position, tc.outcome), 1)
+		}
+		for _, defect := range []string{"source", "payload_hash"} {
+			t.Run("middle/"+tc.name+"/"+defect, func(t *testing.T) {
+				steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+				step := &steps[len(steps)-1]
+				prefix := append(fatalPrefix(t, step.in, "release"), fatalPrefix(t, step.in, "engine_state")...)
+				step.prefix = append(prefix, step.prefix...)
+				checkStampFailure(t, steps, 1, defect)
+			})
+		}
+	}
+	for _, tc := range []struct{ name, kind, outcome string }{
+		{"F_fill", "fill", "counted"}, {"S_snapshot", "snapshot", "stopping"},
+		{"S_retirement", "retirement", "stopping"}, {"F_reconciliation", "reconciliation", "counted"},
+		{"F_lifecycle", "lifecycle", "counted"}, {"S_clearance", "clearance", "stopping"},
+	} {
+		steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+		step := &steps[len(steps)-1]
+		step.in.CorrelationID = "synthetic-correlation"
+		step.prefix = append(fatalPrefix(t, step.in, "release"), step.prefix...)
+		afterMark(tc.name, steps, 2)
+		if tc.kind != "lifecycle" && tc.kind != "clearance" {
+			t.Run("final_mark/"+tc.name, func(t *testing.T) {
+				checkStampFailure(t, steps, 1, "source")
+			})
+		}
+	}
+	t.Run("control/configuration", func(t *testing.T) {
+		steps := stateSteps(t, "quiet_first")[:1]
+		newStateRun(t, steps, true, intact).commit(t, steps, intact)
+	})
+	for _, name := range []string{"final_state", "middle_engine_state"} {
+		t.Run("control/"+name, func(t *testing.T) {
+			steps := stateSteps(t, "release_after_state")
+			step := &steps[len(steps)-1]
+			if name == "middle_engine_state" {
+				step.prefix = append(step.prefix, fatalPrefix(t, step.in, "engine_state")...)
+			}
+			checkStampFailure(t, steps, 1, "source")
+		})
+	}
+}
+
 // A successful application reaches the state builder after its entire
 // prefix. Only construction fails in the two fresh runs (ADR 0030 §1).
 func checkBuilderFailure(t *testing.T, steps []stateStep) {
@@ -1386,6 +1581,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/builder_failure", checkBuilderFailures)
 	t.Run("conclusion/missing_fatal_mark", checkFatalRefusals)
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
+	t.Run("conclusion/stamp", checkStamps)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string
