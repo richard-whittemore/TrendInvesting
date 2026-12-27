@@ -150,13 +150,14 @@ type Committed struct {
 // Committed returns the group committed for the input with this ID: made
 // durable for a durable Recorder, recorded for an in-memory one. It reports
 // false on resume divergence, a record or emission limit, or a failed log
-// append. If an AccountStateWriter omits required state or a required
-// refusal mark, recording stops without a commit. The live recorder holds
-// the input and valid prefix for the journal only (ADR 0030 §§1, 3).
+// append. For an AccountStateWriter, an invalid stamped decision or a
+// missing required state or mark stops recording without a commit. The
+// live recorder holds the input and valid prefix only for the journal
+// (ADR 0030 §§1, 3).
 //
-// A committed refusal includes the handler's error. A live log can also
-// hold an input and its valid prefix after a stamp failure. Check Failed
-// before treating a commit as delivery.
+// A committed refusal includes the handler's error. Without opt-in a live
+// log can also hold an input and its valid prefix after a stamp failure.
+// Check Failed before treating a commit as delivery.
 // Because the group is the log's own record,
 // the reply built from it is the same however often it is asked for and
 // whether the run was resumed since (ADR 0027, sections 4 and 6).
@@ -321,7 +322,10 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
-	if missing := r.missingAccountState(group, applyErr, stampErr); missing != nil {
+	// Even a group exempt from state and mark checks must stamp in full
+	// before an AccountStateWriter can commit it (ADR 0030 §1).
+	missing := r.missingAccountState(group, applyErr, stampErr)
+	if missing != nil || r.writesAccountState && stampErr != nil {
 		r.failed = errors.Join(applyErr, stampErr, missing)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a

@@ -50,6 +50,7 @@ const (
 	dropBoth
 	failBuilder
 	badStateStamp
+	badTrailingStamp
 	noDecisions
 )
 
@@ -266,6 +267,20 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		}
 		return r.emitted, step.err
 	})
+	if fault == badTrailingStamp {
+		original := handler
+		handler = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := original.Apply(ctx, in)
+			if in.Sequence == uint64(len(steps)) {
+				bad := fatalPrefix(t, in, "engine_state")[0]
+				bad.Source = ""
+				out = append(out, bad)
+				r.emitted = out
+				return r.emitted, err
+			}
+			return out, err
+		})
+	}
 	if optIn {
 		handler = stateWriter{handler}
 	}
@@ -385,8 +400,12 @@ func (r *stateRun) checkLog(t *testing.T, want []journal.Entry) {
 			calls = append(calls, "write", "sync")
 		}
 	}
+	var finalHash string
+	if len(want) > 0 {
+		finalHash = hashString(seed)
+	}
 	if len(lines) != 1 || len(lines[0]) != 0 || !slices.Equal(r.disk.calls, calls) ||
-		got.FinalRecordHash != hashString(seed) || r.log.FinalRecordHash() != hashString(seed) {
+		got.FinalRecordHash != finalHash || r.log.FinalRecordHash() != finalHash {
 		t.Fatalf("unexpected log ending, calls %v, final hash %s", r.disk.calls, got.FinalRecordHash)
 	}
 }
@@ -1259,7 +1278,7 @@ func hasStampCause(err error, location, detail string) bool {
 }
 
 // Start from a committed control. Only the faulty run can emit a decision
-// beyond the fatal mark. Nothing from the first bad stamp onward belongs
+// beyond the intact group. Nothing from the first bad stamp onward belongs
 // in the live journal, and none of the group belongs in the log (ADR 0030 §1).
 func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string) {
 	t.Helper()
@@ -1270,13 +1289,15 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	step := &steps[last]
 	in := step.in
 	decisions := slices.Clone(step.prefix)
-	fault := badFatalStamp
-	if step.err == nil {
+	var failed *event.ProcessingFailedError
+	fatal := errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type)
+	hasState := last > 0 && !fatal
+	if hasState {
 		state, err := buildState(t, steps[0].in.ID, *step, false)
 		stateCheck(t, err)
 		decisions = append(decisions, state)
-		fault = intact
-	} else if index == len(decisions) {
+	}
+	if index == len(decisions) {
 		decisions = append(decisions, fatalPrefix(t, in, "engine_state")...)
 	}
 	detail := "event source is required"
@@ -1289,13 +1310,18 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	default:
 		t.Fatalf("unknown stamp defect %q", defect)
 	}
-	step.prefix = decisions
-	if step.err == nil {
-		// The handler builds the actual final state itself.
-		step.prefix = decisions[:len(decisions)-1]
-		if index == len(step.prefix) {
-			fault = badStateStamp
-		}
+	// A fatal outcome returns the prefix as is. Otherwise the handler
+	// builds the state before adding any trailing emission.
+	fault := intact
+	switch {
+	case fatal:
+		step.prefix, fault = decisions, badFatalStamp
+	case index < len(step.prefix):
+		step.prefix = decisions[:len(step.prefix)]
+	case hasState && index == len(step.prefix):
+		fault = badStateStamp
+	default:
+		fault = badTrailingStamp
 	}
 	prior := source.Entries()
 	prior = prior[:slices.IndexFunc(prior, func(e journal.Entry) bool {
@@ -1320,7 +1346,7 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	location := fmt.Sprintf("journal: emission %d of event %s cannot be journalled: ", index, in.ID)
 	diagnostic := func(err error) bool {
 		return hasStampCause(err, location, detail) &&
-			(step.err != nil || strings.Contains(err.Error(), "missing final strategy.account.state decision"))
+			(!hasState || strings.Contains(err.Error(), "missing final strategy.account.state decision"))
 	}
 	for _, path := range []string{"recorder", "engine", "resume"} {
 		r := newStateRun(t, steps, true, fault)
@@ -1345,6 +1371,9 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 			out, err = apply(t.Context(), input)
 			input.Payload[0] = '!'
 		}
+		if !reflect.DeepEqual(r.emitted, decisions) {
+			t.Fatalf("%s: handler did not supply the expected emissions for %s", path, in.ID)
+		}
 		for _, d := range r.emitted {
 			d.Payload[0] = '!'
 		}
@@ -1352,14 +1381,15 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 		if out != nil || !r.Failed() || !diagnostic(err) {
 			t.Fatalf("%s: released %d, failed=%t, want %s%q in %v", path, len(out), r.Failed(), location, detail, err)
 		}
-		if step.err != nil && r.builds != last-1 {
-			t.Fatalf("%s: built state for a fatal outcome", path)
+		if r.builds != source.builds {
+			t.Fatalf("%s: got %d state builds, want %d", path, r.builds, source.builds)
 		}
 		r.checkRejectionEvidence(t, *step, before, held, fault, diagnostic)
 	}
 }
 
 func checkStamps(t *testing.T) {
+	checkGroupStamps(t)
 	afterMark := func(name string, steps []stateStep, index int) {
 		t.Run("after_mark/"+name, func(t *testing.T) {
 			checkStampFailure(t, steps, index, "source")
