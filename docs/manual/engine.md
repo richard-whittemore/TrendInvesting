@@ -1030,6 +1030,9 @@ The helper's own version check refuses only a non-v1
 still apply. The version allowlist for marks, other decisions, inputs,
 strategy, recording and envelope is left to the first restart reader
 that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
+The helper does not yet check that every group through the requested input
+has its required state, that marks agree with their groups, or that each
+state's input identity and predecessor match the recording.
 
 ## Try it
 

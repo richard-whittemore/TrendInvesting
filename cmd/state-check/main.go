@@ -76,6 +76,9 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 			seenState = false
 			continue
 		}
+		if input == 0 {
+			return nil, fmt.Errorf("record %d: decision before the first input", i+1)
+		}
 		if input > want {
 			continue
 		}

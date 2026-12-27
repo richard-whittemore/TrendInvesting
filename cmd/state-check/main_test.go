@@ -323,9 +323,9 @@ func afterState(t *testing.T, strategy string, at int, duplicate bool) []journal
 	entries := recording(t, strategy)
 	extra := entries[at-1]
 	e := &extra.Envelope
-	e.ID += ":extra"
 	e.Sequence++
 	if !duplicate {
+		e.ID += ":extra"
 		halt := event.EngineStatePayload{
 			State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic limit",
 		}
@@ -343,6 +343,62 @@ func afterState(t *testing.T, strategy string, at int, duplicate bool) []journal
 	return slices.Insert(entries, at, extra)
 }
 
+func ordinaryBeforeState(t *testing.T, strategy string) []journal.Entry {
+	entries := afterState(t, strategy, 3, false)
+	entries[2], entries[3] = entries[3], entries[2]
+	entries[2].Envelope.Sequence, entries[3].Envelope.Sequence = 1, 2
+	return entries
+}
+
+func TestOrdinaryDecisionBeforeState(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		entries := ordinaryBeforeState(t, strategy)
+		for _, format := range []string{"log", "journal"} {
+			t.Run(strategy+"/"+format, func(t *testing.T) {
+				name := strategy + "-ordinary-before-state"
+				_, status, out, diagnostic := runFile(t, name, format, control(t, format, entries), 2)
+				if status != 0 || diagnostic != "" || out != string(entries[3].Envelope.Payload)+"\n" {
+					t.Fatalf("want input 2 after ordinary decision, got status %d, %d stdout bytes, stderr %s", status, len(out), diagnostic)
+				}
+			})
+		}
+	}
+}
+
+func TestDecisionBeforeFirstInputRefused(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		for _, kind := range []string{"state", "ordinary"} {
+			entries := recording(t, strategy)
+			if kind == "ordinary" {
+				entries = ordinaryBeforeState(t, strategy)
+			}
+			first := entries[0].Envelope
+			last := entries[len(entries)-2].Envelope
+			header := journal.NewHeader(first.ConfigurationHash, first.StrategyVersion, first.EventTime, last.EventTime)
+			entries[0], entries[1], entries[2] = entries[2], entries[0], entries[1]
+			var b bytes.Buffer
+			check(t, journal.Write(&b, header, entries))
+
+			// The log writer requires an input first. Restore the decision
+			// kind and repair the chain and commits without changing any
+			// version (record numbers start at 1, ADR 0027).
+			entries[0].Kind = journal.KindInput
+			log := control(t, "log", entries)
+			log = bytes.Replace(log, []byte(`"kind":"input"`), []byte(`"kind":"decision"`), 1)
+			log = changedVersion(t, log, "log", 0, 0)
+			for _, input := range []uint64{0, 3} {
+				name := fmt.Sprintf("%s-leading-%s-%d", strategy, kind, input)
+				t.Run(name+"/journal", func(t *testing.T) {
+					checkRefusal(t, name, "journal", b.Bytes(), input, "record 1: decision before the first input")
+				})
+				t.Run(name+"/log", func(t *testing.T) {
+					checkRefusal(t, name, "log", log, input, `record 1 is "decision" where the group needs "input"`)
+				})
+			}
+		}
+	}
+}
+
 func TestStateMustEndGroup(t *testing.T) {
 	for _, strategy := range []string{"boost", "momentum"} {
 		for _, at := range []int{3, 5} {
@@ -352,6 +408,9 @@ func TestStateMustEndGroup(t *testing.T) {
 			} {
 				entries := afterState(t, strategy, at, tc.name == "duplicate")
 				name := fmt.Sprintf("%s-%s-after-%d", strategy, tc.name, at)
+				if sameID := entries[at].Envelope.ID == entries[at-1].Envelope.ID; sameID != (tc.name == "duplicate") {
+					t.Errorf("%s: unexpected decision IDs %q and %q", name, entries[at-1].Envelope.ID, entries[at].Envelope.ID)
+				}
 				for _, format := range []string{"log", "journal"} {
 					t.Run(name+"/"+format, func(t *testing.T) {
 						data := control(t, format, entries)
