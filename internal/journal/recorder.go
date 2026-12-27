@@ -148,12 +148,15 @@ type Committed struct {
 }
 
 // Committed returns the group committed for the input with this ID: made
-// durable for a durable Recorder, recorded for an in-memory one. An input
-// refused before it was recorded (a resume divergence, the emission
-// ceiling) or whose group could not be made durable was never committed,
-// and reports false; an input the handler refused is committed with its
-// refusal. A live log can also hold an input and its valid prefix after a
-// stamp failure. Check Failed before treating a commit as delivery.
+// durable for a durable Recorder, recorded for an in-memory one. It reports
+// false on resume divergence, a record or emission limit, or a failed log
+// append. If an AccountStateWriter omits required final state, recording
+// stops without a commit. The live recorder holds the input and valid
+// prefix for the journal only (ADR 0030 §1).
+//
+// A committed refusal includes the handler's error. A live log can also
+// hold an input and its valid prefix after a stamp failure. Check Failed
+// before treating a commit as delivery.
 // Because the group is the log's own record,
 // the reply built from it is the same however often it is asked for and
 // whether the run was resumed since (ADR 0027, sections 4 and 6).
@@ -250,11 +253,12 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 	return e
 }
 
-// DurabilityError reports an input whose records could not be made durable,
-// or that a durable Recorder no longer accepts because recording has
-// stopped: an earlier input could not be made durable, stamped, or kept
-// within the record bound or emission ceiling; Err holds that cause. None of
-// its decisions is returned (ADR 0027).
+// DurabilityError reports an input whose records could not be made durable
+// or that a durable Recorder refused after recording stopped (ADR 0027).
+// Err holds the cause, including a log or stamp failure, a record or
+// emission limit, or missing required final state from an AccountStateWriter.
+// In the last case the live recorder keeps the input and valid prefix for
+// the journal without committing them (ADR 0030 §1). No decisions are released.
 type DurabilityError struct {
 	Input string
 	Err   error
@@ -317,15 +321,19 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
 	if r.writesAccountState && r.missingAccountState(group, applyErr, stampErr) {
-		// Keep live evidence without committing a prefix. On resume only
-		// reproduced groups belong in the destination (ADR 0030 §§1, 4).
+		missing := fmt.Errorf("journal: event %s at input %d is missing final %s decision", input.ID, input.Sequence, event.AccountStateEventType)
+		r.failed = errors.Join(applyErr, stampErr, missing)
+		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
+		// On resume a matching omission still stops recording, but only a
+		// difference from the source is a divergence (ADR 0027 §6).
 		if r.expected == nil {
 			r.entries = append(r.entries, group...)
 		} else {
+			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
+				r.failed = errors.Join(r.failed, divergence)
+			}
 			r.expected = nil
 		}
-		missing := fmt.Errorf("journal: event %s at input %d is missing final %s decision", input.ID, input.Sequence, event.AccountStateEventType)
-		r.failed = errors.Join(applyErr, stampErr, missing)
 		return nil, r.failed
 	}
 	if stampErr != nil {

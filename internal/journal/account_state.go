@@ -7,9 +7,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
-// AccountStateWriter opts a handler into the durable recorder's final
-// state check (ADR 0030 §§1, 3). The outer handler must declare it when
-// constructing the recorder, including on resume. Only tests opt in.
+// AccountStateWriter opts a handler into the durable recorder's check
+// that each group requiring account state ends with that decision
+// (ADR 0030 §§1, 3). The outer handler must declare it when constructing
+// the recorder, including on resume.
 type AccountStateWriter interface {
 	replay.Handler
 	WritesAccountState()

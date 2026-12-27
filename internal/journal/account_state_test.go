@@ -38,6 +38,7 @@ const (
 	intact stateFault = iota
 	dropState
 	failBuilder
+	badStateStamp
 	noDecisions
 )
 
@@ -208,6 +209,9 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		state, err := buildState(t, config.ID, in, last && fault == failBuilder)
 		if err != nil {
 			return r.emitted, err
+		}
+		if last && fault == badStateStamp {
+			state.Source = ""
 		}
 		r.emitted = append(r.emitted, state)
 		if last && fault == dropState {
@@ -489,10 +493,10 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	r.checkRejected(t, step, before, want, out, err, cause)
 }
 
-func checkStateResume(t *testing.T, steps []stateStep, optIn bool, fault stateFault) {
+func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, fault stateFault) {
 	t.Helper()
-	source := newStateRun(t, steps, optIn && fault == intact, fault)
-	source.commit(t, steps, fault)
+	source := newStateRun(t, steps, optIn && sourceFault == intact, sourceFault)
+	source.commit(t, steps, sourceFault)
 	original := source.snapshot(t)
 	recovery := recoverLog(t, source.disk.durable)
 	dest := newStateRun(t, steps, optIn, fault)
@@ -512,12 +516,26 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, fault stateFa
 	if !reflect.DeepEqual(source.snapshot(t), original) || !reflect.DeepEqual(recovery, original.recovery) {
 		t.Fatal("resume changed its source")
 	}
-	if optIn && (fault == dropState || fault == noDecisions) {
+	if optIn && fault != intact {
 		var divergence *journal.ResumeDivergenceError
-		if errors.As(err, &divergence) {
+		if sourceFault == intact {
+			stateID := recovery.Entries[len(recovery.Entries)-1].Envelope.ID
+			if !errors.As(err, &divergence) || divergence.Input != last.in.ID || !strings.Contains(divergence.Reason, stateID) {
+				t.Errorf("expected divergence naming the recorded state: %v", err)
+			}
+		} else if errors.As(err, &divergence) {
 			t.Errorf("matching omission reported as a divergence: %v", err)
 		}
-		dest.checkRejected(t, last, before, prior, out, err, last.err)
+		cause := last.err
+		switch fault {
+		case failBuilder:
+			cause = errBuildState
+		case badStateStamp:
+			if err == nil || !strings.Contains(err.Error(), "emission 1") || !strings.Contains(err.Error(), "event source is required") {
+				t.Errorf("lost state stamp failure: %v", err)
+			}
+		}
+		dest.checkRejected(t, last, before, prior, out, err, cause)
 		return
 	}
 	stateCheck(t, err)
@@ -555,13 +573,27 @@ func checkStateOpening(t *testing.T) {
 			rejectMissing(t, tc.inputs, noDecisions, false)
 		})
 		t.Run(tc.name+"/resume", func(t *testing.T) {
-			checkStateResume(t, tc.inputs, true, noDecisions)
+			checkStateResume(t, tc.inputs, true, noDecisions, noDecisions)
 		})
 	}
 }
 
 func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
+	for _, tc := range []struct {
+		name          string
+		source, fault stateFault
+	}{
+		{"resume_divergence", intact, dropState},
+		{"resume_builder", dropState, failBuilder},
+		{"resume_stamp", dropState, badStateStamp},
+		{"resume_builder_divergence", intact, failBuilder},
+		{"resume_stamp_divergence", intact, badStateStamp},
+	} {
+		t.Run("conclusion/missing_state/"+tc.name, func(t *testing.T) {
+			checkStateResume(t, stateSteps(t, "release"), true, tc.source, tc.fault)
+		})
+	}
 	for _, name := range []string{
 		"release", "quiet_first", "release_builder", "unmarked_bar_error", "release_after_state",
 		"second_configuration", "resume_matching", "engine_state_last", "unmarked_error_with_prefix",
@@ -569,8 +601,8 @@ func TestStateRecording(t *testing.T) {
 		t.Run("conclusion/missing_state/"+name, func(t *testing.T) {
 			steps := stateSteps(t, name)
 			if name == "resume_matching" {
-				checkStateResume(t, steps, true, intact)
-				checkStateResume(t, steps, true, dropState)
+				checkStateResume(t, steps, true, intact, intact)
+				checkStateResume(t, steps, true, dropState, dropState)
 				return
 			}
 			newStateRun(t, steps, true, intact).commit(t, steps, intact)
@@ -584,9 +616,25 @@ func TestStateRecording(t *testing.T) {
 	}
 	for _, name := range []string{"release", "release_after_state", "unmarked_bar_error"} {
 		t.Run("conclusion/opt_out/"+name, func(t *testing.T) {
-			checkStateResume(t, stateSteps(t, name), false, dropState)
+			checkStateResume(t, stateSteps(t, name), false, dropState, dropState)
 		})
 	}
+}
+
+// A bar has no refusal mark. Only a processing failure exempts it
+// from the final state requirement (ADR 0030 §§1, 3).
+func TestStateWriterUnmarkedErrors(t *testing.T) {
+	t.Run("plain_error", func(t *testing.T) {
+		steps := stateSteps(t, "quiet_first")
+		steps[1].err = errors.New("synthetic bar error")
+		rejectMissing(t, steps, dropState, true)
+	})
+	t.Run("processing_failure", func(t *testing.T) {
+		steps := stateSteps(t, "quiet_first")
+		in := steps[1].in
+		steps[1].err = &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("synthetic bar error")}
+		newStateRun(t, steps, true, dropState).commit(t, steps, dropState)
+	})
 }
 
 // These outcomes keep their existing recording behaviour. The state
