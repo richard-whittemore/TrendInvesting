@@ -150,9 +150,9 @@ type Committed struct {
 // Committed returns the group committed for the input with this ID: made
 // durable for a durable Recorder, recorded for an in-memory one. It reports
 // false on resume divergence, a record or emission limit, or a failed log
-// append. If an AccountStateWriter omits required final state, recording
-// stops without a commit. The live recorder holds the input and valid
-// prefix for the journal only (ADR 0030 §1).
+// append. If an AccountStateWriter omits required state or a required
+// refusal mark, recording stops without a commit. The live recorder holds
+// the input and valid prefix for the journal only (ADR 0030 §§1, 3).
 //
 // A committed refusal includes the handler's error. A live log can also
 // hold an input and its valid prefix after a stamp failure. Check Failed
@@ -227,7 +227,8 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 // NewDurableRecorder returns a Recorder holding up to maxRecords records
 // that also streams every input's group to log before releasing any of its
 // decisions (ADR 0027). A handler implementing AccountStateWriter opts
-// into the final state check before any input is applied (ADR 0030 §1).
+// into the state and refusal mark checks before any input is applied
+// (ADR 0030 §§1, 3).
 //
 // log is required. Without one the Recorder is failed from the start and
 // refuses every input before its handler sees it: a nil log must never
@@ -256,7 +257,7 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 // DurabilityError reports an input whose records could not be made durable
 // or that a durable Recorder refused after recording stopped (ADR 0027).
 // Err holds the cause, including a log or stamp failure, a record or
-// emission limit, or missing required final state from an AccountStateWriter.
+// emission limit, or missing state or refusal mark from an AccountStateWriter.
 // In the last case the live recorder keeps the input and valid prefix for
 // the journal without committing them (ADR 0030 §1). No decisions are released.
 type DurabilityError struct {
@@ -320,8 +321,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
-	if r.writesAccountState && r.missingAccountState(group, applyErr, stampErr) {
-		missing := fmt.Errorf("journal: event %s at input %d is missing final %s decision", input.ID, input.Sequence, event.AccountStateEventType)
+	if missing := r.missingAccountState(group, applyErr, stampErr); missing != nil {
 		r.failed = errors.Join(applyErr, stampErr, missing)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a

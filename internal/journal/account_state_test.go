@@ -37,6 +37,8 @@ type stateFault int
 const (
 	intact stateFault = iota
 	dropState
+	dropMark
+	dropBoth
 	failBuilder
 	badStateStamp
 	noDecisions
@@ -156,7 +158,8 @@ func stateSteps(t *testing.T, name string) []stateStep {
 	return steps
 }
 
-func buildState(t *testing.T, configID string, in event.Envelope, fail bool) (event.Envelope, error) {
+func buildState(t *testing.T, configID string, step stateStep, fail bool) (event.Envelope, error) {
+	in := step.in
 	if fail {
 		return event.Envelope{}, fmt.Errorf("building state for %s: %w", in.ID, errBuildState)
 	}
@@ -165,6 +168,10 @@ func buildState(t *testing.T, configID string, in event.Envelope, fail bool) (ev
 		Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
 		Standing: []event.StateStanding{}, Sales: []event.StateSale{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{},
 		Strategy: event.StateStrategy{Boost: &event.StateBoost{UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}},
+	}
+	if step.err != nil && event.RecordsRefusal(in.Type) {
+		p.Report = &event.StateReport{Outcome: "refused", RefusalDecisionID: new("input-refused:" + in.ID),
+			ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}}
 	}
 	if in.Sequence == 2 {
 		p.Start = &event.StateStart{ConfigurationInputID: configID, ApprovalDisposition: "dry"}
@@ -186,6 +193,7 @@ type stateRun struct {
 	log     *journal.LogWriter
 	through replay.Handler
 	calls   int
+	builds  int
 	emitted []event.Envelope
 }
 
@@ -202,20 +210,30 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		for i := range r.emitted {
 			r.emitted[i].Payload = bytes.Clone(r.emitted[i].Payload)
 		}
-		if step.err != nil && event.RecordsRefusal(in.Type) {
+		var failed *event.ProcessingFailedError
+		if errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type) {
 			return r.emitted, step.err
 		}
 		last := in.Sequence == uint64(len(steps))
-		state, err := buildState(t, config.ID, in, last && fault == failBuilder)
+		r.builds++
+		state, err := buildState(t, config.ID, step, last && fault == failBuilder)
 		if err != nil {
-			return r.emitted, err
+			return r.emitted, errors.Join(step.err, err)
 		}
 		if last && fault == badStateStamp {
 			state.Source = ""
 		}
 		r.emitted = append(r.emitted, state)
-		if last && fault == dropState {
-			r.emitted = r.emitted[:len(r.emitted)-1]
+		if last {
+			n := len(r.emitted)
+			switch fault {
+			case dropState:
+				r.emitted = r.emitted[:n-1]
+			case dropMark:
+				r.emitted = slices.Delete(r.emitted, n-2, n-1)
+			case dropBoth:
+				r.emitted = r.emitted[:n-2]
+			}
 		}
 		return r.emitted, step.err
 	})
@@ -338,8 +356,9 @@ func (r *stateRun) checkLog(t *testing.T, want []journal.Entry) {
 	}
 }
 
-func (r *stateRun) checkState(t *testing.T, in, d event.Envelope, prior []journal.Entry) {
+func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, prior []journal.Entry) {
 	t.Helper()
+	in := step.in
 	config, ok := r.Committed(prior[0].Envelope.ID)
 	if !ok {
 		t.Fatal("opening configuration missing")
@@ -350,8 +369,16 @@ func (r *stateRun) checkState(t *testing.T, in, d event.Envelope, prior []journa
 		d.Source != "target-weight" || d.EventTime != in.EventTime || d.RecordedAt != in.RecordedAt ||
 		d.StrategyVersion != config.Input.StrategyVersion || d.ConfigurationHash != config.Input.ConfigurationHash ||
 		d.PayloadHash != event.HashPayload(d.Payload) || p.AccountID != "synthetic-boost" || p.StrategyID != "boost" ||
-		p.InputID != in.ID || p.InputType != in.Type || p.InputSequence != in.Sequence || p.Report != nil {
+		p.InputID != in.ID || p.InputType != in.Type || p.InputSequence != in.Sequence {
 		t.Fatalf("wrong state for %s: %+v", in.ID, p)
+	}
+	if step.err != nil && event.RecordsRefusal(in.Type) {
+		if p.Report == nil || p.Report.Outcome != "refused" || p.Report.RefusalDecisionID == nil ||
+			*p.Report.RefusalDecisionID != "input-refused:"+in.ID {
+			t.Fatalf("wrong refusal reference for %s: %+v", in.ID, p.Report)
+		}
+	} else if p.Report != nil {
+		t.Fatalf("unexpected report for %s: %+v", in.ID, p.Report)
 	}
 	if len(prior) == 1 {
 		if p.Start == nil || p.Start.ConfigurationInputID != config.Input.ID || p.PreviousStateID != nil {
@@ -367,31 +394,40 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 	var want []journal.Entry
 	for i, step := range steps {
 		in := step.in
+		beforeBuilds := r.builds
 		out, err := r.through.Apply(t.Context(), in)
 		if !errors.Is(err, step.err) || r.Failed() || r.calls != i+1 {
 			t.Fatalf("control %s: failed=%t calls=%d err=%v", in.ID, r.Failed(), r.calls, err)
 		}
 		var failed *event.ProcessingFailedError
 		if errors.As(step.err, &failed) {
+			if r.builds != beforeBuilds {
+				t.Fatalf("built state for a processing failure on %s", in.ID)
+			}
 			var got *event.ProcessingFailedError
 			if !errors.As(err, &got) || got != failed || !errors.Is(err, failed.Err) ||
 				got.InputID != in.ID || got.InputType != in.Type {
 				t.Fatalf("lost processing failure for %s: %v", in.ID, err)
 			}
 		}
-		marked := step.err != nil && event.RecordsRefusal(in.Type)
-		hasState := i != 0 && !marked && (i != len(steps)-1 || fault == intact)
-		wantCount := len(step.prefix)
+		decisions := slices.Clone(step.prefix)
+		hasState := i != 0 && failed == nil && (step.err == nil || !event.RefusalStopsRun(in.Type))
+		if i == len(steps)-1 {
+			if fault == dropMark || fault == dropBoth {
+				decisions = decisions[:len(decisions)-1]
+			}
+			hasState = hasState && (fault == intact || fault == dropMark)
+		}
+		wantCount := len(decisions)
 		if hasState {
 			wantCount++
 		}
 		if len(out) != wantCount {
-			t.Fatalf("%s returned %d decisions, want prefix %d, state=%t", in.ID, len(out), len(step.prefix), hasState)
+			t.Fatalf("%s returned %d decisions, want prefix %d, state=%t", in.ID, len(out), len(decisions), hasState)
 		}
-		decisions := slices.Clone(step.prefix)
 		if hasState {
 			state := out[len(out)-1]
-			r.checkState(t, in, state, want)
+			r.checkState(t, step, state, want)
 			decisions = append(decisions, state)
 		}
 		group := expectedGroup(step, want, decisions)
@@ -403,6 +439,19 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 		}
 		if !ok || c.Refusal != refusal || c.Sent != 100+in.Sequence || !reflect.DeepEqual(c.Input, in) || !reflect.DeepEqual(c.Decisions, out) {
 			t.Fatalf("wrong committed reply for %s", in.ID)
+		}
+		if hasState && step.err != nil && event.RecordsRefusal(in.Type) && (i != len(steps)-1 || fault != dropMark) {
+			if len(c.Decisions) < 2 {
+				t.Fatalf("missing refusal and state for %s", in.ID)
+			}
+			mark := c.Decisions[len(c.Decisions)-2]
+			reason, err := event.RefusalMarkReason(in, mark)
+			stateCheck(t, err)
+			got, ok := journal.Refusals(r.Entries())[len(want)]
+			if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != 1 || mark.ID != "input-refused:"+in.ID ||
+				reason != step.err.Error() || !ok || got.Damaged != nil || got.Reason != step.err.Error() {
+				t.Fatalf("wrong refusal for %s at record index %d: %s, %+v", in.ID, len(want), reason, got)
+			}
 		}
 		for j, d := range out {
 			if !reflect.DeepEqual(group[j+1].Envelope, d) {
@@ -439,12 +488,21 @@ func (r *stateRun) snapshot(t *testing.T) stateSnapshot {
 	return s
 }
 
-func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, out []event.Envelope, err, cause error) {
+func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, out []event.Envelope, err error, fault stateFault) {
 	t.Helper()
 	in := step.in
-	if out != nil || !r.Failed() || err == nil || !strings.Contains(err.Error(), in.ID) ||
-		!strings.Contains(err.Error(), "missing final strategy.account.state") || cause != nil && !errors.Is(err, cause) {
-		t.Fatalf("%s: released %d, failed=%t, err=%v, want missing final strategy.account.state and cause %v", in.ID, len(out), r.Failed(), err, cause)
+	wantMark, wantState := fault == dropMark || fault == dropBoth, fault != dropMark
+	diagnostic := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("event %s at input %d", in.ID, in.Sequence)) &&
+			strings.Contains(err.Error(), "missing strategy.input.refused") == wantMark &&
+			strings.Contains(err.Error(), "missing final strategy.account.state") == wantState
+	}
+	var failed *event.ProcessingFailedError
+	if out != nil || !r.Failed() || !diagnostic(err) || errors.As(err, &failed) ||
+		step.err != nil && !errors.Is(err, step.err) || errors.Is(err, errBuildState) != (fault == failBuilder) {
+		t.Errorf("%s: released %d, failed=%t, err=%v, want missing mark=%t state=%t, cause %v, builder failure=%t",
+			in.ID, len(out), r.Failed(), err, wantMark, wantState, step.err, fault == failBuilder)
+		return
 	}
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
@@ -459,9 +517,8 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	next.ID, next.Sequence = "next", in.Sequence+1
 	for _, retry := range []event.Envelope{in, next} {
 		stateCheck(t, retry.Validate())
-		if got, retryErr := r.Apply(t.Context(), retry); got != nil || retryErr == nil ||
-			!strings.Contains(retryErr.Error(), "missing final strategy.account.state") {
-			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the missing state failure", retry.ID, len(got), retryErr)
+		if got, retryErr := r.Apply(t.Context(), retry); got != nil || !diagnostic(retryErr) {
+			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the original recording failure", retry.ID, len(got), retryErr)
 		}
 		checkStopped()
 	}
@@ -473,7 +530,17 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	r.commit(t, steps[:len(steps)-1], intact)
 	step := steps[len(steps)-1]
 	before, prior := r.snapshot(t), r.Entries()
-	want := joined(prior, expectedGroup(step, prior, step.prefix))
+	survivors := step.prefix
+	if fault == dropMark || fault == dropBoth {
+		survivors = survivors[:len(survivors)-1]
+	}
+	if fault == dropMark {
+		state, err := buildState(t, prior[0].Envelope.ID, step, false)
+		stateCheck(t, err)
+		r.checkState(t, step, state, prior)
+		survivors = append(slices.Clone(survivors), state)
+	}
+	want := joined(prior, expectedGroup(step, prior, survivors))
 	apply := r.Apply
 	if throughEngine {
 		apply = r.through.Apply
@@ -486,11 +553,7 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	for _, d := range r.emitted {
 		d.Payload[0] = '!'
 	}
-	cause := step.err
-	if fault == failBuilder {
-		cause = errBuildState
-	}
-	r.checkRejected(t, step, before, want, out, err, cause)
+	r.checkRejected(t, step, before, want, out, err, fault)
 }
 
 func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, fault stateFault) {
@@ -517,25 +580,31 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 		t.Fatal("resume changed its source")
 	}
 	if optIn && fault != intact {
+		start := slices.IndexFunc(original.recovery.Entries, func(e journal.Entry) bool {
+			return e.Kind == journal.KindInput && e.Envelope.ID == last.in.ID
+		})
+		if start < 0 {
+			t.Fatalf("source lacks %s", last.in.ID)
+		}
+		assertEntries(t, prior, original.recovery.Entries[:start])
+		assertEntries(t, before.recovery.Entries, prior)
 		var divergence *journal.ResumeDivergenceError
 		if sourceFault == intact {
-			stateID := recovery.Entries[len(recovery.Entries)-1].Envelope.ID
-			if !errors.As(err, &divergence) || divergence.Input != last.in.ID || !strings.Contains(divergence.Reason, stateID) {
-				t.Errorf("expected divergence naming the recorded state: %v", err)
+			missingID := recovery.Entries[len(recovery.Entries)-1].Envelope.ID
+			if fault == dropMark {
+				missingID = "input-refused:" + last.in.ID
+			}
+			if !errors.As(err, &divergence) || divergence.Input != last.in.ID || !strings.Contains(divergence.Reason, missingID) {
+				t.Errorf("expected divergence naming %s: %v", missingID, err)
 			}
 		} else if errors.As(err, &divergence) {
 			t.Errorf("matching omission reported as a divergence: %v", err)
 		}
-		cause := last.err
-		switch fault {
-		case failBuilder:
-			cause = errBuildState
-		case badStateStamp:
-			if err == nil || !strings.Contains(err.Error(), "emission 1") || !strings.Contains(err.Error(), "event source is required") {
-				t.Errorf("lost state stamp failure: %v", err)
-			}
+		if fault == badStateStamp && (err == nil || !strings.Contains(err.Error(), "emission 1") ||
+			!strings.Contains(err.Error(), "event source is required")) {
+			t.Errorf("lost state stamp failure: %v", err)
 		}
-		dest.checkRejected(t, last, before, prior, out, err, cause)
+		dest.checkRejected(t, last, before, prior, out, err, fault)
 		return
 	}
 	stateCheck(t, err)
@@ -578,7 +647,115 @@ func checkStateOpening(t *testing.T) {
 	}
 }
 
+// Each refusal starts with its own complete pair of decisions. The handler
+// drops emissions only after building them (ADR 0030 §§1–3).
+func refusalStep(t *testing.T, base event.Envelope, kind, id, variant string, seq uint64) stateStep {
+	t.Helper()
+	var in event.Envelope
+	source := "adapter"
+	switch kind {
+	case "fill":
+		p := event.TargetWeightFillPayload{AccountID: "synthetic-boost", ClientOrderID: "tw-1", FillID: "execution:" + id,
+			InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 3, Price: 10, FilledAt: at(2)}
+		in = stateEnvelope(t, base, id, event.FillEventType, p.SchemaVersion(), p)
+	case "lifecycle":
+		p := event.LimitOrderLifecyclePayload{AccountID: "synthetic-boost", ClientOrderID: "tw-1", OrderID: "synthetic-venue",
+			InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 3, LimitPrice: 10,
+			Status: event.OrderLifecycleStatusSubmitted, OccurredAt: at(2)}
+		in = stateEnvelope(t, base, id, event.OrderLifecycleEventType, p.SchemaVersion(), p)
+	case "retirement":
+		p := event.OrderRetiredPayload{AccountID: "synthetic-boost", ClientOrderID: "tw-1", InstrumentID: "SPY",
+			Side: event.OrderSideBuy, Quantity: 3, LimitPrice: 10, Reason: event.OrderRetiredSessionOver,
+			RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at(2), Detail: "synthetic retirement"}
+		in = stateEnvelope(t, base, id, event.OrderRetiredEventType, p.SchemaVersion(), p)
+	case "clearance":
+		p := event.RebalanceClearedPayload{AccountID: "synthetic-boost", AsOf: at(2), DecisionID: "targets-decided:synthetic",
+			ClientOrderIDs: []string{"tw-1"}, Operator: "synthetic", Detail: "synthetic clearance"}
+		in = stateEnvelope(t, base, id, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, p)
+		source = "operator"
+	default:
+		t.Fatalf("unknown report %q", kind)
+	}
+	in.Source, in.Sequence = source, seq
+	in.EventTime = at(2).Add(time.Duration(seq) * time.Second)
+	in.RecordedAt = in.EventTime.Add(time.Millisecond)
+	stateCheck(t, in.Validate())
+	step := stateStep{in: in, err: errors.New("synthetic report error")}
+	if variant == "stopping_text" {
+		stoppingErr := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: step.err, Refused: true}
+		step.err = errors.New(stoppingErr.Error())
+	}
+	if variant == "with_prefix" {
+		step.prefix = []event.Envelope{stateEnvelope(t, in, "explanation", event.EngineStateEventType,
+			event.EngineStateScopedVersion, event.EngineStatePayload{State: event.EngineStateDegraded,
+				Reason: event.EngineStateReasonRiskLimitBreached, ScopeInstrumentIDs: []string{"SPY"}, Detail: "synthetic explanation"})}
+	}
+	mark := stateEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, 1,
+		event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: step.err.Error()})
+	step.prefix = append(step.prefix, mark)
+	return step
+}
+
+func checkRefusalCase(t *testing.T, kind, position, variant string, fault stateFault) {
+	t.Helper()
+	steps := stateSteps(t, "quiet_first")
+	base := steps[0].in
+	if position == "first" {
+		steps = steps[:1]
+	} else if variant == "after_intact_refusal" {
+		steps[1] = refusalStep(t, base, kind, "earlier", "plain", 2)
+	}
+	id := kind
+	if variant == "stopping_text" {
+		id = "retired"
+	}
+	steps = append(steps, refusalStep(t, base, kind, id, variant, uint64(len(steps)+1)))
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+	switch variant {
+	case "resume_matching":
+		checkStateResume(t, steps, true, fault, fault)
+	case "resume_divergence":
+		checkStateResume(t, steps, true, intact, fault)
+	default:
+		if fault != intact {
+			rejectMissing(t, steps, fault, false)
+			rejectMissing(t, steps, fault, true)
+		}
+	}
+}
+
+func checkOrdinaryRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		fault    stateFault
+		variants []string
+	}{
+		{"intact_refusal", intact, []string{"plain", "with_prefix"}},
+		{"incomplete_refusal/missing_mark", dropMark, []string{"plain", "with_prefix", "after_intact_refusal", "resume_matching", "resume_divergence"}},
+		{"incomplete_refusal/missing_state", dropState, []string{"plain", "with_prefix", "stopping_text", "resume_matching"}},
+		{"incomplete_refusal/missing_both", dropBoth, []string{"plain", "with_prefix", "resume_matching"}},
+		{"incomplete_refusal/state_builder", failBuilder, []string{"plain", "with_prefix"}},
+	} {
+		for _, variant := range tc.variants {
+			for _, kind := range []string{"fill", "lifecycle", "retirement", "clearance"} {
+				if variant == "stopping_text" && kind != "retirement" {
+					continue
+				}
+				for _, position := range []string{"first", "later"} {
+					if variant == "after_intact_refusal" && position == "first" {
+						continue
+					}
+					t.Run(tc.name+"/"+variant+"/"+kind+"/"+position, func(t *testing.T) {
+						checkRefusalCase(t, kind, position, variant, tc.fault)
+					})
+				}
+			}
+		}
+	}
+}
+
 func TestStateRecording(t *testing.T) {
+	t.Run("conclusion", checkOrdinaryRefusals)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string
@@ -637,8 +814,37 @@ func TestStateWriterUnmarkedErrors(t *testing.T) {
 	})
 }
 
-// These outcomes keep their existing recording behaviour. The state
-// presence check does not judge refusal marks (ADR 0030 §3).
+// The state check leaves stopping observations and typed processing
+// failures to the stopping rules (ADR 0030 §3).
+func TestStateWriterRefusalExemptions(t *testing.T) {
+	for _, kind := range []string{"broker_snapshot", "reconciliation"} {
+		t.Run(kind, func(t *testing.T) {
+			steps := stateSteps(t, "engine_state_last")
+			in := steps[2].in
+			if kind == "broker_snapshot" {
+				p := event.BrokerSnapshotPayload{AccountID: "synthetic-boost", AsOf: at(2),
+					Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+				in = stateEnvelope(t, in, "snapshot", event.BrokerSnapshotEventType, p.SchemaVersion(), p)
+				in.Sequence, in.Source = 3, "broker"
+			}
+			plain := errors.New("synthetic observation error")
+			mark := stateEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, 1,
+				event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: plain.Error()})
+			steps[2] = stateStep{in: in, prefix: []event.Envelope{mark}, err: plain}
+			newStateRun(t, steps, true, intact).commit(t, steps, intact)
+		})
+	}
+	t.Run("wrapped_stopping", func(t *testing.T) {
+		steps := stateSteps(t, "quiet_first")
+		step := refusalStep(t, steps[0].in, "retirement", "retired", "stopping_text", 3)
+		step.err = fmt.Errorf("%w", &event.ProcessingFailedError{InputID: step.in.ID, InputType: step.in.Type,
+			Err: errors.New("synthetic report error"), Refused: true})
+		steps = append(steps, step)
+		newStateRun(t, steps, true, intact).commit(t, steps, intact)
+	})
+}
+
+// Only the ordinary refusal requires state after its mark (ADR 0030 §3).
 func TestStateWriterMarkedErrors(t *testing.T) {
 	for _, outcome := range []string{"ordinary", "stopping", "counted"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -672,6 +878,10 @@ func TestStateWriterMarkedErrors(t *testing.T) {
 			if got != reason || errors.Is(journal.Refusals(r.Entries())[3].Damaged, journal.ErrProcessingFailed) != (outcome == "counted") {
 				t.Fatalf("wrong report outcome: %s", got)
 			}
+			if outcome == "ordinary" {
+				rejectMissing(t, steps, dropState, false)
+				rejectMissing(t, steps, dropState, true)
+			}
 		})
 	}
 }
@@ -681,7 +891,7 @@ func TestStateWriterMarkedErrors(t *testing.T) {
 func TestStateWriterStateBeforeBadStamp(t *testing.T) {
 	steps := stateSteps(t, "release")
 	in := steps[1].in
-	early, err := buildState(t, steps[0].in.ID, in, false)
+	early, err := buildState(t, steps[0].in.ID, steps[1], false)
 	stateCheck(t, err)
 	bad := steps[1].prefix[0]
 	bad.Source = ""
@@ -697,5 +907,5 @@ func TestStateWriterStateBeforeBadStamp(t *testing.T) {
 		t.Error("committed a prefix ending in an earlier state")
 	}
 	held := joined(prior, expectedGroup(steps[1], prior, []event.Envelope{early}))
-	r.checkRejected(t, steps[1], before, held, out, err, nil)
+	r.checkRejected(t, steps[1], before, held, out, err, badStateStamp)
 }
