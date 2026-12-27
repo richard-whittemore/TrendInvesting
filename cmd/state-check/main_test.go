@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,7 +145,13 @@ func control(t *testing.T, format string, entries []journal.Entry) []byte {
 		}
 		check(t, log.Append(entries[start:]))
 	} else {
-		h := journal.NewHeader(first.ConfigurationHash, first.StrategyVersion, first.EventTime, entries[3].Envelope.EventTime)
+		end := first.EventTime
+		for _, entry := range entries {
+			if entry.Kind == journal.KindInput && entry.Envelope.EventTime.After(end) {
+				end = entry.Envelope.EventTime
+			}
+		}
+		h := journal.NewHeader(first.ConfigurationHash, first.StrategyVersion, first.EventTime, end)
 		check(t, journal.Write(&b, h, entries))
 	}
 	return b.Bytes()
@@ -307,6 +314,58 @@ func checkRefusal(t *testing.T, name, format string, data []byte, input uint64, 
 	}
 	if refusal.File != path || !strings.Contains(refusal.Error, want) {
 		t.Fatalf("want %s and %q, got %s", path, want, diagnostic)
+	}
+}
+
+// Insert a decision after the state with the chain and output sequence
+// intact, so only the state's position or count is wrong (ADR 0030 §§1, 4).
+func afterState(t *testing.T, strategy string, at int, duplicate bool) []journal.Entry {
+	entries := recording(t, strategy)
+	extra := entries[at-1]
+	e := &extra.Envelope
+	e.ID += ":extra"
+	e.Sequence++
+	if !duplicate {
+		halt := event.EngineStatePayload{
+			State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic limit",
+		}
+		e.Type, e.SchemaVersion = event.EngineStateEventType, halt.RecordVersion()
+		check(t, halt.ValidateSchema(e.SchemaVersion))
+		payload, err := json.Marshal(halt)
+		check(t, err)
+		e.Payload, e.PayloadHash = payload, event.HashPayload(payload)
+	}
+	for i := at; i < len(entries); i++ {
+		if entries[i].Kind == journal.KindDecision {
+			entries[i].Envelope.Sequence++
+		}
+	}
+	return slices.Insert(entries, at, extra)
+}
+
+func TestStateMustEndGroup(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		for _, at := range []int{3, 5} {
+			for _, tc := range []struct{ name, reason string }{
+				{"duplicate", "duplicate account state"},
+				{"nonlast", "account state must be last in its group"},
+			} {
+				entries := afterState(t, strategy, at, tc.name == "duplicate")
+				name := fmt.Sprintf("%s-%s-after-%d", strategy, tc.name, at)
+				for _, format := range []string{"log", "journal"} {
+					t.Run(name+"/"+format, func(t *testing.T) {
+						data := control(t, format, entries)
+						checkRefusal(t, name, format, data, 3, fmt.Sprintf("record %d: %s", at+1, tc.reason))
+						if at == 5 {
+							_, status, out, diagnostic := runFile(t, name+"-earlier", format, data, 2)
+							if status != 0 || diagnostic != "" || out != string(entries[2].Envelope.Payload)+"\n" {
+								t.Fatalf("want input 2 despite later %s, got status %d, stderr %s", tc.name, status, diagnostic)
+							}
+						}
+					})
+				}
+			}
+		}
 	}
 }
 

@@ -112,6 +112,18 @@ class AccountStateTests(unittest.TestCase):
                     self.assertIn(str(path), str(caught.exception))
                     self.assertIn(f"record {at}: {reason}", str(caught.exception))
 
+    def test_state_must_end_group(self):
+        for strategy in ("boost", "momentum"):
+            for recording_format in ("log", "journal"):
+                for at in (3, 5):
+                    for case, reason in (("duplicate", "duplicate account state"),
+                                         ("nonlast", "account state must be last in its group")):
+                        path = self.directory / f"{strategy}-{case}-after-{at}.{recording_format}"
+                        with self.subTest(path=path):
+                            with self.assertRaises(relay.ResolveRefused) as caught:
+                                self.read_state(path, recording_format, 3)
+                            self.assertIn(f"{path}: record {at + 1}: {reason}", str(caught.exception))
+
     def test_unknown_state_version_refused(self):
         for version in (2, 2**32 - 1):
             self.assert_refusal(5, version)
