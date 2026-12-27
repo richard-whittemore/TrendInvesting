@@ -88,7 +88,13 @@ func checkResumeDecodeFailure(t *testing.T, steps []stateStep, source *stateRun,
 			diagnostic := func(err error) bool {
 				var divergence *journal.ResumeDivergenceError
 				if changed {
-					checkStampDivergence(t, err, in.ID, step.prefix[1].ID, 3, 3)
+					// The resumed group has the same length as the recorded
+					// one; only the state at position 3 differs.
+					recorded := source.Entries()[len(prior):]
+					if recorded[2].Envelope.ID != step.prefix[1].ID {
+						t.Fatalf("recorded position 3 is %s, want the state %s", recorded[2].Envelope.ID, step.prefix[1].ID)
+					}
+					checkStampDivergence(t, err, in.ID, 3, recorded, recorded)
 				} else if errors.As(err, &divergence) {
 					t.Fatalf("matching state reported as a divergence: %v", err)
 				}
