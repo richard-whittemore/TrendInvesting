@@ -1050,7 +1050,9 @@ bar returns a `ProcessingFailedError` without a refusal mark and when
 the handler returns a plain refusal. At the first invalid decision the
 recorder reports the input, the decision's position (counting from zero)
 and the reason, such as a missing source or a payload hash that does
-not match. It keeps the original application error too.
+not match. It keeps the original application error, including its
+wrappers, the processing failure and its cause, and any errors joined
+with it.
 
 Nothing from that group reaches the durable log or the caller, even if
 a valid mark or state came first. The original run's journal keeps the
@@ -1083,11 +1085,20 @@ with that journal. Only the durable log proves a commit.
 
 On resume, the same checks apply when the new recorder opts in. A missing
 state or required mark stops recording even if the source log has the
-same omission. Only the preceding groups reach the new log. If the source
-has a mark that replay omits, resume's group comparison also reports a
-replay difference (`ResumeDivergenceError`). When the new recorder opts
-out and both runs omit the mark, the group commits and the original
-processing failure still stops replay.
+same omission. An invalid stamp also stops replay, even if the source
+contains exactly the release and mark that survived the check. The new
+log and journal keep only the preceding groups. The failing input causes
+no write or flush, and the source stays unchanged.
+
+Replay compares the surviving records with the source. Only if they
+differ does the recorder report a `ResumeDivergenceError` alongside the
+stamp error. It identifies the first difference by decision ID and group
+position, counting the input as position 1.
+For example, a missing sole mark is at position 2. A release at that
+position also differs if only its recording time changed, even when
+its payload and hash match ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
+When the new recorder opts out and both runs omit the mark, the group
+commits and the original processing failure still stops replay.
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
