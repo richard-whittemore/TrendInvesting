@@ -108,9 +108,10 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 	}
 	// A plain observation error can come from building state after
 	// success. Without the observation's own mark it proves no refusal.
-	// Report both omissions without guessing the outcome (ADR 0030 §§1, 3).
+	// Also report a missing final state unless stamping completed
+	// and the group ends in state (ADR 0030 §§1, 3).
 	var missingState error
-	if failed == nil && (last == 0 || mark.Type != event.AccountStateEventType) {
+	if failed == nil && (stampErr != nil || mark.Type != event.AccountStateEventType) {
 		missingState = missingFinalState(in)
 	}
 	return errors.Join(unexpected, fmt.Errorf("journal: event %s at input %d is missing final %s version %d mark %s with its original reason",

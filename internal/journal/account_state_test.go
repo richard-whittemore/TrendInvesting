@@ -212,12 +212,13 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 
 type stateRun struct {
 	*journal.Recorder
-	disk    disk
-	log     *journal.LogWriter
-	through replay.Handler
-	calls   int
-	builds  int
-	emitted []event.Envelope
+	disk      disk
+	log       *journal.LogWriter
+	through   replay.Handler
+	calls     int
+	builds    int
+	lastInput event.Envelope
+	emitted   []event.Envelope
 }
 
 func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) *stateRun {
@@ -225,6 +226,8 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 	config := steps[0].in
 	var handler replay.Handler = replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 		r.calls++
+		r.lastInput = in
+		r.lastInput.Payload = bytes.Clone(in.Payload)
 		if fault == noDecisions || in.Sequence == 1 {
 			return nil, nil
 		}
@@ -618,6 +621,12 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 			in.ID, len(out), r.Failed(), err, wantMark, wantState, step.err, fault == failBuilder)
 		return
 	}
+	r.checkRejectionEvidence(t, step, before, held, fault, diagnostic)
+}
+
+func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, fault stateFault, diagnostic func(error) bool) {
+	t.Helper()
+	in := step.in
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
 		t.Helper()
@@ -715,7 +724,11 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 			if dest.builds != len(steps)-1 {
 				t.Fatalf("resume attempted %d state builds, want %d", dest.builds, len(steps)-1)
 			}
-			assertEntries(t, expectedGroup(last, prior, dest.emitted), original.recovery.Entries[start:])
+			sourceGroup := original.recovery.Entries[start:]
+			if !bytes.Equal(event.CanonicalEnvelopeBytes(dest.lastInput), event.CanonicalEnvelopeBytes(sourceGroup[0].Envelope)) {
+				t.Fatalf("resume handler received a different input for %s", last.in.ID)
+			}
+			assertEntries(t, expectedGroup(stateStep{in: dest.lastInput}, prior, dest.emitted)[1:], sourceGroup[1:])
 			dest.checkLog(t, prior)
 		}
 		var divergence *journal.ResumeDivergenceError
@@ -1080,6 +1093,50 @@ func checkFatalRefusals(t *testing.T) {
 }
 
 func checkInvalidFatalGroups(t *testing.T) {
+	for _, tc := range []struct{ name, stamp, missing string }{
+		{"final_state", "", ""},
+		{"bad_stamp_after_state",
+			"journal: emission 1 of event snapshot cannot be journalled: invalid event envelope: event source is required\n",
+			"\njournal: event snapshot at input 2 is missing final strategy.account.state decision"},
+	} {
+		t.Run("plain/"+tc.name, func(t *testing.T) {
+			steps := fatalSteps(t, "snapshot", "first", "plain")
+			step := &steps[1]
+			state, err := buildState(t, steps[0].in.ID, stateStep{in: step.in}, false)
+			stateCheck(t, err)
+			step.prefix = []event.Envelope{state}
+			if tc.stamp != "" {
+				bad := fatalPrefix(t, step.in, "engine_state")[0]
+				bad.Source = ""
+				step.prefix = append(step.prefix, bad)
+			}
+			want := "synthetic observation error\n" + tc.stamp +
+				"journal: event snapshot at input 2 has unexpected strategy.account.state decision account-state:2\n" +
+				"journal: event snapshot at input 2 is missing final strategy.input.refused version 1 mark input-refused:snapshot with its original reason" + tc.missing
+			for _, throughEngine := range []bool{false, true} {
+				r := newStateRun(t, steps, true, intact)
+				r.commit(t, steps[:1], intact)
+				before, prior := r.snapshot(t), r.Entries()
+				apply := r.Apply
+				if throughEngine {
+					apply = r.through.Apply
+				}
+				out, err := apply(t.Context(), step.in)
+				if throughEngine {
+					err = errors.Unwrap(err)
+				}
+				if out != nil || !r.Failed() || err == nil || err.Error() != want {
+					t.Fatalf("through engine=%t: released %d, failed=%t, got %v\nwant %s", throughEngine, len(out), r.Failed(), err, want)
+				}
+				checkStateCause(t, *step, err, unexpectedState)
+				held := joined(prior, expectedGroup(*step, prior, []event.Envelope{state}))
+				r.checkRejectionEvidence(t, *step, before, held, unexpectedState, func(err error) bool {
+					cause := errors.Unwrap(err)
+					return cause != nil && cause.Error() == want
+				})
+			}
+		})
+	}
 	for _, tc := range []struct{ kind, outcome string }{{"fill", "counted"}, {"snapshot", "stopping"}} {
 		for _, defect := range []string{"id", "type", "version", "input_id", "reason", "state_before_mark",
 			"duplicate_mark", "conflicting_mark", "engine_state_after_mark", "release_after_mark", "bad_stamp_after_mark",
