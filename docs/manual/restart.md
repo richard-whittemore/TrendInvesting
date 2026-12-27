@@ -37,10 +37,15 @@ checked and approved, and the approval is recorded as the run's own input,
 so the record shows who allowed the restart, what they looked at, and what
 state the account was in.
 
-The [version 1 account state record](../account-state-v1.md) and a strict
-reader now exist in code ([ADR 0030](../adr/0030-engine-written-state.md)).
-Only tests use them. The engine does not write these records yet, and no
-running program reads them. Restart and approval checks are unchanged.
+The [version 1 account state record](../account-state-v1.md), strict
+decoder, [read-only Go helper and Python handoff](engine.md#account-state-in-tests)
+are test-only. The engine does not write these records yet. Restart and
+approval checks are unchanged.
+
+The helper's own version check refuses only a non-v1 state payload.
+No running reader calls it, so the version allowlist for marks, other
+decisions, inputs, strategy, recording and envelope moved to slice 5 of
+[ADR 0030](../adr/0030-engine-written-state.md) with the first reader.
 
 ## When the engine refuses a broker snapshot or reconciliation
 

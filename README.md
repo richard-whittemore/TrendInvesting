@@ -79,6 +79,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   resumed, only followed by a fresh run the owner approves (ADR 0027).
   Projections are rebuilt
   from it; there is no database.
+- The read-only [account state helper](docs/manual/engine.md#account-state-in-tests)
+  and its Python handoff are test-only. The helper's own version check
+  refuses only a non-v1 `strategy.account.state` payload. No running reader
+  calls it. The version allowlist for marks, other decisions, inputs,
+  strategy, recording and envelope moved to slice 5 of ADR 0030, with
+  the first reader.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and

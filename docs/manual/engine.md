@@ -1006,6 +1006,27 @@ it stops:
 An engine never resumes a log of another rules version, so a resume is not
 affected.
 
+## Account state in tests
+
+The engine does not yet write [account state decisions](../account-state-v1.md).
+Tests build synthetic Boost and Momentum recordings and call a read-only
+Go helper, `cmd/state-check`, through
+`adapter/ibkr/tests/account_state.py`. Both are test-only. Neither is used to
+restart an account or send an order.
+
+The helper recovers committed groups from a log or verifies an end-of-run
+journal. It reads each state decision through the requested input. If
+an earlier state has an unsupported version, a later valid state cannot
+hide it. Python raises `ResolveRefused` with the file, record number and
+reason. It returns no state on refusal.
+
+The helper's own version check refuses only a non-v1
+`strategy.account.state` payload. Existing recording and envelope checks
+still apply. The version allowlist for marks, other decisions, inputs,
+strategy, recording and envelope moved to slice 5 of
+[ADR 0030](../adr/0030-engine-written-state.md), when the first reader
+will use the helper.
+
 ## Try it
 
 **Never run `boost-demo` on the server or point it at a live engine's
