@@ -1659,8 +1659,8 @@ func checkBuilderFailures(t *testing.T) {
 	}
 }
 
-// Every completed outcome needs a readable state, even after an ordinary
-// refusal. Only the state payload or its version changes (ADR 0030 §§1–4).
+// Every state in a completed group must decode, even before another
+// decision or an ordinary refusal mark (ADR 0030 §§1–4).
 func checkStateDecoding(t *testing.T) {
 	refused := stateSteps(t, "quiet_first")
 	status := refusalStep(t, refused[0].in, "lifecycle", "status", "plain", 3)
@@ -1670,31 +1670,69 @@ func checkStateDecoding(t *testing.T) {
 	bar[2].prefix = fatalPrefix(t, bar[2].in, "release")
 	config := stateSteps(t, "second_configuration")
 	config[1].prefix = fatalPrefix(t, config[1].in, "release")
-	for _, tc := range []struct {
-		name  string
-		steps []stateStep
-		index int
-		fault stateFault
-	}{
-		{"null_list/a", builderReport(t, "release"), 1, nullStateOrders},
-		{"null_list/b", stateSteps(t, "quiet_first"), 0, nullStateOrders},
-		{"null_list/c", builderSnapshot(t, "urgent_sale", "later"), 1, nullStateOrders},
-		{"unsupported_v2", stateSteps(t, "release_after_state"), 1, unsupportedStateVersion},
-		{"ordinary_refusal/a", refused, 2, nullStateOrders},
-		{"ordinary_refusal/b", refused, 2, unsupportedStateVersion},
-		{"unmarked_error/a", bar, 1, nullStateOrders},
-		{"unmarked_error/b", config, 1, nullStateOrders},
-	} {
+
+	release := stateSteps(t, "release_after_state")
+	quiet := slices.Clone(release)
+	quiet[2].prefix = nil
+	explained := slices.Clone(release)
+	explained[2].prefix = slices.Concat(release[2].prefix, fatalPrefix(t, release[2].in, "engine_state"))
+	interleaved := slices.Clone(explained)
+	var second event.OrderReleasedPayload
+	stateCheck(t, event.DecodeStrict(release[2].prefix[0].Payload, &second))
+	second.PlanID, second.ClientOrderID = "order-planned:tw-2", "tw-2"
+	interleaved[2].prefix = append(slices.Clone(explained[2].prefix),
+		stateEnvelope(t, release[2].in, "release-2", event.OrderReleasedEventType, second.SchemaVersion(), second))
+
+	type decodeCase struct {
+		name      string
+		steps     []stateStep
+		positions []int // All state emission indexes, including the final state.
+		index     int   // The only state to corrupt.
+		fault     stateFault
+	}
+	cases := []decodeCase{
+		{"null_list/a", builderReport(t, "release"), []int{1}, 1, nullStateOrders},
+		{"null_list/b", stateSteps(t, "quiet_first"), []int{0}, 0, nullStateOrders},
+		{"null_list/c", builderSnapshot(t, "urgent_sale", "later"), []int{1}, 1, nullStateOrders},
+		{"unsupported_v2", release, []int{1}, 1, unsupportedStateVersion},
+		{"ordinary_refusal/a", refused, []int{2}, 2, nullStateOrders},
+		{"ordinary_refusal/b", refused, []int{2}, 2, unsupportedStateVersion},
+		{"unmarked_error/a", bar, []int{1}, 1, nullStateOrders},
+		{"unmarked_error/b", config, []int{1}, 1, nullStateOrders},
+		{"earlier_state/a", release, []int{1, 2}, 1, nullStateOrders},
+		{"earlier_state/b", explained, []int{1, 2, 4}, 2, nullStateOrders},
+		{"earlier_state/c", release, []int{0, 2}, 0, nullStateOrders},
+		{"earlier_state/c2", quiet, []int{0, 1}, 0, nullStateOrders},
+		{"earlier_state/d", refused, []int{1, 3}, 1, nullStateOrders},
+	}
+	// Release, S0, engine state, S1, S2, second release, S3.
+	positions := []int{1, 3, 4, 6}
+	for _, index := range positions {
+		name := fmt.Sprintf("every_position/orders_null/%d", index)
+		cases = append(cases, decodeCase{name, interleaved, positions, index, nullStateOrders})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			steps := tc.steps
+			steps := slices.Clone(tc.steps)
 			last := len(steps) - 1
 			step := steps[last]
 			in := step.in
-			source := newStateRun(t, steps, true, intact)
-			source.commit(t, steps, intact)
+			source := newStateRun(t, tc.steps, true, intact)
+			source.commit(t, tc.steps, intact)
+			recorded := source.Entries()
+			prior := recorded[:len(recorded)-len(source.emitted)-1]
 			decisions := slices.Clone(source.emitted)
-			if len(decisions) != tc.index+1 || decisions[tc.index].Type != event.AccountStateEventType {
-				t.Fatalf("expected final state at emission %d", tc.index)
+			// Copies for one input keep its canonical account-state:<input sequence>
+			// ID (ADR 0030 §2). All inputs and unrelated decisions have distinct IDs.
+			final := decisions[len(decisions)-1]
+			for _, i := range tc.positions[:len(tc.positions)-1] {
+				decisions = slices.Insert(decisions, i, final)
+			}
+			if end := tc.positions[len(tc.positions)-1]; len(decisions) != end+1 {
+				t.Fatalf("expected final state at emission %d, got %d decisions", end, len(decisions))
+			}
+			if decisions[tc.index].Type != event.AccountStateEventType {
+				t.Fatalf("expected account state at emission %d", tc.index)
 			}
 			state := &decisions[tc.index]
 			p, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
@@ -1709,19 +1747,48 @@ func checkStateDecoding(t *testing.T) {
 				stateCheck(t, err)
 				state.PayloadHash = event.HashPayload(state.Payload)
 			}
-			recorded := source.Entries()
-			prior := recorded[:len(recorded)-len(decisions)-1]
 			group := expectedGroup(step, prior, decisions)
-			for _, e := range group {
-				stateCheck(t, e.Envelope.Validate())
-			}
-			_, err = event.DecodeAccountState(state.Payload, state.SchemaVersion)
-			if err == nil || err.Error() != detail {
-				t.Fatalf("expected only %q, got %v", detail, err)
+			stateCheck(t, group[0].Envelope.Validate())
+			for i, e := range group[1:] {
+				d := e.Envelope
+				stateCheck(t, d.Validate())
+				if i == tc.index {
+					_, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+					if err == nil || err.Error() != detail {
+						t.Fatalf("emission %d: expected only %q, got %v", i, detail, err)
+					}
+				} else if d.Type == event.AccountStateEventType {
+					source.checkState(t, step, d, prior)
+				}
 			}
 			location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission %d: ", in.ID, in.Sequence, tc.index)
-			diagnostic := func(err error) bool { return hasStampCause(err, location, detail) }
-			source.checkRejectedEmissions(t, steps, tc.fault, decisions, prior, group, tc.index+2, diagnostic, location+detail)
+			diagnostic := func(err error) bool {
+				// Strip the engine and retry wrappers. Only the Apply error and
+				// resume divergence may accompany the indexed decode failure.
+				for errors.Unwrap(err) != nil {
+					err = errors.Unwrap(err)
+				}
+				want := location + detail
+				if step.err != nil {
+					want = step.err.Error() + "\n" + want
+				}
+				var divergence *journal.ResumeDivergenceError
+				if errors.As(err, &divergence) {
+					want += "\n" + divergence.Error()
+				}
+				return hasStampCause(err, location, detail) && err.Error() == want
+			}
+			// The handler always builds the final state. Inject earlier faults
+			// through the prefix, leaving that last build intact.
+			fault := tc.fault
+			if tc.index < len(decisions)-1 {
+				fault = intact
+			}
+			steps[last].prefix = decisions[:len(decisions)-1]
+			// Resume diverges at the first state, even when only a later
+			// copy fails to decode. The input occupies group position 1.
+			position := tc.positions[0] + 2
+			source.checkRejectedEmissions(t, steps, fault, decisions, prior, group, position, diagnostic, location+detail)
 		})
 	}
 }

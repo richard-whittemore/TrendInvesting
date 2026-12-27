@@ -83,9 +83,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   a handler can opt in to checks that stop the durable recorder before
   commit if a required final account state is missing. In every group
   that needs a final state, the recorder reads each account state using
-  its own recorded version. An invalid payload or unsupported version
-  stops the whole group before any order can be released. The journal
-  keeps the unreadable state as evidence. These checks also apply after
+  its own recorded version. A valid final state cannot hide an unreadable
+  earlier state. An invalid payload or unsupported version stops the
+  whole group before any order can be released. The journal keeps all
+  successfully stamped decisions as evidence. These checks also apply after
   a successful broker snapshot or reconciliation. A plain error alone does
   not establish a refusal. For an ordinary refusal, the input's version 1
   mark must immediately precede the final state and record the exact
