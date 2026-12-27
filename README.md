@@ -106,9 +106,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   decision, even on the opening configuration or a failed bar that needs
   no mark. The first invalid decision stops recording before any of that
   group reaches the log, even if a valid mark or state came first.
-  On resume, a missing mark or invalid stamp stops recording even if
-  the surviving records match the source. The new log keeps only the
-  groups already reproduced. If replay differs from the source, the
+  On resume, a missing mark, invalid stamp or unreadable account state
+  stops recording even if the surviving records match the source.
+  The new log keeps only the groups already reproduced. A recorder
+  created without these checks can reproduce the same log byte for
+  byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
   The installed engine does not opt in. The read-only helper

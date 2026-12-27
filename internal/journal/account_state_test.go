@@ -1664,6 +1664,7 @@ func checkBuilderFailures(t *testing.T) {
 // Every state in a completed group must decode at its own version, even
 // before another decision or an ordinary refusal mark (ADR 0030 §§1–4).
 func checkStateDecoding(t *testing.T) {
+	checkStrictStateResume(t)
 	refused := stateSteps(t, "quiet_first")
 	status := refusalStep(t, refused[0].in, "lifecycle", "status", "plain", 3)
 	plainRefused := append(slices.Clone(refused), status)
