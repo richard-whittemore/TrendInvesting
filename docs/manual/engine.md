@@ -1037,6 +1037,15 @@ state anywhere in the group. If the handler returns a
 An order release or an engine state change may precede the mark. A second
 mark stops recording even if the two marks agree.
 
+For either outcome, the recorder checks every stamped decision in order.
+At the first invalid decision it reports the input, the decision's position
+(counting from zero) and the reason, such as a missing source or a payload
+hash that does not match. It keeps the original application error too.
+Even if a valid mark came just before the bad decision, the recorder
+commits nothing from that group. The original run's journal keeps the
+input and only the decisions before the fault. If the mark itself fails
+the check and was the only decision, just the input remains.
+
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies
 to broker snapshots and reconciliations. A plain error alone cannot show
