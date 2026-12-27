@@ -176,6 +176,7 @@ var wireCoverage = map[string]wireEntry{
 	// rebalance an accepted approval carried in (ADR 0027, note of 2026-10-28).
 	"strategy.run.approval-accepted": {fixture: engineWire + "run-approval-accepted.json", test: "internal/restart/rebalance_handler_test.go:TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture", payload: func() any { return new(event.RunApprovalAcceptedPayload) }},
 	// No live program sends these to another.
+	"strategy.account.state":             {noBoundary: "test composition only, no installed writer or reader (ADR 0030 §6)"},
 	"market.corporate-action":            {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
 	"adapter.run.stopped":                {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
 	"replay.run.completed":               {noBoundary: "ends a backtest: no live program sends it"},

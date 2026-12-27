@@ -31,6 +31,7 @@ func marshalPayloads() []validatedPayload {
 		validCampaignExited(), validCampaignExitedByExitChannel(),
 		validCashMovement(), validConfiguration(),
 		validEngineState(),
+		stateFixture("boost"), stateFixture("momentum"),
 		validFill(), validStopFill(), validExitFill(), validAddFill(),
 		event.RunCompletedPayload{},
 		validCorporateAction(), validSplitAction(), validCampaignCashInLieu(),
@@ -242,7 +243,7 @@ func leafReachable(v reflect.Value, path string) bool {
 			v = v.Index(0)
 		}
 	}
-	return true
+	return v.Kind() != reflect.Pointer || !v.IsNil()
 }
 
 // leafByPath returns the leaf of v that payloadLeaves named path: the
@@ -252,17 +253,6 @@ func leafByPath(t *testing.T, v reflect.Value, path string) reflect.Value {
 	t.Helper()
 	for _, part := range strings.Split(path, ".")[1:] {
 		name, index, indexed := strings.Cut(part, "[")
-		if v.Kind() == reflect.Pointer {
-			if v.IsNil() {
-				t.Fatalf("%s: %s is nil in the fixture", path, part)
-			}
-			// The copy shares the fixture's pointee: copy it, so setting
-			// the leaf changes the copy alone.
-			clone := reflect.New(v.Type().Elem())
-			clone.Elem().Set(v.Elem())
-			v.Set(clone)
-			v = clone.Elem()
-		}
 		v = v.FieldByName(name)
 		if indexed {
 			i, err := strconv.Atoi(strings.TrimSuffix(index, "]"))
@@ -278,6 +268,17 @@ func leafByPath(t *testing.T, v reflect.Value, path string) reflect.Value {
 		}
 		if !v.IsValid() {
 			t.Fatalf("%s: no field %s", path, name)
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				t.Fatalf("%s: %s is nil in the fixture", path, part)
+			}
+			// The copy shares the fixture's pointee: copy it, so setting
+			// the leaf changes the copy alone.
+			clone := reflect.New(v.Type().Elem())
+			clone.Elem().Set(v.Elem())
+			v.Set(clone)
+			v = clone.Elem()
 		}
 	}
 	return v
