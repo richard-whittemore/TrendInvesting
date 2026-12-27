@@ -20,6 +20,15 @@ func stateReplace(raw, old, next string) string {
 	return strings.Replace(raw, old, next, 1)
 }
 
+func stateWithReport(raw, outcome string) string {
+	report := stateReplace(stateReport, "repeated", outcome)
+	report = stateReplace(report, `"original"`, "null")
+	if outcome == "refused" {
+		report = stateReplace(report, `"refusal_decision_id":null`, `"refusal_decision_id":"mark"`)
+	}
+	return stateReplace(raw, stateReport, report)
+}
+
 func stateRoundTrip(t *testing.T, raw string) event.AccountStatePayload {
 	t.Helper()
 	p, err := event.DecodeAccountState([]byte(raw), 1)
@@ -59,7 +68,7 @@ func refuseBoth(t *testing.T, raw, path string) {
 		t.Fatalf("bad test mutation: %v", err)
 	}
 	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), path) {
-		t.Fatalf("typed: want refusal at %q, got %v", path, err)
+		t.Errorf("typed: want refusal at %q, got %v", path, err)
 	}
 	refuseState(t, raw, path)
 }
@@ -105,7 +114,7 @@ func stateSpans(raw string) []stateSpan {
 	return spans
 }
 
-func stateWireCases(t *testing.T, raw string, spans []stateSpan, kind string) {
+func stateWireCases(t *testing.T, raw string, spans []stateSpan, kind string, testedBlanks map[string]bool) {
 	t.Helper()
 	for _, s := range spans {
 		key, path := s.key, s.path
@@ -169,17 +178,45 @@ func stateWireCases(t *testing.T, raw string, spans []stateSpan, kind string) {
 			for _, bad := range []string{`""`, `" \t"`} {
 				refuseBoth(t, replace(bad), path)
 			}
+			testedBlanks[path] = true
 		case "values/scale":
 			if key == "quantity_scale" {
 				for _, bad := range []string{"-1", "1", "100", "10001"} {
 					refuseBoth(t, replace(bad), path)
 				}
 			}
-		case "values/enum":
-			if slices.Contains([]string{"strategy_id", "outcome", "side", "mode", "status", "delivery", "state", "margin_level", "tag_kind", "trigger", "kind", "phase", "reason", "skip_reason", "basis", "cash_rule", "account_type"}, key) {
-				refuseBoth(t, replace(`"other"`), path)
+		}
+	}
+}
+
+// Compare every declared enum with the independent wire inventory so a new
+// literal cannot enter v1 without a failing test (ADR 0030 §4).
+func checkStateEnumTags(t *testing.T, want map[string]string) {
+	got := make(map[string]string)
+	var visit func(reflect.Type, string)
+	visit = func(typ reflect.Type, path string) {
+		switch typ.Kind() {
+		case reflect.Pointer:
+			visit(typ.Elem(), path)
+		case reflect.Slice:
+			visit(typ.Elem(), path+"[0]")
+		case reflect.Struct:
+			for field := range typ.Fields() {
+				key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if key == "" {
+					continue
+				}
+				child := strings.TrimPrefix(path+"."+key, ".")
+				if enum := field.Tag.Get("enum"); enum != "" {
+					got[child] = enum
+				}
+				visit(field.Type, child)
 			}
 		}
+	}
+	visit(reflect.TypeFor[event.AccountStatePayload](), "")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("v1 enum tags differ from the wire inventory: got %v, want %v", got, want)
 	}
 }
 
@@ -236,6 +273,9 @@ func TestAccountStateV1(t *testing.T) {
 		refuseBoth(t, stateReplace(start, stateStart, "null"), "start")
 		refuseBoth(t, stateReplace(boost, `"start":null`, `"start":`+stateStart), "start")
 	})
+	populated := stateWithReport(boost, "refused")
+	populated = stateReplace(populated, `"kill_switch_engaged":false,"engagement_id":null`, `"kill_switch_engaged":true,"engagement_id":"engagement"`)
+	populated = stateReplace(populated, `"closed":false,"settlement_result_id":null`, `"closed":true,"settlement_result_id":"result"`)
 	t.Run("presence/change", func(t *testing.T) {
 		for _, raw := range []string{boost, momentum} {
 			stateRoundTrip(t, raw+" \n")
@@ -244,20 +284,29 @@ func TestAccountStateV1(t *testing.T) {
 			stateRoundTrip(t, raw)
 		}
 		stateRoundTrip(t, stateReplace(momentum, stateRebalance, "null"))
-		stateRoundTrip(t, stateReplace(boost, stateReport, stateReplace(stateReplace(stateReplace(stateReport, "repeated", "refused"), `"original"`, "null"), `"refusal_decision_id":null`, `"refusal_decision_id":"mark"`)))
+		stateRoundTrip(t, populated)
 	})
 	t.Run("presence/quiet", func(t *testing.T) {
 		for _, id := range []string{"boost", "momentum"} {
 			stateRoundTrip(t, stateExample(id, false, true))
 		}
 	})
-	for _, name := range []string{"presence/omit", "presence/null", "strict/type", "strict/duplicate", "strict/case", "strict/unknown", "values/blankID", "values/scale", "values/enum"} {
+	for _, name := range []string{"presence/omit", "presence/null", "strict/type", "strict/duplicate", "strict/case", "strict/unknown", "values/blankID", "values/scale"} {
 		t.Run(name, func(t *testing.T) {
-			for _, raw := range []string{start, stateExample("momentum", true, false), boost, momentum, stateExample("momentum", false, true)} {
-				stateWireCases(t, raw, stateSpans(raw), name)
+			testedBlanks := make(map[string]bool)
+			for _, raw := range []string{start, stateExample("momentum", true, false), boost, momentum, populated, stateExample("momentum", false, true)} {
+				stateWireCases(t, raw, stateSpans(raw), name, testedBlanks)
+			}
+			if name == "values/blankID" {
+				for _, path := range []string{"standing[0].engagement_id", "pending_cash[0].settlement_result_id", "report.refusal_decision_id"} {
+					if !testedBlanks[path] {
+						t.Errorf("blank reference untested at %s", path)
+					}
+				}
 			}
 		})
 	}
+	t.Run("values/enum", func(t *testing.T) { stateEnumTests(t, boost, momentum, start) })
 	t.Run("strict/syntax", func(t *testing.T) {
 		for _, bad := range []string{"", "{", boost[:len(boost)-1], `{"orders":[}`, `{"account_id":,}`} {
 			refuseState(t, bad, "")
@@ -312,4 +361,8 @@ func TestAccountStateV1(t *testing.T) {
 	stateValueTests(t, boost, momentum)
 	stateConsistencyTests(t, boost, momentum)
 	stateOpeningTests(t, boost, momentum)
+	stateReplacementTests(t, boost, momentum)
+	stateFillInputTests(t, boost)
+	stateHistoryTests(t, boost)
+	stateTimestampTests(t, boost, momentum)
 }

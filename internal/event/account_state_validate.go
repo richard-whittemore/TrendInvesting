@@ -1,6 +1,7 @@
 package event
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -29,10 +30,15 @@ func (p *AccountStatePayload) validateStateValue(v reflect.Value, path, name str
 	switch v.Kind() {
 	case reflect.Struct:
 		if at, ok := v.Interface().(time.Time); ok {
-			if !writableTime(at) {
-				return fmt.Errorf("%s: unwritable timestamp", path)
+			switch name {
+			case "filled_at", "broker_read_at", "snapshot_as_of", "alarm_time":
+				if name == "filled_at" && at.IsZero() && writableTime(at) && p.mayUseCashAccount() {
+					return nil
+				}
+				return errors.Join(wholeSecondTime(path, at)...)
+			default:
+				return errors.Join(requiredTime(path, at)...)
 			}
-			return nil
 		}
 		for i := range v.NumField() {
 			field := v.Type().Field(i)
@@ -95,6 +101,14 @@ func (p *AccountStatePayload) validateStateValue(v reflect.Value, path, name str
 	return nil
 }
 
+// Momentum's cash-account window includes unknown fill times (ADR 0030 §2).
+// A later record can omit the unchanged rule. Only history can check it then.
+func (p *AccountStatePayload) mayUseCashAccount() bool {
+	m := p.Strategy.Momentum
+	return m != nil && (len(p.CashAccount) == 0 || p.CashAccount[0].CashRule == CashRuleCashAccount) &&
+		(m.BuyBudget == nil || m.BuyBudget.CashRule == CashRuleCashAccount)
+}
+
 // stateReplacementKey returns the components in comparison order (ADR 0030
 // §§2, 4). Separate components avoid collisions even with a separator in an
 // ID. Evidence histories and planner steps retain recorded order.
@@ -130,6 +144,25 @@ func stateReplacementKey(item any) ([2]string, bool) {
 	return [2]string{}, false
 }
 
+// checkStateFillHistory checks one ordered list of counted executions
+// (ADR 0030 §§2, 4). Each reference already matches the account. The same
+// fill ID in another run or in another history is independent.
+func checkStateFillHistory(refs []StateFillReference, path string) error {
+	seen := make(map[[2]string]bool, len(refs))
+	for i, ref := range refs {
+		var logID string
+		if ref.FollowApproval != nil {
+			logID = ref.FollowApproval.EarlierGroup.LogID
+		}
+		key := [2]string{logID, ref.FillID}
+		if seen[key] {
+			return fmt.Errorf("%s[%d]: repeated execution reference", path, i)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 // checkStateRecord checks local contradictions only (ADR 0030 §2).
 func checkStateRecord(record any, path string) error {
 	switch s := record.(type) {
@@ -137,14 +170,37 @@ func checkStateRecord(record any, path string) error {
 		if (s.Start == nil) == (s.PreviousStateID == nil) {
 			return fmt.Errorf("%s.start is required exactly without a previous_state_id", path)
 		}
-		if s.Start != nil && len(s.Standing) > 0 && !reflect.DeepEqual(s.Start.AcceptedApprovalID, s.Standing[0].AcceptedApprovalID) {
-			return fmt.Errorf("%s.standing[0].accepted_approval_id must agree with the start", path)
+		momentum := s.StrategyID == TargetWeightStrategyMomentum
+		if s.Start != nil {
+			// The basis enum and strictly increasing keys make three
+			// entries exactly cumulative, daily and gate (ADR 0030 §2).
+			switch {
+			case len(s.Standing) != 1:
+				return fmt.Errorf("%s.standing must state the account at start", path)
+			case !reflect.DeepEqual(s.Start.AcceptedApprovalID, s.Standing[0].AcceptedApprovalID):
+				return fmt.Errorf("%s.standing[0].accepted_approval_id must agree with the start", path)
+			case len(s.Book) != 3:
+				return fmt.Errorf("%s.book must state all three bases at start", path)
+			case momentum && len(s.CashAccount) != 1:
+				return fmt.Errorf("%s.cash_account must state the account at start", path)
+			}
 		}
 		report := s.InputType == FillEventType || s.InputType == OrderLifecycleEventType || s.InputType == OrderRetiredEventType || s.InputType == RebalanceClearedEventType
 		if report != (s.Report != nil) {
 			return fmt.Errorf("%s.report must match the input type", path)
 		}
-		momentum := s.StrategyID == TargetWeightStrategyMomentum
+		// A late fill may replace earlier booked cents with their original
+		// identities. Only an applied fill can credit this input (ADR 0030 §§2–3).
+		for i, f := range s.Fills {
+			switch {
+			case f.InputSequence > s.InputSequence || (f.InputID == s.InputID && f.InputSequence != s.InputSequence):
+				return fmt.Errorf("%s.fills[%d].input_sequence contradicts the state input", path, i)
+			case f.InputSequence == s.InputSequence && f.InputID != s.InputID:
+				return fmt.Errorf("%s.fills[%d].input_id must match the state input at its sequence", path, i)
+			case f.InputID == s.InputID && (s.InputType != FillEventType || s.Report.Outcome != "applied"):
+				return fmt.Errorf("%s.fills[%d].input_id may name this input only for an applied fill", path, i)
+			}
+		}
 		if (s.Strategy.Momentum != nil) != momentum || (s.Strategy.Boost != nil) == momentum {
 			return fmt.Errorf("%s.strategy.%s must be the only strategy branch", path, s.StrategyID)
 		}
@@ -171,10 +227,12 @@ func checkStateRecord(record any, path string) error {
 			return fmt.Errorf("%s.quantity must be positive", path)
 		case s.LimitPrice <= 0:
 			return fmt.Errorf("%s.limit_price must be positive", path)
-		case s.FilledQuantity < 0:
-			return fmt.Errorf("%s.filled_quantity cannot be negative", path)
-		case s.RemainingQuantity < 0:
-			return fmt.Errorf("%s.remaining_quantity cannot be negative", path)
+		case s.FilledQuantity < 0 || s.FilledQuantity > s.Quantity:
+			return fmt.Errorf("%s.filled_quantity must be between zero and quantity", path)
+		case s.RemainingQuantity < 0 || s.RemainingQuantity > s.Quantity-s.FilledQuantity:
+			return fmt.Errorf("%s.remaining_quantity must be between zero and the unfilled quantity", path)
+		case s.End != nil && s.End.Status == "filled" && s.RemainingQuantity != 0:
+			return fmt.Errorf("%s.remaining_quantity must be zero for a filled order", path)
 		case (s.Delivery == "released") != (s.ReleasingInputID != nil):
 			return fmt.Errorf("%s.releasing_input_id must identify a release", path)
 		}
@@ -191,6 +249,23 @@ func checkStateRecord(record any, path string) error {
 		}
 		if s.Commission < 0 {
 			return fmt.Errorf("%s.commission cannot be negative", path)
+		}
+	case StateStanding:
+		if s.KillSwitchEngaged && s.EngagementID == nil {
+			return fmt.Errorf("%s.engagement_id is required for an engaged kill switch", path)
+		}
+		if (s.BrokerSnapshotID == nil) != (s.BrokerReadAt == nil) {
+			return fmt.Errorf("%[1]s.broker_snapshot_id and %[1]s.broker_read_at must be stated together", path)
+		}
+	case StateBoost:
+		// A late verdict depends on release order (ADR 0030 §§2, 4,
+		// ADR 0026 point 2, Boost). Check uniqueness without sorting.
+		seen := make(map[string]bool, len(s.UndecidedOrderIDs))
+		for i, id := range s.UndecidedOrderIDs {
+			if seen[id] {
+				return fmt.Errorf("%s.undecided_order_ids[%d]: repeated order", path, i)
+			}
+			seen[id] = true
 		}
 	case StateRebalance:
 		if len(s.WorkingOrderIDs) == 0 {
@@ -211,12 +286,21 @@ func checkStateRecord(record any, path string) error {
 			return fmt.Errorf("%s.record_hash must be a record hash", path)
 		}
 	case StateBook:
+		// A starting book can use approval time. A broker reading has
+		// only whole-second precision (ADR 0030 §2, cash comparisons).
+		if s.Cutoff != nil && (s.SnapshotID != nil || s.ReconciliationInputID != nil) && s.Cutoff.Nanosecond() != 0 {
+			return fmt.Errorf("%s.cutoff must be a whole second for a reading", path)
+		}
 		if (s.SourceID == nil) != (s.SourceSequence == nil) {
 			return fmt.Errorf("%[1]s.source_id and %[1]s.source_sequence must be stated together", path)
 		}
 		if s.TotalCashRead != (s.TotalCash != nil) {
 			return fmt.Errorf("%s.total_cash must agree with total_cash_read", path)
 		}
+		if err := checkStateFillHistory(s.FillsThroughBasis, path+".fills_through_basis"); err != nil {
+			return err
+		}
+		return checkStateFillHistory(s.WindowFills, path+".window_fills")
 	case StatePendingCash:
 		if s.Closed != (s.SettlementResultID != nil) {
 			return fmt.Errorf("%s.settlement_result_id must identify a closed residual", path)
@@ -226,6 +310,9 @@ func checkStateRecord(record any, path string) error {
 			return fmt.Errorf("%s.settlement is required only for cash-account", path)
 		}
 	case StateBuyBudget:
+		if s.Cutoff.Nanosecond() != 0 {
+			return fmt.Errorf("%s.cutoff must be a whole second for a snapshot", path)
+		}
 		cash := s.CashRule == CashRuleCashAccount
 		if cash != (s.Settlement != nil) {
 			return fmt.Errorf("%s.settlement is required only for cash-account", path)
@@ -240,6 +327,9 @@ func checkStateRecord(record any, path string) error {
 			return fmt.Errorf("%s.skip_reason requires cash-account", path)
 		}
 	case StateSettlement:
+		if s.UnsettledProceedsCents != nil && *s.UnsettledProceedsCents < 0 {
+			return fmt.Errorf("%s.unsettled_proceeds_cents cannot be negative", path)
+		}
 		if (s.UnsettledProceedsCents == nil) != (s.SnapshotAsOf == nil) {
 			return fmt.Errorf("%[1]s.snapshot_as_of and %[1]s.unsettled_proceeds_cents must be stated together", path)
 		}

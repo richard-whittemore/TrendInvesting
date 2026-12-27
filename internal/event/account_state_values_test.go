@@ -1,6 +1,7 @@
 package event_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,7 +92,8 @@ func stateOrderingTests(t *testing.T, boost, momentum string) {
 		t.Run("values/"+name, func(t *testing.T) {
 			for _, raw := range []string{boost, momentum} {
 				for _, s := range stateSpans(raw) {
-					if !strings.HasPrefix(raw[s.begin:s.end], `["`) || s.key == "rejected_order_ids" || s.key == "intervening_cashless_snapshot_ids" {
+					if !strings.HasPrefix(raw[s.begin:s.end], `["`) || s.key == "rejected_order_ids" || s.key == "intervening_cashless_snapshot_ids" ||
+						(name == "setOrder" && s.key == "undecided_order_ids") {
 						continue
 					}
 					bad := `["a","a"]`
@@ -111,7 +113,30 @@ func stateOrderingTests(t *testing.T, boost, momentum string) {
 	})
 }
 
+func stateApproval(start, disposition, id string) string {
+	opening := stateReplace(stateReplace(stateStart, `"accepted"`, `"`+disposition+`"`), `"approval"`, id)
+	raw := stateReplace(start, stateStart, opening)
+	if disposition != "accepted" {
+		raw = stateReplace(raw, stateInitialStanding, stateReplace(stateInitialStanding, `"approval"`, "null"))
+	}
+	if disposition == "dry" {
+		raw = stateReplace(raw, `"operator.run.approved"`, `"market.bar.completed"`)
+	}
+	return raw
+}
+
 func stateIdentityTests(t *testing.T, boost, start string) {
+	t.Run("values/reconciliationID", func(t *testing.T) {
+		const path = "pending_cash[0].reconciliation_id"
+		t.Run("missing", func(t *testing.T) {
+			refuseBoth(t, stateReplace(boost, `"reconciliation_id":"difference",`, ""), path)
+		})
+		t.Run("distinct", func(t *testing.T) {
+			stateRoundTrip(t, boost)
+			other := stateReplace(statePending, `"difference"`, `"other"`)
+			refuseBoth(t, stateReplace(boost, statePending, statePending+","+other), "pending_cash[1]")
+		})
+	})
 	t.Run("values/inputSequence", func(t *testing.T) {
 		refuseBoth(t, stateReplace(boost, `"input_sequence":9`, `"input_sequence":0`), "input_sequence")
 		refuseBoth(t, stateReplace(boost, `"input_sequence":7`, `"input_sequence":0`), "fills[0].input_sequence")
@@ -154,41 +179,30 @@ func stateIdentityTests(t *testing.T, boost, start string) {
 			}
 		})
 	}
-	approval := func(disposition, id string) string {
-		opening := stateReplace(stateReplace(stateStart, `"accepted"`, `"`+disposition+`"`), `"approval"`, id)
-		raw := stateReplace(start, stateStart, opening)
-		if disposition != "accepted" {
-			raw = stateReplace(raw, stateInitialStanding, stateReplace(stateInitialStanding, `"approval"`, "null"))
-		}
-		if disposition == "dry" {
-			raw = stateReplace(raw, `"operator.run.approved"`, `"market.bar.completed"`)
-		}
-		return raw
-	}
 	t.Run("approval/accepted", func(t *testing.T) {
 		stateRoundTrip(t, start)
 		refuseBoth(t, stateReplace(start, stateInitialStanding, stateReplace(stateInitialStanding, `"approval"`, `"other"`)), "standing[0].accepted_approval_id")
 	})
-	t.Run("approval/dry", func(t *testing.T) { stateRoundTrip(t, approval("dry", "null")) })
-	t.Run("approval/unaccepted", func(t *testing.T) { stateRoundTrip(t, approval("required-approval-not-accepted", "null")) })
+	t.Run("approval/dry", func(t *testing.T) { stateRoundTrip(t, stateApproval(start, "dry", "null")) })
+	t.Run("approval/unaccepted", func(t *testing.T) { stateRoundTrip(t, stateApproval(start, "required-approval-not-accepted", "null")) })
 	t.Run("approval/blank", func(t *testing.T) {
 		for _, v := range []string{"", " "} {
-			refuseBoth(t, approval(v, "null"), "approval_disposition")
+			refuseBoth(t, stateApproval(start, v, "null"), "approval_disposition")
 		}
 	})
 	t.Run("approval/unknown", func(t *testing.T) {
 		for _, v := range []string{"DRY", "other"} {
-			refuseBoth(t, approval(v, "null"), "approval_disposition")
+			refuseBoth(t, stateApproval(start, v, "null"), "approval_disposition")
 		}
 	})
 	t.Run("approval/missingID", func(t *testing.T) {
 		for _, id := range []string{"null", `""`, `" "`} {
-			refuseBoth(t, approval("accepted", id), "accepted_approval_id")
+			refuseBoth(t, stateApproval(start, "accepted", id), "accepted_approval_id")
 		}
 	})
 	t.Run("approval/unexpectedID", func(t *testing.T) {
 		for _, v := range []string{"dry", "required-approval-not-accepted"} {
-			refuseBoth(t, approval(v, `"id"`), "accepted_approval_id")
+			refuseBoth(t, stateApproval(start, v, `"id"`), "accepted_approval_id")
 		}
 	})
 }
@@ -211,6 +225,15 @@ func stateValueTests(t *testing.T, boost, momentum string) {
 			}
 		})
 	}
+}
+
+func stateOtherCashRule(momentum, rule, accountType string) string {
+	raw := strings.ReplaceAll(momentum, stateSettlement, "null")
+	raw = strings.ReplaceAll(raw, `"cash-account"`, `"`+rule+`"`)
+	raw = stateReplace(raw, `"account_type":"cash"`, `"account_type":`+accountType)
+	raw = stateReplace(raw, `"total_less_unsettled":0`, `"total_less_unsettled":null`)
+	raw = stateReplace(raw, `"smaller_cash":0`, `"smaller_cash":null`)
+	return raw
 }
 
 func stateConsistencyTests(t *testing.T, boost, momentum string) {
@@ -275,11 +298,7 @@ func stateOpeningTests(t *testing.T, boost, momentum string) {
 		refuseBoth(t, stateReplace(momentum, stateCash, stateReplace(cash, `"unsettled_proceeds_cents":null`, `"unsettled_proceeds_cents":0`)), "snapshot_as_of")
 	})
 	t.Run("presence/otherRules", func(t *testing.T) {
-		raw := strings.ReplaceAll(momentum, stateSettlement, "null")
-		raw = strings.ReplaceAll(raw, `"cash-account"`, `"settled-cash"`)
-		raw = stateReplace(raw, `"account_type":"cash"`, `"account_type":null`)
-		raw = stateReplace(raw, `"total_less_unsettled":0`, `"total_less_unsettled":null`)
-		raw = stateReplace(raw, `"smaller_cash":0`, `"smaller_cash":null`)
+		raw := stateOtherCashRule(momentum, "settled-cash", "null")
 		refuseBoth(t, raw, "skip_reason")
 		stateRoundTrip(t, stateReplace(raw, `"skip_reason":"negative-cash"`, `"skip_reason":null`))
 	})
@@ -297,4 +316,287 @@ func stateOpeningTests(t *testing.T, boost, momentum string) {
 		refuseBoth(t, stateReplace(boost, `"source_sequence":7`, `"source_sequence":null`), "source_sequence")
 		refuseBoth(t, stateReplace(momentum, `"working_order_ids":["a","b"]`, `"working_order_ids":[]`), "working_order_ids")
 	})
+}
+
+// Keep v1's accepted literals independent of the validator (ADR 0030 §§2, 4).
+func stateEnumTests(t *testing.T, boost, momentum, start string) {
+	vocabulary := map[string]string{
+		"strategy_id":                                  "boost momentum",
+		"start.approval_disposition":                   "dry accepted required-approval-not-accepted",
+		"report.outcome":                               "applied repeated refused",
+		"orders[0].side":                               "buy sell",
+		"orders[0].mode":                               "dry-run paper live",
+		"orders[0].end.status":                         "filled canceled invalid retired cleared",
+		"orders[0].delivery":                           "committed released",
+		"fills[0].side":                                "buy sell",
+		"standing[0].state":                            "normal degraded halted",
+		"standing[0].margin_level":                     "clear warning urgent",
+		"sales[0].tag_kind":                            "incident switch-engagement alarm",
+		"sales[0].trigger":                             "exit margin-urgent",
+		"sales[0].evidence[0].kind":                    "plan withhold lapse retirement approval",
+		"strategy.momentum.rebalance.phase":            "sells-working buys-working",
+		"strategy.momentum.rebalance.no_buys.reason":   "cash-account-sold negative-cash sell-retired",
+		"strategy.momentum.outcomes[0].outcome":        "completed cleared",
+		"strategy.momentum.outcomes[0].no_buys.reason": "cash-account-sold negative-cash sell-retired",
+		"strategy.momentum.buy_budget.cash_rule":       "cash-account settled-cash total-cash",
+		"strategy.momentum.buy_budget.skip_reason":     "negative-cash cash-account-sold",
+		"cash_account[0].account_type":                 "cash margin",
+		"cash_account[0].cash_rule":                    "cash-account settled-cash total-cash",
+		"book[0].basis":                                "gate daily cumulative",
+	}
+	checkStateEnumTags(t, vocabulary)
+	seen := make(map[string]bool)
+	for _, raw := range stateEnumExamples(boost, momentum, start) {
+		stateRoundTrip(t, raw)
+		for _, s := range stateSpans(raw) {
+			allowed, ok := vocabulary[s.path]
+			if !ok || raw[s.begin:s.end] == "null" {
+				continue
+			}
+			value := strings.Trim(raw[s.begin:s.end], `"`)
+			if !slices.Contains(strings.Fields(allowed), value) {
+				t.Fatalf("unexpected %s at %s", value, s.path)
+			}
+			if !seen[s.path] {
+				for _, bad := range []string{"other", strings.ToUpper(value), "pending", "applied", "completed", "sell-retired"} {
+					if !slices.Contains(strings.Fields(allowed), bad) {
+						refuseBoth(t, raw[:s.begin]+`"`+bad+`"`+raw[s.end:], s.path)
+					}
+				}
+				seen[s.path] = true
+			}
+			seen[s.path+"="+value] = true
+		}
+	}
+	for path, allowed := range vocabulary {
+		for _, value := range strings.Fields(allowed) {
+			if !seen[path+"="+value] {
+				t.Errorf("missing valid control for %s=%s", path, value)
+			}
+		}
+	}
+}
+
+func stateEnumExamples(boost, momentum, start string) []string {
+	examples := []string{
+		boost, momentum, start,
+		stateApproval(start, "dry", "null"),
+		stateApproval(start, "required-approval-not-accepted", "null"),
+		stateWithReport(boost, "applied"),
+		stateWithReport(boost, "refused"),
+		strings.ReplaceAll(boost, `"sell"`, `"buy"`),
+		stateReplace(boost, `"paper","send":true`, `"dry-run","send":false`),
+		stateReplace(boost, `"paper"`, `"live"`),
+		stateReplace(boost, `"released","releasing_input_id":"next"`, `"committed","releasing_input_id":null`),
+		stateReplace(boost, `"degraded"`, `"halted"`),
+		stateReplace(boost, `"urgent"`, `"warning"`),
+		stateReplace(boost, `"tag_kind":"incident"`, `"tag_kind":"switch-engagement"`),
+		stateReplace(boost, `"tag_kind":"incident","instrument_id":"x","trigger":"exit"`, `"tag_kind":"alarm","instrument_id":"x","trigger":"margin-urgent"`),
+		stateReplace(boost, `"daily"`, `"gate"`),
+		stateReplace(momentum, "sells-working", "buys-working"),
+		stateReplace(momentum, "completed", "cleared"),
+		stateReplace(momentum, `"skip_reason":"negative-cash"`, `"skip_reason":"cash-account-sold"`),
+	}
+	for _, status := range []string{"filled", "invalid", "retired", "cleared"} {
+		raw := stateReplace(boost, "canceled", status)
+		if status == "filled" {
+			raw = stateReplace(raw, `"filled_quantity":1,"remaining_quantity":2`, `"filled_quantity":3,"remaining_quantity":0`)
+		}
+		examples = append(examples, raw)
+	}
+	for _, kind := range []string{"withhold", "lapse", "retirement", "approval"} {
+		examples = append(examples, stateReplace(boost, `"kind":"plan"`, `"kind":"`+kind+`"`))
+	}
+	for _, reason := range []string{"negative-cash", "sell-retired"} {
+		examples = append(examples, strings.ReplaceAll(momentum, "cash-account-sold", reason))
+	}
+	for _, rule := range []string{"settled-cash", "total-cash"} {
+		raw := stateOtherCashRule(momentum, rule, `"margin"`)
+		examples = append(examples, stateReplace(raw, `"skip_reason":"negative-cash"`, `"skip_reason":null`))
+	}
+	return examples
+}
+
+func stateAt(raw, path, value string) string {
+	for _, s := range stateSpans(raw) {
+		if s.path == path {
+			return raw[:s.begin] + value + raw[s.end:]
+		}
+	}
+	panic("missing fixture path " + path)
+}
+
+func stateReplacementTests(t *testing.T, boost, momentum string) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		start := stateExample(strategy, true, false)
+		for _, path := range []string{"standing", "book", "cash_account"} {
+			if strategy == "boost" && path == "cash_account" {
+				continue
+			}
+			t.Run("presence/completeStart/"+strategy+"/"+path, func(t *testing.T) {
+				refuseBoth(t, stateAt(start, path, "[]"), path)
+			})
+		}
+		t.Run("presence/completeStart/"+strategy+"/partialBook", func(t *testing.T) {
+			refuseBoth(t, stateAt(start, "book", "["+stateInitialBook+"]"), "book")
+		})
+	}
+	for _, tc := range []struct{ path, value, want string }{
+		{"standing[0].kill_switch_engaged", "true", "engagement_id"},
+		{"standing[0].broker_read_at", "null", "broker_read_at"},
+		{"standing[0].broker_snapshot_id", "null", "broker_snapshot_id"},
+		{"cash_account[0].settlement.unsettled_proceeds_cents", "-1", "unsettled_proceeds_cents"},
+		{"strategy.momentum.buy_budget.settlement.unsettled_proceeds_cents", "-1", "unsettled_proceeds_cents"},
+	} {
+		t.Run("presence/conditional/"+tc.path, func(t *testing.T) {
+			refuseBoth(t, stateAt(momentum, tc.path, tc.value), tc.want)
+		})
+	}
+	for _, scale := range []string{"0", "10000"} {
+		const maxQuantity = "9223372036854775807"
+		order := stateAt(boost, "orders[0].quantity_scale", scale)
+		bound := stateAt(order, "orders[0].quantity", maxQuantity)
+		bound = stateAt(bound, "orders[0].filled_quantity", "9223372036854775806")
+		t.Run("values/orderBounds/"+scale, func(t *testing.T) {
+			stateRoundTrip(t, stateAt(bound, "orders[0].remaining_quantity", "1"))
+			stateRoundTrip(t, stateAt(order, "orders[0].remaining_quantity", "0"))
+		})
+		for _, tc := range []struct{ name, raw, path string }{
+			{"overfilled", stateAt(order, "orders[0].filled_quantity", "4"), "filled_quantity"},
+			{"excessRemaining", stateAt(order, "orders[0].remaining_quantity", "4"), "remaining_quantity"},
+			{"sum", stateAt(order, "orders[0].remaining_quantity", "3"), "remaining_quantity"},
+			{"overflow", bound, "remaining_quantity"},
+			{"filledEnd", stateAt(order, "orders[0].end.status", `"filled"`), "remaining_quantity"},
+		} {
+			t.Run("presence/conditional/"+scale+"/"+tc.name, func(t *testing.T) {
+				refuseBoth(t, tc.raw, "orders[0]."+tc.path)
+			})
+		}
+	}
+}
+
+func stateFillInputTests(t *testing.T, boost string) {
+	applied := stateWithReport(boost, "applied")
+	current := stateAt(stateAt(applied, "fills[0].input_sequence", "9"), "fills[0].input_id", `"input"`)
+	t.Run("values/fillInput/applied", func(t *testing.T) {
+		stateRoundTrip(t, current)
+		stateRoundTrip(t, applied)
+	})
+	for _, tc := range []struct{ name, raw, path string }{
+		{"future", stateAt(applied, "fills[0].input_sequence", "10"), "input_sequence"},
+		{"otherID", stateAt(applied, "fills[0].input_sequence", "9"), "input_id"},
+		{"otherSequence", stateAt(applied, "fills[0].input_id", `"input"`), "input_sequence"},
+		{"repeated", stateAt(current, "report", stateReport), "input_id"},
+		{"refused", stateAt(current, "report", stateWithReport(stateReport, "refused")), "input_id"},
+		{"noReport", stateAt(stateAt(current, "report", "null"), "input_type", `"market.bar.completed"`), "input_id"},
+		{"lifecycle", stateAt(current, "input_type", `"execution.order.lifecycle"`), "input_id"},
+	} {
+		t.Run("values/fillInput/"+tc.name, func(t *testing.T) {
+			refuseBoth(t, tc.raw, "fills[0]."+tc.path)
+		})
+	}
+}
+
+// ADR 0030 §§2, 4 keep application order and scope identities to their run.
+func stateHistoryTests(t *testing.T, boost string) {
+	for _, path := range []string{"book[0].window_fills", "book[0].fills_through_basis"} {
+		history := func(first, second string) string {
+			return stateAt(boost, path, "["+first+","+second+"]")
+		}
+		prior, local := statePriorFillRef, stateLocalFillRef
+		for _, source := range []struct{ name, ref string }{{"prior", prior}, {"local", local}} {
+			ref := source.ref
+			t.Run("values/fillReference/"+path+"/"+source.name+"/duplicate", func(t *testing.T) {
+				refuseBoth(t, history(ref, ref), path+"[1]")
+			})
+			t.Run("values/fillReference/"+path+"/"+source.name+"/conflict", func(t *testing.T) {
+				other := stateAt(ref, "input_id", `"other"`)
+				other = stateAt(other, "input_sequence", "8")
+				refuseBoth(t, history(ref, other), path+"[1]")
+			})
+		}
+		t.Run("values/fillReference/"+path+"/distinctRuns", func(t *testing.T) {
+			stateRoundTrip(t, history(prior, stateReplace(prior, "prior", "other")))
+			stateRoundTrip(t, history(prior, stateAt(prior, "follow_approval", "null")))
+		})
+	}
+	t.Run("values/undecidedReleaseOrder", func(t *testing.T) {
+		const ids = "strategy.boost.undecided_order_ids"
+		raw := stateAt(boost, ids, `["z","a"]`)
+		raw = stateAt(raw, "strategy.boost.rejected_order_ids", `["m"]`)
+		raw = stateAt(raw, "strategy.boost.rejection_count", "1")
+		raw = stateAt(raw, "strategy.boost.buy_stop", "false")
+		raw = stateWithReport(raw, "applied")
+		raw = stateAt(raw, "input_type", `"execution.order.lifecycle"`)
+		raw = stateAt(raw, "fills", "[]")
+		raw = stateAt(raw, "report.execution_id", "null")
+		raw = stateAt(raw, "report.client_order_ids", `["m"]`)
+		stateRoundTrip(t, raw)
+		refuseBoth(t, stateAt(raw, ids, `["z","a","z"]`), ids+"[2]")
+		// A late acceptance of z leaves the intervening rejection of m (ADR 0030 §§2, 4).
+		later := stateAt(raw, ids, `["a"]`)
+		later = stateAt(later, "report.client_order_ids", `["z"]`)
+		later = stateAt(later, "previous_state_id", `"account-state:9"`)
+		later = stateAt(later, "input_sequence", "11")
+		later = stateAt(later, "input_id", `"late-acceptance"`)
+		stateRoundTrip(t, later)
+	})
+}
+
+func stateTimestampTests(t *testing.T, boost, momentum string) {
+	const (
+		zero     = `"0001-01-01T00:00:00Z"`
+		fraction = `"2000-01-01T01:02:03.123456789-05:00"`
+		decision = "strategy.momentum.rebalance.decision_time"
+	)
+	for _, path := range []string{
+		"orders[0].end.ended_at", "orders[0].first_acknowledgement.at", decision,
+		"standing[0].broker_read_at", "sales[0].waiting.alarm_time", "book[0].cutoff",
+		"strategy.momentum.buy_budget.cutoff", "strategy.momentum.buy_budget.settlement.snapshot_as_of",
+		"cash_account[0].settlement.snapshot_as_of", "fills[0].filled_at",
+	} {
+		t.Run("values/requiredTime/"+path, func(t *testing.T) {
+			raw := momentum
+			if path == "fills[0].filled_at" {
+				raw = boost
+			}
+			refuseBoth(t, stateAt(raw, path, zero), path)
+		})
+		t.Run("values/precision/"+path, func(t *testing.T) {
+			raw := stateAt(momentum, path, fraction)
+			switch path {
+			case "orders[0].end.ended_at", "orders[0].first_acknowledgement.at", decision:
+				stateRoundTrip(t, raw)
+			default:
+				refuseBoth(t, raw, path)
+			}
+		})
+	}
+	t.Run("values/unknownFillTime", func(t *testing.T) {
+		unknown := stateAt(momentum, "fills[0].filled_at", zero)
+		stateRoundTrip(t, unknown)
+		stateRoundTrip(t, stateAt(stateAt(unknown, "cash_account", "[]"), "strategy.momentum.buy_budget", "null"))
+		other := stateOtherCashRule(momentum, "total-cash", `"margin"`)
+		other = stateAt(other, "strategy.momentum.buy_budget.skip_reason", "null")
+		for _, tc := range []struct{ path, empty string }{
+			{"cash_account", "[]"},
+			{"strategy.momentum.buy_budget", "null"},
+		} {
+			t.Run(tc.path, func(t *testing.T) {
+				raw := stateAt(other, tc.path, tc.empty)
+				stateRoundTrip(t, raw)
+				refuseBoth(t, stateAt(raw, "fills[0].filled_at", zero), "fills[0].filled_at")
+			})
+		}
+	})
+	t.Run("values/approvalCutoff", func(t *testing.T) {
+		raw := stateAt(momentum, "book[0].snapshot_id", "null")
+		raw = stateAt(raw, "book[0].reconciliation_input_id", "null")
+		stateRoundTrip(t, stateAt(raw, "book[0].cutoff", fraction))
+	})
+	for _, bad := range []string{"00:00:00+00:60", "00:00:00-24:00", "0:00:00Z", "00:00:00.1234567891Z", "00:00:00,1Z", "25:00:00Z"} {
+		t.Run("strict/timestamp/"+bad, func(t *testing.T) {
+			refuseState(t, stateAt(momentum, decision, `"2000-01-01T`+bad+`"`), decision)
+		})
+	}
 }

@@ -87,7 +87,7 @@ Origin.approval_link
 Origin.earlier_group
   log_id commit_sequence record_hash
 pending_cash[]
-  reconciliation_input_id original_sequence currency residual_cents closed settlement_result_id?
+  reconciliation_input_id reconciliation_id original_sequence currency residual_cents closed settlement_result_id?
 
 Budget
   decision_id snapshot_id snapshot_sequence cutoff currency cash_rule total_cash? settled_cash?
@@ -108,26 +108,41 @@ Position
 - A null predecessor goes with a populated start. Only `accepted` names
   an approval. Both `dry` and `required-approval-not-accepted` have a null
   approval ID. The latter supplies no usable starting state.
+  Every start includes one standing entry, all three book bases and,
+  for Momentum, one cash account entry. An engaged switch names its
+  engagement. The broker snapshot ID and read time appear together.
 - The original report stays in its input. A repeat names the original
   input and a refusal names the refusal decision. Possible venue naming
   is separate from affected orders. A null end means open. A null
   working sell quantity means unknown. Order quantities share one scale.
-- Empty replacement lists change nothing. Keys increase strictly by
-  client order ID for orders and releases, instrument for working sells
+  Filled and remaining units together cannot exceed the release. A filled
+  order has zero remaining units. Only an applied fill may name this input
+  as its execution source. Earlier fills retain their input ID and sequence.
+- After the start, empty replacement lists change nothing. Keys increase
+  strictly by client order ID for orders and releases, instrument for working sells
   and positions, (account, fill ID) for fills, account for standing and
   cash accounts, (tag ID, instrument) for sales, order ID for assignments,
   decision ID for outcomes, basis for books and reconciliation input ID
-  for pending cash. Tag kind identifies an incident, switch engagement
-  or alarm. It never changes the sale key.
-- String lists are strictly increasing sets except for rejection history
-  and intervening cashless snapshots. Keep those, sale evidence, skipped
-  buys, both fill histories and budget commitments in recorded order.
+  for pending cash. The separate `reconciliation_id` identifies the
+  reconciliation that reported the residual. Tag kind identifies an
+  incident, switch engagement or alarm. It never changes the sale key.
+- Boost's undecided order IDs are unique and stay in release order.
+  Other string lists are strictly increasing sets except for rejection
+  history and intervening cashless snapshots. Keep those, sale evidence,
+  skipped buys, both fill histories and budget commitments in recorded order.
 - The gate, daily comparison and cumulative comparison use separate
   `gate`, `daily` and `cumulative` entries. Each fill reference points
-  to the counted execution with its original time. A cross-run reference
+  to the counted execution with its original time. A run's fill ID can
+  appear only once within each history. A cross-run reference
   always names both the approval link and the earlier committed group.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale
   10000. Fields ending in `_cents` are integer cents. Other monetary
-  figures retain the engine's finite dollar values. Times use RFC 3339.
-  Only `cash-account` carries settlement details. Before the first
-  reading, both proceeds and the snapshot time can be null.
+  figures retain the engine's finite dollar values. Only `cash-account`
+  carries settlement details. Unsettled proceeds are nonnegative.
+  Before the first reading, both proceeds and the snapshot time can be null.
+- Times use RFC 3339 with up to nine fractional digits. Broker reads,
+  alarms, executions and snapshot or reconciliation cutoffs use whole
+  seconds. Approval cutoffs can retain finer precision. A stated time
+  must be nonzero except for Momentum's unknown fill time under
+  `cash-account`, which counts inside the settlement window. When a later
+  record omits the unchanged rule, checking it requires the earlier records.

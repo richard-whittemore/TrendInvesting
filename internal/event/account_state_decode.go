@@ -7,9 +7,14 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// stateTimestamp checks RFC 3339 widths, decimal point, precision and offset
+// before time.Time can normalize them (ADR 0030 §4). Go checks the calendar.
+var stateTimestamp = regexp.MustCompile(`^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])"$`)
 
 // DecodeAccountState reads exactly one complete v1 decision (ADR 0030 §§2, 4,
 // 8). Dispatch precedes parsing even without an envelope. A failed read
@@ -52,6 +57,9 @@ func readStateValue(d *json.Decoder, v reflect.Value, path string, conditional b
 		}
 		if err := refuseRewrittenText(raw); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
+		}
+		if t == reflect.TypeFor[time.Time]() && !bytes.Equal(raw, []byte("null")) && !stateTimestamp.Match(raw) {
+			return fmt.Errorf("%s: expected an RFC 3339 timestamp with at most nanosecond precision", path)
 		}
 		if err := json.Unmarshal(raw, v.Addr().Interface()); err != nil {
 			return fmt.Errorf("%s: %w", path, err)

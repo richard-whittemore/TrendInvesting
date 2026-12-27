@@ -55,8 +55,11 @@ type StateFillReference struct {
 	FollowApproval *StateOrigin `json:"follow_approval"`
 }
 
+// StatePendingCash identifies the residual separately from the input
+// that keys its replacement and eventual settlement (ADR 0030 §2).
 type StatePendingCash struct {
 	ReconciliationInputID string  `json:"reconciliation_input_id"`
+	ReconciliationID      string  `json:"reconciliation_id"`
 	OriginalSequence      uint64  `json:"original_sequence"`
 	Currency              string  `json:"currency"`
 	ResidualCents         int64   `json:"residual_cents"`

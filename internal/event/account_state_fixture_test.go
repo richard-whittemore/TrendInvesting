@@ -30,14 +30,15 @@ const (
  "margin_level":"urgent","alarm_id":"alarm","margin_record_id":"margin","broker_snapshot_id":"reading","broker_read_at":"2000-01-01T00:00:00Z"}`
 	stateSale = `{"tag_id":"a","tag_kind":"incident","instrument_id":"x","trigger":"exit","attempted":false,"attempt_number":1,"client_order_id":"a",
  "retired_count":0,"evidence":[{"kind":"plan","record_id":"plan"}],"waiting":{"alarm_time":"2000-01-01T00:00:00Z","qualifying_reading_followed":false}}`
-	statePosition = `{"instrument_id":"x","quantity":1,"quantity_scale":0}`
-	stateHistory  = `[{"account_id":"joint","fill_id":"z","input_id":"first","input_sequence":7,"follow_approval":` + stateOrigin + `},
- {"account_id":"joint","fill_id":"a","input_id":"second","input_sequence":7,"follow_approval":null}]`
-	stateBook = `{"basis":"daily","source_id":"source","source_sequence":7,"cutoff":"2000-01-01T00:00:00Z","currency":"USD","positions":[` + statePosition + `],
+	statePosition     = `{"instrument_id":"x","quantity":1,"quantity_scale":0}`
+	statePriorFillRef = `{"account_id":"joint","fill_id":"z","input_id":"first","input_sequence":7,"follow_approval":` + stateOrigin + `}`
+	stateLocalFillRef = `{"account_id":"joint","fill_id":"a","input_id":"second","input_sequence":7,"follow_approval":null}`
+	stateHistory      = "[" + statePriorFillRef + "," + stateLocalFillRef + "]"
+	stateBook         = `{"basis":"daily","source_id":"source","source_sequence":7,"cutoff":"2000-01-01T00:00:00Z","currency":"USD","positions":[` + statePosition + `],
  "snapshot_id":"snapshot","reconciliation_input_id":"recon","total_cash_read":true,"total_cash":0,"settled_cash":null,
  "follow_approval":` + stateOrigin + `,"uses_daily_basis":false,"intervening_cashless_snapshot_ids":["z","a"],
  "fills_through_basis":` + stateHistory + `,"window_fills":` + stateHistory + `}`
-	statePending   = `{"reconciliation_input_id":"recon","original_sequence":7,"currency":"USD","residual_cents":-1,"closed":false,"settlement_result_id":null}`
+	statePending   = `{"reconciliation_input_id":"recon","reconciliation_id":"difference","original_sequence":7,"currency":"USD","residual_cents":-1,"closed":false,"settlement_result_id":null}`
 	stateBoost     = `{"boost":{"latched":false,"watched_order_id":"a","undecided_order_ids":["a","b"],"rejection_count":2,"rejected_order_ids":["b","a"],"buy_stop":true}}`
 	stateSkip      = `{"reason":"cash-account-sold","skipped_buys":[{"client_order_id":"a","skip_decision_id":"skipped"}]}`
 	stateRebalance = `{"decision_id":"decision","decision_time":"2000-01-01T00:00:00Z","carried":true,"follow_approval":` + stateOrigin + `,"phase":"sells-working",

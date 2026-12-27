@@ -180,7 +180,7 @@ type StateStrategy struct {
 type StateBoost struct {
 	Latched           bool     `json:"latched"`
 	WatchedOrderID    *string  `json:"watched_order_id"`
-	UndecidedOrderIDs []string `json:"undecided_order_ids"`
+	UndecidedOrderIDs []string `json:"undecided_order_ids" order:"recorded"`
 	RejectionCount    uint64   `json:"rejection_count"`
 	RejectedOrderIDs  []string `json:"rejected_order_ids" order:"recorded"`
 	BuyStop           bool     `json:"buy_stop"`
