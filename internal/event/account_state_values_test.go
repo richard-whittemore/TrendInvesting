@@ -568,11 +568,15 @@ func stateHistoryTests(t *testing.T, boost string) {
 		t.Run("values/fillReference/"+path+"/local/reusedInput", func(t *testing.T) {
 			refuseBoth(t, otherFill, path+"[1].fill_id")
 		})
+		differentSequence := stateAt(otherFill, path+"[1].input_sequence", "5")
+		t.Run("values/fillReference/"+path+"/local/reusedInputDifferentSequence", func(t *testing.T) {
+			refuseBoth(t, differentSequence, path+"[1].fill_id")
+		})
 		t.Run("values/fillReference/"+path+"/prior/sameInput", func(t *testing.T) {
 			stateRoundTrip(t, stateAt(otherFill, path+"[1].follow_approval", stateOrigin))
 		})
 		t.Run("values/fillReference/"+path+"/local/unchanged", func(t *testing.T) {
-			stateRoundTrip(t, stateAt(otherFill, path+"[1].input_id", `"other"`))
+			stateRoundTrip(t, stateAt(differentSequence, path+"[1].input_id", `"other"`))
 		})
 		for _, tc := range []struct{ name, raw, ref string }{
 			{"marketBar", stateAt(stateAt(boost, "report", "null"), "input_type", `"market.bar.completed"`), matching},

@@ -287,7 +287,7 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 				// Unchanged fills can be absent, but one input counts
 				// only one execution in this run (ADR 0030 §2).
 				for j, f := range p.Fills {
-					if s.InputID == f.InputID && s.InputSequence == f.InputSequence {
+					if s.InputID == f.InputID {
 						return fmt.Errorf("%s.fill_id must match fills[%d].fill_id for the same input", path, j)
 					}
 				}

@@ -144,8 +144,9 @@ Position
   names a fill ID in this record's `fills`, its `input_id` and
   `input_sequence` must match that fill. A reference may name an
   unchanged fill omitted from `fills`. The codec refuses such a same-run
-  reference if its (`input_id`, `input_sequence`) pair belongs to a fill
-  in this record, because one input counts only one execution (ADR 0030 §2).
+  reference if it reuses any recorded fill's `input_id`, even at a different
+  sequence, because one input counts only one execution (ADR 0030 §2).
+  A matching sequence alone does not trigger this check.
   A cross-run reference names both the approval link and the earlier
   committed group and uses that run's sequences.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale
