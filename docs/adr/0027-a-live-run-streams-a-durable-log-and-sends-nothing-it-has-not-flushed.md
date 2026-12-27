@@ -789,3 +789,51 @@ This also corrects the note above. It says the log's silence about a refusal
 "holds for a refused approval only". In fact only the four report types named
 there are marked: any other input the engine refuses, an approval among them, is
 in the log with no mark.
+
+## Note (2026-12-26, stricter, fail closed; ratified by the supervisor): a refused broker snapshot or reconciliation stops the run
+
+This only makes things stricter. No trading rule, size or setting changes.
+
+- **Two more marked inputs.** From target-weight rules 1.46.0 a broker snapshot
+  or reconciliation the engine refuses is followed by a `strategy.input.refused`
+  version 1 record, as a refused fill is (`event.RecordsRefusal`).
+- **Every such refusal stops the run.** The engine returns a
+  `ProcessingFailedError` with `Refused` true (`event.RefusalStopsRun`). It
+  applies no later input and exits with an error for a person to investigate
+  (see the restart manual, "When the engine refuses a broker snapshot or
+  reconciliation").
+- **An ambiguous payload stops the run too.** From target-weight rules 1.50.0
+  (Momentum's rules, 1.51.0) so does any of the six input types with a payload
+  that repeats a key, states a key outside ASCII, or nests deeper than
+  `event.LivePayloadKeyDepth`, at any depth (`event.RefuseAmbiguousPayload`).
+  Rules 1.49.0 refused only a top-level repeat in a broker snapshot or
+  reconciliation. A fill or lifecycle report so refused still names the orders
+  it may be about. The mark of a too-deep payload is never durable: the recording
+  fails and the run stops on that failure.
+- **What it corrects.** The two notes of 2026-12-17 name only four report types
+  (a fill, an order status, a retirement and a clearance). Six input types are
+  marked, and a refusal of the two added here stops the run. So does an
+  ambiguous payload of any of the six, from the rules above.
+- **No state record.** Once ADR 0030's state record exists, a refusal that stops
+  the run writes none. Every state reader then stops as on a processing failure
+  (ADR 0030, section 3).
+
+## Note (2026-12-26, owner decision): the state record joins every group
+
+*Accepted by the owner on 2026-12-26 with ADR 0030 (its §7, decision 2).
+It amends the "An order's lifecycle state is read from the log" bullet of
+the 2026-10-17 amendment, whose text is kept.*
+
+- **One more record in every group.** That bullet says no new record type
+  is needed. Once ADR 0030's state record is installed, the engine also
+  writes it into the group of every input after configuration, last in
+  the group. A
+  processing failure and a refusal that stops the run write none (ADR
+  0030, sections 1 and 3).
+- **The reply is unchanged.** The state record is filtered out of the
+  reply in one place, on first delivery and on re-delivery, so the reply
+  is byte-identical to the reply without it. The committed group stays
+  whole. The adapter's obligations do not change.
+- **The lifecycle states keep their definitions.** *Committed*,
+  *released* and *acknowledged* are read as that bullet says. Which
+  readers move to the state record is decided in ADR 0030, section 5.
