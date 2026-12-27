@@ -20,8 +20,10 @@ type AccountStateWriter interface {
 }
 
 // missingAccountState checks the required end of this group before append
-// (ADR 0030 §§1, 3). The input and Apply error determine what is required,
-// independently of the decisions that survived stamping.
+// (ADR 0030 §§1, 3). It checks for a required final state but does not
+// count state decisions to enforce §1's exactly-one rule. The input and
+// Apply error determine what is required, independently of the decisions
+// that survived stamping.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -43,7 +45,8 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	var missingMark, missingState error
 	if applyErr != nil && event.RecordsRefusal(in.Type) &&
 		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, applyErr, hasState)) {
-		missingMark = fmt.Errorf("journal: event %s at input %d is missing its own version 1 %s mark immediately before the final state",
+		missingMark = fmt.Errorf("journal: event %s at input %d has no valid %s mark. An ordinary refusal needs its own version 1 mark "+
+			"immediately before the final state, with the exact error text from Apply as its reason",
 			in.ID, in.Sequence, event.InputRefusedEventType)
 	}
 	if !hasState {

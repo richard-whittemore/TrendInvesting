@@ -1012,19 +1012,26 @@ The installed engine does not yet write [account state decisions](../account-sta
 In tests, a handler can declare before the first input that it writes
 account state. The opening configuration stands alone. From the second
 input on, a success or an ordinary error must end with an account state
-decision. An engine state decision alone does
-not count ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
+decision. An engine state decision alone does not count. The recorder
+checks the last decision. The read-only helper described below checks
+for a second account state in the group
+([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
-mark immediately before the final state. The handler must return exactly
-the error whose text the mark records. A refused broker snapshot or
-reconciliation, a refusal that stops the run, and a failure after counting
-a report remain exempt from this state check.
+mark immediately before the final state. The mark must name the refused
+input's ID and type. Its reason must match the error text returned by
+`Apply` exactly. A refused broker snapshot or reconciliation, a refusal
+that stops the run, and a failure after counting a report remain exempt
+from this state check.
 
-If a required state or mark is missing, or the mark is misplaced or does
-not match, the durable recorder names the input and the unmet requirement.
-It stops before writing the group or returning any decisions. It keeps
+If the required final state is missing or the required mark is missing,
+misplaced or invalid, the durable recorder names the input and the unmet
+requirement. Without a final state, it checks only the surviving mark's
+envelope type, version and ID. If any of those are wrong, it reports both
+the invalid mark and the missing state.
+
+The recorder stops before writing the group or returning any decisions. It keeps
 the input and valid decisions for the end-of-run journal. On resume, even
 a matching omission stops replay. Only earlier groups reach the new log.
 

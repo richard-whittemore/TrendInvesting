@@ -82,8 +82,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a handler can opt in to a check that stops the durable recorder before
   commit if a required final account state is missing. For an ordinary
-  refusal, the recorder also requires that input's version 1 mark with
-  the exact error text immediately before the final state.
+  refusal, that input's version 1 mark must immediately precede the final
+  state and record the exact error text returned by `Apply`. The recorder
+  checks this on resume too.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
