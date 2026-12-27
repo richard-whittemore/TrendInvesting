@@ -470,6 +470,14 @@ func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
 			t.Errorf("key %q, body %q: want the alias masked, got %q", tc.key, tc.body, got)
 		}
 	}
+	// A span masked for a known account ends a word too, so the alias
+	// written right against it is masked, whichever comes first.
+	for _, body := range []string{"u12345670000007", "0000007u1234567", "X12345670000007"} {
+		a := report.Alert{AccountID: "u1234567", Key: "status:boost", Body: body}
+		if got := phoneCopy(a, "0000007", "X1234567").Body; strings.ContainsAny(got, "0123456789") {
+			t.Errorf("body %q: want every account and the alias masked, got %q", body, got)
+		}
+	}
 }
 
 // Non-ASCII text before a known account keeps every byte offset, so the
