@@ -140,6 +140,9 @@ Position
   sequence requires a match on both.
   A same-run reference to the current input must match the fill ID
   of that input's applied execution in `fills`.
+  If a same-run reference in `window_fills` or `fills_through_basis`
+  names a fill ID in this record's `fills`, its `input_id` and
+  `input_sequence` must match that fill.
   A cross-run reference names both the approval link and the earlier
   committed group and uses that run's sequences.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale
