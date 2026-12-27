@@ -1020,14 +1020,17 @@ Before writing a group that needs a final state, the recorder reads each
 account state using the version on that decision. This includes a successful
 broker snapshot, an ordinary refusal and a second configuration that the
 engine rejects. Only version 1 is supported. For example, an empty orders
-list is valid, but `null` is not.
+list is valid, but `null` is not. The recorder checks the original JSON
+bytes for missing or repeated keys, so even a dry run's `start` object
+must include `"accepted_approval_id": null` exactly once.
 
 If a state cannot be read, the error names the input, the decision's
 position (counting from zero) and the reason. The recorder keeps any
 original error from `Apply`. Nothing from the group reaches the durable
 log or the caller. When all the envelopes are valid, the original run's
 journal keeps the whole group, including the unreadable state and any
-earlier order release or refusal mark.
+earlier order release or refusal mark. If a key appears twice, the journal
+keeps both copies and the journal reader refuses the file.
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal

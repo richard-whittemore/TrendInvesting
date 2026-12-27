@@ -82,8 +82,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a handler can opt in to checks that stop the durable recorder before
   commit if a required final account state is missing. In every group
-  that needs a final state, the recorder reads each account state using
-  its own recorded version. An invalid payload or unsupported version
+  that needs a final state, the recorder checks each account state's
+  original JSON bytes against its recorded version. It rejects repeated
+  keys and missing required fields, even when their value would be
+  `null`. An invalid payload or unsupported version
   stops the whole group before any order can be released. The journal
   keeps the unreadable state as evidence. These checks also apply after
   a successful broker snapshot or reconciliation. A plain error alone does
