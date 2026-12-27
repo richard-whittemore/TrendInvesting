@@ -81,9 +81,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   from it; there is no database.
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a handler can opt in to a check that stops the durable recorder before
-  commit if a required final account state is missing. For an ordinary
-  refusal, that input's version 1 mark must immediately precede the final
-  state and record the exact error text returned by `Apply`. For inputs
+  commit if a required final account state is missing. This includes
+  cases where the engine applies a broker snapshot or reconciliation
+  successfully but cannot build the state. A plain error alone does
+  not establish a refusal. For an ordinary refusal, the input's version 1
+  mark must immediately precede the final state and record the exact
+  error text returned by `Apply`. For inputs
   that record refusals, the last decision must be the input's version 1
   mark if a refusal stops the run, or its version 2 mark if the engine
   counted the input and then failed. Neither group may contain an earlier
