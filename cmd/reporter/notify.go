@@ -715,6 +715,34 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// every byte offset; strings.ToUpper can change the length of non-ASCII
 	// text and so must not be used here.
 	var upperText string
+	// aliasEdge marks where a word starts or ends for an alias: the word
+	// edges every pass uses, including the end of a parsed Go escape, plus
+	// the start, end and every offset inside each extra literal occurrence,
+	// which ends a word as the redaction marker would ("Account numbers on
+	// the phone").
+	var aliasEdge []bool
+	aliasEdges := func() []bool {
+		if aliasEdge == nil {
+			aliasEdge = wordEdges(text)
+			// A running count of covering occurrences keeps this linear even
+			// when a literal matches at every position.
+			delta := make([]int, len(text)+2)
+			for _, literal := range extra {
+				if literal != "" && len(literal) <= len(text) {
+					matchAccountLiteral(text, literal, func(start, end int) {
+						delta[start]++
+						delta[end+1]--
+					})
+				}
+			}
+			for i, open := 0, 0; i <= len(text); i++ {
+				if open += delta[i]; open > 0 {
+					aliasEdge[i] = true
+				}
+			}
+		}
+		return aliasEdge
+	}
 	for _, id := range accounts {
 		// A configured ID with the shape of a broker account number is
 		// masked wherever it appears, inside words too. Any other configured
@@ -734,8 +762,9 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			matchAccountLiteral(upperText, upperID, record)
 			continue
 		}
+		edge := aliasEdges()
 		matchAccountLiteral(upperText, upperID, func(start, end int) {
-			if (start == 0 || !isWordByte(text[start-1])) && (end == len(text) || !isWordByte(text[end])) {
+			if edge[start] && edge[end] {
 				record(start, end)
 			}
 		})

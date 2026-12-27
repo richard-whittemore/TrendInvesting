@@ -458,6 +458,18 @@ func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
 			t.Errorf("%q: want %q, got %q", tc.text, tc.want, got.Body)
 		}
 	}
+	// The end of a parsed Go escape and each occurrence of a redacted key end
+	// a word too, as for account numbers, so the alias written right beside
+	// one is masked.
+	for _, tc := range []struct{ key, body string }{
+		{"status:boost", `bad\n0000007`},
+		{"x:U1234567:x", "x:U1234567:x0000007"},
+		{"x:U1234567:x", "0000007x:U1234567:x"},
+	} {
+		if got := phoneCopy(report.Alert{Key: tc.key, Body: tc.body}, "0000007").Body; strings.Contains(got, "0000007") {
+			t.Errorf("key %q, body %q: want the alias masked, got %q", tc.key, tc.body, got)
+		}
+	}
 }
 
 // Non-ASCII text before a known account keeps every byte offset, so the
@@ -467,6 +479,9 @@ func TestPhoneMasksKnownAccountAfterNonASCII(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"\u00e9t\u00e9 xU0000001y", "\u00e9t\u00e9 x[redacted]y"},
 		{"\u0130\u0130 xu0000001y", "\u0130\u0130 x[redacted]y"},
+		// strings.ToUpper turns each two-byte long s into a one-byte S, so
+		// only an offset-keeping upper-casing masks the right bytes here.
+		{"\u017f\u017f xu0000001y", "\u017f\u017f x[redacted]y"},
 	} {
 		text, _ := strconv.Unquote(`"` + tc.text + `"`)
 		want, _ := strconv.Unquote(`"` + tc.want + `"`)
