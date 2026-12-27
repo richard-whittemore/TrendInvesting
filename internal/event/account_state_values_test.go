@@ -499,7 +499,7 @@ func stateFillInputTests(t *testing.T, boost string) {
 	t.Run("values/fillInput/applied", func(t *testing.T) {
 		stateRoundTrip(t, current)
 		stateRoundTrip(t, stateAt(current, "report.execution_id", "null"))
-		earlier := stateAt(stateFill, "fill_id", `"a"`)
+		earlier := stateAt(stateAt(stateFill, "fill_id", `"a"`), "input_id", `"second"`)
 		stateRoundTrip(t, stateAt(current, "fills", "["+earlier+","+stateCurrentFill()+"]"))
 	})
 	t.Run("values/fillInput/empty", func(t *testing.T) {
@@ -513,7 +513,7 @@ func stateFillInputTests(t *testing.T, boost string) {
 	})
 	t.Run("values/fillInput/twoCurrent", func(t *testing.T) {
 		raw := stateAt(current, "report.execution_id", "null")
-		first := stateAt(stateCurrentFill(), "fill_id", `"a"`)
+		first := stateAt(stateCurrentFill(), "fill_id", `"b"`)
 		refuseBoth(t, stateAt(raw, "fills", "["+first+","+stateCurrentFill()+"]"), "fills[1].input_id")
 	})
 	for _, tc := range []struct{ name, raw, path string }{
@@ -533,6 +533,9 @@ func stateFillInputTests(t *testing.T, boost string) {
 
 // ADR 0030 §§2, 4 keep application order and scope identities to their run.
 func stateHistoryTests(t *testing.T, boost string) {
+	first := stateAt(stateAt(stateFill, "fill_id", `"a"`), "input_id", `"second"`)
+	last := stateAt(stateFill, "input_sequence", "8")
+	twoFills := stateAt(strings.ReplaceAll(boost, stateHistory, "[]"), "fills", "["+first+","+last+"]")
 	for _, path := range []string{"book[0].window_fills", "book[0].fills_through_basis"} {
 		history := func(first, second string) string {
 			return stateAt(boost, path, "["+first+","+second+"]")
@@ -542,6 +545,38 @@ func stateHistoryTests(t *testing.T, boost string) {
 		matching := stateAt(current, "fill_id", `"z"`)
 		t.Run("values/fillReference/"+path+"/local/current", func(t *testing.T) {
 			stateRoundTrip(t, stateAt(stateAppliedFill(boost), path, "["+matching+"]"))
+		})
+		earlier := stateAt(local, "fill_id", `"z"`)
+		original := stateAt(earlier, "input_id", `"original"`)
+		t.Run("values/fillReference/"+path+"/local/appliedAsEarlier", func(t *testing.T) {
+			refuseBoth(t, stateAt(stateAppliedFill(boost), path, "["+earlier+"]"), path+"[0].input_id")
+		})
+		t.Run("values/fillReference/"+path+"/local/fillInputID", func(t *testing.T) {
+			refuseBoth(t, history(prior, earlier), path+"[1].input_id")
+		})
+		t.Run("values/fillReference/"+path+"/local/fillInputSequence", func(t *testing.T) {
+			refuseBoth(t, history(prior, stateAt(original, "input_sequence", "8")), path+"[1].input_sequence")
+		})
+		lastRef := stateAt(original, "input_sequence", "8")
+		for _, tc := range []struct{ name, ref string }{{"first", local}, {"last", lastRef}} {
+			t.Run("values/fillReference/"+path+"/local/fillInputID/"+tc.name, func(t *testing.T) {
+				wrong := stateAt(tc.ref, "input_id", `"other"`)
+				refuseBoth(t, stateAt(twoFills, path, "["+wrong+"]"), path+"[0].input_id")
+			})
+		}
+		otherFill := stateAt(twoFills, path, "["+local+","+stateAt(lastRef, "fill_id", `"q"`)+"]")
+		t.Run("values/fillReference/"+path+"/local/reusedInput", func(t *testing.T) {
+			refuseBoth(t, otherFill, path+"[1].fill_id")
+		})
+		differentSequence := stateAt(otherFill, path+"[1].input_sequence", "5")
+		t.Run("values/fillReference/"+path+"/local/reusedInputDifferentSequence", func(t *testing.T) {
+			refuseBoth(t, differentSequence, path+"[1].fill_id")
+		})
+		t.Run("values/fillReference/"+path+"/prior/sameInput", func(t *testing.T) {
+			stateRoundTrip(t, stateAt(otherFill, path+"[1].follow_approval", stateOrigin))
+		})
+		t.Run("values/fillReference/"+path+"/local/unchanged", func(t *testing.T) {
+			stateRoundTrip(t, stateAt(differentSequence, path+"[1].input_id", `"other"`))
 		})
 		for _, tc := range []struct{ name, raw, ref string }{
 			{"marketBar", stateAt(stateAt(boost, "report", "null"), "input_type", `"market.bar.completed"`), matching},
@@ -574,10 +609,11 @@ func stateHistoryTests(t *testing.T, boost string) {
 			})
 		}
 		t.Run("values/fillReference/"+path+"/distinctRuns", func(t *testing.T) {
+			stateRoundTrip(t, history(stateAt(prior, "input_id", `"input"`), local))
 			stateRoundTrip(t, history(stateAt(prior, "input_sequence", "10"), local))
 			stateRoundTrip(t, history(stateAt(prior, "input_sequence", "9"), local))
 			stateRoundTrip(t, history(prior, stateReplace(prior, "prior", "other")))
-			stateRoundTrip(t, history(prior, stateAt(prior, "follow_approval", "null")))
+			stateRoundTrip(t, history(prior, original))
 		})
 	}
 	t.Run("values/undecidedReleaseOrder", func(t *testing.T) {

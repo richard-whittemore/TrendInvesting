@@ -275,10 +275,29 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 			if err := p.checkStateFillSequence(s.InputID, s.InputSequence, path); err != nil {
 				return err
 			}
-			if s.InputID == p.InputID && !slices.ContainsFunc(p.Fills, func(f StateFill) bool {
-				return f.InputID == p.InputID && f.FillID == s.FillID
-			}) {
+			// Fills precede the book and are already checked for one
+			// account and strictly increasing fill IDs (ADR 0030 §§2, 4).
+			i, found := slices.BinarySearchFunc(p.Fills, s.FillID, func(f StateFill, id string) int {
+				return strings.Compare(f.FillID, id)
+			})
+			if s.InputID == p.InputID && (!found || p.Fills[i].InputID != s.InputID) {
 				return fmt.Errorf("%s.fill_id may credit this input only with its applied execution", path)
+			}
+			if !found {
+				// Unchanged fills can be absent, but one input counts
+				// only one execution in this run (ADR 0030 §2).
+				for j, f := range p.Fills {
+					if s.InputID == f.InputID {
+						return fmt.Errorf("%s.fill_id must match fills[%d].fill_id for the same input", path, j)
+					}
+				}
+				return nil
+			}
+			if s.InputID != p.Fills[i].InputID {
+				return fmt.Errorf("%s.input_id must match fills[%d].input_id for the same fill_id", path, i)
+			}
+			if s.InputSequence != p.Fills[i].InputSequence {
+				return fmt.Errorf("%s.input_sequence must match fills[%d].input_sequence for the same fill_id", path, i)
 			}
 		}
 	case StateStanding:
