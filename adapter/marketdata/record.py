@@ -74,6 +74,21 @@ def _missing_dirs(directory):
     return out
 
 
+def make_dirs(directory):
+    """Creates ``directory`` and any missing folders on the way to it; returns those it created, innermost
+    first, for sync_parents (ADR 0018: a created directory is a name in its parent)."""
+    created = _missing_dirs(directory)
+    os.makedirs(directory, exist_ok=True)
+    return created
+
+
+def sync_parents(created):
+    """Syncs the parent of each directory in ``created`` (make_dirs's list), innermost first, so every
+    directory a write created survives a power cut as a name (ADR 0018, "The link is the commit point")."""
+    for c in created:
+        _sync_dir(os.path.dirname(c))
+
+
 def canonical(record):
     """The canonical JSON of a record or row: sorted keys, no spaces. The recording's digest is taken over it."""
     return json.dumps(record, sort_keys=True, separators=(",", ":"))
@@ -117,8 +132,7 @@ def write(directory, record):
     for chunk in _CANONICAL.iterencode(record):
         digest.update(chunk.encode())
     doc = {"sha256": digest.hexdigest(), "record": record}
-    created = _missing_dirs(directory)
-    os.makedirs(directory, exist_ok=True)
+    created = make_dirs(directory)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
@@ -135,8 +149,8 @@ def write(directory, record):
         raise
     removal = remove_temporary(tmp)
     try:
-        for d in [os.path.abspath(directory)] + [os.path.dirname(c) for c in created]:
-            _sync_dir(d)
+        _sync_dir(os.path.abspath(directory))
+        sync_parents(created)
     except OSError as e:
         raise NotDurable(final, e) from removal
     if removal is not None:
