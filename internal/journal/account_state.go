@@ -25,20 +25,30 @@ type AccountStateWriter interface {
 // survived stamping and both original errors. The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. Processing failures on
-// unmarked inputs are exempt. For groups requiring a final state this check
-// does not count earlier states to enforce §1's exactly-one rule.
+// unmarked inputs are exempt, but a nil processing failure is refused even
+// there (ADR 0030 §3). For groups requiring a final state this check does
+// not count earlier states to enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
 	}
 	in := group[0].Envelope
+	if err := walkProcessingFailures(applyErr, failureCheck(in, nil)); err != nil {
+		return err
+	}
 	if len(r.entries) == 0 && in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
 		return nil
 	}
 	var failed *event.ProcessingFailedError
-	if applyErr != nil && (errors.As(applyErr, &failed) || event.RefusalStopsRun(in.Type)) {
+	typed := errors.As(applyErr, &failed)
+	if applyErr != nil && (typed || event.RefusalStopsRun(in.Type)) {
 		if !event.RecordsRefusal(in.Type) {
 			return nil
+		}
+		if typed {
+			if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
+				return mismatch
+			}
 		}
 		return checkFatalGroup(group, failed, applyErr, stampErr)
 	}
@@ -65,6 +75,58 @@ func missingFinalState(in event.Envelope) error {
 	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
+// Before exemptions, check only for nil. On marked inputs all failures must
+// name the input and agree with the first on refusal (ADR 0030 §3).
+func failureCheck(in event.Envelope, first *event.ProcessingFailedError) func(*event.ProcessingFailedError) error {
+	return func(failed *event.ProcessingFailedError) error {
+		if failed == nil {
+			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+		}
+		if first == nil {
+			return nil
+		}
+		if failed.InputID != in.ID || failed.InputType != in.Type {
+			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
+				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
+		}
+		if failed.Refused != first.Refused {
+			return fmt.Errorf("journal: event %s at input %d has conflicting processing failure Refused flags", in.ID, in.Sequence)
+		}
+		return nil
+	}
+}
+
+// errors.As selects the first failure for the mark reason (ADR 0030 §3).
+func checkFailureInput(in event.Envelope, err error, first *event.ProcessingFailedError) error {
+	check := failureCheck(in, first)
+	if mismatch := check(first); mismatch != nil {
+		return mismatch
+	}
+	return walkProcessingFailures(err, check)
+}
+
+func walkProcessingFailures(err error, check func(*event.ProcessingFailedError) error) error {
+	pending := []error{err}
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		node := pending[last]
+		pending = pending[:last]
+		// Inspect this node before unwrapping it, including a typed nil.
+		switch e := any(node).(type) {
+		case *event.ProcessingFailedError:
+			if mismatch := check(e); mismatch != nil {
+				return mismatch
+			}
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() error }:
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, e.Unwrap()...)
+		}
+	}
+	return nil
+}
+
 // checkFatalGroup rejects a group unless its only mark is the input's
 // final decision with the original reason and no account state appears
 // anywhere (ADR 0030 §3). A stopping refusal keeps the refusal text and
@@ -76,10 +138,6 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
 	reason := applyErr
 	if failed != nil {
-		if failed.InputID != in.ID || failed.InputType != in.Type {
-			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
-				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
-		}
 		reason = failed
 		if !failed.Refused {
 			id, version = "input-processing-failed:"+in.ID, event.InputProcessingFailedVersion

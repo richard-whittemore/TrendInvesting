@@ -226,6 +226,8 @@ func RefusalMarkReason(input, mark Envelope) (string, error) {
 // ProcessingFailedError stops the driver after an unfinished update to the
 // books (ADR 0027, note of 2026-12-17) or a refused observation
 // (RefusalStopsRun). A driver that finds one applies nothing more.
+// The recorder retains even a typed nil when it fails closed (ADR 0030 §3).
+// Error and Unwrap must let callers report and inspect that rejection.
 type ProcessingFailedError struct {
 	InputID, InputType string
 	Err                error
@@ -233,10 +235,18 @@ type ProcessingFailedError struct {
 }
 
 func (e *ProcessingFailedError) Error() string {
+	if e == nil {
+		return "the engine's processing failure is nil, so its state needs investigation"
+	}
 	if e.Refused {
 		return fmt.Sprintf("the engine refused %s %s, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
 	}
 	return fmt.Sprintf("the engine counted %s %s and then failed, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
 }
 
-func (e *ProcessingFailedError) Unwrap() error { return e.Err }
+func (e *ProcessingFailedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
