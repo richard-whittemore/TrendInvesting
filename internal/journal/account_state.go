@@ -8,22 +8,25 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
-// AccountStateWriter opts a handler into the durable recorder's check
-// that each group ends with its required account state and, for an
-// ordinary refusal, the refusal mark immediately before it
-// (ADR 0030 §§1, 3). The outer handler must declare it when constructing
-// the recorder, including on resume. For an ordinary refusal with state,
-// the handler must return exactly the error whose text the mark records.
+// AccountStateWriter opts a handler into the durable recorder's state and
+// mark checks (ADR 0030 §§1, 3). The outer handler must declare it at
+// construction, including on resume. On marked inputs a ProcessingFailedError
+// must name the input's ID and type. A v1 mark must record the exact Apply
+// error text for an ordinary refusal with state or a plain stopping refusal,
+// and the ProcessingFailedError text for a typed stopping refusal. A counted
+// failure's v2 mark must record the underlying cause (ProcessingFailedError.Err).
 type AccountStateWriter interface {
 	replay.Handler
 	WritesAccountState()
 }
 
-// missingAccountState checks the required end of this group before append
-// (ADR 0030 §§1, 3). It checks for a required final state but does not
-// count state decisions to enforce §1's exactly-one rule. The input and
-// Apply error determine what is required, independently of the decisions
-// that survived stamping.
+// missingAccountState checks an opted-in handler's state and marks before
+// append (ADR 0030 §§1, 3). Pass the input followed by the decisions that
+// survived stamping and both original errors. The input and Apply error
+// determine the required outcome. A fatal group on a marked input must end
+// in its only mark and contain no account state. Processing failures on
+// unmarked inputs are exempt. For groups requiring a final state this check
+// does not count earlier states to enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -34,7 +37,10 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	}
 	var failed *event.ProcessingFailedError
 	if applyErr != nil && (errors.As(applyErr, &failed) || event.RefusalStopsRun(in.Type)) {
-		return nil
+		if !event.RecordsRefusal(in.Type) {
+			return nil
+		}
+		return checkFatalGroup(group, failed, applyErr, stampErr)
 	}
 	// A stamp error leaves only a prefix, even if it ends in state.
 	last := len(group) - 1
@@ -53,6 +59,51 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		missingState = fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 	}
 	return errors.Join(missingMark, missingState)
+}
+
+// checkFatalGroup rejects a group unless its only mark is the input's
+// final decision with the original reason and no account state appears
+// anywhere (ADR 0030 §3). A stopping refusal keeps the refusal text and
+// a counted failure keeps the underlying cause, even for a broker observation.
+// Pass the marked input first and preserve any stamp error. A stamped
+// prefix alone can never satisfy the check.
+func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyErr, stampErr error) error {
+	in := group[0].Envelope
+	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
+	reason := applyErr
+	if failed != nil {
+		if failed.InputID != in.ID || failed.InputType != in.Type {
+			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
+				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
+		}
+		reason = failed
+		if !failed.Refused {
+			id, version = "input-processing-failed:"+in.ID, event.InputProcessingFailedVersion
+			reason = failed.Err
+		}
+	}
+	last := len(group) - 1
+	mark := group[last].Envelope
+	var unexpected error
+	for i := 1; i <= last; i++ {
+		d := group[i].Envelope
+		extraMark := i < last && d.Type == event.InputRefusedEventType && mark.Type == event.InputRefusedEventType
+		if d.Type == event.AccountStateEventType || extraMark {
+			unexpected = fmt.Errorf("journal: event %s at input %d has unexpected %s decision %s",
+				in.ID, in.Sequence, d.Type, d.ID)
+			break
+		}
+	}
+	var validationErr error
+	if stampErr == nil && last > 0 && mark.Type == event.InputRefusedEventType && mark.SchemaVersion == version && mark.ID == id {
+		var got string
+		got, validationErr = event.RefusalMarkReason(in, mark)
+		if validationErr == nil && reason != nil && got == reason.Error() {
+			return unexpected
+		}
+	}
+	return errors.Join(unexpected, fmt.Errorf("journal: event %s at input %d is missing final %s version %d mark %s with its original reason",
+		in.ID, in.Sequence, event.InputRefusedEventType, version, id), validationErr)
 }
 
 // An ordinary refusal keeps its own version 1 mark and reason (ADR 0030 §3).

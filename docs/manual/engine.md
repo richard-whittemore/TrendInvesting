@@ -1021,18 +1021,32 @@ When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
 mark immediately before the final state. The mark must name the refused
 input's ID and type. Its reason must match the error text returned by
-`Apply` exactly. A refused broker snapshot or reconciliation, a refusal
-that stops the run, and a failure after counting a report remain exempt
-from this state check.
+`Apply` exactly.
 
-If the required final state is missing or the required mark is missing,
-misplaced or invalid, the durable recorder names the input and the unmet
-requirement. Without a final state, it checks only the surviving mark's
-envelope type, version and ID. If any of those are wrong, it reports both
-the invalid mark and the missing state.
+For those four reports, broker snapshots and reconciliations, two
+outcomes require exactly one mark as the **last decision** and no account
+state anywhere in the group. If the handler returns a
+`ProcessingFailedError`, its input ID and type must match the current input.
+
+- If a refusal stops the run, the input's version 1 mark records the
+  full refusal error. This includes a refused broker snapshot or
+  reconciliation even when the handler returns a plain error.
+- If the engine counted the input and then failed, the input's version 2
+  mark records `processing_failed` and the underlying cause.
+
+An order release or an engine state change may precede the mark. A second
+mark stops recording even if the two marks agree.
+
+The durable recorder names the input and the unmet requirement if a
+required final state is missing, a state appears where none is allowed,
+the error names another input, or a required mark is missing, repeated,
+misplaced or invalid. For an ordinary refusal missing its final state,
+it checks only the surviving mark's envelope type, version and ID. If any
+of those are wrong, it reports both the invalid mark and the missing state.
 
 The recorder stops before writing the group or returning any decisions. It keeps
-the input and valid decisions for the end-of-run journal. On resume, even
+the input and valid decisions for the end-of-run journal. Keep the error
+with that journal. Only the durable log proves a commit. On resume, even
 a matching omission stops replay. Only earlier groups reach the new log.
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
