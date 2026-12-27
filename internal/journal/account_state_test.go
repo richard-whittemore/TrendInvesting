@@ -1364,7 +1364,7 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 		}
 	}
 	location := fmt.Sprintf("journal: emission %d of event %s cannot be journalled: ", index, in.ID)
-	diagnostic := func(err error) bool {
+	diagnostic := func(err error, _ string) bool {
 		for _, branch := range branches {
 			if !errors.Is(err, branch) {
 				t.Errorf("lost application error %v in %v", branch, err)
@@ -1381,7 +1381,7 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 // leaves the entire stamped group as live evidence. Neither advances
 // the log, and resume keeps only the prior groups (ADR 0030 §§1, 4).
 func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, fault stateFault, decisions []event.Envelope,
-	prior, surviving []journal.Entry, position int, diagnostic func(error) bool, want string) {
+	prior, surviving []journal.Entry, position int, diagnostic func(error, string) bool, want string) {
 	t.Helper()
 	last := len(steps) - 1
 	step := steps[last]
@@ -1393,6 +1393,7 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 		var held []journal.Entry
 		var out []event.Envelope
 		var err error
+		var wantDivergence string
 		if path == "resume" {
 			before, held, out, err = resumeStateRun(t, source, r, step)
 			assertEntries(t, held, prior)
@@ -1406,6 +1407,9 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 			case position > 0:
 				id := source.Entries()[len(prior)+position-1].Envelope.ID
 				checkStampDivergence(t, err, in.ID, id, position, len(surviving))
+				var divergence *journal.ResumeDivergenceError
+				errors.As(err, &divergence)
+				wantDivergence = divergence.Error()
 			}
 		} else {
 			r.commit(t, steps[:last], intact)
@@ -1427,14 +1431,15 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 			d.Payload[0] = '!'
 		}
 		checkStateCause(t, step, err, fault)
+		matches := func(err error) bool { return diagnostic(err, wantDivergence) }
 		_, committed := r.Committed(in.ID)
-		if committed || out != nil || !r.Failed() || !diagnostic(err) {
+		if committed || out != nil || !r.Failed() || !matches(err) {
 			t.Fatalf("%s: committed=%t, released=%d, failed=%t, got %v, want %s", in.ID, committed, len(out), r.Failed(), err, want)
 		}
 		if r.builds != source.builds {
 			t.Fatalf("%s: got %d state builds, want %d", path, r.builds, source.builds)
 		}
-		r.checkRejectionEvidence(t, step, before, held, fault, diagnostic)
+		r.checkRejectionEvidence(t, step, before, held, fault, matches)
 	}
 	for _, path := range []string{"recorder", "engine", "resume"} {
 		t.Run(path, func(t *testing.T) { checkPath(t, path) })
@@ -1699,6 +1704,8 @@ func checkStateDecoding(t *testing.T) {
 		{"ordinary_refusal/b", refused, []int{2}, 2, unsupportedStateVersion},
 		{"unmarked_error/a", bar, []int{1}, 1, nullStateOrders},
 		{"unmarked_error/b", config, []int{1}, 1, nullStateOrders},
+		{"unmarked_error/a_earlier", bar, []int{1, 2}, 1, nullStateOrders},
+		{"unmarked_error/b_earlier", config, []int{0, 2}, 0, nullStateOrders},
 		{"earlier_state/a", release, []int{1, 2}, 1, nullStateOrders},
 		{"earlier_state/b", explained, []int{1, 2, 4}, 2, nullStateOrders},
 		{"earlier_state/c", release, []int{0, 2}, 0, nullStateOrders},
@@ -1762,9 +1769,13 @@ func checkStateDecoding(t *testing.T) {
 				}
 			}
 			location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission %d: ", in.ID, in.Sequence, tc.index)
-			diagnostic := func(err error) bool {
-				// Strip the engine and retry wrappers. Only the Apply error and
-				// resume divergence may accompany the indexed decode failure.
+			diagnostic := func(err error, wantDivergence string) bool {
+				// Only resume and its retries may report the checked
+				// divergence alongside the decode failure (ADR 0030 §4).
+				var divergence *journal.ResumeDivergenceError
+				if errors.As(err, &divergence) != (wantDivergence != "") {
+					return false
+				}
 				for errors.Unwrap(err) != nil {
 					err = errors.Unwrap(err)
 				}
@@ -1772,9 +1783,8 @@ func checkStateDecoding(t *testing.T) {
 				if step.err != nil {
 					want = step.err.Error() + "\n" + want
 				}
-				var divergence *journal.ResumeDivergenceError
-				if errors.As(err, &divergence) {
-					want += "\n" + divergence.Error()
+				if wantDivergence != "" {
+					want += "\n" + wantDivergence
 				}
 				return hasStampCause(err, location, detail) && err.Error() == want
 			}
