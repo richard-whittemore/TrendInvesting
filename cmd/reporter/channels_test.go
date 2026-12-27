@@ -294,15 +294,16 @@ func TestAnUnknownChannelNameThatIsNotUTF8KeepsTheStateReadable(t *testing.T) {
 	}
 	// The fault's key carries the quoted name, and the delivery to ntfy is
 	// recorded under that same key.
-	var faultKey string
+	var faultKeys []string
 	for k := range seen {
 		if strings.HasPrefix(k, "ntfy|channel-refused:") && strings.Contains(k, quoted) {
-			faultKey = k
+			faultKeys = append(faultKeys, k)
 		}
 	}
-	if faultKey == "" {
-		t.Fatalf("the saved state holds no ntfy key for the fault carrying %s: seen = %v", quoted, seen)
+	if len(faultKeys) != 1 {
+		t.Fatalf("the saved state holds %d ntfy keys for the fault carrying %s, want exactly one: seen = %v", len(faultKeys), quoted, seen)
 	}
+	faultKey := faultKeys[0]
 	if _, ok := sent[faultKey]; !ok {
 		t.Errorf("the fault's delivery to ntfy is not recorded under %q: sent = %v", faultKey, sent)
 	}
