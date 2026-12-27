@@ -1103,8 +1103,9 @@ the input and decisions with valid envelopes for the end-of-run journal. Keep th
 with that journal. Only the durable log proves a commit.
 
 On resume, the new recorder uses the checks it was created with. If it
-opts in, it reads each account state using the version on that decision,
-even when replay matches the source exactly. A null `orders` list, an
+opts in, then in every group that needs a final state it reads each
+account state using the version on that decision, even when replay
+matches the source exactly. A null `orders` list, an
 omitted `report` field (even when its value would be `null`) or a version 2
 decision carrying valid version 1 data stops replay. If the recorder opts
 out, it can reproduce the same log byte for byte without decoding the
