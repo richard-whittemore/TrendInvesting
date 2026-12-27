@@ -65,6 +65,29 @@ func missingFinalState(in event.Envelope) error {
 	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
+// errors.As selects the first failure for the mark. Every branch of a
+// wrapped join must still name the same input (ADR 0030 §3).
+func checkFailureInput(in event.Envelope, err error, failed *event.ProcessingFailedError) error {
+	if failed.InputID != in.ID || failed.InputType != in.Type {
+		return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
+			in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
+	}
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		return nil
+	}
+	for _, branch := range joined.Unwrap() {
+		var other *event.ProcessingFailedError
+		if !errors.As(branch, &other) {
+			continue
+		}
+		if mismatch := checkFailureInput(in, branch, other); mismatch != nil {
+			return mismatch
+		}
+	}
+	return nil
+}
+
 // checkFatalGroup rejects a group unless its only mark is the input's
 // final decision with the original reason and no account state appears
 // anywhere (ADR 0030 §3). A stopping refusal keeps the refusal text and
@@ -76,9 +99,8 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
 	reason := applyErr
 	if failed != nil {
-		if failed.InputID != in.ID || failed.InputType != in.Type {
-			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
-				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
+		if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
+			return mismatch
 		}
 		reason = failed
 		if !failed.Refused {

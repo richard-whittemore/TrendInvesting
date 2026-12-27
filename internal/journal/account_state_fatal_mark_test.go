@@ -1,6 +1,7 @@
 package journal_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,93 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
+
+func TestStateRecordingFatalFailureIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, kind, outcome string }{
+		{"F", "fill", "counted"},
+		{"S/retirement", "retirement", "stopping"},
+	} {
+		for _, defect := range []string{"failure_input_id", "failure_input_type"} {
+			for _, wrapper := range []string{"wrapf", "join", "join_nested", "wrong_first", "matching_first"} {
+				t.Run(tc.name+"/"+defect+"/"+wrapper, func(t *testing.T) {
+					steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+					newStateRun(t, steps, true, intact).commit(t, steps, intact)
+					step := &steps[len(steps)-1]
+					var original *event.ProcessingFailedError
+					if !errors.As(step.err, &original) {
+						t.Fatal("expected a typed failure")
+					}
+					other := *original
+					if defect == "failure_input_id" {
+						other.InputID += "-other"
+					} else {
+						other.InputType = event.OrderLifecycleEventType
+					}
+					wrong := stateFailure(t, other)
+					switch wrapper {
+					case "wrapf":
+						step.err = fmt.Errorf("context: %w", wrong)
+					case "join":
+						step.err = errors.Join(wrong)
+					case "join_nested":
+						step.err = errors.Join(errors.New("independent context"), fmt.Errorf("context: %w", wrong))
+					case "wrong_first":
+						step.err = errors.Join(wrong, original)
+					case "matching_first":
+						step.err = errors.Join(original, wrong)
+						for _, throughEngine := range []bool{false, true} {
+							checkHiddenFailure(t, steps, wrong, throughEngine)
+						}
+						return
+					}
+					if wrong.Refused {
+						// Keep the v1 reason exact so only the failure identity is wrong (ADR 0030 §3).
+						mark := &step.prefix[0]
+						*mark = stateEnvelope(t, step.in, mark.ID, mark.Type, mark.SchemaVersion,
+							event.InputRefusedPayload{InputID: step.in.ID, InputType: step.in.Type, Reason: wrong.Error()})
+					}
+					rejectMissing(t, steps, wrongFailureInput, false)
+					rejectMissing(t, steps, wrongFailureInput, true)
+				})
+			}
+		}
+	}
+}
+
+// The first failure and the mark match. checkStateCause therefore expects
+// intact even though the second failure must stop the append (ADR 0030 §3).
+func checkHiddenFailure(t *testing.T, steps []stateStep, wrong *event.ProcessingFailedError, throughEngine bool) {
+	t.Helper()
+	r := newStateRun(t, steps, true, intact)
+	r.commit(t, steps[:len(steps)-1], intact)
+	step := steps[len(steps)-1]
+	before, prior, builds := r.snapshot(t), r.Entries(), r.builds
+	held := joined(prior, expectedGroup(step, prior, step.prefix))
+	apply := r.Apply
+	if throughEngine {
+		apply = r.through.Apply
+	}
+	in := step.in
+	in.Payload = bytes.Clone(in.Payload)
+	out, err := apply(t.Context(), in)
+	in.Payload[0] = '!'
+	for _, d := range r.emitted {
+		d.Payload[0] = '!'
+	}
+	want := fmt.Sprintf("event %s at input %d has type %s but the processing failure names %s of type %s",
+		in.ID, in.Sequence, in.Type, wrong.InputID, wrong.InputType)
+	diagnostic := func(err error) bool {
+		return errors.Is(err, wrong) && strings.Contains(err.Error(), want) &&
+			!errors.Is(err, errBuildState) && !strings.Contains(err.Error(), "missing final") &&
+			!strings.Contains(err.Error(), "unexpected strategy.") && !strings.Contains(err.Error(), "has no valid")
+	}
+	checkStateCause(t, step, err, intact)
+	if out != nil || !r.Failed() || r.builds != builds || !diagnostic(err) {
+		t.Errorf("throughEngine=%t: released %d, failed=%t, err=%v, want %s", throughEngine, len(out), r.Failed(), err, want)
+		return
+	}
+	r.checkRejectionEvidence(t, step, before, held, intact, diagnostic)
+}
 
 func TestStateRecordingFatalMarkVariants(t *testing.T) {
 	t.Run("conclusion/missing_fatal_mark", func(t *testing.T) {
@@ -93,8 +181,9 @@ func checkFatalOmission(t *testing.T, steps []stateStep, branches ...error) *sta
 	return control
 }
 
-// The recorder can commit an input-only fatal group only when opted
-// out. Even then the processing failure stops resume (ADR 0030 §§1, 3).
+// For input types that record refusals (event.RecordsRefusal), only an
+// opted-out recorder can commit an input-only fatal group. Even then
+// the processing failure stops resume (ADR 0030 §§1, 3).
 func checkFatalResume(t *testing.T, steps []stateStep, sourceFault stateFault) {
 	t.Helper()
 	last := steps[len(steps)-1]

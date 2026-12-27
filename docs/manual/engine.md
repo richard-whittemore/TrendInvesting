@@ -1035,11 +1035,13 @@ state anywhere in the group. If the handler returns a
   mark records `processing_failed` and the underlying cause.
 
 The recorder recognizes a processing failure even when another error
-wraps it or the handler joins it with a separate error. It keeps the
-original error and all its causes. An order release or an engine state
-change may precede the mark. A second mark stops recording even if the
-two marks agree. An earlier input's mark never counts for this input,
-even when both inputs are retirements.
+wraps it or the handler joins it with a separate error. If several
+processing failures are joined, each must name the current input's ID
+and type. The recorder keeps the original error and all its causes.
+An order release or an engine state change may precede the mark. A
+second mark stops recording even if the two marks agree. An earlier
+input's mark never counts for this input, even when both inputs are
+retirements.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies
@@ -1065,10 +1067,10 @@ with that journal. Only the durable log proves a commit.
 On resume, the same checks apply when the new recorder opts in. A missing
 state or required mark stops recording even if the source log has the
 same omission. Only the preceding groups reach the new log. If the source
-has a mark that replay omits, the recorder also reports a replay difference
-(`ResumeDivergenceError`). When the new recorder opts out and both runs
-omit the mark, the group commits and the original processing failure
-still stops replay.
+has a mark that replay omits, resume's group comparison also reports a
+replay difference (`ResumeDivergenceError`). When the new recorder opts
+out and both runs omit the mark, the group commits and the original
+processing failure still stops replay.
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
