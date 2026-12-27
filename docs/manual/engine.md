@@ -1041,7 +1041,8 @@ failure for the mark reason and keeps the original error and all its causes.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
-retirements.
+retirements. Even on inputs that require no mark, the recorder rejects
+a nil `*ProcessingFailedError` anywhere in the error tree.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies

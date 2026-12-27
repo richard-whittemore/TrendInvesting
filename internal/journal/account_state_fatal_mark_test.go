@@ -150,27 +150,50 @@ func TestStateRecordingFatalFailureOutcome(t *testing.T) {
 	}
 }
 
+func unmarkedFailureSteps(t *testing.T) []stateStep {
+	t.Helper()
+	steps := stateSteps(t, "unmarked_error_with_prefix")
+	last := &steps[len(steps)-1]
+	last.err = stateFailure(t, event.ProcessingFailedError{InputID: last.in.ID, InputType: last.in.Type, Err: last.err})
+	return steps
+}
+
+func TestStateRecordingUnmarkedFailure(t *testing.T) {
+	steps := unmarkedFailureSteps(t)
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+}
+
 func TestStateRecordingFatalFailureNil(t *testing.T) {
-	for _, position := range []string{"later", "first"} {
-		t.Run(position, func(t *testing.T) {
-			steps := fatalSteps(t, "fill", "later", "stopping")
+	for _, tc := range []struct {
+		name  string
+		steps []stateStep
+		first bool
+	}{
+		{"later", fatalSteps(t, "fill", "later", "stopping"), false},
+		{"first", fatalSteps(t, "fill", "later", "stopping"), true},
+		{"bar/joined", unmarkedFailureSteps(t), false},
+		{"bar/direct", unmarkedFailureSteps(t), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := tc.steps
 			step := &steps[len(steps)-1]
 			var nilFailure *event.ProcessingFailedError
-			if position == "later" {
-				step.err = errors.Join(step.err, fmt.Errorf("context: %w", nilFailure))
-			} else {
+			if tc.first {
 				step.err = nilFailure
+			} else {
+				step.err = errors.Join(step.err, fmt.Errorf("context: %w", nilFailure))
 			}
 			r := newStateRun(t, steps, true, intact)
 			r.commit(t, steps[:len(steps)-1], intact)
 			before, prior := r.snapshot(t), r.Entries()
 			held := joined(prior, expectedGroup(*step, prior, step.prefix))
 			out, err := r.Apply(t.Context(), step.in)
+			want := fmt.Sprintf("event %s at input %d has a nil processing failure", step.in.ID, step.in.Sequence)
 			diagnostic := func(err error) bool {
 				var got *event.ProcessingFailedError
 				var divergence *journal.ResumeDivergenceError
-				return errors.Is(err, step.err) && errors.Is(err, nilFailure) && errors.As(err, &got) && (got == nil) == (position == "first") &&
-					strings.Contains(err.Error(), "has a nil processing failure") && !errors.As(err, &divergence)
+				return errors.Is(err, step.err) && errors.Is(err, nilFailure) && errors.As(err, &got) && (got == nil) == tc.first &&
+					strings.Contains(err.Error(), want) && !errors.As(err, &divergence)
 			}
 			if out != nil || !r.Failed() || !diagnostic(err) {
 				t.Fatalf("released %d, failed=%t, expected rejection preserving the typed nil", len(out), r.Failed())
@@ -183,14 +206,16 @@ func TestStateRecordingFatalFailureNil(t *testing.T) {
 func TestStateRecordingFatalFailureResume(t *testing.T) {
 	for _, variant := range []string{"conflict", "nil", "joined_nil"} {
 		t.Run(variant, func(t *testing.T) {
-			checkFatalFailureResume(t, variant)
+			checkFatalFailureResume(t, fatalSteps(t, "fill", "later", "counted"), variant)
 		})
 	}
+	t.Run("bar/joined_nil", func(t *testing.T) {
+		checkFatalFailureResume(t, unmarkedFailureSteps(t), "joined_nil")
+	})
 }
 
-func checkFatalFailureResume(t *testing.T, variant string) {
+func checkFatalFailureResume(t *testing.T, steps []stateStep, variant string) {
 	t.Helper()
-	steps := fatalSteps(t, "fill", "later", "counted")
 	source := newStateRun(t, steps, true, intact)
 	source.commit(t, steps, intact)
 	original := source.snapshot(t)
@@ -226,7 +251,7 @@ func checkFatalFailureResume(t *testing.T, variant string) {
 	if err == nil || out != nil || !dest.Failed() || errors.As(err, &divergence) || !errors.Is(err, wrong) {
 		t.Fatalf("matching group with invalid failure: released %d, failed=%t, err=%v", len(out), dest.Failed(), err)
 	}
-	prior := original.recovery.Entries[:len(original.recovery.Entries)-2]
+	prior := original.recovery.Entries[:len(original.recovery.Entries)-1-len(last.prefix)]
 	dest.checkRejectionEvidence(t, *last, before, prior, intact, func(err error) bool { return errors.Is(err, wrong) })
 	dest.checkLog(t, prior)
 }
