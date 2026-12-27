@@ -91,7 +91,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   mark if a refusal stops the run, or its version 2 mark if the engine
   counted the input and then failed. Neither group may contain an earlier
   mark or account state. A typed processing failure must name the same
-  input ID and type. The recorder checks these requirements on resume too.
+  input ID and type, even when wrapped or joined with another error.
+  An earlier input's mark never counts. On resume, a missing mark stops
+  recording even if the source log also lacks it.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
