@@ -632,8 +632,12 @@ const spanFiller byte = 0
 // redacted key, is still seen whole. When there are extra literals they read
 // the text a second time with every literal occurrence blanked, so each
 // occurrence also ends a word, as the redaction marker would, and an account
-// written right against it is masked. Every occurrence of each configured
-// account and each extra literal is found in the original text. Each
+// written right against it is masked. Every occurrence of each extra literal
+// is found in the original text, and every occurrence of each configured
+// account in the text read with ASCII letters upper-cased (same offsets), so
+// a configured account is masked in either case; a configured ID that is not
+// account-shaped is masked only as a whole word, where masked spans and
+// literal occurrences also end words. Each
 // literal occurrence's start, end and every offset inside it are also word
 // edges independently of the other occurrences: an account between any two
 // edges, a parsed escape's end or ordinary word boundaries is masked
@@ -710,15 +714,87 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		accountid.Bounded(text, edge, record)
 		accountPasses(bounded, record)
 	}
+	// The text is searched upper-cased byte by byte, so a known account
+	// quoted in either case is masked (fail closed). ASCII upper-casing keeps
+	// every byte offset; strings.ToUpper can change the length of non-ASCII
+	// text and so must not be used here.
+	var upperText string
+	var aliases []string
 	for _, id := range accounts {
-		if len(id) <= len(text) && strings.ContainsAny(id, "0123456789") {
-			matchAccountLiteral(text, id, record)
+		// A configured ID with the shape of a broker account number is
+		// masked wherever it appears, inside words too. Any other configured
+		// ID holding a digit (a dry-run alias) is masked only as a whole
+		// word, below, so figures and names that merely contain its digits
+		// stay readable (docs/manual/alerts-and-dashboard.md, "Account
+		// numbers on the phone"). The shape is read upper-cased, so an
+		// account configured in lower case is still masked (fail closed).
+		if len(id) > len(text) || !strings.ContainsAny(id, "0123456789") {
+			continue
+		}
+		if upperText == "" {
+			upperText = asciiUpper(text)
+		}
+		upperID := asciiUpper(id)
+		if !accountid.Is(upperID) {
+			aliases = append(aliases, upperID)
+			continue
+		}
+		matchAccountLiteral(upperText, upperID, record)
+	}
+	if len(aliases) > 0 {
+		// An alias's word edges are the ones every pass uses (wordEdges,
+		// including the end of a parsed Go escape), plus the start, end and
+		// every offset inside each extra literal occurrence and each span
+		// already masked, since each ends a word as the redaction marker
+		// would ("Account numbers on the phone"). A running count of
+		// covering spans keeps this linear even when a literal matches at
+		// every position.
+		edge := wordEdges(text)
+		delta := make([]int, len(text)+2)
+		cover := func(start, end int) {
+			delta[start]++
+			delta[end+1]--
+		}
+		for _, literal := range extra {
+			if literal != "" && len(literal) <= len(text) {
+				matchAccountLiteral(text, literal, cover)
+			}
+		}
+		for start, end := range ends {
+			if end > start {
+				cover(start, end)
+			}
+		}
+		for i, open := 0, 0; i <= len(text); i++ {
+			if open += delta[i]; open > 0 {
+				edge[i] = true
+			}
+		}
+		for _, upperID := range aliases {
+			matchAccountLiteral(upperText, upperID, func(start, end int) {
+				if edge[start] && edge[end] {
+					record(start, end)
+				}
+			})
 		}
 	}
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
 	return ends
+}
+
+// asciiUpper upper-cases ASCII letters only, so the result has the same
+// length and byte offsets as s (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func asciiUpper(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // recordAccountsBesideSpans masks a run of letters, digits and backslashes
@@ -891,8 +967,10 @@ func redactSpans(text string, ends []int) string {
 func phoneCopy(a report.Alert, configured ...string) report.Alert {
 	// AccountID can also name a host or an instance, even one with digits.
 	// Only add it to the known numbers if internal/accountid recognises it.
+	// The shape is read upper-cased, so an account written in lower case is
+	// still masked (fail closed).
 	accounts := configured
-	if accountid.Is(a.AccountID) {
+	if accountid.Is(asciiUpper(a.AccountID)) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
 	mask := func(text string, extra ...string) string {

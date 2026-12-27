@@ -248,7 +248,10 @@ The state is the account's whole state, not just this
 reconciliation's: an account already Halted is told it is still Halted, and a
 Degraded account's scope includes what was already frozen. The alert repeats
 (every 30 minutes by default) until you acknowledge it with
-`operator acknowledge` ([operator](operator.md)).
+`operator acknowledge` ([operator](operator.md)), with one exception: a
+pending cash increase is sent once, for information, when the account is
+Normal, the kill switch is off and no earlier decrease is undecided
+([alerts-and-dashboard](alerts-and-dashboard.md), "Action needed or for information").
 
 Read the full alert on your own ntfy server or the dashboard for the figures
 and the reasons a comparison failed. For an **unverifiable** result, the

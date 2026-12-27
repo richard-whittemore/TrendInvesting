@@ -1665,7 +1665,14 @@ the whole run of digits after the `U` is masked as one, so `xU123456789` goes as
 For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
 names a different account or was never read. It also masks
 the alert's account field if that has the shape of an IBKR number, and the
-configured account number if it learned it from the journal on this run.
+configured account number if it learned it from the journal on this run and
+it has the shape of an IBKR number. Both checks read the ID upper-cased, and
+the text is searched for it ignoring case, so `u0000001` is masked like
+`U0000001` whichever case the journal or the alert uses. A configured dry-run alias that is not one (for example bare digits) is
+masked only where it stands as a whole word (`account 0000007 failed` goes as
+`account [redacted] failed`, and so does `host-0000007`, since the hyphen ends
+a word), never inside other words, so a figure such as `10000007` or a name
+such as `host0000007` stays readable.
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 `\e`) and the letters and digits after its backslash end in an account
