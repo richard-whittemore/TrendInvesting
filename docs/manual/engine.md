@@ -1019,10 +1019,12 @@ helper described below checks for a second account state in the group
 Before writing a group that needs a final state, the recorder reads each
 account state using the version on that decision. This includes a successful
 broker snapshot, an ordinary refusal and a second configuration that the
-engine rejects. Only version 1 is supported. For example, an empty orders
-list is valid, but `null` is not. The recorder checks the original JSON
-bytes for missing or repeated keys, at every depth. For example, when a
-dry run's `start` object has no accepted approval
+engine rejects. Only version 1 is supported. An empty orders list is
+valid, but `null` stops the group even if a later state is valid. The
+check covers states on either side of an order release or engine state
+decision, and states before a refusal mark. The recorder also checks the
+original JSON bytes for missing or repeated keys, at every depth. For
+example, when a dry run's `start` object has no accepted approval
 (`"approval_disposition": "dry"`), it must still include
 `"accepted_approval_id": null` exactly once.
 
