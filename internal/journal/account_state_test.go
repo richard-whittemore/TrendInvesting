@@ -1287,8 +1287,11 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	source.checkBadStamp(t, steps, index, defect, 0, branches...)
 }
 
-// A nonzero position identifies the first recorded decision that replay
-// must report as missing or changed (ADR 0030 §4).
+const matchingPrefix = -1
+
+// A bad stamp stops resume even when the prefix matches (ADR 0027 §6).
+// A positive position names the first missing or changed decision
+// (ADR 0030 §4). Zero leaves divergence unchecked.
 func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int, defect string, position int, branches ...error) {
 	t.Helper()
 	last := len(steps) - 1
@@ -1372,7 +1375,13 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 			before, held, out, err = resumeStateRun(t, source, r, *step)
 			assertEntries(t, held, prior)
 			r.checkLog(t, prior)
-			if position != 0 {
+			switch {
+			case position == matchingPrefix:
+				var divergence *journal.ResumeDivergenceError
+				if errors.As(err, &divergence) {
+					t.Fatalf("matching prefix reported as a divergence: %v", divergence)
+				}
+			case position > 0:
 				id := recorded[len(prior)+position-1].Envelope.ID
 				checkStampDivergence(t, err, in.ID, id, position, index+1)
 			}

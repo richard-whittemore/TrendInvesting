@@ -115,10 +115,14 @@ func checkResumedStamps(t *testing.T) {
 			steps := fatalSteps(t, tc.kind, "later", tc.outcome)
 			last := &steps[len(steps)-1]
 			last.prefix = append(fatalPrefix(t, last.in, "release"), last.prefix...)
-			t.Run("intact", func(t *testing.T) { checkStampFailure(t, steps, 2, "source") })
+			t.Run("intact", func(t *testing.T) {
+				source := newStateRun(t, steps, true, intact)
+				source.commit(t, steps, intact)
+				source.checkBadStamp(t, steps, 2, "source", matchingPrefix)
+			})
 			t.Run("writer_off_source", func(t *testing.T) {
 				source := checkLegacyStamp(t, steps, 2)
-				source.checkBadStamp(t, steps, 2, "source", 0)
+				source.checkBadStamp(t, steps, 2, "source", matchingPrefix)
 			})
 		})
 	}

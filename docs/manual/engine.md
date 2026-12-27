@@ -1090,9 +1090,10 @@ contains exactly the release and mark that survived the check. The new
 log and journal keep only the preceding groups. The failing input causes
 no write or flush, and the source stays unchanged.
 
-Replay compares the surviving records with the source. Alongside the
-stamp error, a `ResumeDivergenceError` identifies the first difference
-by decision ID and group position, counting the input as position 1.
+Replay compares the surviving records with the source. Only if they
+differ does the recorder report a `ResumeDivergenceError` alongside the
+stamp error. It identifies the first difference by decision ID and group
+position, counting the input as position 1.
 For example, a missing sole mark is at position 2. A release at that
 position also differs if only its recording time changed, even when
 its payload and hash match ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).

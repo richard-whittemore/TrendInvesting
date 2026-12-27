@@ -99,7 +99,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   On resume, a missing mark or invalid stamp stops recording even if
   the surviving records match the source. The new log keeps only the
   groups already reproduced. If replay differs from the source, the
-  recorder also names the first missing or changed decision.
+  recorder also names the first decision that replay omits, changes or
+  adds beyond what the source log records.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
