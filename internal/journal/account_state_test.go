@@ -1820,6 +1820,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/stamp", checkStamps)
 	t.Run("conclusion/decode", checkStateDecoding)
 	t.Run("conclusion/input", checkStateInputBinding)
+	t.Run("conclusion/input/state_id", checkStateID)
 	t.Run("conclusion/run", checkStateRunIdentity)
 	t.Run("conclusion/run/exempt", checkExemptStateGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)

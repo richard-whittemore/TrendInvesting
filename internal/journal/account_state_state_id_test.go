@@ -1,0 +1,83 @@
+package journal_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+// Every state envelope must use the recorded input sequence in canonical
+// decimal form, even when a later state has the right ID (ADR 0030 §2).
+func checkStateID(t *testing.T) {
+	release := stateSteps(t, "release_after_state")
+	quiet := slices.Clone(release)
+	quiet[2].prefix = nil
+
+	interleaved := slices.Clone(release)
+	in := release[2].in
+	var second event.OrderReleasedPayload
+	stateCheck(t, event.DecodeStrict(release[2].prefix[0].Payload, &second))
+	second.PlanID, second.ClientOrderID = "order-planned:tw-2", "tw-2"
+	interleaved[2].prefix = append(slices.Concat(release[2].prefix, fatalPrefix(t, in, "engine_state")),
+		stateEnvelope(t, in, "release-2", event.OrderReleasedEventType, second.SchemaVersion(), second))
+
+	for _, tc := range []struct {
+		name, id string
+		steps    []stateStep
+		extra    []int
+		index    int
+	}{
+		{"a", "account-state:4", release, nil, 1},
+		{"b", "account-state:03", release, nil, 1},
+		{"c", "3", release, nil, 1},
+		{"d", "account-state:30", release, nil, 1},
+		{"e", "other-account-state:3", release, nil, 1},
+		{"f", "ACCOUNT-STATE:3", release, nil, 1},
+		// Release, state, engine state, state, state, second release, state.
+		{"g", "account-state:4", interleaved, []int{1, 3, 4}, 3},
+		{"h", "account-state:4", quiet, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := slices.Clone(tc.steps)
+			step := steps[2]
+			control := newStateRun(t, steps, true, intact)
+			control.commit(t, steps, intact)
+			recorded := control.Entries()
+			decisions := slices.Clone(control.emitted)
+			prior := recorded[:len(recorded)-1-len(decisions)]
+			final := decisions[len(decisions)-1]
+			for _, i := range tc.extra {
+				decisions = slices.Insert(decisions, i, final)
+			}
+			if d := decisions[tc.index]; d.Type != event.AccountStateEventType || d.ID != "account-state:3" {
+				t.Fatalf("expected input 3's state at emission %d, got %s %s", tc.index, d.Type, d.ID)
+			}
+			decisions[tc.index].ID = tc.id
+			group := expectedGroup(step, prior, decisions)
+			stateCheck(t, group[0].Envelope.Validate())
+			for i, entry := range group[1:] {
+				d := entry.Envelope
+				stateCheck(t, d.Validate())
+				if i == tc.index {
+					_, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+					stateCheck(t, err)
+				} else if d.Type == event.AccountStateEventType {
+					control.checkState(t, step, d, prior)
+				}
+			}
+
+			// An opted-out source records the same ID so replay matches
+			// byte for byte and only the state check can stop resume.
+			steps[2].prefix = decisions
+			source := newStateRun(t, steps, false, dropState)
+			source.commit(t, steps, dropState)
+			assertEntries(t, source.Entries(), joined(prior, group))
+			want := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission %d: state ID mismatch",
+				step.in.ID, step.in.Sequence, tc.index)
+			diagnostic := func(err error, _ string) bool { return hasStampCause(err, "", want) }
+			source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic, want)
+		})
+	}
+}

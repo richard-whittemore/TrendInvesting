@@ -90,6 +90,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   rejects repeated keys and missing required fields, even when their
   value would be `null`. It stops the whole group if any state gives
   a different input ID, type or sequence number from the recorded input.
+  Each state envelope ID must also match `account-state:` followed by
+  that input's decimal sequence number without leading zeros.
   The first state after configuration supplies the account and strategy
   for comparison with every later state, including those in the same group.
   A valid final state cannot hide an unreadable earlier state.
