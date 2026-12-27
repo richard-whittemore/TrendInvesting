@@ -1021,8 +1021,10 @@ account state using the version on that decision. This includes a successful
 broker snapshot, an ordinary refusal and a second configuration that the
 engine rejects. Only version 1 is supported. For example, an empty orders
 list is valid, but `null` is not. The recorder checks the original JSON
-bytes for missing or repeated keys, so even a dry run's `start` object
-must include `"accepted_approval_id": null` exactly once.
+bytes for missing or repeated keys, at every depth. For example, when a
+dry run's `start` object has no accepted approval
+(`"approval_disposition": "dry"`), it must still include
+`"accepted_approval_id": null` exactly once.
 
 If a state cannot be read, the error names the input, the decision's
 position (counting from zero) and the reason. The recorder keeps any

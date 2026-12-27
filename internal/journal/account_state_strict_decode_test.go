@@ -20,7 +20,7 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 		name, fixture string
 		from, to      string
 		detail        string
-		duplicate     bool
+		duplicate     string
 	}{
 		{
 			name: "required_nullable_missing", fixture: "release_after_state",
@@ -35,7 +35,12 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 		{
 			name: "duplicate_key", fixture: "release_after_state",
 			from: `"report":null`, to: `"report":null,"report":null`,
-			detail: "account state.report: unknown or repeated key", duplicate: true,
+			detail: "account state.report: unknown or repeated key", duplicate: "report",
+		},
+		{
+			name: "nested_duplicate_key", fixture: "release",
+			from: `"approval_disposition":"dry","accepted_approval_id":null`, to: `"approval_disposition":"dry","accepted_approval_id":null,"accepted_approval_id":null`,
+			detail: "account state.start.accepted_approval_id: unknown or repeated key", duplicate: "accepted_approval_id",
 		},
 	} {
 		t.Run("conclusion/decode/"+tc.name, func(t *testing.T) {
@@ -70,7 +75,7 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 			h, err := control.Header(in.ConfigurationHash, in.StrategyVersion)
 			stateCheck(t, err)
 			var wantJournal []byte
-			if tc.duplicate {
+			if tc.duplicate != "" {
 				var buf bytes.Buffer
 				stateCheck(t, control.WriteJournal(&buf, h))
 				_, records := readBack(t, buf.Bytes())
@@ -127,7 +132,7 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 						if r.calls != len(steps) || !reflect.DeepEqual(r.snapshot(t), before) {
 							t.Fatalf("attempt %d changed handler count or durable history", attempt)
 						}
-						if !tc.duplicate {
+						if tc.duplicate == "" {
 							r.checkJournal(t, held)
 							continue
 						}
@@ -140,8 +145,8 @@ func TestStateRecordingStrictDecode(t *testing.T) {
 						}
 						_, records, err := journal.Read(&buf)
 						repeated := wantRepeated(t, err)
-						if repeated.Key != "report" || repeated.Line != len(held)+1 || len(records) != 0 {
-							t.Fatalf("Read returned %d records and %v, want repeated report in the final state", len(records), err)
+						if repeated.Key != tc.duplicate || repeated.Line != len(held)+1 || len(records) != 0 {
+							t.Fatalf("Read returned %d records and %v, want repeated %s in the final state", len(records), err, tc.duplicate)
 						}
 					}
 				})
