@@ -367,6 +367,13 @@ all_are() { # description build: every program in bin is that build's
 }
 
 says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
+# engine_set DIR: the engine-set record keep_engine writes last, for what DIR holds.
+engine_set() {
+  local f
+  for f in ti-engine operator BUILD; do
+    if test -f "$1/$f"; then printf '%s %s\n' "$f" "$(sha "$1/$f")"; else printf '%s absent\n' "$f"; fi
+  done >"$1/engine-set"
+}
 # unfinished WHAT ROLE LIST: the run ended with a recovery that is not finished,
 # and never says the build was put back (docs/manual/server.md, "If a release
 # fails part way").
@@ -492,6 +499,7 @@ saved_engine=$TI_PREFIX/releases/.engine-before
 mkdir -p "$saved_engine/initial"
 cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$saved_engine/initial/"
 printf '%s  ti-engine\n' "$engine_before" >"$saved_engine/initial/checksums.txt"
+engine_set "$saved_engine/initial"
 : >"$saved_engine/pending"
 cp "$work/rel/v1.1.0/ti-engine" "$TI_PREFIX/bin/ti-engine"
 expect "interrupted engine retry fails" nonzero "$(nonzero "$(run --engine v1.2.0)")"
@@ -514,6 +522,7 @@ saved_engine=$TI_PREFIX/releases/.engine-before
 mkdir -p "$saved_engine/initial"
 cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$saved_engine/initial/"
 printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$saved_engine/initial/checksums.txt"
+engine_set "$saved_engine/initial"
 : >"$saved_engine/pending"
 rm "$saved_engine/initial/ti-engine"
 expect "retry with a lost snapshot engine fails" nonzero "$(nonzero "$(run --engine v1.2.0)")"
@@ -547,7 +556,13 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
       else
         : >"$saved_engine/initial/checksums.txt"
       fi
-      why='has no ti-engine but its checksums.txt is not empty or it holds an operator'
+      # An honest record of an operator with no engine, or one that hides
+      # the operator, is refused by the record itself.
+      if test "$damage" = listed-operator; then
+        why='records an operator but no ti-engine'
+      else
+        why='holds an operator its engine-set records as not kept'
+      fi
       ;;
     linked-engine)
       cp "$work/engine-list" "$saved_engine/initial/checksums.txt"
@@ -562,6 +577,8 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
       why="its operator is a symbolic link"
       ;;
   esac
+  engine_set "$saved_engine/initial"
+  if test "$damage" = stray-operator; then printf 'ti-engine absent\noperator absent\nBUILD absent\n' >"$saved_engine/initial/engine-set"; fi
   : >"$saved_engine/pending"
   expect "retry with a $damage snapshot fails" nonzero "$(nonzero "$(run --engine v1.2.0)")"
   test -e "$saved_engine/pending" || fail "a $damage snapshot dropped the pending marker"
@@ -570,6 +587,112 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
   says "a $damage snapshot" 'could NOT be put back'
   test -f "$TI_PREFIX/bin/BUILD" || fail "a $damage snapshot with no BUILD removed the installed BUILD"
   test -f "$TI_PREFIX/bin/ti-engine" || fail "a $damage snapshot removed the installed engine"
+done
+
+# keep_engine records what it kept in engine-set, last in the snapshot, and
+# put_back trusts nothing in a snapshot that the record does not vouch for
+# (docs/manual/server.md, "If a release fails part way").
+# snap_setup: a completed --engine v1.0.0 (its snapshot holds the hand build
+# and engine-set), marked pending as if that install had not finished.
+snap_setup() {
+  fresh_server
+  run --engine v1.0.0 >/dev/null
+  snap=$TI_PREFIX/releases/.engine-before/initial
+  test -f "$snap/engine-set" || fail 'a completed --engine install kept no engine-set'
+  : >"$TI_PREFIX/releases/.engine-before/pending"
+}
+# refused DESCRIPTION [ARGS...]: the run fails, says recovery failed, keeps
+# pending and leaves the engine, operator and BUILD as the failed install left
+# them (WANT_ENGINE, WANT_OPERATOR, WANT_BUILD: their digests).
+refused() {
+  local what=$1; shift
+  test "$#" -gt 0 || set -- --engine v1.2.0
+  expect "$what fails" nonzero "$(nonzero "$(run "$@")")"
+  says "$what" 'could NOT be put back'
+  test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$what dropped the pending marker"
+  if grep -q 'there was no engine before this install' "$work/out"; then fail "$what reads as no engine before"; fi
+  expect "$what leaves the engine" "$WANT_ENGINE" "$(sha "$TI_PREFIX/bin/ti-engine")"
+  expect "$what leaves the operator" "$WANT_OPERATOR" "$(sha "$TI_PREFIX/bin/operator")"
+  expect "$what leaves BUILD" "$WANT_BUILD" "$(test -f "$TI_PREFIX/bin/BUILD" && sha "$TI_PREFIX/bin/BUILD" || echo missing)"
+}
+printf 'v1.2.0\n' >"$work/build-v1.2.0"
+WANT_ENGINE=$(sha "$work/rel/v1.2.0/ti-engine") WANT_OPERATOR=$(sha "$work/rel/v1.2.0/operator") WANT_BUILD=$(sha "$work/build-v1.2.0")
+for damage in operator-deleted operator-changed set-deleted set-linked set-short set-malformed set-extra set-unreadable \
+  build-deleted build-retagged build-unrecorded build-linked engine-gone-no-operator operator-unlisted engine-unlisted \
+  operator-listed-absent; do
+  snap_setup
+  case $damage in
+    operator-deleted) rm "$snap/operator" ;;
+    operator-changed) fake_program "$snap/operator" "echo operator other" ;;
+    set-deleted) rm "$snap/engine-set" ;;
+    set-linked) mv "$snap/engine-set" "$work/set-target"; ln -s "$work/set-target" "$snap/engine-set" ;;
+    set-short) sed -i.bak '3d' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
+    set-malformed) sed -i.bak '1s/ .*/ 1234/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
+    set-extra) echo 'ti-engine absent' >>"$snap/engine-set" ;;
+    set-unreadable)
+      # Root reads a mode-0000 file, so the case cannot be made as root.
+      if test "$(id -u)" = 0; then echo "test-release: skipping the set-unreadable case: running as root"; continue; fi
+      chmod 0000 "$snap/engine-set"
+      ;;
+    build-deleted) rm "$snap/BUILD" ;;
+    build-retagged) printf 'v1.1.0\n' >"$snap/BUILD" ;;
+    build-unrecorded) sed -i.bak '3s/ .*/ absent/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
+    build-linked) mv "$snap/BUILD" "$work/build-target"; ln -s "$work/build-target" "$snap/BUILD" ;;
+    engine-gone-no-operator) rm "$snap/ti-engine" "$snap/operator"; : >"$snap/checksums.txt" ;;
+    # The record and the list disagree: the record names a kept operator or
+    # engine that the list does not.
+    operator-unlisted | engine-unlisted)
+      if test "$damage" = operator-unlisted; then f=operator; else f=ti-engine; fi
+      awk -v f="$f" '$2 != f' "$snap/checksums.txt" >"$work/list" && cat "$work/list" >"$snap/checksums.txt"
+      ;;
+    # The list names an operator the record calls absent.
+    operator-listed-absent) rm "$snap/operator"; sed -i.bak '2s/ .*/ absent/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
+  esac
+  refused "a retry over a snapshot with $damage"
+  case $damage in
+    operator-unlisted | operator-listed-absent) says "a retry over a snapshot with $damage" 'its engine-set and checksums.txt disagree about its operator' ;;
+    engine-unlisted) says "a retry over a snapshot with $damage" 'holds a ti-engine its checksums.txt does not list' ;;
+  esac
+done
+# A pending snapshot from an older ti-release has no engine-set: recovery
+# refuses and names the roll-forward, which clears pending without reading it.
+snap_setup
+rm "$snap/engine-set"
+refused "a retry over a snapshot with no engine-set"
+says "a retry over a snapshot with no engine-set" 'roll forward with sudo ti-release --engine <tag> at the approved fresh run'
+expect "the roll-forward over a snapshot with no engine-set" 0 "$(run --engine v1.1.0)"
+test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail 'the roll-forward kept the pending marker'
+# The same refusal through --engine --rollback: its install fails at BUILD.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+snap=$TI_PREFIX/releases/.engine-before/initial
+: >"$TI_PREFIX/releases/.engine-before/pending"
+rm "$snap/BUILD"
+printf 'v1.1.0\n' >"$work/build-v1.1.0"
+WANT_ENGINE=$(sha "$work/rel/v1.0.0/ti-engine") WANT_OPERATOR=$(sha "$work/rel/v1.0.0/operator") WANT_BUILD=$(sha "$work/build-v1.1.0") \
+  FAKE_MV_FAIL=$TI_PREFIX/bin/BUILD refused "an --engine --rollback over a snapshot with no BUILD" --engine --rollback
+# An installed BUILD that is not a valid identity is kept by digest and put
+# back as its exact bytes; --engine is what replaces it.
+fresh_server
+printf 'not a tag\001' >"$TI_PREFIX/bin/BUILD"
+build_before=$(sha "$TI_PREFIX/bin/BUILD")
+expect "a failed install over an invalid BUILD" nonzero "$(nonzero "$(run --engine v1.2.0)")"
+says "a failed install over an invalid BUILD" 'the engine and BUILD from before this install were put back'
+expect "an invalid BUILD put back as it was" "$build_before" "$(sha "$TI_PREFIX/bin/BUILD")"
+expect "the engine put back beside an invalid BUILD" 'echo ti-engine hand' "$(installed ti-engine)"
+grep -qx "BUILD $build_before" "$TI_PREFIX/releases/.engine-before/initial/engine-set" || fail 'engine-set does not record the invalid BUILD by digest'
+# --status names the engine before only when engine-set vouches for its BUILD.
+for damage in none set-deleted build-retagged; do
+  snap_setup
+  rm "$TI_PREFIX/releases/.engine-before/pending"
+  case $damage in
+    set-deleted) rm "$snap/engine-set" ;;
+    build-retagged) printf 'v1.1.0\n' >"$snap/BUILD" ;;
+  esac
+  expect "status with a snapshot ($damage)" 0 "$(run --status)"
+  if test "$damage" = none; then want=hand-build; else want=invalid; fi
+  grep -qx "engine before last --engine: $want" "$work/out" || fail "status with a snapshot ($damage) does not say $want: $(cat "$work/out")"
 done
 
 fresh_server
@@ -738,6 +861,7 @@ for tag in v1.0.0 v1.1.0; do
   mkdir -p "$TI_PREFIX/releases/.engine-before/initial"
   cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/releases/.engine-before/initial/"
   printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/releases/.engine-before/initial/checksums.txt"
+  engine_set "$TI_PREFIX/releases/.engine-before/initial"
   : >"$TI_PREFIX/releases/.engine-before/pending"
   expect "a failed retry of an older unfinished install over $tag" nonzero "$(nonzero "$(run --engine v1.2.0)")"
   if test "$tag" = v1.0.0; then
