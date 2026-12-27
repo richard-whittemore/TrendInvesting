@@ -1280,10 +1280,17 @@ func hasStampCause(err error, location, detail string) bool {
 // Start from a committed control. Only the faulty run can emit a decision
 // beyond the intact group. Nothing from the first bad stamp onward belongs
 // in the live journal, and none of the group belongs in the log (ADR 0030 §1).
-func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string) {
+func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string, branches ...error) {
 	t.Helper()
 	source := newStateRun(t, steps, true, intact)
 	source.commit(t, steps, intact)
+	source.checkBadStamp(t, steps, index, defect, 0, branches...)
+}
+
+// A nonzero position identifies the first recorded decision that replay
+// must report as missing or changed (ADR 0030 §4).
+func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int, defect string, position int, branches ...error) {
+	t.Helper()
 	last := len(steps) - 1
 	steps = slices.Clone(steps)
 	step := &steps[last]
@@ -1323,8 +1330,8 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	default:
 		fault = badTrailingStamp
 	}
-	prior := source.Entries()
-	prior = prior[:slices.IndexFunc(prior, func(e journal.Entry) bool {
+	recorded := source.Entries()
+	prior := recorded[:slices.IndexFunc(recorded, func(e journal.Entry) bool {
 		return e.Kind == journal.KindInput && e.Envelope.ID == in.ID
 	})]
 	group := expectedGroup(*step, prior, decisions)
@@ -1345,10 +1352,17 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 	}
 	location := fmt.Sprintf("journal: emission %d of event %s cannot be journalled: ", index, in.ID)
 	diagnostic := func(err error) bool {
+		for _, branch := range branches {
+			if !errors.Is(err, branch) {
+				t.Errorf("lost application error %v in %v", branch, err)
+				return false
+			}
+		}
 		return hasStampCause(err, location, detail) &&
 			(!hasState || strings.Contains(err.Error(), "missing final strategy.account.state decision"))
 	}
-	for _, path := range []string{"recorder", "engine", "resume"} {
+	checkPath := func(t *testing.T, path string) {
+		t.Helper()
 		r := newStateRun(t, steps, true, fault)
 		var before stateSnapshot
 		var held []journal.Entry
@@ -1358,6 +1372,10 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 			before, held, out, err = resumeStateRun(t, source, r, *step)
 			assertEntries(t, held, prior)
 			r.checkLog(t, prior)
+			if position != 0 {
+				id := recorded[len(prior)+position-1].Envelope.ID
+				checkStampDivergence(t, err, in.ID, id, position, index+1)
+			}
 		} else {
 			r.commit(t, steps[:last], intact)
 			before = r.snapshot(t)
@@ -1385,6 +1403,9 @@ func checkStampFailure(t *testing.T, steps []stateStep, index int, defect string
 			t.Fatalf("%s: got %d state builds, want %d", path, r.builds, source.builds)
 		}
 		r.checkRejectionEvidence(t, *step, before, held, fault, diagnostic)
+	}
+	for _, path := range []string{"recorder", "engine", "resume"} {
+		t.Run(path, func(t *testing.T) { checkPath(t, path) })
 	}
 }
 
