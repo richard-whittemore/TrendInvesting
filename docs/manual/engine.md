@@ -1037,6 +1037,16 @@ state anywhere in the group. If the handler returns a
 An order release or an engine state change may precede the mark. A second
 mark stops recording even if the two marks agree.
 
+If the engine applies an input successfully but cannot build the account
+state, the recorder stops and keeps the original error. This also applies
+to broker snapshots and reconciliations. A plain error alone cannot show
+that the engine refused the input, even when the words match a stopping
+refusal. When a plain error on any of these six input types comes with
+neither the final state nor the input's version 1 mark, the recorder
+reports both omissions. If a later decision fails to stamp, an account
+state at the end of the surviving prefix does not count as final.
+The recorder never adds a mark or turns the error into a processing failure.
+
 The durable recorder names the input and the unmet requirement if a
 required final state is missing, a state appears where none is allowed,
 the error names another input, or a required mark is missing, repeated,

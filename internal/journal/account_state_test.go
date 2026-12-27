@@ -27,9 +27,10 @@ type stateWriter struct{ replay.Handler }
 func (stateWriter) WritesAccountState() {}
 
 type stateStep struct {
-	in     event.Envelope
-	prefix []event.Envelope
-	err    error
+	in         event.Envelope
+	prefix     []event.Envelope
+	err        error
+	builderErr error // Optional cause for failBuilder, independent of Apply.
 }
 
 type stateFault int
@@ -169,6 +170,9 @@ func stateSteps(t *testing.T, name string) []stateStep {
 func buildState(t *testing.T, configID string, step stateStep, fail bool) (event.Envelope, error) {
 	in := step.in
 	if fail {
+		if step.builderErr != nil {
+			return event.Envelope{}, step.builderErr
+		}
 		return event.Envelope{}, fmt.Errorf("building state for %s: %w", in.ID, errBuildState)
 	}
 	p := event.AccountStatePayload{
@@ -177,9 +181,20 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 		Standing: []event.StateStanding{}, Sales: []event.StateSale{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{},
 		Strategy: event.StateStrategy{Boost: &event.StateBoost{UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}},
 	}
-	if step.err != nil && event.RecordsRefusal(in.Type) {
+	switch {
+	case step.err != nil && event.RecordsRefusal(in.Type):
 		p.Report = &event.StateReport{Outcome: "refused", RefusalDecisionID: new("input-refused:" + in.ID),
 			ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}}
+	case event.RecordsRefusal(in.Type) && !event.RefusalStopsRun(in.Type):
+		p.Report = &event.StateReport{Outcome: "applied", ClientOrderIDs: []string{"tw-1"}, PossibleVenueOrderIDs: []string{}}
+		if in.Type == event.FillEventType {
+			var f event.TargetWeightFillPayload
+			stateCheck(t, event.DecodeStrict(in.Payload, &f))
+			p.Report.ClientOrderIDs, p.Report.ExecutionID = []string{f.ClientOrderID}, &f.FillID
+			p.Fills = []event.StateFill{{InputID: in.ID, InputSequence: in.Sequence, AccountID: f.AccountID, FillID: f.FillID,
+				ClientOrderID: f.ClientOrderID, InstrumentID: f.InstrumentID, Side: f.Side, Quantity: f.Quantity,
+				Price: f.Price, FilledAt: f.FilledAt, BookedValueCents: f.Quantity * int64(f.Price*100)}}
+		}
 	}
 	if in.Sequence == 2 {
 		p.Start = &event.StateStart{ConfigurationInputID: configID, ApprovalDisposition: "dry"}
@@ -197,12 +212,13 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 
 type stateRun struct {
 	*journal.Recorder
-	disk    disk
-	log     *journal.LogWriter
-	through replay.Handler
-	calls   int
-	builds  int
-	emitted []event.Envelope
+	disk      disk
+	log       *journal.LogWriter
+	through   replay.Handler
+	calls     int
+	builds    int
+	lastInput event.Envelope
+	emitted   []event.Envelope
 }
 
 func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) *stateRun {
@@ -210,6 +226,8 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 	config := steps[0].in
 	var handler replay.Handler = replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 		r.calls++
+		r.lastInput = in
+		r.lastInput.Payload = bytes.Clone(in.Payload)
 		if fault == noDecisions || in.Sequence == 1 {
 			return nil, nil
 		}
@@ -389,12 +407,18 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 		p.InputID != in.ID || p.InputType != in.Type || p.InputSequence != in.Sequence {
 		t.Fatalf("wrong state for %s: %+v", in.ID, p)
 	}
-	if step.err != nil && event.RecordsRefusal(in.Type) {
+	switch {
+	case step.err != nil && event.RecordsRefusal(in.Type):
 		if p.Report == nil || p.Report.Outcome != "refused" || p.Report.RefusalDecisionID == nil ||
 			*p.Report.RefusalDecisionID != "input-refused:"+in.ID {
 			t.Fatalf("wrong refusal reference for %s: %+v", in.ID, p.Report)
 		}
-	} else if p.Report != nil {
+	case in.Type == event.OrderLifecycleEventType || in.Type == event.FillEventType ||
+		in.Type == event.OrderRetiredEventType || in.Type == event.RebalanceClearedEventType:
+		if p.Report == nil || p.Report.Outcome != "applied" || p.Report.RefusalDecisionID != nil {
+			t.Fatalf("expected an applied report for %s: %+v", in.ID, p.Report)
+		}
+	case p.Report != nil:
 		t.Fatalf("unexpected report for %s: %+v", in.ID, p.Report)
 	}
 	if len(prior) == 1 {
@@ -560,15 +584,29 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	markDiagnostic := "has no valid strategy.input.refused mark. An ordinary refusal needs its own version 1 mark " +
 		"immediately before the final state, with the exact error text from Apply as its reason"
 	switch fault {
+	case failBuilder:
+		wantMark = step.err == nil && event.RecordsRefusal(in.Type)
+		if event.RefusalStopsRun(in.Type) {
+			markDiagnostic = "missing final strategy.input.refused version 1 mark input-refused:" + in.ID
+		}
 	case dropFatalMark, invalidFatalMark, badFatalStamp:
 		id, version, _ := fatalMarkExpectation(step)
 		markDiagnostic = fmt.Sprintf("missing final strategy.input.refused version %d mark %s", version, id)
-		wantMark, wantState = true, false
+		wantMark = true
+		// An unmarked plain observation error is indistinguishable from
+		// a failed state build after success (ADR 0030 §§1, 3).
+		var failed *event.ProcessingFailedError
+		wantState = !errors.As(step.err, &failed)
 	case extraFatalMark, wrongFailureInput, unexpectedState:
 		wantState = false
 	}
+	cause := errBuildState
+	if step.builderErr != nil {
+		cause = step.builderErr
+	}
 	diagnostic := func(err error) bool {
 		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("event %s at input %d", in.ID, in.Sequence)) &&
+			errors.Is(err, cause) == (fault == failBuilder) &&
 			(fault != badFatalStamp || strings.Contains(err.Error(), "emission 1 of event "+in.ID+" cannot be journalled") &&
 				strings.Contains(err.Error(), "event source is required")) &&
 			strings.Contains(err.Error(), markDiagnostic) == wantMark &&
@@ -578,11 +616,17 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 			strings.Contains(err.Error(), "missing final strategy.account.state") == wantState
 	}
 	checkStateCause(t, step, err, fault)
-	if out != nil || !r.Failed() || !diagnostic(err) || errors.Is(err, errBuildState) != (fault == failBuilder) {
+	if out != nil || !r.Failed() || !diagnostic(err) {
 		t.Errorf("%s: released %d, failed=%t, err=%v, want mark diagnostic=%t state diagnostic=%t, cause %v, builder failure=%t",
 			in.ID, len(out), r.Failed(), err, wantMark, wantState, step.err, fault == failBuilder)
 		return
 	}
+	r.checkRejectionEvidence(t, step, before, held, fault, diagnostic)
+}
+
+func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, fault stateFault, diagnostic func(error) bool) {
+	t.Helper()
+	in := step.in
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
 		t.Helper()
@@ -630,6 +674,9 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	in.Payload = bytes.Clone(in.Payload)
 	beforeBuilds := r.builds
 	out, err := apply(t.Context(), in)
+	if fault == failBuilder && r.builds != beforeBuilds+1 {
+		t.Fatal("expected one attempt to build the final state")
+	}
 	if fault == dropFatalMark && r.builds != beforeBuilds {
 		t.Fatal("built state for a fatal outcome")
 	}
@@ -673,6 +720,17 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 		}
 		assertEntries(t, prior, original.recovery.Entries[:start])
 		assertEntries(t, before.recovery.Entries, prior)
+		if sourceFault == dropState && fault == failBuilder {
+			if dest.builds != len(steps)-1 {
+				t.Fatalf("resume attempted %d state builds, want %d", dest.builds, len(steps)-1)
+			}
+			sourceGroup := original.recovery.Entries[start:]
+			if !bytes.Equal(event.CanonicalEnvelopeBytes(dest.lastInput), event.CanonicalEnvelopeBytes(sourceGroup[0].Envelope)) {
+				t.Fatalf("resume handler received a different input for %s", last.in.ID)
+			}
+			assertEntries(t, expectedGroup(stateStep{in: dest.lastInput}, prior, dest.emitted)[1:], sourceGroup[1:])
+			dest.checkLog(t, prior)
+		}
 		var divergence *journal.ResumeDivergenceError
 		if sourceFault == intact {
 			missingID := recovery.Entries[len(recovery.Entries)-1].Envelope.ID
@@ -737,9 +795,12 @@ func markedInput(t *testing.T, base event.Envelope, kind, id string, seq uint64)
 	var in event.Envelope
 	source := "adapter"
 	switch kind {
-	case "fill":
+	case "fill", "last_sell":
 		p := event.TargetWeightFillPayload{AccountID: "synthetic-boost", ClientOrderID: "tw-1", FillID: "execution:" + id,
 			InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 3, Price: 10, FilledAt: at(2)}
+		if kind == "last_sell" {
+			p.ClientOrderID, p.Side = "tw-sell", event.OrderSideSell
+		}
 		in = stateEnvelope(t, base, id, event.FillEventType, p.SchemaVersion(), p)
 	case "lifecycle":
 		p := event.LimitOrderLifecyclePayload{AccountID: "synthetic-boost", ClientOrderID: "tw-1", OrderID: "synthetic-venue",
@@ -756,9 +817,13 @@ func markedInput(t *testing.T, base event.Envelope, kind, id string, seq uint64)
 			ClientOrderIDs: []string{"tw-1"}, Operator: "synthetic", Detail: "synthetic clearance"}
 		in = stateEnvelope(t, base, id, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, p)
 		source = "operator"
-	case "snapshot":
+	case "snapshot", "urgent_snapshot":
 		p := event.BrokerSnapshotPayload{AccountID: "synthetic-boost", AsOf: at(2),
 			Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+		if kind == "urgent_snapshot" {
+			p.MarketOpen, p.NetLiquidation, p.ExcessLiquidity = true, 8530, 1500
+			p.Positions = []event.BrokerPosition{{InstrumentID: "SPY", Quantity: 147, Mark: 90, MarkSet: true}}
+		}
 		in = stateEnvelope(t, base, id, event.BrokerSnapshotEventType, p.SchemaVersion(), p)
 		source = "broker"
 	case "reconciliation":
@@ -1028,6 +1093,50 @@ func checkFatalRefusals(t *testing.T) {
 }
 
 func checkInvalidFatalGroups(t *testing.T) {
+	for _, tc := range []struct{ name, stamp, missing string }{
+		{"final_state", "", ""},
+		{"bad_stamp_after_state",
+			"journal: emission 1 of event snapshot cannot be journalled: invalid event envelope: event source is required\n",
+			"\njournal: event snapshot at input 2 is missing final strategy.account.state decision"},
+	} {
+		t.Run("plain/"+tc.name, func(t *testing.T) {
+			steps := fatalSteps(t, "snapshot", "first", "plain")
+			step := &steps[1]
+			state, err := buildState(t, steps[0].in.ID, stateStep{in: step.in}, false)
+			stateCheck(t, err)
+			step.prefix = []event.Envelope{state}
+			if tc.stamp != "" {
+				bad := fatalPrefix(t, step.in, "engine_state")[0]
+				bad.Source = ""
+				step.prefix = append(step.prefix, bad)
+			}
+			want := "synthetic observation error\n" + tc.stamp +
+				"journal: event snapshot at input 2 has unexpected strategy.account.state decision account-state:2\n" +
+				"journal: event snapshot at input 2 is missing final strategy.input.refused version 1 mark input-refused:snapshot with its original reason" + tc.missing
+			for _, throughEngine := range []bool{false, true} {
+				r := newStateRun(t, steps, true, intact)
+				r.commit(t, steps[:1], intact)
+				before, prior := r.snapshot(t), r.Entries()
+				apply := r.Apply
+				if throughEngine {
+					apply = r.through.Apply
+				}
+				out, err := apply(t.Context(), step.in)
+				if throughEngine {
+					err = errors.Unwrap(err)
+				}
+				if out != nil || !r.Failed() || err == nil || err.Error() != want {
+					t.Fatalf("through engine=%t: released %d, failed=%t, got %v\nwant %s", throughEngine, len(out), r.Failed(), err, want)
+				}
+				checkStateCause(t, *step, err, unexpectedState)
+				held := joined(prior, expectedGroup(*step, prior, []event.Envelope{state}))
+				r.checkRejectionEvidence(t, *step, before, held, unexpectedState, func(err error) bool {
+					cause := errors.Unwrap(err)
+					return cause != nil && cause.Error() == want
+				})
+			}
+		})
+	}
 	for _, tc := range []struct{ kind, outcome string }{{"fill", "counted"}, {"snapshot", "stopping"}} {
 		for _, defect := range []string{"id", "type", "version", "input_id", "reason", "state_before_mark",
 			"duplicate_mark", "conflicting_mark", "engine_state_after_mark", "release_after_mark", "bad_stamp_after_mark",
@@ -1115,8 +1224,166 @@ func checkInvalidFatalGroups(t *testing.T) {
 	}
 }
 
+// A successful application reaches the state builder after its entire
+// prefix. Only construction fails in the two fresh runs (ADR 0030 §1).
+func checkBuilderFailure(t *testing.T, steps []stateStep) {
+	t.Helper()
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+	rejectMissing(t, steps, failBuilder, false)
+	rejectMissing(t, steps, failBuilder, true)
+}
+
+func builderReport(t *testing.T, variant string) []stateStep {
+	t.Helper()
+	steps := stateSteps(t, "quiet_first")
+	if variant == "quiet" {
+		in := markedInput(t, steps[0].in, "lifecycle", "report", 3)
+		return append(steps, stateStep{in: in})
+	}
+	// The last sell can start buy planning on the same input (ADR 0030 §1).
+	// Exercise that ordering only, without running a strategy or gate.
+	report := markedInput(t, steps[0].in, "last_sell", "last-sell", 3)
+	prefix := fatalPrefix(t, report, "release")
+	if variant == "plan_and_release" {
+		var release event.OrderReleasedPayload
+		stateCheck(t, event.DecodeStrict(prefix[0].Payload, &release))
+		plan := event.OrderPlannedPayload{AccountID: release.AccountID, Tag: release.Tag, ClientOrderID: release.ClientOrderID,
+			InstrumentID: release.InstrumentID, Side: event.OrderSideBuy, Phase: event.OrderSideBuy, OrderType: event.OrderTypeLimit,
+			Quantity: release.Quantity, LimitPrice: release.LimitPrice, TargetWeight: 1.4, HeldQuantity: 7,
+			NetLiquidation: release.Figures.NetLiquidation, ReferencePrice: release.Figures.ReferencePrice, PriceBand: 0.05}
+		d := stateEnvelope(t, report, release.PlanID, event.OrderPlannedEventType, plan.SchemaVersion(), plan)
+		prefix = []event.Envelope{d, prefix[0]}
+	}
+	return append(steps, stateStep{in: report, prefix: prefix})
+}
+
+func builderReconciliation(t *testing.T, variant, position string) []stateStep {
+	t.Helper()
+	steps := stateSteps(t, "engine_state_last")
+	if position == "first" {
+		steps = slices.Delete(steps, 1, 2)
+		steps[1].in.Sequence = 2
+	}
+	if variant == "engine_state" {
+		return steps
+	}
+	step := &steps[len(steps)-1]
+	step.in = markedInput(t, steps[0].in, "reconciliation", "reconciliation", step.in.Sequence)
+	in := step.in
+	result := event.ReconciliationResultPayload{AccountID: "synthetic-boost", ReconciliationID: "morning",
+		InputID: in.ID, AnchorID: "snapshot", Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue,
+		Detail: "synthetic position matches", Components: []event.ReconciliationComponent{{
+			Component: event.ReconciliationComponentPosition, InstrumentID: "SPY", Book: 140, Expected: 140, Observed: 140, Explained: true,
+		}}}
+	step.prefix = []event.Envelope{stateEnvelope(t, in, "result", event.ReconciliationResultEventType, result.SchemaVersion(), result)}
+	if variant == "stopping_text" {
+		// Match the typed control byte for byte, but fail only in the
+		// builder. Error text cannot establish a refusal (ADR 0030 §3).
+		control := fatalSteps(t, "reconciliation", position, "stopping")
+		stopping := control[len(control)-1]
+		if !reflect.DeepEqual(stopping.in, in) {
+			t.Fatal("stopping control has a different input")
+		}
+		step.builderErr = errors.New(stopping.err.Error())
+	}
+	return steps
+}
+
+// Use the sale figures from ADR 0019 (sale back to 98%) and the
+// synthetic dry-run cancellation from ADR 0026 point 3, "Mode".
+func builderSnapshot(t *testing.T, variant, position string) []stateStep {
+	t.Helper()
+	steps := stateSteps(t, "quiet_first")
+	if position == "first" {
+		steps = steps[:1]
+	}
+	seq := uint64(len(steps) + 1)
+	if variant == "quiet" {
+		in := markedInput(t, steps[0].in, "snapshot", "snapshot", seq)
+		return append(steps, stateStep{in: in})
+	}
+	broker := markedInput(t, steps[0].in, "urgent_snapshot", "snapshot", seq)
+	alarm := fatalPrefix(t, broker, "margin_alarm")[0]
+	plan := event.OrderPlannedPayload{AccountID: "synthetic-boost", Tag: alarm.ID, ClientOrderID: "tw-sale",
+		InstrumentID: "SPY", Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit,
+		Quantity: 54, LimitPrice: 85.5, TargetWeight: 0.98, NetLiquidation: 8530, HeldQuantity: 147,
+		ReferencePrice: 90, PriceBand: 0.05, Sale: event.SaleFigures{
+			Kind: event.SaleKindUrgent, Trigger: event.SaleTriggerMarginUrgent, SnapshotID: broker.ID,
+			KeepShares: 93, ToTarget: 54, WithinHolding: 147, NeverBelow: 54}}
+	planned := stateEnvelope(t, broker, "order-planned:"+plan.ClientOrderID, event.OrderPlannedEventType, plan.SchemaVersion(), plan)
+	sale := event.OrderReleasedPayload{AccountID: plan.AccountID, Tag: plan.Tag, PlanID: planned.ID, ClientOrderID: plan.ClientOrderID,
+		InstrumentID: plan.InstrumentID, Side: plan.Side, Quantity: plan.Quantity, LimitPrice: plan.LimitPrice, Mode: event.TradingModeDryRun,
+		Figures: event.RiskFigures{NetLiquidation: 8530, ReferencePrice: 90, ExposureBefore: 147 * 90.0 / 8530,
+			ExposureAfter: 93 * 90.0 / 8530, OrderFraction: 54 * 90.0 / 8530, OrdersInDecision: 1,
+			RiskReducing: true, BrokerSet: true, BrokerHolding: 147}}
+	released := stateEnvelope(t, broker, "risk-order-released:"+sale.ClientOrderID, event.OrderReleasedEventType, sale.SchemaVersion(), sale)
+	prefix := []event.Envelope{released}
+	if variant == "urgent_sale_full" {
+		cancel := event.LimitOrderLifecyclePayload{AccountID: sale.AccountID, ClientOrderID: sale.ClientOrderID,
+			InstrumentID: sale.InstrumentID, Side: sale.Side, Quantity: sale.Quantity, LimitPrice: sale.LimitPrice,
+			Synthetic: true, Status: event.OrderLifecycleStatusCanceled, Message: "dry-run: never sent", OccurredAt: at(2)}
+		canceled := stateEnvelope(t, broker, "synthetic-lifecycle:"+sale.ClientOrderID, event.OrderLifecycleEventType, cancel.SchemaVersion(), cancel)
+		prefix = []event.Envelope{alarm, planned, released, canceled}
+	}
+	return append(steps, stateStep{in: broker, prefix: prefix})
+}
+
+func checkBuilderFailures(t *testing.T) {
+	t.Run("quiet_report", func(t *testing.T) {
+		checkBuilderFailure(t, builderReport(t, "quiet"))
+	})
+	for _, kind := range []string{"retirement", "clearance"} {
+		t.Run("quiet_"+kind, func(t *testing.T) {
+			steps := stateSteps(t, "quiet_first")
+			in := markedInput(t, steps[0].in, kind, kind, 3)
+			checkBuilderFailure(t, append(steps, stateStep{in: in}))
+		})
+	}
+	for _, variant := range []string{"release", "plan_and_release"} {
+		t.Run("report_with_prefix/"+variant, func(t *testing.T) {
+			checkBuilderFailure(t, builderReport(t, variant))
+		})
+	}
+	for _, position := range []string{"first", "later"} {
+		for _, variant := range []string{"engine_state", "result_only", "stopping_text"} {
+			t.Run("reconciliation/"+variant+"/"+position, func(t *testing.T) {
+				checkBuilderFailure(t, builderReconciliation(t, variant, position))
+			})
+		}
+		for _, variant := range []string{"quiet", "urgent_sale", "urgent_sale_full"} {
+			t.Run("broker_snapshot/"+variant+"/"+position, func(t *testing.T) {
+				checkBuilderFailure(t, builderSnapshot(t, variant, position))
+			})
+		}
+	}
+	for _, tc := range []struct{ kind, outcome string }{
+		{"reconciliation", "stopping"}, {"lifecycle", "counted"}, {"reconciliation", "counted"},
+	} {
+		t.Run("exempt_controls/"+tc.outcome+"_"+tc.kind, func(t *testing.T) {
+			steps := fatalSteps(t, tc.kind, "later", tc.outcome)
+			newStateRun(t, steps, true, intact).commit(t, steps, intact)
+		})
+	}
+	for _, variant := range []string{"report", "reconciliation", "broker_snapshot"} {
+		t.Run("resume_matching/"+variant, func(t *testing.T) {
+			var steps []stateStep
+			switch variant {
+			case "report":
+				steps = builderReport(t, "release")
+			case "reconciliation":
+				steps = builderReconciliation(t, "result_only", "later")
+			case "broker_snapshot":
+				steps = builderSnapshot(t, "quiet", "later")
+			}
+			newStateRun(t, steps, true, intact).commit(t, steps, intact)
+			checkStateResume(t, steps, true, dropState, failBuilder)
+		})
+	}
+}
+
 func TestStateRecording(t *testing.T) {
 	t.Run("conclusion", checkOrdinaryRefusals)
+	t.Run("conclusion/builder_failure", checkBuilderFailures)
 	t.Run("conclusion/missing_fatal_mark", checkFatalRefusals)
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)

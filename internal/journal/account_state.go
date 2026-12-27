@@ -56,9 +56,13 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			in.ID, in.Sequence, event.InputRefusedEventType)
 	}
 	if !hasState {
-		missingState = fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
+		missingState = missingFinalState(in)
 	}
 	return errors.Join(missingMark, missingState)
+}
+
+func missingFinalState(in event.Envelope) error {
+	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
 // checkFatalGroup rejects a group unless its only mark is the input's
@@ -102,8 +106,16 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 			return unexpected
 		}
 	}
+	// A plain observation error can come from building state after
+	// success. Without the observation's own mark it proves no refusal.
+	// Also report a missing final state unless stamping completed
+	// and the group ends in state (ADR 0030 §§1, 3).
+	var missingState error
+	if failed == nil && (stampErr != nil || mark.Type != event.AccountStateEventType) {
+		missingState = missingFinalState(in)
+	}
 	return errors.Join(unexpected, fmt.Errorf("journal: event %s at input %d is missing final %s version %d mark %s with its original reason",
-		in.ID, in.Sequence, event.InputRefusedEventType, version, id), validationErr)
+		in.ID, in.Sequence, event.InputRefusedEventType, version, id), validationErr, missingState)
 }
 
 // An ordinary refusal keeps its own version 1 mark and reason (ADR 0030 §3).
