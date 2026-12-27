@@ -199,7 +199,7 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 				Price: f.Price, FilledAt: f.FilledAt, BookedValueCents: f.Quantity * int64(f.Price*100)}}
 		}
 	}
-	if in.Sequence == 2 {
+	if in.Sequence <= 2 {
 		p.Start = &event.StateStart{ConfigurationInputID: configID, ApprovalDisposition: "dry"}
 		p.Standing = []event.StateStanding{{AccountID: p.AccountID, State: "normal", MarginLevel: "clear",
 			ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{}, ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}}
@@ -231,13 +231,16 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		r.calls++
 		r.lastInput = in
 		r.lastInput.Payload = bytes.Clone(in.Payload)
-		if fault == noDecisions || in.Sequence == 1 {
+		if fault == noDecisions {
 			return nil, nil
 		}
 		step := steps[in.Sequence-1]
 		r.emitted = slices.Clone(step.prefix)
 		for i := range r.emitted {
 			r.emitted[i].Payload = bytes.Clone(r.emitted[i].Payload)
+		}
+		if in.Sequence == 1 {
+			return r.emitted, step.err
 		}
 		last := in.Sequence == uint64(len(steps))
 		var failed *event.ProcessingFailedError
@@ -1817,6 +1820,8 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/stamp", checkStamps)
 	t.Run("conclusion/decode", checkStateDecoding)
 	t.Run("conclusion/input", checkStateInputBinding)
+	t.Run("conclusion/run", checkStateRunIdentity)
+	t.Run("conclusion/run/exempt", checkExemptStateGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string
