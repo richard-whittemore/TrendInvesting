@@ -83,7 +83,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   a handler can opt in to checks that stop the durable recorder before
   commit if a required final account state is missing. In every group
   that needs a final state, the recorder reads each account state using
-  its own recorded version. A valid final state cannot hide an unreadable
+  its own recorded version, and checks its original JSON bytes. It
+  rejects repeated keys and missing required fields, even when their
+  value would be `null`. A valid final state cannot hide an unreadable
   earlier state. An invalid payload or unsupported version
   stops the whole group before any order can be released. If a state
   marked version 2 sits between two valid version 1 states, the error
