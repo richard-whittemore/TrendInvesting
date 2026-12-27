@@ -80,10 +80,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Projections are rebuilt
   from it; there is no database.
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
-  a handler can opt in to a check that stops the durable recorder before
-  commit if a required final account state is missing. This includes
-  cases where the engine applies a broker snapshot or reconciliation
-  successfully but cannot build the state. A plain error alone does
+  a handler can opt in to checks that stop the durable recorder before
+  commit if a required final account state is missing. In every group
+  that needs a final state, the recorder reads each account state using
+  its own recorded version. An invalid payload or unsupported version
+  stops the whole group before any order can be released. The journal
+  keeps the unreadable state as evidence. These checks also apply after
+  a successful broker snapshot or reconciliation. A plain error alone does
   not establish a refusal. For an ordinary refusal, the input's version 1
   mark must immediately precede the final state and record the exact
   error text returned by `Apply`. For inputs
