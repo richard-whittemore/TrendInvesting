@@ -1015,18 +1015,25 @@ Go helper, `cmd/state-check`, through
 restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
-journal. It refuses any repeated or decreasing input sequence and any
-account state filed as an input. It checks these group boundaries across
-the recording and decodes state decisions only through the requested input. If
-an earlier state has an unsupported version, a later valid state cannot
-hide it. Python raises `ResolveRefused` with the file, record number and
-reason. It returns no state on refusal.
+journal. Across the whole recording it refuses any repeated or decreasing
+input sequence, any account state filed as an input, and any decision
+before the first input.
+
+Each input starts a new group. Up to and including the requested group,
+the helper decodes each account state and refuses a second state or any
+other record after the state in the same group. A later valid state cannot
+hide an earlier state with an unsupported version. Python raises
+`ResolveRefused` with the file, record number and reason. It returns no
+state on refusal.
 
 The helper's own version check refuses only a non-v1
 `strategy.account.state` payload. Existing recording and envelope checks
 still apply. The version allowlist for marks, other decisions, inputs,
 strategy, recording and envelope is left to the first restart reader
 that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
+The helper does not yet check that every group through the requested input
+has its required state, that marks agree with their groups, or that each
+state's input identity and predecessor match the recording.
 
 ## Try it
 

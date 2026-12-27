@@ -57,10 +57,12 @@ func run(args []string, out, diagnostic io.Writer) int {
 }
 
 // stateAt checks input order across the recording so a later group cannot
-// repeat the requested sequence (ADR 0030 §§4–5). It decodes state decisions
-// only through the requested input and leaves input payloads opaque.
+// repeat the requested sequence (ADR 0030 §§4–5), and refuses any record
+// before the first input (ADR 0030 §4). Through the requested input, a state
+// decision must end its group (ADR 0030 §1).
 func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, error) {
 	var input uint64
+	var seenState bool
 	var selected *event.AccountStatePayload
 	for i, entry := range entries {
 		e := entry.Envelope
@@ -72,15 +74,29 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 				return nil, fmt.Errorf("record %d: input sequence %d must be greater than %d", i+1, e.Sequence, input)
 			}
 			input = e.Sequence
+			seenState = false
 			continue
 		}
-		if input > want || e.Type != event.AccountStateEventType {
+		if input == 0 {
+			return nil, fmt.Errorf("record %d: decision before the first input", i+1)
+		}
+		if input > want {
+			continue
+		}
+		if seenState {
+			if e.Type == event.AccountStateEventType {
+				return nil, fmt.Errorf("record %d: duplicate account state", i+1)
+			}
+			return nil, fmt.Errorf("record %d: account state must be last in its group", i+1)
+		}
+		if e.Type != event.AccountStateEventType {
 			continue
 		}
 		state, err := event.DecodeAccountState(e.Payload, e.SchemaVersion)
 		if err != nil {
 			return nil, fmt.Errorf("record %d: %w", i+1, err)
 		}
+		seenState = true
 		if input == want {
 			selected = &state
 		}
