@@ -1816,6 +1816,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
 	t.Run("conclusion/stamp", checkStamps)
 	t.Run("conclusion/decode", checkStateDecoding)
+	t.Run("conclusion/input", checkStateInputBinding)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string

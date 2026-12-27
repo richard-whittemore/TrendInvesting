@@ -27,7 +27,8 @@ type AccountStateWriter interface {
 // in its only mark and contain no account state. Processing failures on
 // unmarked inputs are exempt, but a nil processing failure is refused even
 // there (ADR 0030 §3). Groups requiring a final state must decode every
-// state at its own version before append (§§1, 4). This does not enforce
+// state at its own version and match its input ID, type and sequence to
+// the recorded input before append (§§1, 2, 4). This does not enforce
 // §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
@@ -74,9 +75,24 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		if d.Type != event.AccountStateEventType {
 			continue
 		}
-		if _, err := event.DecodeAccountState(d.Payload, d.SchemaVersion); err != nil {
+		state, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+		if err != nil {
 			problems = append(problems, fmt.Errorf("journal: event %s at input %d cannot decode %s at emission %d: %w",
 				in.ID, in.Sequence, d.Type, i, err))
+			continue
+		}
+		mismatch := func(field string) error {
+			return fmt.Errorf("journal: event %s at input %d: %s at emission %d: input %s mismatch",
+				in.ID, in.Sequence, d.Type, i, field)
+		}
+		if state.InputID != in.ID {
+			problems = append(problems, mismatch("ID"))
+		}
+		if state.InputType != in.Type {
+			problems = append(problems, mismatch("type"))
+		}
+		if state.InputSequence != in.Sequence {
+			problems = append(problems, mismatch("sequence"))
 		}
 	}
 	return errors.Join(problems...)

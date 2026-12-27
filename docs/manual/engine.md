@@ -1029,13 +1029,15 @@ or repeated keys, at every depth. For example, when a dry run's `start`
 object has no accepted approval (`"approval_disposition": "dry"`), it
 must still include `"accepted_approval_id": null` exactly once.
 
-If a state cannot be read, the error names the input, the decision's
-position (counting from zero) and the reason. The recorder keeps any
-original error from `Apply`. Nothing from the group reaches the durable
-log or the caller. When all the envelopes are valid, the original run's
-journal keeps the whole group, including the unreadable state and any
-earlier order release or refusal mark. If a key appears twice, the journal
-keeps both copies and the journal reader refuses the file.
+The recorder also stops if any state gives the wrong input ID, type
+or log sequence number. For an unreadable state or a mismatch, the error
+names the input, the decision's position (counting from zero) and the
+reason. The recorder keeps any original error from `Apply`. Nothing from
+the group reaches the durable log or the caller. When all the envelopes
+are valid, the original run's journal keeps the whole group, including
+the faulty state and any earlier order release or refusal mark. If a key
+appears twice, the journal keeps both copies and the journal reader
+refuses the file.
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
