@@ -86,8 +86,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   state and record the exact error text returned by `Apply`. For inputs
   that record refusals, the last decision must be the input's version 1
   mark if a refusal stops the run, or its version 2 mark if the engine
-  counted the input and then failed. Neither group may contain account
-  state. The recorder checks these requirements on resume too.
+  counted the input and then failed. Neither group may contain an earlier
+  mark or account state. A typed processing failure must name the same
+  input ID and type. The recorder checks these requirements on resume too.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader

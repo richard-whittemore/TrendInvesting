@@ -1024,8 +1024,9 @@ input's ID and type. Its reason must match the error text returned by
 `Apply` exactly.
 
 For those four reports, broker snapshots and reconciliations, two
-outcomes require a mark as the **last decision** and no account state
-anywhere in the group.
+outcomes require exactly one mark as the **last decision** and no account
+state anywhere in the group. If the handler returns a
+`ProcessingFailedError`, its input ID and type must match the current input.
 
 - If a refusal stops the run, the input's version 1 mark records the
   full refusal error. This includes a refused broker snapshot or
@@ -1033,15 +1034,15 @@ anywhere in the group.
 - If the engine counted the input and then failed, the input's version 2
   mark records `processing_failed` and the underlying cause.
 
-Earlier decisions, including an order release or an engine state change,
-cannot take the place of either mark.
+An order release or an engine state change may precede the mark. A second
+mark stops recording even if the two marks agree.
 
 The durable recorder names the input and the unmet requirement if a
 required final state is missing, a state appears where none is allowed,
-or a required mark is missing, misplaced or invalid. For an ordinary
-refusal missing its final state, it checks only the surviving mark's
-envelope type, version and ID. If any of those are wrong, it reports both
-the invalid mark and the missing state.
+the error names another input, or a required mark is missing, repeated,
+misplaced or invalid. For an ordinary refusal missing its final state,
+it checks only the surviving mark's envelope type, version and ID. If any
+of those are wrong, it reports both the invalid mark and the missing state.
 
 The recorder stops before writing the group or returning any decisions. It keeps
 the input and valid decisions for the end-of-run journal. Keep the error

@@ -40,6 +40,9 @@ const (
 	dropMark
 	dropFatalMark
 	invalidFatalMark
+	extraFatalMark
+	wrongFailureInput
+	badFatalStamp
 	unexpectedState
 	invalidMark
 	invalidMarkWithoutState
@@ -405,13 +408,14 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 
 // Check the original Apply result even through the recorder and engine
 // wrappers. A plain stopping observation must stay plain (ADR 0030 §3).
-func checkStateCause(t *testing.T, step stateStep, err error) {
+func checkStateCause(t *testing.T, step stateStep, err error, fault stateFault) {
 	t.Helper()
 	var want, got *event.ProcessingFailedError
 	errors.As(step.err, &want)
 	errors.As(err, &got)
-	if step.err != nil && !errors.Is(err, step.err) || got != want ||
-		got != nil && (got.InputID != step.in.ID || got.InputType != step.in.Type || !errors.Is(err, want.Err)) {
+	mismatch := got != nil && (got.InputID != step.in.ID || got.InputType != step.in.Type)
+	if step.err != nil && !errors.Is(err, step.err) || got != want || mismatch != (fault == wrongFailureInput) ||
+		got != nil && !errors.Is(err, want.Err) {
 		t.Fatalf("%s: lost or changed Apply error %v in %v", step.in.ID, step.err, err)
 	}
 }
@@ -463,7 +467,7 @@ func (r *stateRun) commit(t *testing.T, steps []stateStep, fault stateFault) {
 		}
 		var failed *event.ProcessingFailedError
 		fatal := errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type)
-		checkStateCause(t, step, err)
+		checkStateCause(t, step, err, intact)
 		if fatal && r.builds != beforeBuilds {
 			t.Fatalf("built state for a fatal error on %s", in.ID)
 		}
@@ -556,20 +560,24 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 	markDiagnostic := "has no valid strategy.input.refused mark. An ordinary refusal needs its own version 1 mark " +
 		"immediately before the final state, with the exact error text from Apply as its reason"
 	switch fault {
-	case dropFatalMark, invalidFatalMark:
+	case dropFatalMark, invalidFatalMark, badFatalStamp:
 		id, version, _ := fatalMarkExpectation(step)
 		markDiagnostic = fmt.Sprintf("missing final strategy.input.refused version %d mark %s", version, id)
 		wantMark, wantState = true, false
-	case unexpectedState:
+	case extraFatalMark, wrongFailureInput, unexpectedState:
 		wantState = false
 	}
 	diagnostic := func(err error) bool {
 		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("event %s at input %d", in.ID, in.Sequence)) &&
+			(fault != badFatalStamp || strings.Contains(err.Error(), "emission 1 of event "+in.ID+" cannot be journalled") &&
+				strings.Contains(err.Error(), "event source is required")) &&
 			strings.Contains(err.Error(), markDiagnostic) == wantMark &&
+			strings.Contains(err.Error(), "unexpected strategy.input.refused") == (fault == extraFatalMark) &&
+			strings.Contains(err.Error(), "processing failure names") == (fault == wrongFailureInput) &&
 			strings.Contains(err.Error(), "unexpected strategy.account.state") == (fault == unexpectedState) &&
 			strings.Contains(err.Error(), "missing final strategy.account.state") == wantState
 	}
-	checkStateCause(t, step, err)
+	checkStateCause(t, step, err, fault)
 	if out != nil || !r.Failed() || !diagnostic(err) || errors.Is(err, errBuildState) != (fault == failBuilder) {
 		t.Errorf("%s: released %d, failed=%t, err=%v, want mark diagnostic=%t state diagnostic=%t, cause %v, builder failure=%t",
 			in.ID, len(out), r.Failed(), err, wantMark, wantState, step.err, fault == failBuilder)
@@ -592,7 +600,7 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 		if got != nil || !diagnostic(retryErr) {
 			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the original recording failure", retry.ID, len(got), retryErr)
 		}
-		checkStateCause(t, step, retryErr)
+		checkStateCause(t, step, retryErr, fault)
 		checkStopped()
 	}
 }
@@ -604,7 +612,7 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	step := steps[len(steps)-1]
 	before, prior := r.snapshot(t), r.Entries()
 	survivors := step.prefix
-	if fault == dropMark || fault == dropBoth || fault == dropFatalMark {
+	if fault == dropMark || fault == dropBoth || fault == dropFatalMark || fault == badFatalStamp {
 		survivors = survivors[:len(survivors)-1]
 	}
 	if fault == dropMark || fault == invalidMark {
@@ -892,6 +900,17 @@ func checkOrdinaryRefusals(t *testing.T) {
 	}
 }
 
+func stateFailure(t *testing.T, original event.ProcessingFailedError) *event.ProcessingFailedError {
+	t.Helper()
+	failed := original
+	t.Cleanup(func() {
+		if failed != original {
+			t.Errorf("changed processing failure for %s: %+v", original.InputID, failed)
+		}
+	})
+	return &failed
+}
+
 // The stub injects the outcome independently of the structural input.
 // No strategy counts a report or refuses an observation here (ADR 0030 §3).
 func fatalSteps(t *testing.T, kind, position, outcome string) []stateStep {
@@ -907,14 +926,7 @@ func fatalSteps(t *testing.T, kind, position, outcome string) []stateStep {
 	}
 	step := stateStep{in: in, err: cause}
 	if outcome != "plain" {
-		original := event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: cause, Refused: outcome == "stopping"}
-		failed := original
-		step.err = &failed
-		t.Cleanup(func() {
-			if failed != original {
-				t.Errorf("changed processing failure for %s: %+v", in.ID, failed)
-			}
-		})
+		step.err = stateFailure(t, event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: cause, Refused: outcome == "stopping"})
 	}
 	var mark event.Envelope
 	if outcome == "counted" {
@@ -1017,7 +1029,9 @@ func checkFatalRefusals(t *testing.T) {
 
 func checkInvalidFatalGroups(t *testing.T) {
 	for _, tc := range []struct{ kind, outcome string }{{"fill", "counted"}, {"snapshot", "stopping"}} {
-		for _, defect := range []string{"id", "type", "version", "input_id", "reason", "state_before_mark"} {
+		for _, defect := range []string{"id", "type", "version", "input_id", "reason", "state_before_mark",
+			"duplicate_mark", "conflicting_mark", "engine_state_after_mark", "release_after_mark", "bad_stamp_after_mark",
+			"opposite_version", "failure_input_id", "failure_input_type"} {
 			t.Run(tc.outcome+"/"+defect, func(t *testing.T) {
 				steps := fatalSteps(t, tc.kind, "later", tc.outcome)
 				newStateRun(t, steps, true, intact).commit(t, steps, intact)
@@ -1031,6 +1045,52 @@ func checkInvalidFatalGroups(t *testing.T) {
 					mark.Type = event.EngineStateEventType
 				case "version":
 					mark.SchemaVersion = 3
+				case "failure_input_id", "failure_input_type":
+					var original *event.ProcessingFailedError
+					if !errors.As(step.err, &original) {
+						t.Fatal("expected a typed failure")
+					}
+					failed := *original
+					if defect == "failure_input_id" {
+						failed.InputID += "-other"
+					} else {
+						failed.InputType = event.OrderLifecycleEventType
+					}
+					step.err = stateFailure(t, failed)
+					if failed.Refused {
+						// Keep the refusal text exact so only the error's identity is wrong (ADR 0030 §3).
+						*mark = stateEnvelope(t, step.in, mark.ID, mark.Type, mark.SchemaVersion,
+							event.InputRefusedPayload{InputID: step.in.ID, InputType: step.in.Type, Reason: failed.Error()})
+					}
+					fault = wrongFailureInput
+				case "opposite_version":
+					id, version, reason := fatalMarkExpectation(*step)
+					in := step.in
+					if version == 2 {
+						*mark = stateEnvelope(t, in, id, event.InputRefusedEventType, 1,
+							event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: reason})
+					} else {
+						*mark = stateEnvelope(t, in, id, event.InputRefusedEventType, 2,
+							event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type, Outcome: event.OutcomeProcessingFailed, Reason: reason})
+					}
+				case "engine_state_after_mark", "release_after_mark":
+					step.prefix = append(step.prefix, fatalPrefix(t, step.in, strings.TrimSuffix(defect, "_after_mark"))...)
+				case "bad_stamp_after_mark":
+					bad := fatalPrefix(t, step.in, "engine_state")[0]
+					bad.Source = ""
+					step.prefix = append(step.prefix, bad)
+					fault = badFatalStamp
+				case "duplicate_mark":
+					step.prefix = []event.Envelope{*mark, *mark}
+					fault = extraFatalMark
+				case "conflicting_mark":
+					other := "stopping"
+					if tc.outcome == "stopping" {
+						other = "counted"
+					}
+					conflict := fatalSteps(t, tc.kind, "later", other)
+					step.prefix = []event.Envelope{conflict[len(conflict)-1].prefix[0], *mark}
+					fault = extraFatalMark
 				case "input_id", "reason":
 					var fields map[string]string
 					stateCheck(t, json.Unmarshal(mark.Payload, &fields))
