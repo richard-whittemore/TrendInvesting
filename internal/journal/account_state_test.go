@@ -51,6 +51,8 @@ const (
 	failBuilder
 	badStateStamp
 	badTrailingStamp
+	nullStateOrders
+	unsupportedStateVersion
 	noDecisions
 )
 
@@ -250,8 +252,16 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		if err != nil {
 			return r.emitted, errors.Join(step.err, err)
 		}
-		if last && fault == badStateStamp {
-			state.Source = ""
+		if last {
+			switch fault {
+			case badStateStamp:
+				state.Source = ""
+			case nullStateOrders:
+				state.Payload = bytes.Replace(state.Payload, []byte(`"orders":[]`), []byte(`"orders":null`), 1)
+				state.PayloadHash = event.HashPayload(state.Payload)
+			case unsupportedStateVersion:
+				state.SchemaVersion = 2
+			}
 		}
 		r.emitted = append(r.emitted, state)
 		if last {
@@ -1364,6 +1374,18 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 		return hasStampCause(err, location, detail) &&
 			(!hasState || strings.Contains(err.Error(), "missing final strategy.account.state decision"))
 	}
+	source.checkRejectedEmissions(t, steps, fault, decisions, prior, group[:index+1], position, diagnostic, location+detail)
+}
+
+// A bad stamp leaves only the preceding entries. A state decode error
+// leaves the entire stamped group as live evidence. Neither advances
+// the log, and resume keeps only the prior groups (ADR 0030 §§1, 4).
+func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, fault stateFault, decisions []event.Envelope,
+	prior, surviving []journal.Entry, position int, diagnostic func(error) bool, want string) {
+	t.Helper()
+	last := len(steps) - 1
+	step := steps[last]
+	in := step.in
 	checkPath := func(t *testing.T, path string) {
 		t.Helper()
 		r := newStateRun(t, steps, true, fault)
@@ -1372,7 +1394,7 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 		var out []event.Envelope
 		var err error
 		if path == "resume" {
-			before, held, out, err = resumeStateRun(t, source, r, *step)
+			before, held, out, err = resumeStateRun(t, source, r, step)
 			assertEntries(t, held, prior)
 			r.checkLog(t, prior)
 			switch {
@@ -1382,13 +1404,13 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 					t.Fatalf("matching prefix reported as a divergence: %v", divergence)
 				}
 			case position > 0:
-				id := recorded[len(prior)+position-1].Envelope.ID
-				checkStampDivergence(t, err, in.ID, id, position, index+1)
+				id := source.Entries()[len(prior)+position-1].Envelope.ID
+				checkStampDivergence(t, err, in.ID, id, position, len(surviving))
 			}
 		} else {
 			r.commit(t, steps[:last], intact)
 			before = r.snapshot(t)
-			held = joined(r.Entries(), group[:index+1])
+			held = joined(r.Entries(), surviving)
 			apply := r.Apply
 			if path == "engine" {
 				apply = r.through.Apply
@@ -1404,14 +1426,15 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 		for _, d := range r.emitted {
 			d.Payload[0] = '!'
 		}
-		checkStateCause(t, *step, err, fault)
-		if out != nil || !r.Failed() || !diagnostic(err) {
-			t.Fatalf("%s: released %d, failed=%t, want %s%q in %v", path, len(out), r.Failed(), location, detail, err)
+		checkStateCause(t, step, err, fault)
+		_, committed := r.Committed(in.ID)
+		if committed || out != nil || !r.Failed() || !diagnostic(err) {
+			t.Fatalf("%s: committed=%t, released=%d, failed=%t, got %v, want %s", in.ID, committed, len(out), r.Failed(), err, want)
 		}
 		if r.builds != source.builds {
 			t.Fatalf("%s: got %d state builds, want %d", path, r.builds, source.builds)
 		}
-		r.checkRejectionEvidence(t, *step, before, held, fault, diagnostic)
+		r.checkRejectionEvidence(t, step, before, held, fault, diagnostic)
 	}
 	for _, path := range []string{"recorder", "engine", "resume"} {
 		t.Run(path, func(t *testing.T) { checkPath(t, path) })
@@ -1636,12 +1659,80 @@ func checkBuilderFailures(t *testing.T) {
 	}
 }
 
+// Every completed outcome needs a readable state, even after an ordinary
+// refusal. Only the state payload or its version changes (ADR 0030 §§1–4).
+func checkStateDecoding(t *testing.T) {
+	refused := stateSteps(t, "quiet_first")
+	status := refusalStep(t, refused[0].in, "lifecycle", "status", "plain", 3)
+	status.prefix = append(fatalPrefix(t, status.in, "release"), status.prefix...)
+	refused = append(refused, status)
+	bar := stateSteps(t, "unmarked_bar_error")
+	bar[2].prefix = fatalPrefix(t, bar[2].in, "release")
+	config := stateSteps(t, "second_configuration")
+	config[1].prefix = fatalPrefix(t, config[1].in, "release")
+	for _, tc := range []struct {
+		name  string
+		steps []stateStep
+		index int
+		fault stateFault
+	}{
+		{"null_list/a", builderReport(t, "release"), 1, nullStateOrders},
+		{"null_list/b", stateSteps(t, "quiet_first"), 0, nullStateOrders},
+		{"null_list/c", builderSnapshot(t, "urgent_sale", "later"), 1, nullStateOrders},
+		{"unsupported_v2", stateSteps(t, "release_after_state"), 1, unsupportedStateVersion},
+		{"ordinary_refusal/a", refused, 2, nullStateOrders},
+		{"ordinary_refusal/b", refused, 2, unsupportedStateVersion},
+		{"unmarked_error/a", bar, 1, nullStateOrders},
+		{"unmarked_error/b", config, 1, nullStateOrders},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := tc.steps
+			last := len(steps) - 1
+			step := steps[last]
+			in := step.in
+			source := newStateRun(t, steps, true, intact)
+			source.commit(t, steps, intact)
+			decisions := slices.Clone(source.emitted)
+			if len(decisions) != tc.index+1 || decisions[tc.index].Type != event.AccountStateEventType {
+				t.Fatalf("expected final state at emission %d", tc.index)
+			}
+			state := &decisions[tc.index]
+			p, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
+			stateCheck(t, err)
+			detail := "account state.orders must be a list"
+			if tc.fault == unsupportedStateVersion {
+				state.SchemaVersion = 2
+				detail = "unsupported account state schema version 2"
+			} else {
+				p.Orders = nil
+				state.Payload, err = json.Marshal(p)
+				stateCheck(t, err)
+				state.PayloadHash = event.HashPayload(state.Payload)
+			}
+			recorded := source.Entries()
+			prior := recorded[:len(recorded)-len(decisions)-1]
+			group := expectedGroup(step, prior, decisions)
+			for _, e := range group {
+				stateCheck(t, e.Envelope.Validate())
+			}
+			_, err = event.DecodeAccountState(state.Payload, state.SchemaVersion)
+			if err == nil || err.Error() != detail {
+				t.Fatalf("expected only %q, got %v", detail, err)
+			}
+			location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission %d: ", in.ID, in.Sequence, tc.index)
+			diagnostic := func(err error) bool { return hasStampCause(err, location, detail) }
+			source.checkRejectedEmissions(t, steps, tc.fault, decisions, prior, group, tc.index+2, diagnostic, location+detail)
+		})
+	}
+}
+
 func TestStateRecording(t *testing.T) {
 	t.Run("conclusion", checkOrdinaryRefusals)
 	t.Run("conclusion/builder_failure", checkBuilderFailures)
 	t.Run("conclusion/missing_fatal_mark", checkFatalRefusals)
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
 	t.Run("conclusion/stamp", checkStamps)
+	t.Run("conclusion/decode", checkStateDecoding)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
 		name          string

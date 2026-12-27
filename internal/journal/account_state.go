@@ -26,8 +26,9 @@ type AccountStateWriter interface {
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. Processing failures on
 // unmarked inputs are exempt, but a nil processing failure is refused even
-// there (ADR 0030 §3). For groups requiring a final state this check does
-// not count earlier states to enforce §1's exactly-one rule.
+// there (ADR 0030 §3). Groups requiring a final state must decode every
+// state at its own version before append (§§1, 4). This does not enforce
+// §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -58,17 +59,27 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	if hasState {
 		last--
 	}
-	var missingMark, missingState error
+	var problems []error
 	if applyErr != nil && event.RecordsRefusal(in.Type) &&
 		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, applyErr, hasState)) {
-		missingMark = fmt.Errorf("journal: event %s at input %d has no valid %s mark. An ordinary refusal needs its own version 1 mark "+
+		problems = append(problems, fmt.Errorf("journal: event %s at input %d has no valid %s mark. An ordinary refusal needs its own version 1 mark "+
 			"immediately before the final state, with the exact error text from Apply as its reason",
-			in.ID, in.Sequence, event.InputRefusedEventType)
+			in.ID, in.Sequence, event.InputRefusedEventType))
 	}
 	if !hasState {
-		missingState = missingFinalState(in)
+		problems = append(problems, missingFinalState(in))
 	}
-	return errors.Join(missingMark, missingState)
+	for i, entry := range group[1:] {
+		d := entry.Envelope
+		if d.Type != event.AccountStateEventType {
+			continue
+		}
+		if _, err := event.DecodeAccountState(d.Payload, d.SchemaVersion); err != nil {
+			problems = append(problems, fmt.Errorf("journal: event %s at input %d cannot decode %s at emission %d: %w",
+				in.ID, in.Sequence, d.Type, i, err))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func missingFinalState(in event.Envelope) error {

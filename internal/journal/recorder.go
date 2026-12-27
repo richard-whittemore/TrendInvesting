@@ -151,9 +151,9 @@ type Committed struct {
 // durable for a durable Recorder, recorded for an in-memory one. It reports
 // false on resume divergence, a record or emission limit, or a failed log
 // append. For an AccountStateWriter, an invalid stamped decision or a
-// missing required state or mark stops recording without a commit. The
-// live recorder holds the input and valid prefix only for the journal
-// (ADR 0030 §§1, 3).
+// missing or invalid required state or mark stops recording without a
+// commit. The live journal keeps the input and every decision that passed
+// stamping before the first bad stamp, even an unreadable state (ADR 0030 §§1, 3).
 //
 // A committed refusal includes the handler's error. Without opt-in a live
 // log can also hold an input and its valid prefix after a stamp failure.
@@ -258,8 +258,8 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 // DurabilityError reports an input whose records could not be made durable
 // or that a durable Recorder refused after recording stopped (ADR 0027).
 // Err holds the cause, including a log or stamp failure, a record or
-// emission limit, or missing state or refusal mark from an AccountStateWriter.
-// In the last case the live recorder keeps the input and valid prefix for
+// emission limit, or missing or invalid state or mark from an AccountStateWriter.
+// In the last case the live recorder keeps the input and stamped prefix for
 // the journal without committing them (ADR 0030 §1). No decisions are released.
 type DurabilityError struct {
 	Input string

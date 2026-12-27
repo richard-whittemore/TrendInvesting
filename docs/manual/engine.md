@@ -1012,10 +1012,22 @@ The installed engine does not yet write [account state decisions](../account-sta
 In tests, a handler can declare before the first input that it writes
 account state. The opening configuration stands alone. From the second
 input on, a success or an ordinary error must end with an account state
-decision. An engine state decision alone does not count. The recorder
-checks the last decision. The read-only helper described below checks
-for a second account state in the group
+decision. An engine state decision alone does not count. The read-only
+helper described below checks for a second account state in the group
 ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
+
+Before writing a group that needs a final state, the recorder reads each
+account state using the version on that decision. This includes a successful
+broker snapshot, an ordinary refusal and a second configuration that the
+engine rejects. Only version 1 is supported. For example, an empty orders
+list is valid, but `null` is not.
+
+If a state cannot be read, the error names the input, the decision's
+position (counting from zero) and the reason. The recorder keeps any
+original error from `Apply`. Nothing from the group reaches the durable
+log or the caller. When all the envelopes are valid, the original run's
+journal keeps the whole group, including the unreadable state and any
+earlier order release or refusal mark.
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
@@ -1044,10 +1056,10 @@ input's mark never counts for this input, even when both inputs are
 retirements. Even on inputs that require no mark, the recorder rejects
 a nil `*ProcessingFailedError` anywhere in the error tree.
 
-The recorder checks every stamped decision in order, including any
+The recorder checks every stamped envelope in order, including any
 output from the opening configuration. The same check applies when a
 bar returns a `ProcessingFailedError` without a refusal mark and when
-the handler returns a plain refusal. At the first invalid decision the
+the handler returns a plain refusal. At the first invalid envelope the
 recorder reports the input, the decision's position (counting from zero)
 and the reason, such as a missing source or a payload hash that does
 not match. It keeps the original application error, including its
@@ -1080,7 +1092,7 @@ it checks only the surviving mark's envelope type, version and ID. If any
 of those are wrong, it reports both the invalid mark and the missing state.
 
 The recorder stops before writing the group or returning any decisions. It keeps
-the input and valid decisions for the end-of-run journal. Keep the error
+the input and decisions with valid envelopes for the end-of-run journal. Keep the error
 with that journal. Only the durable log proves a commit.
 
 On resume, the same checks apply when the new recorder opts in. A missing
@@ -1092,7 +1104,7 @@ no write or flush, and the source stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp error. It identifies the first difference by decision ID and group
+stamp or state error. It identifies the first difference by decision ID and group
 position, counting the input as position 1.
 For example, a missing sole mark is at position 2. A release at that
 position also differs if only its recording time changed, even when
