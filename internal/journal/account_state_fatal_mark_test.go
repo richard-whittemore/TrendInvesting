@@ -20,7 +20,7 @@ func TestStateRecordingFatalFailureIdentity(t *testing.T) {
 		{"S/retirement", "retirement", "stopping"},
 	} {
 		for _, defect := range []string{"failure_input_id", "failure_input_type"} {
-			for _, wrapper := range []string{"wrapf", "join", "join_nested", "wrong_first", "matching_first", "matching_cause", "matching_nested"} {
+			for _, wrapper := range []string{"wrapf", "join", "join_nested", "wrong_first", "matching_first", "matching_cause", "matching_nested", "wrong_first_nested"} {
 				t.Run(tc.name+"/"+defect+"/"+wrapper, func(t *testing.T) {
 					steps := fatalSteps(t, tc.kind, "later", tc.outcome)
 					newStateRun(t, steps, true, intact).commit(t, steps, intact)
@@ -45,7 +45,7 @@ func TestStateRecordingFatalFailureIdentity(t *testing.T) {
 						step.err = errors.Join(errors.New("independent context"), fmt.Errorf("context: %w", wrong))
 					case "wrong_first":
 						step.err = errors.Join(wrong, original)
-					case "matching_first", "matching_cause", "matching_nested":
+					case "matching_first", "matching_cause", "matching_nested", "wrong_first_nested":
 						switch wrapper {
 						case "matching_first":
 							step.err = errors.Join(original, wrong)
@@ -65,6 +65,8 @@ func TestStateRecordingFatalFailureIdentity(t *testing.T) {
 							}
 						case "matching_nested":
 							step.err = fmt.Errorf("context: %w", errors.Join(original, errors.Join(stateFailure(t, *original), wrong)))
+						case "wrong_first_nested":
+							step.err = errors.Join(original, errors.Join(wrong, errors.New("independent context")))
 						}
 						for _, throughEngine := range []bool{false, true} {
 							checkHiddenFailure(t, steps, wrong, throughEngine)
@@ -166,7 +168,9 @@ func TestStateRecordingFatalFailureNil(t *testing.T) {
 			out, err := r.Apply(t.Context(), step.in)
 			diagnostic := func(err error) bool {
 				var got *event.ProcessingFailedError
-				return errors.Is(err, step.err) && errors.Is(err, nilFailure) && errors.As(err, &got) && (got == nil) == (position == "first")
+				var divergence *journal.ResumeDivergenceError
+				return errors.Is(err, step.err) && errors.Is(err, nilFailure) && errors.As(err, &got) && (got == nil) == (position == "first") &&
+					strings.Contains(err.Error(), "has a nil processing failure") && !errors.As(err, &divergence)
 			}
 			if out != nil || !r.Failed() || !diagnostic(err) {
 				t.Fatalf("released %d, failed=%t, expected rejection preserving the typed nil", len(out), r.Failed())
@@ -177,14 +181,31 @@ func TestStateRecordingFatalFailureNil(t *testing.T) {
 }
 
 func TestStateRecordingFatalFailureResume(t *testing.T) {
+	for _, variant := range []string{"conflict", "nil", "joined_nil"} {
+		t.Run(variant, func(t *testing.T) {
+			checkFatalFailureResume(t, variant)
+		})
+	}
+}
+
+func checkFatalFailureResume(t *testing.T, variant string) {
+	t.Helper()
 	steps := fatalSteps(t, "fill", "later", "counted")
 	source := newStateRun(t, steps, true, intact)
 	source.commit(t, steps, intact)
 	original := source.snapshot(t)
 	recovery := recoverLog(t, source.disk.durable)
 	last := &steps[len(steps)-1]
-	wrong := stateFailure(t, event.ProcessingFailedError{InputID: last.in.ID, InputType: last.in.Type, Refused: true, Err: errors.New("refused")})
-	last.err = errors.Join(last.err, wrong)
+	var wrong *event.ProcessingFailedError
+	switch variant {
+	case "conflict":
+		wrong = stateFailure(t, event.ProcessingFailedError{InputID: last.in.ID, InputType: last.in.Type, Refused: true, Err: errors.New("refused")})
+		last.err = errors.Join(last.err, wrong)
+	case "nil":
+		last.err = wrong
+	case "joined_nil":
+		last.err = errors.Join(last.err, wrong)
+	}
 	dest := newStateRun(t, steps, true, intact)
 	var before stateSnapshot
 	var out []event.Envelope
@@ -202,8 +223,8 @@ func TestStateRecordingFatalFailureResume(t *testing.T) {
 	}
 	var divergence *journal.ResumeDivergenceError
 	checkStateCause(t, *last, err, intact)
-	if out != nil || !dest.Failed() || errors.As(err, &divergence) || !errors.Is(err, wrong) {
-		t.Fatalf("matching group with contradictory failures: released %d, failed=%t, err=%v", len(out), dest.Failed(), err)
+	if err == nil || out != nil || !dest.Failed() || errors.As(err, &divergence) || !errors.Is(err, wrong) {
+		t.Fatalf("matching group with invalid failure: released %d, failed=%t, err=%v", len(out), dest.Failed(), err)
 	}
 	prior := original.recovery.Entries[:len(original.recovery.Entries)-2]
 	dest.checkRejectionEvidence(t, *last, before, prior, intact, func(err error) bool { return errors.Is(err, wrong) })
