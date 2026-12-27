@@ -79,8 +79,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   resumed, only followed by a fresh run the owner approves (ADR 0027).
   Projections are rebuilt
   from it; there is no database.
-- The read-only [account state helper](docs/manual/engine.md#account-state-in-tests)
-  and its Python handoff are test-only. The helper's own version check
+- In [account state tests](docs/manual/engine.md#account-state-in-tests),
+  a handler can opt in to a check that stops the durable recorder before
+  it commits a group missing its required final account state. The installed
+  engine does not opt in. The read-only helper and its Python handoff
+  are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
   calls it. The version allowlist for marks, other decisions, inputs,
   strategy, recording and envelope is left to the first restart reader

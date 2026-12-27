@@ -1008,7 +1008,19 @@ affected.
 
 ## Account state in tests
 
-The engine does not yet write [account state decisions](../account-state-v1.md).
+The installed engine does not yet write [account state decisions](../account-state-v1.md).
+In tests, a handler can declare before the first input that it writes
+account state. The opening configuration stands alone. From the second
+input on, a success or an ordinary error that needs no refusal mark must
+end with an account state decision. An engine state decision alone does
+not count ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
+
+If that decision is missing, the durable recorder stops before writing the
+group or returning any decisions. It keeps the input and valid decisions
+for the end-of-run journal. On resume, even a matching omission stops
+replay. Only earlier groups reach the new log. This check leaves marked
+refusals and processing failures unchanged.
+
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
 `adapter/ibkr/tests/account_state.py`. Both are test-only. Neither is used to

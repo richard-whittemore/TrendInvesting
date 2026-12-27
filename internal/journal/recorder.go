@@ -112,6 +112,8 @@ type Recorder struct {
 	// durable is set by NewDurableRecorder, log or no log, so a durable
 	// Recorder's refusal is a *DurabilityError even when it has no log.
 	durable bool
+	// writesAccountState is fixed before the first input, even on resume.
+	writesAccountState bool
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
@@ -221,7 +223,8 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 
 // NewDurableRecorder returns a Recorder holding up to maxRecords records
 // that also streams every input's group to log before releasing any of its
-// decisions (ADR 0027).
+// decisions (ADR 0027). A handler implementing AccountStateWriter opts
+// into the final state check before any input is applied (ADR 0030 §1).
 //
 // log is required. Without one the Recorder is failed from the start and
 // refuses every input before its handler sees it: a nil log must never
@@ -230,7 +233,8 @@ func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) 
 	if log == nil {
 		return &Recorder{handler: handler, maxRecords: maxRecords, durable: true, failed: errNoDurableLog}
 	}
-	return &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
+	_, writesAccountState := handler.(AccountStateWriter)
+	return &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true, writesAccountState: writesAccountState}
 }
 
 // errNoDurableLog is why a durable Recorder built without a log refuses
@@ -311,6 +315,16 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 			break
 		}
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
+	}
+	if r.writesAccountState && r.missingAccountState(group, applyErr, stampErr) {
+		// Keep live evidence without committing a prefix. On resume only
+		// reproduced groups belong in the destination (ADR 0030 §§1, 4).
+		if r.expected == nil {
+			r.entries = append(r.entries, group...)
+		}
+		missing := fmt.Errorf("journal: event %s at input %d is missing final %s decision", input.ID, input.Sequence, event.AccountStateEventType)
+		r.failed = errors.Join(applyErr, stampErr, missing)
+		return nil, r.failed
 	}
 	if stampErr != nil {
 		// Preserve the live log's input and valid prefix (ADR 0027).
