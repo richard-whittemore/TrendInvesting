@@ -12,7 +12,8 @@ import (
 // that each group ends with its required account state and, for an
 // ordinary refusal, the refusal mark immediately before it
 // (ADR 0030 §§1, 3). The outer handler must declare it when constructing
-// the recorder, including on resume.
+// the recorder, including on resume. For an ordinary refusal with state,
+// the handler must return exactly the error whose text the mark records.
 type AccountStateWriter interface {
 	replay.Handler
 	WritesAccountState()
@@ -42,7 +43,8 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	var missingMark, missingState error
 	if applyErr != nil && event.RecordsRefusal(in.Type) &&
 		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, applyErr, hasState)) {
-		missingMark = fmt.Errorf("journal: event %s at input %d is missing %s mark", in.ID, in.Sequence, event.InputRefusedEventType)
+		missingMark = fmt.Errorf("journal: event %s at input %d is missing its own version 1 %s mark immediately before the final state",
+			in.ID, in.Sequence, event.InputRefusedEventType)
 	}
 	if !hasState {
 		missingState = fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)

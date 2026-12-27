@@ -1017,16 +1017,16 @@ not count ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-de
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
-mark immediately before the final state. The mark gives the reason the
-engine returned. A refused broker snapshot or reconciliation, a refusal
-that stops the run, and a failure after counting a report remain exempt
-from this state check.
+mark immediately before the final state. The handler must return exactly
+the error whose text the mark records. A refused broker snapshot or
+reconciliation, a refusal that stops the run, and a failure after counting
+a report remain exempt from this state check.
 
-If the required mark, state or both are missing, the durable recorder
-names the input and what is missing. It stops before writing the group
-or returning any decisions. It keeps the input and valid decisions for
-the end-of-run journal. On resume, even a matching omission stops replay.
-Only earlier groups reach the new log.
+If a required state or mark is missing, or the mark is misplaced or does
+not match, the durable recorder names the input and the unmet requirement.
+It stops before writing the group or returning any decisions. It keeps
+the input and valid decisions for the end-of-run journal. On resume, even
+a matching omission stops replay. Only earlier groups reach the new log.
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through

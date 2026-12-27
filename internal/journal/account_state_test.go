@@ -38,6 +38,7 @@ const (
 	intact stateFault = iota
 	dropState
 	dropMark
+	invalidMark
 	dropBoth
 	failBuilder
 	badStateStamp
@@ -491,10 +492,11 @@ func (r *stateRun) snapshot(t *testing.T) stateSnapshot {
 func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, out []event.Envelope, err error, fault stateFault) {
 	t.Helper()
 	in := step.in
-	wantMark, wantState := fault == dropMark || fault == dropBoth, fault != dropMark
+	wantMark := fault == dropMark || fault == invalidMark || fault == dropBoth
+	wantState := fault != dropMark && fault != invalidMark
 	diagnostic := func(err error) bool {
 		return err != nil && strings.Contains(err.Error(), fmt.Sprintf("event %s at input %d", in.ID, in.Sequence)) &&
-			strings.Contains(err.Error(), "missing strategy.input.refused") == wantMark &&
+			strings.Contains(err.Error(), "is missing its own version 1 strategy.input.refused mark immediately before the final state") == wantMark &&
 			strings.Contains(err.Error(), "missing final strategy.account.state") == wantState
 	}
 	var failed *event.ProcessingFailedError
@@ -534,7 +536,7 @@ func rejectMissing(t *testing.T, steps []stateStep, fault stateFault, throughEng
 	if fault == dropMark || fault == dropBoth {
 		survivors = survivors[:len(survivors)-1]
 	}
-	if fault == dropMark {
+	if fault == dropMark || fault == invalidMark {
 		state, err := buildState(t, prior[0].Envelope.ID, step, false)
 		stateCheck(t, err)
 		r.checkState(t, step, state, prior)
@@ -724,7 +726,36 @@ func checkRefusalCase(t *testing.T, kind, position, variant string, fault stateF
 	}
 }
 
+// Keep the final state and vary one requirement of the ordinary refusal
+// mark at a time (ADR 0030 §3). Even the version 2 payload keeps the
+// expected refusal ID so only the version distinguishes it.
+func checkInvalidRefusalMarks(t *testing.T) {
+	for _, name := range []string{"processing_failed", "other_input_id", "different_reason", "intervening_decision"} {
+		t.Run(name, func(t *testing.T) {
+			steps := stateSteps(t, "quiet_first")
+			step := refusalStep(t, steps[0].in, "fill", "fill", "with_prefix", 2)
+			in, mark := step.in, step.prefix[1]
+			switch name {
+			case "processing_failed":
+				step.prefix[1] = stateEnvelope(t, in, mark.ID, mark.Type, event.InputProcessingFailedVersion,
+					event.InputProcessingFailedPayload{InputID: in.ID, InputType: in.Type,
+						Outcome: event.OutcomeProcessingFailed, Reason: step.err.Error()})
+			case "other_input_id":
+				step.prefix[1].ID = "input-refused:other-fill"
+			case "different_reason":
+				step.prefix[1] = stateEnvelope(t, in, mark.ID, mark.Type, mark.SchemaVersion,
+					event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: "different synthetic error"})
+			case "intervening_decision":
+				step.prefix[0], step.prefix[1] = mark, step.prefix[0]
+			}
+			steps[1] = step
+			rejectMissing(t, steps, invalidMark, false)
+		})
+	}
+}
+
 func checkOrdinaryRefusals(t *testing.T) {
+	t.Run("incomplete_refusal/invalid_mark", checkInvalidRefusalMarks)
 	for _, tc := range []struct {
 		name     string
 		fault    stateFault
