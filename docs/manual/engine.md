@@ -1015,7 +1015,9 @@ Go helper, `cmd/state-check`, through
 restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
-journal. It reads each state decision through the requested input. If
+journal. It refuses any repeated or decreasing input sequence and any
+account state filed as an input. It checks these group boundaries across
+the recording and decodes state decisions only through the requested input. If
 an earlier state has an unsupported version, a later valid state cannot
 hide it. Python raises `ResolveRefused` with the file, record number and
 reason. It returns no state on refusal.
@@ -1023,9 +1025,8 @@ reason. It returns no state on refusal.
 The helper's own version check refuses only a non-v1
 `strategy.account.state` payload. Existing recording and envelope checks
 still apply. The version allowlist for marks, other decisions, inputs,
-strategy, recording and envelope moved to slice 5 of
-[ADR 0030](../adr/0030-engine-written-state.md), when the first reader
-will use the helper.
+strategy, recording and envelope is left to the first restart reader
+that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
 
 ## Try it
 

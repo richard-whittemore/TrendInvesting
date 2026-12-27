@@ -56,22 +56,25 @@ func run(args []string, out, diagnostic io.Writer) int {
 	return 0
 }
 
-// stateAt decodes every state decision through the requested input before
-// returning its state (ADR 0030 §§4–5). Only state payload versions are
-// dispatched here. The input envelope, never its payload, starts a group.
+// stateAt checks input order across the recording so a later group cannot
+// repeat the requested sequence (ADR 0030 §§4–5). It decodes state decisions
+// only through the requested input and leaves input payloads opaque.
 func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, error) {
 	var input uint64
 	var selected *event.AccountStatePayload
 	for i, entry := range entries {
 		e := entry.Envelope
+		if e.Type == event.AccountStateEventType && entry.Kind != journal.KindDecision {
+			return nil, fmt.Errorf("record %d: account state must be a decision", i+1)
+		}
 		if entry.Kind == journal.KindInput {
-			if input == want {
-				break
+			if e.Sequence <= input {
+				return nil, fmt.Errorf("record %d: input sequence %d must be greater than %d", i+1, e.Sequence, input)
 			}
 			input = e.Sequence
 			continue
 		}
-		if e.Type != event.AccountStateEventType {
+		if input > want || e.Type != event.AccountStateEventType {
 			continue
 		}
 		state, err := event.DecodeAccountState(e.Payload, e.SchemaVersion)

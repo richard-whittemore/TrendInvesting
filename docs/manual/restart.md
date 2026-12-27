@@ -43,9 +43,9 @@ are test-only. The engine does not write these records yet. Restart and
 approval checks are unchanged.
 
 The helper's own version check refuses only a non-v1 state payload.
-No running reader calls it, so the version allowlist for marks, other
-decisions, inputs, strategy, recording and envelope moved to slice 5 of
-[ADR 0030](../adr/0030-engine-written-state.md) with the first reader.
+No running reader calls it. The version allowlist for marks, other
+decisions, inputs, strategy, recording and envelope is left to the first
+restart reader that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
 
 ## When the engine refuses a broker snapshot or reconciliation
 

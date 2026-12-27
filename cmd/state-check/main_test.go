@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -133,9 +135,14 @@ func control(t *testing.T, format string, entries []journal.Entry) []byte {
 	if format == "log" {
 		log, err := journal.CreateLog(&b, journal.NewLogHeader(first.ConfigurationHash, first.StrategyVersion))
 		check(t, err)
-		for _, group := range [][]journal.Entry{entries[:1], entries[1:3], entries[3:]} {
-			check(t, log.Append(group))
+		start := 0
+		for i := 1; i < len(entries); i++ {
+			if entries[i].Kind == journal.KindInput {
+				check(t, log.Append(entries[start:i]))
+				start = i
+			}
 		}
+		check(t, log.Append(entries[start:]))
 	} else {
 		h := journal.NewHeader(first.ConfigurationHash, first.StrategyVersion, first.EventTime, entries[3].Envelope.EventTime)
 		check(t, journal.Write(&b, h, entries))
@@ -143,16 +150,37 @@ func control(t *testing.T, format string, entries []journal.Entry) []byte {
 	return b.Bytes()
 }
 
-func runFile(t *testing.T, name, format string, data []byte) (path string, status int, stdout, stderr string) {
+func writeFixture(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	return errors.Join(writeErr, f.Close())
+}
+
+func TestFixtureRefusesOccupiedPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "boost.log")
+	original := []byte("existing recording")
+	check(t, writeFixture(path, original))
+	if err := writeFixture(path, []byte("replacement")); !errors.Is(err, os.ErrExist) {
+		t.Errorf("want occupied destination error, got %v", err)
+	}
+	if !bytes.Equal(read(t, path), original) {
+		t.Fatal("exporter changed existing recording")
+	}
+}
+
+func runFile(t *testing.T, name, format string, data []byte, want uint64) (path string, status int, stdout, stderr string) {
 	t.Helper()
 	dir := *fixtures
 	if dir == "" {
 		dir = t.TempDir()
 	}
 	path = filepath.Join(dir, name+"."+format)
-	check(t, os.WriteFile(path, data, 0o600))
+	check(t, writeFixture(path, data))
 	var out, diagnostic bytes.Buffer
-	status = run([]string{format, path, "3"}, &out, &diagnostic)
+	status = run([]string{format, path, strconv.FormatUint(want, 10)}, &out, &diagnostic)
 	if !bytes.Equal(read(t, path), data) {
 		t.Fatalf("helper changed %s", path)
 	}
@@ -164,7 +192,7 @@ func TestSupportedState(t *testing.T) {
 		entries := recording(t, strategy)
 		for _, format := range []string{"log", "journal"} {
 			t.Run(strategy+"/"+format, func(t *testing.T) {
-				_, status, out, diagnostic := runFile(t, strategy, format, control(t, format, entries))
+				_, status, out, diagnostic := runFile(t, strategy, format, control(t, format, entries), 3)
 				if status != 0 || diagnostic != "" || out != string(entries[4].Envelope.Payload)+"\n" {
 					t.Fatalf("want input 3, got status %d, stdout %q, stderr %q", status, out, diagnostic)
 				}
@@ -235,23 +263,90 @@ func testRefusal(t *testing.T, at int, versions ...uint32) {
 				name := fmt.Sprintf("%s-record-%d-v%d", strategy, at, version)
 				t.Run(name+"/"+format, func(t *testing.T) {
 					changed := changedVersion(t, data, format, at, version)
-					path, status, out, diagnostic := runFile(t, name, format, changed)
-					if status == 0 || out != "" {
-						t.Fatalf("record %d schema %d: got status %d and %d stdout bytes, want refusal without output", at, version, status, len(out))
-					}
-					var refusal struct{ File, Error string }
-					if err := json.Unmarshal([]byte(diagnostic), &refusal); err != nil {
-						t.Fatalf("want structured refusal, got %q", diagnostic)
-					}
 					want := fmt.Sprintf("record %d: unsupported account state schema version %d", at, version)
 					if version == 0 {
 						want = fmt.Sprintf("record %d: invalid event envelope: schema version must be positive", at)
 					}
-					if refusal.File != path || !strings.Contains(refusal.Error, want) {
-						t.Fatalf("want %s and %q, got %s", path, want, diagnostic)
+					checkRefusal(t, name, format, changed, 3, want)
+				})
+			}
+		}
+	}
+}
+
+func TestEarlierInput(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		entries := recording(t, strategy)
+		for _, format := range []string{"log", "journal"} {
+			for _, version := range []uint32{1, 2} {
+				name := fmt.Sprintf("%s-earlier-v%d", strategy, version)
+				t.Run(name+"/"+format, func(t *testing.T) {
+					data := control(t, format, entries)
+					if version == 2 {
+						data = changedVersion(t, data, format, 5, version)
+					}
+					_, status, out, diagnostic := runFile(t, name, format, data, 2)
+					if status != 0 || diagnostic != "" || out != string(entries[2].Envelope.Payload)+"\n" {
+						t.Fatalf("want engaged input 2, got status %d, %d stdout bytes, stderr %s", status, len(out), diagnostic)
 					}
 				})
 			}
 		}
+	}
+}
+
+func checkRefusal(t *testing.T, name, format string, data []byte, input uint64, want string) {
+	t.Helper()
+	path, status, out, diagnostic := runFile(t, name, format, data, input)
+	if status == 0 || out != "" {
+		t.Fatalf("want %q without output, got status %d and %d stdout bytes", want, status, len(out))
+	}
+	var refusal struct{ File, Error string }
+	if err := json.Unmarshal([]byte(diagnostic), &refusal); err != nil {
+		t.Fatalf("want structured refusal, got %q", diagnostic)
+	}
+	if refusal.File != path || !strings.Contains(refusal.Error, want) {
+		t.Fatalf("want %s and %q, got %s", path, want, diagnostic)
+	}
+}
+
+func TestStateFiledAsInputRefused(t *testing.T) {
+	for _, format := range []string{"log", "journal"} {
+		t.Run(format, func(t *testing.T) {
+			entries := recording(t, "boost")
+			entries[2].Kind = journal.KindInput
+			entries[2].Envelope.SchemaVersion = 2
+			checkRefusal(t, "state-as-input", format, control(t, format, entries), 3,
+				"record 3: account state must be a decision")
+		})
+	}
+}
+
+func TestInputSequenceRefused(t *testing.T) {
+	for _, format := range []string{"log", "journal"} {
+		for _, tc := range []struct {
+			name string
+			last uint64
+		}{
+			{"duplicate", 3},
+			{"decreasing", 2},
+		} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				entries := recording(t, "boost")
+				entries[1].Envelope.Sequence = 3
+				entries[3].Envelope.Sequence = tc.last
+				entries[4].Envelope.SchemaVersion = 2
+				checkRefusal(t, tc.name, format, control(t, format, entries), 3,
+					fmt.Sprintf("record 4: input sequence %d must be greater than 3", tc.last))
+			})
+		}
+		t.Run("late-duplicate/"+format, func(t *testing.T) {
+			entries := recording(t, "boost")
+			repeat := entries[1]
+			repeat.Envelope.ID = "switch:repeat"
+			entries = append(entries, repeat)
+			checkRefusal(t, "late-duplicate", format, control(t, format, entries), 2,
+				"record 6: input sequence 2 must be greater than 3")
+		})
 	}
 }

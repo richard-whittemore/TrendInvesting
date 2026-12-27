@@ -83,8 +83,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   and its Python handoff are test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
   calls it. The version allowlist for marks, other decisions, inputs,
-  strategy, recording and envelope moved to slice 5 of ADR 0030, with
-  the first reader.
+  strategy, recording and envelope is left to the first restart reader
+  that calls the helper (ADR 0030 §6).
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and

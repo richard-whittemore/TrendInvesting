@@ -28,10 +28,10 @@ class AccountStateTests(unittest.TestCase):
         subprocess.run(["go", "test", "-count=1", HELPER, "-args", "-fixtures", cls.directory],
                        cwd=ROOT, check=True)
 
-    def read_state(self, path, recording_format):
+    def read_state(self, path, recording_format, input_sequence):
         before = path.read_bytes()
         try:
-            return account_state.read_state(self.helper, recording_format, path, 3)
+            return account_state.read_state(self.helper, recording_format, path, input_sequence)
         finally:
             self.assertEqual(path.read_bytes(), before)
 
@@ -74,7 +74,7 @@ class AccountStateTests(unittest.TestCase):
                     path = self.directory / f"{strategy}.{recording_format}"
                     records = self.checked_records(path, recording_format)
                     self.assertEqual([records[i]["schema_version"] for i in (2, 4)], [1, 1])
-                    state = self.read_state(path, recording_format)
+                    state = self.read_state(path, recording_format, 3)
                     self.assertEqual(state, records[4]["payload"])
                     self.assertEqual(state["strategy_id"], strategy)
                     self.assertEqual(state["input_sequence"], 3)
@@ -83,6 +83,19 @@ class AccountStateTests(unittest.TestCase):
                     self.assertIsNone(state["start"])
                     self.assertIs(state["standing"][0]["kill_switch_engaged"], False)
                     self.assertEqual(state["standing"][0]["kill_switch_input_id"], "switch:3")
+
+    def test_earlier_input(self):
+        for strategy in ("boost", "momentum"):
+            for recording_format in ("log", "journal"):
+                for suffix, version in (("", 1), ("-record-5-v2", 2)):
+                    with self.subTest(strategy=strategy, recording_format=recording_format, version=version):
+                        path = self.directory / f"{strategy}{suffix}.{recording_format}"
+                        records = self.checked_records(path, recording_format)
+                        self.assertEqual(records[4]["schema_version"], version)
+                        state = self.read_state(path, recording_format, 2)
+                        self.assertEqual(state["input_sequence"], 2)
+                        self.assertIs(state["standing"][0]["kill_switch_engaged"], True)
+                        self.assertEqual(state, records[2]["payload"])
 
     def assert_refusal(self, at, version):
         for strategy in ("boost", "momentum"):
@@ -93,7 +106,7 @@ class AccountStateTests(unittest.TestCase):
                     expected[at - 1]["schema_version"] = version
                     self.assertEqual(self.checked_records(path, recording_format), expected)
                     with self.assertRaises(relay.ResolveRefused) as caught:
-                        self.read_state(path, recording_format)
+                        self.read_state(path, recording_format, 3)
                     reason = (f"unsupported account state schema version {version}" if version
                               else "invalid event envelope: schema version must be positive")
                     self.assertIn(str(path), str(caught.exception))

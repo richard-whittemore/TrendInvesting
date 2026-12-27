@@ -6,7 +6,10 @@ import relay
 
 
 def read_state(helper, recording_format, path, input_sequence):
-    """Return the requested state or raise ResolveRefused with the helper's diagnostic."""
+    """Return the requested state or raise ResolveRefused with the helper's diagnostic.
+
+    A refusal returns no state or fallback (ADR 0030 §5).
+    """
     try:
         result = subprocess.run([helper, recording_format, path, str(input_sequence)],
                                 capture_output=True, timeout=10)
