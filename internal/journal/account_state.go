@@ -24,9 +24,9 @@ type AccountStateWriter interface {
 // append (ADR 0030 §§1, 3). Pass the input followed by the decisions that
 // survived stamping and both original errors. The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
-// in its only mark and contain no account state. Processing failures on
-// unmarked inputs are exempt, but a nil processing failure is refused even
-// there (ADR 0030 §3). Groups requiring a final state must decode every
+// in its only mark and contain no account state. The opening configuration
+// and processing failures on unmarked inputs need no mark and must also
+// contain no account state. Groups requiring a final state must decode every
 // state at its own version and match its input ID, type and sequence to
 // the recorded input and its account and strategy to the run's first
 // state before append (§§1, 2, 4). This does not enforce §1's exactly-one rule.
@@ -39,13 +39,13 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		return err
 	}
 	if len(r.entries) == 0 && in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
-		return nil
+		return checkNoAccountState(group)
 	}
 	var failed *event.ProcessingFailedError
 	typed := errors.As(applyErr, &failed)
 	if applyErr != nil && (typed || event.RefusalStopsRun(in.Type)) {
 		if !event.RecordsRefusal(in.Type) {
-			return nil
+			return checkNoAccountState(group)
 		}
 		if typed {
 			if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
@@ -70,17 +70,9 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	if !hasState {
 		problems = append(problems, missingFinalState(in))
 	}
-	// Live and resumed runs both hold the preceding committed groups here.
-	// A release or another decision can precede the first state (ADR 0030 §1).
-	var first event.AccountStatePayload
-	for _, entry := range r.entries {
-		d := entry.Envelope
-		if entry.Kind == KindDecision && d.Type == event.AccountStateEventType {
-			var err error
-			first, err = event.DecodeAccountState(d.Payload, d.SchemaVersion)
-			problems = append(problems, err)
-			break
-		}
+	first, found, referenceErr := r.firstAccountState(in)
+	if referenceErr != nil {
+		problems = append(problems, referenceErr)
 	}
 	for i, entry := range group[1:] {
 		d := entry.Envelope
@@ -106,8 +98,12 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		if state.InputSequence != in.Sequence {
 			problems = append(problems, mismatch("input sequence"))
 		}
-		if first.AccountID == "" {
-			first = state
+		if referenceErr != nil {
+			continue
+		}
+		if !found {
+			first, found = state, true
+			continue
 		}
 		if state.AccountID != first.AccountID {
 			problems = append(problems, mismatch("account"))
@@ -117,6 +113,44 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// Live and resumed runs hold only preceding committed groups at this
+// point. A release can precede the first state, so count emissions from
+// its own input, independently of record and decision sequences (ADR 0030 §§1–2).
+func (r *Recorder) firstAccountState(in event.Envelope) (event.AccountStatePayload, bool, error) {
+	var inputIndex int
+	for i, entry := range r.entries {
+		if entry.Kind == KindInput {
+			inputIndex = i
+			continue
+		}
+		d := entry.Envelope
+		if entry.Kind != KindDecision || d.Type != event.AccountStateEventType {
+			continue
+		}
+		first, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+		if err != nil {
+			origin := r.entries[inputIndex].Envelope
+			return event.AccountStatePayload{}, false, fmt.Errorf("journal: event %s at input %d cannot decode reference %s %s at record %d (decision %d, event %s at input %d, emission %d): %w",
+				in.ID, in.Sequence, d.Type, d.ID, i+1, d.Sequence, origin.ID, origin.Sequence, i-inputIndex-1, err)
+		}
+		return first, true, nil
+	}
+	return event.AccountStatePayload{}, false, nil
+}
+
+// A group exempt from a final state cannot establish the run's identity
+// or add a replacement (ADR 0030 §§1–3).
+func checkNoAccountState(group []Entry) error {
+	in := group[0].Envelope
+	for i, entry := range group[1:] {
+		if entry.Envelope.Type == event.AccountStateEventType {
+			return fmt.Errorf("journal: event %s at input %d has unexpected %s at emission %d",
+				in.ID, in.Sequence, entry.Envelope.Type, i)
+		}
+	}
+	return nil
 }
 
 func missingFinalState(in event.Envelope) error {

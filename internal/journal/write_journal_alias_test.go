@@ -12,6 +12,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
+// CheckAccountStateForTest checks a detached copy of the held records.
+// An opted-in recorder cannot commit an unreadable first state through
+// Apply, and Entries never aliases the original evidence (ADR 0030 §§1, 4).
+func CheckAccountStateForTest(prior, group []Entry) error {
+	r := Recorder{entries: prior, writesAccountState: true}
+	return r.missingAccountState(group, nil, nil)
+}
+
 // aliasEnvelope is a valid input at the given sequence whose payload carries
 // the word "held", which the test below rewrites in place.
 func aliasEnvelope(sequence uint64) event.Envelope {

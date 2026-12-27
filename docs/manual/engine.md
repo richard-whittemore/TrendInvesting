@@ -1010,10 +1010,16 @@ affected.
 
 The installed engine does not yet write [account state decisions](../account-state-v1.md).
 In tests, a handler can declare before the first input that it writes
-account state. The opening configuration stands alone. From the second
-input on, a success or an ordinary error must end with an account state
-decision. An engine state decision alone does not count. The read-only
-helper described below checks for a second account state in the group
+account state. If the handler emits an account state on the opening
+configuration, the recorder rejects the whole group and the log contains
+only the header. An input such as a bar needs no refusal mark. If its
+handler returns a `ProcessingFailedError`, any account state in that
+group also stops recording before commit. In both cases the error names
+the input and the state decision's position, counting from zero.
+
+From the second input on, a success or an ordinary error must end with
+an account state decision. An engine state decision alone does not count.
+The read-only helper described below checks for a second account state in the group
 ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 Before writing a group that needs a final state, the recorder reads each
@@ -1030,10 +1036,17 @@ object has no accepted approval (`"approval_disposition": "dry"`), it
 must still include `"accepted_approval_id": null` exactly once.
 
 The recorder also stops if any state gives the wrong input ID, type
-or input sequence number. Each state must name the same account and
-strategy as the run's first state. For an unreadable state or a mismatch, the error
-names the input, the decision's position (counting from zero) and the
-reason. The recorder keeps any original error from `Apply`. Nothing from
+or input sequence number. The first state after configuration supplies
+the account and strategy for comparison with every later state, even
+in the same group. The recorder does not yet check that first identity
+against the opening configuration. If it cannot read the first committed
+state, it stops and identifies the current input, the original input,
+the record number, the decision ID and sequence, and the position within
+the original group. It never takes a replacement as a new reference.
+
+For an unreadable state or a mismatch, the error names the input,
+the decision's position (counting from zero) and the reason. The
+recorder keeps any original error from `Apply`. Nothing from
 the group reaches the durable log or the caller. When all the envelopes
 are valid, the original run's journal keeps the whole group, including
 the faulty state and any earlier order release or refusal mark. If a key
@@ -1081,9 +1094,9 @@ Nothing from that group reaches the durable log or the caller, even if
 a valid mark or state came first. The original run's journal keeps the
 input and only the decisions before the fault. For example, if a refusal
 mark fails the check, the journal keeps any earlier release and leaves
-out both the mark and the state that follows it. A fault on the first
-decision of the opening configuration leaves just the input in the
-journal and just the header in the log.
+out both the mark and the state that follows it. An invalid envelope on
+the first decision of the opening configuration leaves just the input
+in the journal and just the header in the log.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies
@@ -1115,10 +1128,11 @@ decision carrying valid version 1 data stops replay. If the recorder opts
 out, it can reproduce the same log byte for byte without decoding the
 account state payload.
 
-With the checks enabled, a missing state or required mark stops recording
-even if the source log has the same omission. An invalid stamp also stops
-replay, even if the source contains exactly the release and mark that
-survived the check. The new log and journal keep only the preceding
+With the checks enabled, replay stops if a required state or mark is
+missing or a state appears where none is allowed, even if the source
+log has the same defect. An invalid stamp also stops replay, even if
+the source contains exactly the release and mark that survived the
+check. The new log and journal keep only the preceding
 groups. The failing input causes no write or flush, and the source
 stays unchanged.
 

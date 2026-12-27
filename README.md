@@ -81,16 +81,20 @@ each piece does, which decision backs it, and what can go wrong. Its table
   from it; there is no database.
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a handler can opt in to checks that stop the durable recorder before
-  commit if a required final account state is missing. In every group
-  that needs a final state, the recorder reads each account state using
-  its own recorded version, and checks its original JSON bytes. It
+  commit if a required final account state is missing. The recorder also
+  rejects the whole group if an account state appears on the opening
+  configuration or on a processing failure for an input that takes no
+  refusal mark, such as a bar. This applies even on an exact replay.
+  In groups that need a final state, the recorder reads each account
+  state using its recorded version and checks its original JSON bytes. It
   rejects repeated keys and missing required fields, even when their
   value would be `null`. It stops the whole group if any state gives
   a different input ID, type or sequence number from the recorded input.
-  Each state must name the same account and strategy as the run's first state.
-  A valid final state cannot hide an unreadable
-  earlier state. An invalid payload or unsupported version
-  stops the whole group before any order can be released. If a state
+  The first state after configuration supplies the account and strategy
+  for comparison with every later state, including those in the same group.
+  A valid final state cannot hide an unreadable earlier state.
+  An invalid payload or unsupported version stops the whole group
+  before any order can be released. If a state
   marked version 2 sits between two valid version 1 states, the error
   names its exact position. The live journal keeps every successfully
   stamped decision in the refused group, including the unreadable state.
