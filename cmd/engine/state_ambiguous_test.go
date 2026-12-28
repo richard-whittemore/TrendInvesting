@@ -652,10 +652,20 @@ func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed jou
 	if o.ClientOrderID != c.stated {
 		t.Fatalf("release %s, want %s", o.ClientOrderID, c.stated)
 	}
+	// With the writer on, the reply leaves out the trailing account state
+	// and numbers each decision as the writer-off run did (ADR 0030 §1).
+	want, sent := len(committed.Decisions), release
+	if committed.WritesAccountState {
+		if last := committed.Decisions[len(committed.Decisions)-1]; last.Type != event.AccountStateEventType {
+			t.Fatal("the writer-on group does not end with its account state")
+		}
+		want--
+		sent.Sequence -= committed.AccountStatesBefore
+	}
 	i := slices.IndexFunc(bundle.Decisions, func(d event.Envelope) bool { return d.ID == release.ID })
-	if i < 0 || len(bundle.Decisions) != len(committed.Decisions) {
+	if i < 0 || len(bundle.Decisions) != want {
 		t.Fatal("the saved reply lacks the release")
 	}
-	compareStartEnvelope(t, bundle.Decisions[i], release)
+	compareStartEnvelope(t, bundle.Decisions[i], sent)
 	return release
 }

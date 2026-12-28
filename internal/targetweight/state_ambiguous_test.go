@@ -313,6 +313,9 @@ func (r *ambRun) group(t *testing.T, in event.Envelope, out []event.Envelope) []
 
 func (r *ambRun) lookup(t *testing.T, in event.Envelope, out []event.Envelope, reason string) {
 	got, ok := r.rec.Committed(in.ID)
+	// The reply numbering fields are covered by the recorder tests (ADR
+	// 0030 §1); this compares the committed group itself.
+	got.WritesAccountState, got.AccountStatesBefore = false, 0
 	if !ok || r.rec.Failed() || !reflect.DeepEqual(got, journal.Committed{Input: in, Decisions: out, Refusal: reason}) {
 		t.Fatalf("wrong held group for %s", in.ID)
 	}
