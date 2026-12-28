@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -391,9 +392,11 @@ func (f startFixture) initialState(in event.Envelope) event.AccountStatePayload 
 type startSink struct {
 	mu sync.Mutex
 	journal.SyncWriter
-	writes  [][]byte
-	flushed [][]byte
-	calls   []string
+	writes     [][]byte
+	flushed    [][]byte
+	calls      []string
+	beforeSync func()
+	completed  atomic.Uint64
 }
 
 func (s *startSink) Write(raw []byte) (int, error) {
@@ -408,11 +411,15 @@ func (s *startSink) Write(raw []byte) (int, error) {
 func (s *startSink) Sync() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.beforeSync != nil {
+		s.beforeSync()
+	}
 	if err := s.SyncWriter.Sync(); err != nil {
 		return err
 	}
 	s.calls = append(s.calls, "sync")
 	s.flushed = append(s.flushed, bytes.Join(s.writes, nil))
+	s.completed.Add(1)
 	return nil
 }
 
@@ -456,17 +463,19 @@ func (r *startTrace) Write(raw []byte) (int, error) {
 
 // Serial only. The engine stops before either override is restored (ADR 0029 §2).
 func (f startFixture) install(t *testing.T, enabled, reject bool, r *startTrace) func() {
-	return f.installWriter(t, &r.sink, func(comp composition) replay.Handler {
+	restore := f.installWriter(&r.sink, func(comp composition) replay.Handler {
 		var outer replay.Handler
 		r.probe, outer = f.instrument(t, comp, enabled, reject)
 		return outer
 	})
+	t.Cleanup(restore)
+	return restore
 }
 
-func (f startFixture) installWriter(t *testing.T, sink *startSink, wrap func(composition) replay.Handler) func() {
+// The caller owns restoration once the engine has stopped (ADR 0027).
+func (f startFixture) installWriter(sink *startSink, wrap func(composition) replay.Handler) func() {
 	original, oldSink := liveStrategies, durableLogSink
 	restore := func() { liveStrategies, durableLogSink = original, oldSink }
-	t.Cleanup(restore)
 	liveStrategies = slices.Clone(original)
 	durableLogSink = func(file *os.File) journal.SyncWriter { sink.SyncWriter = oldSink(file); return sink }
 	for i, s := range original {

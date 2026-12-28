@@ -23,7 +23,7 @@ import (
 func TestStateRecording(t *testing.T) {
 	for _, tc := range []conclusionCase{
 		{"missing_state/release", "close", 2, missingState},
-		{"incomplete_refusal/missing_mark", "refusal", 3, "has no valid strategy.input.refused mark"},
+		{"incomplete_refusal/missing_mark", "refusal", 3, invalidOrdinaryMark},
 		{"incomplete_refusal/missing_state", "refusal", 3, missingState},
 		{"incomplete_refusal/state_builder", "refusal", 3, missingState},
 		{"missing_state/quiet_first", "bar", 2, missingState},
@@ -60,8 +60,9 @@ func TestStateRecording(t *testing.T) {
 }
 
 const (
-	missingState = "is missing final strategy.account.state decision"
-	missingMark  = "is missing final strategy.input.refused"
+	invalidOrdinaryMark = "has no valid strategy.input.refused mark"
+	missingState        = "is missing final strategy.account.state decision"
+	missingMark         = "is missing final strategy.input.refused"
 )
 
 type conclusionCase struct {
@@ -85,6 +86,7 @@ type conclusionStep struct {
 	kind             string
 	reason           string
 	prefix, complete []event.Envelope
+	wire             []event.Envelope
 }
 
 type conclusionPlan struct {
@@ -232,9 +234,14 @@ func (c conclusionCase) plan(t *testing.T) *conclusionPlan {
 		p.steps = append(p.steps, p.step(t, kind, seq))
 	}
 	p.next = p.request(t, "close", c.seq+1)
-	for _, s := range p.steps {
+	for i, s := range p.steps {
 		p.prior = p.intact
 		p.intact = p.predict(t, s, s.complete, false)
+		for _, entry := range p.intact[len(p.prior)+1:] {
+			if entry.Envelope.Type != event.AccountStateEventType {
+				p.steps[i].wire = append(p.steps[i].wire, entry.Envelope)
+			}
+		}
 	}
 	s := p.target()
 	p.faulty = p.change(t, s.complete)
@@ -346,7 +353,7 @@ func (p *conclusionPlan) checkState(t *testing.T, s conclusionStep, d event.Enve
 }
 
 // Make a private copy before changing one finished emission. Construction
-// faults instead stop the producer before it returns that emission.
+// faults stop the producer before it returns that emission (ADR 0030 §§1, 3).
 func (p *conclusionPlan) change(t *testing.T, complete []event.Envelope) []event.Envelope {
 	out := cloneConclusion(complete)
 	last := len(out) - 1
@@ -431,6 +438,102 @@ func cloneConclusion(out []event.Envelope) []event.Envelope {
 	return copyOut
 }
 
+// Start from the writer's saved emission, independently of the injection.
+// Allow only the named differences and their derived hash (ADR 0030 §§1–3).
+func (p *conclusionPlan) matchesFault(t *testing.T, intact, got []event.Envelope) bool {
+	t.Helper()
+	if len(intact) == 0 {
+		return false
+	}
+	last := len(intact) - 1
+	switch {
+	case p.badStamp():
+		if len(intact) < 2 {
+			return false
+		}
+		want := slices.Clone(intact)
+		want[1].Source = ""
+		return reflect.DeepEqual(got, want)
+	case p.name == "incomplete_refusal/missing_mark":
+		return reflect.DeepEqual(got, intact[1:])
+	case p.detail == missingState || p.detail == missingMark:
+		return reflect.DeepEqual(got, intact[:last])
+	}
+	if len(got) != len(intact) || !reflect.DeepEqual(got[:last], intact[:last]) {
+		return false
+	}
+	want, actual := intact[last], got[last]
+	state, err := event.DecodeAccountState(want.Payload, want.SchemaVersion)
+	startCheck(t, err)
+	switch p.name {
+	case "decode/unsupported_v2":
+		want.SchemaVersion = 2
+	case "decode/null_list":
+		state.Orders = nil
+	case "input/id":
+		state.InputID = "another-input"
+	case "input/type":
+		state.InputType = event.CompletedBarEventType
+	case "input/sequence", "input/state_id", "input/consistent_wrong_pair":
+		if p.name != "input/state_id" {
+			state.InputSequence = p.next.Sequence
+		}
+		if p.name != "input/sequence" {
+			want.ID = fmt.Sprintf("account-state:%d", p.next.Sequence)
+		}
+	case "run/account":
+		state.AccountID = "another-account"
+	case "run/strategy":
+		state.StrategyID = "momentum"
+		state.Strategy.Boost = nil
+		state.Strategy.Momentum = &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}
+		state.Releases, state.CashAccount = []event.StateRelease{}, []event.StateCashAccount{}
+	case "run/configuration_hash":
+		other := p.cfg
+		other.AccountID = "another-account"
+		want.ConfigurationHash = event.TargetWeightConfigurationHash(other)
+	case "run/strategy_version":
+		want.StrategyVersion = event.ComposeStrategyVersion(p.cfg.StrategyID, targetweight.BoostRulesVersion, "another-build")
+	case "run/source":
+		want.Source = "another-source"
+	case "history/configuration_id":
+		state.Start.ConfigurationInputID = "another-opening"
+	case "history/predecessor":
+		state.PreviousStateID = new(p.steps[1].complete[0].ID)
+	case "history/second_start":
+		opening := p.initialState(p.target().in)
+		state.Book, state.Standing = opening.Book, opening.Standing
+		state.Start = &event.StateStart{ApprovalDisposition: "dry", ConfigurationInputID: p.steps[0].in.ID}
+		state.PreviousStateID = nil
+	case "history/first_with_predecessor":
+		state.Start, state.PreviousStateID = nil, new("account-state:1")
+	case "report/foreign_mark":
+		state.Report.RefusalDecisionID = new("input-refused:" + p.steps[2].in.ID)
+	case "report/false_application":
+		state.Report.Outcome, state.Report.RefusalDecisionID = "applied", nil
+	case "report/false_refusal":
+		state.Report.Outcome, state.Report.RefusalDecisionID = "refused", new("input-refused:"+p.target().in.ID)
+	default:
+		return false
+	}
+	want.Payload = startJSON(t, state)
+	want.PayloadHash = event.HashPayload(want.Payload)
+	return reflect.DeepEqual(actual, want)
+}
+
+func TestStateRecordingFaultNeedsIntactEmission(t *testing.T) {
+	p := &conclusionPlan{conclusionCase: conclusionCase{name: "input/sequence"}}
+	for _, empty := range [][]event.Envelope{nil, {}} {
+		if p.matchesFault(t, empty, empty) || p.matchesFault(t, []event.Envelope{{}}, empty) {
+			t.Fatal("accepted a substitution without both emissions")
+		}
+	}
+	p.name = "stamp/final_state"
+	if p.matchesFault(t, []event.Envelope{{}}, nil) {
+		t.Fatal("accepted a stamp fault without the second emission")
+	}
+}
+
 func newConclusionFailure(in event.Envelope, kind string) *event.ProcessingFailedError {
 	return &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Refused: kind == "S", Err: errors.New("synthetic " + kind + " failure")}
 }
@@ -489,7 +592,8 @@ func (q *conclusionProbe) Apply(ctx context.Context, in event.Envelope) ([]event
 }
 
 // Validate the private payload before encoding, as Handler.recorded does.
-// The failed validation must leave both errors and only the earlier prefix.
+// Failed validation must leave both errors and only the earlier prefix
+// (ADR 0030 §§1, 3).
 func (q *conclusionProbe) fatalResult(s conclusionStep) ([]event.Envelope, error) {
 	out := cloneConclusion(s.prefix[:len(s.prefix)-1])
 	f := q.fatal
@@ -605,8 +709,13 @@ func (q *conclusionProbe) check(t *testing.T) {
 	before, after := p.target().complete, p.target().complete
 	if q.fault {
 		after = p.faulty
+		intact := q.before
 		if p.markBuild() || p.stateBuild() {
+			intact = before
 			before = after
+		}
+		if !p.matchesFault(t, intact, q.after) {
+			t.Fatalf("%s changed emissions beyond the intended fault", p.name)
 		}
 	}
 	if !slices.Equal(q.calls, calls) || !slices.Equal(q.builds, builds) || !reflect.DeepEqual(q.before, before) || !reflect.DeepEqual(q.after, after) {

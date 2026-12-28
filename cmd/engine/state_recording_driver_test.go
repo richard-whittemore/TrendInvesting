@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -108,6 +109,13 @@ func (q *conclusionProbe) diagnostic(t *testing.T, text string, driver bool) {
 		if !strings.Contains(text, part) {
 			t.Fatalf("missing %q in %q", part, text)
 		}
+	}
+	if strings.Contains(text, invalidOrdinaryMark) != (p.name == "incomplete_refusal/missing_mark") {
+		t.Fatalf("wrong ordinary refusal mark diagnostic for %s: %s", p.name, text)
+	}
+	if p.name == "input/sequence" && strings.Contains(text, "state ID mismatch") ||
+		p.name == "input/state_id" && strings.Contains(text, "input sequence mismatch") {
+		t.Fatalf("unexpected companion mismatch for %s: %s", p.name, text)
 	}
 	if strings.Contains(text, missingState) != (p.detail == missingState) || strings.Contains(text, "cannot be journalled") != p.badStamp() ||
 		strings.Contains(text, "the refusal could not be recorded") != p.markBuild() || strings.Contains(text, "build account state") != p.stateBuild() ||
@@ -464,6 +472,27 @@ func checkConclusionReply(t *testing.T, s conclusionStep, reply event.Envelope, 
 	if reply.CausationID != s.in.ID || reply.Type != decisionsEventType || reply.Sequence != s.in.Sequence {
 		t.Fatalf("wrong answer for %s", s.in.ID)
 	}
+	// Check all other decisions independently of account-state projection
+	// (ADR 0030 §1, ADR 0027 §4).
+	var bundle decisionsPayload
+	startCheck(t, event.DecodeStrict(reply.Payload, &bundle))
+	if bundle.Decisions == nil {
+		t.Fatal("missing decisions array")
+	}
+	i := 0
+	for _, d := range bundle.Decisions {
+		if d.Type == event.AccountStateEventType {
+			continue
+		}
+		if i >= len(s.wire) {
+			t.Fatalf("unexpected decision %s for %s", d.ID, s.in.ID)
+		}
+		compareStartEnvelope(t, d, s.wire[i])
+		i++
+	}
+	if i != len(s.wire) {
+		t.Fatalf("reply for %s kept %d of %d non-account-state decisions", s.in.ID, i, len(s.wire))
+	}
 }
 
 func checkLatched(t *testing.T, decide transport.Decider, stop error, inputs ...event.Envelope) {
@@ -571,19 +600,106 @@ func (p *conclusionPlan) resume(t *testing.T, divergent bool) {
 	}
 }
 
-// Wait for the engine's own error exit before cancelling. Register the
-// join after the registry restore so it runs first, even on a failed
-// assertion. The observer bound is only a backstop for a hung test.
+// Hold the input's Sync until the decider and any workers are blocked.
+// Neither decisions nor a committed refusal may escape during the flush
+// (ADR 0030 §§1, 3, ADR 0027 §§3–4).
+func TestStateRecordingFlushBeforeReply(t *testing.T) {
+	for _, c := range []conclusionCase{
+		{"missing_state/release", "close", 2, missingState},
+		{"incomplete_refusal/missing_state", "refusal", 3, missingState},
+		{"missing_fatal_mark/F", "F", 3, missingMark},
+		{"missing_fatal_mark/S", "S", 3, missingMark},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			p := c.plan(t)
+			r := p.open(t, false, nil)
+			for _, step := range p.steps[:len(p.steps)-1] {
+				_, err := r.engine.Apply(t.Context(), step.in)
+				startCheck(t, err)
+			}
+			s := p.target()
+			sink := &r.disk.sink
+			synctest.Test(t, func(t *testing.T) {
+				g := &wireGuard{identity: servingIdentity(p.comp)}
+				defer g.close()
+				decide := newDecider(g, r.engine, r.rec, p.comp.strategyVersion, p.comp.configurationHash, nil)
+				release := make(chan struct{})
+				entered := false
+				sink.beforeSync = func() {
+					entered = true
+					<-release
+				}
+				var reply event.Envelope
+				var cause error
+				returned := make(chan struct{})
+				go func() {
+					reply, cause = decide(t.Context(), s.in)
+					close(returned)
+				}()
+				synctest.Wait()
+				if !entered || sink.completed.Load() != s.in.Sequence {
+					t.Error("target Sync did not block with only earlier flushes complete")
+				}
+				select {
+				case <-returned:
+					t.Error("decider returned while the target Sync was blocked")
+				default:
+				}
+				close(release)
+				<-returned
+				if sink.completed.Load() != s.in.Sequence+1 {
+					t.Fatal("decider returned without completing the target Sync")
+				}
+				checkConclusionReply(t, s, reply, cause)
+			})
+		})
+	}
+}
+
+// A timed-out run may still use the shared globals. Leave them installed
+// unless the engine has finished stopping (ADR 0027, clean-stop amendment).
+func joinConclusion(done <-chan struct{}, bound time.Duration, restore func()) bool {
+	select {
+	case <-done:
+		restore()
+		return true
+	case <-time.After(bound):
+		return false
+	}
+}
+
+func TestStateRecordingCleanup(t *testing.T) {
+	restored := false
+	restore := func() { restored = true }
+	done := make(chan struct{})
+	for _, pending := range []<-chan struct{}{nil, done} {
+		if joinConclusion(pending, 0, restore) || restored {
+			t.Fatal("restored shared globals before joining the run")
+		}
+	}
+	close(done)
+	if !joinConclusion(done, testWaitBound(t), restore) || !restored {
+		t.Fatal("did not restore shared globals after joining the run")
+	}
+}
+
+// Wait for the engine's own error exit before cancelling (ADR 0027 §§3–4
+// and the clean-stop amendment, ADR 0030 §§1, 3).
 func (p *conclusionPlan) serve(t *testing.T, fault bool) {
 	o := p.isolated(t)
 	disk := &conclusionDisk{path: o.logPath}
 	q := &conclusionProbe{plan: p, fault: fault}
-	p.installWriter(t, &disk.sink, q.wrap)
+	restore := p.installWriter(&disk.sink, q.wrap)
 	signal := newReadySignal()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	var exit error
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() {
+		cancel()
+		if !joinConclusion(done, testWaitBound(t), restore) {
+			t.Fatal("engine cleanup timed out, shared globals left installed")
+		}
+	})
 	go func() { defer close(done); exit = run(ctx, o, signal) }()
 	bound := testWaitBound(t)
 	select {
@@ -609,6 +725,18 @@ func (p *conclusionPlan) serve(t *testing.T, fault bool) {
 		startCheck(t, err)
 		if n != len(frame) {
 			t.Fatal("short request write")
+		}
+		// Observe the first byte without taking the lock held across Sync.
+		// Count the header too, but no new group for a rejected input
+		// (ADR 0030 §1, ADR 0027 §§3–4).
+		want := s.in.Sequence + 1
+		if queue {
+			want--
+		}
+		_, err = reader.Peek(1)
+		startCheck(t, err)
+		if got := disk.sink.completed.Load(); got != want {
+			t.Fatalf("reply for %s arrived with %d completed flushes, want %d", s.in.ID, got, want)
 		}
 		line, err := reader.ReadBytes('\n')
 		startCheck(t, err)

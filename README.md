@@ -87,8 +87,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Once the test engine is listening, a rejected group gets one error
   reply and no decisions. The engine stops before applying the next
   request. The log ends at the previous commit, with no clean stop
-  marker. The shutdown journal keeps the input and the decisions that
-  passed envelope checks up to the first fault.
+  marker. The shutdown journal keeps the input and every decision up
+  to the first one that fails its envelope check; a decision rejected
+  for its content is kept.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any

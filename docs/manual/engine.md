@@ -1039,8 +1039,11 @@ when the handler would ordinarily continue. The adapter gets one error
 reply naming the input, the recording problem and the last committed
 input sequence. It gets no decisions or sequence credit. The engine
 closes the connection without applying a second request already waiting
-on it. It writes the shutdown journal and exits in error. The durable
-log ends at the preceding commit with no clean stop marker.
+on it. It writes the shutdown journal and exits in error. The journal
+keeps the input and every decision before the first invalid envelope.
+It keeps a decision rejected for its content if its envelope and all
+earlier envelopes passed their checks. The durable log ends at the
+preceding commit with no clean stop marker.
 
 The recorder rejects any `strategy.input.refused` decision
 after a successful `Apply` or on an input that never records refusals,
