@@ -1028,6 +1028,13 @@ The same checks apply on replay.
   separate acceptance decision before the state. For a carried rebalance,
   the tests check both the previous log's final hash and the commit that
   contains the rebalance decision. Later inputs can make them different.
+- **Clean stop after approval** leaves the journal in place before the
+  engine reports the run. Only after the report finishes does the engine
+  write and flush the stop marker. It names the log's last commit, the
+  account state at record 3 for Boost or record 4 for Momentum. It adds
+  no record to the log or journal. The tests check when the journal
+  becomes visible and verify its contents. They cannot show what
+  survives a power loss.
 - **Refused approval** has two possible outcomes. An invalid approval
   file stops startup before the engine creates a log. If the file passes
   those checks but the strategy refuses the input, the test engine flushes
@@ -1057,6 +1064,17 @@ returns the same error without another record. With no account snapshot,
 the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
+
+With the test writer enabled, `-resume` refuses the latest cleanly stopped
+run even with the original approval, a different build, a later start or
+a changed configuration. An older log with identical records and no marker
+does not make the stopped run an abandoned attempt. Naming either that
+older log or an older stopped run gives a different refusal that identifies
+the latest run. Both messages direct the owner to approve a fresh run
+from the latest log ([restart](restart.md#resuming-after-a-crash)).
+The tests check that neither refusal starts replay, opens a socket,
+creates a log or journal, or changes the original files. The installed
+engine and its restart checks are unchanged.
 
 The recording failure tests use a dry Boost run. Once the engine is
 listening, a missing or invalid conclusion stops the run even
