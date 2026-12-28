@@ -1045,6 +1045,10 @@ For input 3, only `account-state:3` matches. An earlier state with
 `account-state:03` or `ACCOUNT-STATE:3` stops the whole group even if
 the final state has the correct ID and replay matches the source.
 
+The input ID check starts with the first state. If the state for input 2
+names a different input, the recorder reports `input ID mismatch`.
+Only the opening configuration remains committed.
+
 The first state after configuration supplies
 the account and strategy for comparison with every later state, even
 in the same group. The recorder does not yet check that first identity
@@ -1144,6 +1148,12 @@ omitted `report` field (even when its value would be `null`) or a version 2
 decision carrying valid version 1 data stops replay. If the recorder opts
 out, it can reproduce the same log byte for byte without decoding the
 account state payload.
+
+For example, suppose the source records `"input_sequence": 4` and
+`account-state:4` together on input 3. Even if replay reproduces the
+release and state exactly, an opted-in recorder reports
+`input sequence mismatch` without a `ResumeDivergenceError`. An opted-out recorder
+reproduces the entire source, including that group.
 
 With the checks enabled, replay stops if a required state or mark is
 missing or a state appears where none is allowed, even if the source
