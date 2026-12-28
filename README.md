@@ -84,6 +84,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   If the strategy refuses it, the log keeps the approval and records the
   start as unusable. The engine stops before listening for
   the adapter. Only tests enable this writer and the recorder checks below.
+  Once the test engine is listening, a rejected group gets one error
+  reply and no decisions. The engine stops before applying the next
+  request. The log ends at the previous commit, with no clean stop
+  marker. The shutdown journal keeps the input and the decisions that
+  passed envelope checks up to the first fault.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
@@ -141,6 +146,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   decision, even on the opening configuration or a failed bar that needs
   no mark. The first invalid decision stops recording before any of that
   group reaches the log, even if a valid mark or state came first.
+  If the engine cannot build or stamp the final mark for a counted
+  fill or a refused broker snapshot, it reports both the original
+  failure and the recording error. Even a release already in the
+  journal stays out of the reply.
   On resume, a missing mark, invalid stamp, unreadable account state,
   wrong predecessor or wrong refusal reference stops recording even
   if the surviving records match the source.

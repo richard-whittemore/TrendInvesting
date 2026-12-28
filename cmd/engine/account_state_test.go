@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -345,17 +346,8 @@ func (f startFixture) build(r targetweight.StateResult) (event.AccountStatePaylo
 		return event.AccountStatePayload{}, err
 	}
 	accepted := r.ApprovalDisposition == "accepted"
-	s := event.StateStanding{AccountID: cfg.AccountID, State: "normal", MarginLevel: "clear",
-		ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
-		ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}
-	p := event.AccountStatePayload{AccountID: cfg.AccountID, StrategyID: cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
-		Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
-		Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{}}
-	for _, basis := range []string{"cumulative", "daily", "gate"} {
-		p.Book = append(p.Book, event.StateBook{Basis: basis, Positions: []event.StatePosition{},
-			InterveningCashlessSnapshotIDs: []string{},
-			FillsThroughBasis:              []event.StateFillReference{}, WindowFills: []event.StateFillReference{}})
-	}
+	p := f.initialState(in)
+	s := &p.Standing[0]
 	if cfg.StrategyID == "boost" {
 		p.Strategy.Boost = &event.StateBoost{Latched: accepted && *a.Boost.Latched, UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}
 		if incident := a.IncidentInForce; accepted && incident != nil {
@@ -375,12 +367,29 @@ func (f startFixture) build(r targetweight.StateResult) (event.AccountStatePaylo
 					EarlierGroup: f.group}}
 		}
 	}
-	p.Standing = []event.StateStanding{s}
 	return p, nil
+}
+
+func (f startFixture) initialState(in event.Envelope) event.AccountStatePayload {
+	cfg := f.cfg
+	s := event.StateStanding{AccountID: cfg.AccountID, State: "normal", MarginLevel: "clear",
+		ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
+		ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}
+	p := event.AccountStatePayload{AccountID: cfg.AccountID, StrategyID: cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
+		Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
+		Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{}}
+	for _, basis := range []string{"cumulative", "daily", "gate"} {
+		p.Book = append(p.Book, event.StateBook{Basis: basis, Positions: []event.StatePosition{},
+			InterveningCashlessSnapshotIDs: []string{},
+			FillsThroughBasis:              []event.StateFillReference{}, WindowFills: []event.StateFillReference{}})
+	}
+	p.Standing = []event.StateStanding{s}
+	return p
 }
 
 // Record each write separately. Only a successful Sync advances the crash copy (ADR 0027 §§2–5).
 type startSink struct {
+	mu sync.Mutex
 	journal.SyncWriter
 	writes  [][]byte
 	flushed [][]byte
@@ -388,6 +397,8 @@ type startSink struct {
 }
 
 func (s *startSink) Write(raw []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	n, err := s.SyncWriter.Write(raw)
 	s.writes = append(s.writes, bytes.Clone(raw[:n]))
 	s.calls = append(s.calls, "write")
@@ -395,6 +406,8 @@ func (s *startSink) Write(raw []byte) (int, error) {
 }
 
 func (s *startSink) Sync() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := s.SyncWriter.Sync(); err != nil {
 		return err
 	}
@@ -443,11 +456,19 @@ func (r *startTrace) Write(raw []byte) (int, error) {
 
 // Serial only. The engine stops before either override is restored (ADR 0029 §2).
 func (f startFixture) install(t *testing.T, enabled, reject bool, r *startTrace) func() {
+	return f.installWriter(t, &r.sink, func(comp composition) replay.Handler {
+		var outer replay.Handler
+		r.probe, outer = f.instrument(t, comp, enabled, reject)
+		return outer
+	})
+}
+
+func (f startFixture) installWriter(t *testing.T, sink *startSink, wrap func(composition) replay.Handler) func() {
 	original, oldSink := liveStrategies, durableLogSink
 	restore := func() { liveStrategies, durableLogSink = original, oldSink }
 	t.Cleanup(restore)
 	liveStrategies = slices.Clone(original)
-	durableLogSink = func(file *os.File) journal.SyncWriter { r.sink.SyncWriter = oldSink(file); return &r.sink }
+	durableLogSink = func(file *os.File) journal.SyncWriter { sink.SyncWriter = oldSink(file); return sink }
 	for i, s := range original {
 		if s.id != f.cfg.StrategyID {
 			continue
@@ -455,7 +476,7 @@ func (f startFixture) install(t *testing.T, enabled, reject bool, r *startTrace)
 		liveStrategies[i].compose = func(path string, raw []byte, build string, at time.Time) (composition, error) {
 			comp, err := s.compose(path, raw, build, at)
 			if err == nil {
-				r.probe, comp.handler = f.instrument(t, comp, enabled, reject)
+				comp.handler = wrap(comp)
 			}
 			return comp, err
 		}
