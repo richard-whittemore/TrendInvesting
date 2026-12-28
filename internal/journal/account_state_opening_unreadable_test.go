@@ -83,6 +83,7 @@ func checkOpeningAmbiguous(t *testing.T) {
 	}{
 		{"duplicate_account", `"account_id"`, `"account_id":"foreign-account","account_id"`, "account_id", false},
 		{"nested_duplicate", `"max_exposure"`, `"max_exposure":1,"max_exposure"`, "max_exposure", false},
+		{"case_fold_duplicate", `"max_exposure"`, `"MAX_EXPOSURE":1,"max_exposure"`, "max_exposure", false},
 		{"non_ascii_key", `"limits"`, `"limitſ"`, "", true},
 		{"case_alias/account_id", `"account_id"`, `"Account_ID"`, "", false},
 		{"case_alias/strategy_id", `"strategy_id"`, `"Strategy_ID"`, "", false},
