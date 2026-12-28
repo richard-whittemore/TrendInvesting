@@ -1017,9 +1017,13 @@ handler returns a `ProcessingFailedError`, any account state in that
 group also stops recording before commit. In both cases the error names
 the input and the state decision's position, counting from zero.
 
-From the second input on, a success or an ordinary error must end with
-an account state decision. An engine state decision alone does not count.
-The read-only helper described below checks for a second account state in the group
+From the second input on, a success or an ordinary error requires exactly
+one account state decision. An engine state decision alone does not
+count. The account state must come last, after any order release or
+engine state change. Before writing the group, the recorder rejects a
+second account state even if both states are valid and their contents
+differ. The read-only helper checks the same order
+and count when it reads a recording
 ([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 Before writing a group that needs a final state, the recorder reads each
@@ -1126,7 +1130,11 @@ refuses the file.
 
 When the engine refuses a fill, order status, retirement or rebalance
 clearance and can continue, it must put that input's version 1 refusal
-mark immediately before the final state. The mark must name the refused
+mark immediately before the final state. It must be the only mark in
+the group. The recorder counts every `strategy.input.refused` decision.
+Even if the final mark and state agree, an earlier mark stops recording.
+This includes a mark separated by an engine state change, one for another
+input and one with an unsupported version. The mark must name the refused
 input's ID and type. Its reason must match the error text returned by
 `Apply` exactly.
 
@@ -1190,9 +1198,9 @@ After a successful `Apply`, a report that says `refused` gives
 successful report was applied or repeated. The recorder accepts either.
 
 The durable recorder names the input and the unmet requirement if a
-required final state is missing, a state appears where none is allowed,
-the error names another input, or a required mark is missing, repeated,
-misplaced or invalid. For an ordinary refusal missing its final state,
+required final state is missing or repeated, a state appears where none
+is allowed, the error names another input, or a required mark is missing,
+repeated, misplaced or invalid. For an ordinary refusal missing its final state,
 it checks only the surviving mark's envelope type, version and ID. If any
 of those are wrong, it reports both the invalid mark and the missing state.
 
@@ -1216,10 +1224,11 @@ release and state exactly, an opted-in recorder reports
 reproduces the entire source, including that group.
 
 With the checks enabled, replay stops if a required state or mark is
-missing or a state appears where none is allowed, even if the source
-log has the same defect. An exact replay of a wrong predecessor or a
-reference to an earlier refusal mark also stops with the same recording
-error and no `ResumeDivergenceError`. An invalid stamp also stops
+missing, repeated or misplaced. It also stops if a state appears where
+none is allowed. This holds even if the source log has the same defect.
+An exact replay of a wrong predecessor or a reference to an earlier
+refusal mark also stops with the same recording error and no
+`ResumeDivergenceError`. An invalid stamp also stops
 replay, even if the source contains exactly the release and mark that
 survived the check. The new log and journal keep only the preceding
 groups. The failing input causes no write or flush, and the source

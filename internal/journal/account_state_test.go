@@ -364,6 +364,11 @@ func (r *stateRun) checkJournal(t *testing.T, want []journal.Entry) {
 	stateCheck(t, err)
 	var buf bytes.Buffer
 	stateCheck(t, r.WriteJournal(&buf, h))
+	var expected bytes.Buffer
+	stateCheck(t, journal.Write(&expected, h, want))
+	if !bytes.Equal(buf.Bytes(), expected.Bytes()) {
+		t.Fatal("journal bytes differ from the expected evidence")
+	}
 	got, records, err := journal.Read(&buf)
 	stateCheck(t, err)
 	_, err = journal.VerifyRecords(got, records)
@@ -1870,6 +1875,10 @@ func checkStateDecoding(t *testing.T) {
 
 func TestStateRecording(t *testing.T) {
 	t.Run("conclusion", checkOrdinaryRefusals)
+	t.Run("conclusion/duplicate", checkDuplicateStates)
+	t.Run("conclusion/not_last", checkStateNotLast)
+	t.Run("conclusion/wrong_mark", checkWrongMarks)
+	t.Run("conclusion/duplicate_mark", checkDuplicateMarks)
 	t.Run("conclusion/builder_failure", checkBuilderFailures)
 	t.Run("conclusion/missing_fatal_mark", checkFatalRefusals)
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)

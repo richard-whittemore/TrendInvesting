@@ -80,9 +80,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Projections are rebuilt
   from it; there is no database.
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
-  a handler can opt in to checks that stop the durable recorder before
-  commit if a required final account state is missing. The recorder also
-  rejects the whole group if an account state appears on the opening
+  a handler can opt in to checks by the durable recorder. After
+  configuration, each success or ordinary error requires exactly one
+  account state as the last decision. A second state stops the recorder
+  before commit, even if the two states differ. The recorder also rejects
+  the whole group if an account state appears on the opening
   configuration or on a processing failure for an input that takes no
   refusal mark, such as a bar. This applies even on an exact replay.
   In groups that need a final state, the recorder reads each account
@@ -120,7 +122,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   snapshot or reconciliation. A plain error alone does
   not establish a refusal. For an ordinary refusal, the input's version 1
   mark must immediately precede the final state and record the exact
-  error text returned by `Apply`. The report must say `refused` and name
+  error text returned by `Apply`. An earlier mark in the same group
+  stops recording, even if it names another input or uses an unsupported
+  version. The report must say `refused` and name
   that mark. After a successful `Apply`, a report may say `applied` or
   `repeated`. For inputs that record refusals, the last decision must be
   the input's version 1 mark if a refusal stops the run, or its version

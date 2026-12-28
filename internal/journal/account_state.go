@@ -40,7 +40,8 @@ type AccountStateWriter interface {
 // A start names the opening input and a replacement names the last
 // committed state. A report must agree with Apply and identify its own
 // mark on an ordinary refusal (ADR 0030 §§2–3).
-// This does not enforce §1's exactly-one rule.
+// A completed group must have exactly one state, last, and no more
+// than one refusal mark (ADR 0030 §§1, 3).
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -186,7 +187,27 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			problems = append(problems, mismatch("source"))
 		}
 	}
-	return errors.Join(problems...)
+	if err := errors.Join(problems...); err != nil {
+		return err
+	}
+	// The final state is valid. Check for earlier states only after
+	// reporting any defects in them. Count marks by type alone, as
+	// Refusals does even for foreign or unreadable marks (ADR 0030 §3).
+	firstMark := -1
+	for i, entry := range group[1 : len(group)-1] {
+		switch entry.Envelope.Type {
+		case event.AccountStateEventType:
+			return fmt.Errorf("journal: event %s at input %d has duplicate %s at emission %d before the final state",
+				in.ID, in.Sequence, event.AccountStateEventType, i)
+		case event.InputRefusedEventType:
+			if firstMark >= 0 {
+				return fmt.Errorf("journal: event %s at input %d has multiple %s marks at emission %d and emission %d",
+					in.ID, in.Sequence, event.InputRefusedEventType, firstMark, i)
+			}
+			firstMark = i
+		}
+	}
+	return nil
 }
 
 // openingIdentity binds the first state to the engine's configuration
