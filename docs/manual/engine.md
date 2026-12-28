@@ -1009,8 +1009,31 @@ affected.
 ## Account state in tests
 
 The installed engine does not yet write [account state decisions](../account-state-v1.md).
-In tests, a handler can declare before the first input that it writes
-account state. The recorder rejects any `strategy.input.refused` decision
+In startup tests, Boost and Momentum use their usual handlers with a
+test builder for the account facts. The writer waits for the handler's
+result before recording whether the owner's approval took effect.
+The same checks apply on replay.
+
+- **Configuration alone** is still a start cut short. The log contains
+  no account state or clean stop marker. A requested stop also writes
+  a journal with just the configuration.
+- **Accepted approval** at input 2 gives the first state the approval
+  input's ID in both `start` and `standing`. Momentum also keeps its
+  separate acceptance decision before the state. For a carried rebalance,
+  the tests check both the previous log's final hash and the commit that
+  contains the rebalance decision. Later inputs can make them different.
+- **Refused approval** has two possible outcomes. An invalid approval
+  file stops startup before the engine creates a log. If the file passes
+  those checks but the strategy refuses the input, the test engine flushes
+  the original approval and a state marked `required-approval-not-accepted`.
+  The writer sets the approval IDs in `start` and `standing` to null.
+  The test builder leaves out the starting book, latch, incident, sale
+  attempt and rebalance. There is no acceptance decision or refusal mark.
+  The engine returns the original error before
+  opening the socket or writing a shutdown journal. The log has no clean
+  stop marker. Neither the input nor the presence of a state proves approval.
+
+The recorder rejects any `strategy.input.refused` decision
 after a successful `Apply` or on an input that never records refusals,
 such as a bar. This includes a bar that returns a plain error.
 Neither the opening configuration nor a bar that returns a

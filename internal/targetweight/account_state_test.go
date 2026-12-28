@@ -1,0 +1,175 @@
+package targetweight_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+// A normal bar makes the real handler's approval guard observable without
+// putting an extra input in a startup stream (ADR 0027, amended 2026-10-17,
+// and ADR 0030 §1).
+func TestStateWriterForwardsAwaitApproval(t *testing.T) {
+	h, s := newHandler(t)
+	var seen []targetweight.StateResult
+	w := targetweight.WithAccountState(h, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+		seen = append(seen, r)
+		return startPayload(r.Input), nil
+	})
+	writer, ok := any(w).(journal.AccountStateWriter)
+	if !ok {
+		t.Fatal("outer handler must opt in before configuration")
+	}
+	writer.WritesAccountState()
+	w.AwaitApproval()
+	at := sessionEnd(0)
+	opening := s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", at, testConfiguration())
+	if out, err := w.Apply(t.Context(), opening); err != nil || len(out) != 0 || len(seen) != 0 {
+		t.Fatalf("opening: %v, %d decisions, %d builds", err, len(out), len(seen))
+	}
+	in := s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
+	out, err := w.Apply(t.Context(), in)
+	if err == nil || !strings.Contains(err.Error(), "arrived before the owner's approval") {
+		t.Errorf("intervening bar: %v, want refusal before the owner's approval", err)
+	}
+	if len(seen) != 1 || seen[0].Opening.ID != opening.ID || seen[0].Input.ID != in.ID ||
+		!errors.Is(err, seen[0].Err) || len(seen[0].Decisions) != 0 ||
+		seen[0].ApprovalDisposition != "required-approval-not-accepted" {
+		t.Fatal("builder did not see the original refusal and unaccepted start")
+	}
+	if len(out) != 1 || out[0].Type != event.AccountStateEventType {
+		t.Fatalf("want only the unaccepted state, got %d emissions", len(out))
+	}
+}
+
+func startPayload(in event.Envelope) event.AccountStatePayload {
+	p := event.AccountStatePayload{AccountID: "joint", StrategyID: "boost", InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
+		Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
+		Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{},
+		Strategy: event.StateStrategy{Boost: &event.StateBoost{UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}},
+		Standing: []event.StateStanding{{AccountID: "joint", State: "normal", MarginLevel: "clear",
+			ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
+			ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}}}
+	for _, basis := range []string{"cumulative", "daily", "gate"} {
+		p.Book = append(p.Book, event.StateBook{Basis: basis, Positions: []event.StatePosition{},
+			InterveningCashlessSnapshotIDs: []string{},
+			FillsThroughBasis:              []event.StateFillReference{}, WindowFills: []event.StateFillReference{}})
+	}
+	return p
+}
+
+// Exercise the entry point in the domain suite as well as in the driver.
+// Construction cannot turn a refusal into a success (ADR 0030 §§1, 3).
+func TestStateWriterApprovalResult(t *testing.T) {
+	for _, tc := range []string{"accepted", "unaccepted", "dry", "build error", "joined build error", "invalid state", "fatal"} {
+		t.Run(tc, func(t *testing.T) {
+			h, s := newHandler(t)
+			// A fresh run may already require approval when the writer wraps it
+			// (ADR 0027, amended 2026-10-17; ADR 0030 §2).
+			armedBeforeWrap := tc == "accepted" || tc == "unaccepted"
+			if armedBeforeWrap {
+				h.AwaitApproval()
+			}
+			at := sessionEnd(0)
+			opening := s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", at, testConfiguration())
+			failBuild := tc == "build error" || tc == "joined build error"
+			refuse := tc == "unaccepted" || failBuild
+			var in event.Envelope
+			switch tc {
+			case "dry":
+				in = s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
+			case "fatal":
+				in = s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "observation", at, struct{}{})
+			default:
+				in = s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, approval(true))
+				if refuse {
+					in.ConfigurationHash = event.HashPayload([]byte("different"))
+				}
+			}
+			buildErr := errors.New("synthetic construction failure")
+			if tc == "joined build error" {
+				buildErr = errors.Join(buildErr, &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("builder failed")})
+			}
+			var applied error
+			builds := 0
+			w := targetweight.WithAccountState(h, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+				builds++
+				applied = r.Err
+				if failBuild {
+					return event.AccountStatePayload{}, buildErr
+				}
+				if tc == "invalid state" {
+					return event.AccountStatePayload{}, nil
+				}
+				p := startPayload(r.Input)
+				// The builder cannot grant approval or choose either approval ID (ADR 0030 §§1–2).
+				r.ApprovalDisposition = "accepted"
+				p.Start = &event.StateStart{ApprovalDisposition: r.ApprovalDisposition, AcceptedApprovalID: new("wrong-id")}
+				p.Standing[0].AcceptedApprovalID = new("wrong-id")
+				return p, nil
+			})
+			if !armedBeforeWrap && tc != "dry" {
+				w.AwaitApproval()
+			}
+			if _, err := w.Apply(t.Context(), opening); err != nil {
+				t.Fatal(err)
+			}
+			out, err := w.Apply(t.Context(), in)
+			if tc == "fatal" {
+				var failure *event.ProcessingFailedError
+				if !errors.As(err, &failure) || !failure.Refused || !strings.Contains(err.Error(), "before the owner's approval") ||
+					builds != 0 || len(out) != 1 || out[0].Type != event.InputRefusedEventType {
+					t.Fatalf("stopping refusal: %v, %d builds, %d decisions", err, builds, len(out))
+				}
+				return
+			}
+			if builds != 1 {
+				t.Fatalf("got %d builds, want one", builds)
+			}
+			if refuse {
+				if applied == nil || !strings.Contains(applied.Error(), "belongs to another configuration") || !errors.Is(err, applied) {
+					t.Fatalf("lost original approval refusal: %v", err)
+				}
+			} else if applied != nil {
+				t.Fatalf("unexpected application error: %v", applied)
+			}
+			switch tc {
+			case "joined build error":
+				var failed *event.ProcessingFailedError
+				if len(out) != 0 || errors.As(err, &failed) || !strings.Contains(err.Error(), buildErr.Error()) {
+					t.Fatalf("construction failure changed the refusal or lost its cause: %v", err)
+				}
+			case "build error":
+				if len(out) != 0 || !errors.Is(err, buildErr) || !strings.Contains(err.Error(), "build account state") {
+					t.Fatalf("missing construction failure: %v", err)
+				}
+			case "invalid state":
+				if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "account state.account_id") {
+					t.Fatalf("missing state validation failure: %v", err)
+				}
+			default:
+				if !errors.Is(err, applied) || len(out) != 1 {
+					t.Fatalf("state writer returned %d decisions, %v", len(out), err)
+				}
+				state, decodeErr := event.DecodeAccountState(out[0].Payload, out[0].SchemaVersion)
+				if decodeErr != nil {
+					t.Fatal(decodeErr)
+				}
+				want := tc
+				if tc == "unaccepted" {
+					want = "required-approval-not-accepted"
+				}
+				if state.Start == nil || state.Start.ApprovalDisposition != want {
+					t.Fatalf("start = %+v, want %s", state.Start, want)
+				}
+				if tc == "accepted" && (state.Start.AcceptedApprovalID == nil || *state.Start.AcceptedApprovalID != in.ID) {
+					t.Fatal("approval ID must name the input")
+				}
+			}
+		})
+	}
+}
