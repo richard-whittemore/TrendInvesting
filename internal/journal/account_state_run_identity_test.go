@@ -13,6 +13,19 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
+func TestAccountStateWithoutDurableLog(t *testing.T) {
+	steps := stateSteps(t, "release_after_state")
+	control := newStateRun(t, steps, true, intact)
+	control.commit(t, steps, intact)
+	entries := control.Entries()
+	start := len(entries) - 1 - len(control.emitted)
+	err := journal.CheckAccountStateForTest(entries[:start], entries[start:])
+	const want = "journal: event close at input 3: strategy.account.state at emission 1: no durable log header to compare"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want error containing %q", err, want)
+	}
+}
+
 // An unreadable committed state cannot be replaced as the identity
 // reference by either of two disagreeing replacements (ADR 0030 §§2, 4).
 func TestUnreadableAccountStateReference(t *testing.T) {
@@ -94,28 +107,18 @@ func checkExemptStateGroups(t *testing.T) {
 // Every state belongs to the same account and strategy as the run's
 // first state, even before a valid final replacement (ADR 0030 §§1–2).
 func checkStateRunIdentity(t *testing.T) {
-	release := stateSteps(t, "release_after_state")
+	release, quiet, interleaved := replacementFixtures(t)
 	bar := stateSteps(t, "unmarked_bar_error")
 	bar[2].prefix = fatalPrefix(t, bar[2].in, "release")
 	refused := refusalStep(t, release[0].in, "lifecycle", "status", "plain", 3)
 	refused.prefix = append(fatalPrefix(t, refused.in, "release"), refused.prefix...)
 	lifecycle := append(stateSteps(t, "quiet_first"), refused)
 
-	quiet := slices.Clone(release)
 	quiet[1].prefix = fatalPrefix(t, quiet[1].in, "release")
-	quiet[2].prefix = nil
-
-	interleaved := slices.Clone(release)
-	in := release[2].in
-	var second event.OrderReleasedPayload
-	stateCheck(t, event.DecodeStrict(release[2].prefix[0].Payload, &second))
-	second.PlanID, second.ClientOrderID = "order-planned:tw-2", "tw-2"
-	interleaved[2].prefix = append(slices.Concat(release[2].prefix, fatalPrefix(t, in, "engine_state")),
-		stateEnvelope(t, in, "release-2", event.OrderReleasedEventType, second.SchemaVersion(), second))
 
 	// The stub links replacements to input 2. Supply input 4's complete
 	// control explicitly so it follows the intact replacement at input 3.
-	fourth := stateStep{in: markedInput(t, in, "snapshot", "snapshot", 4)}
+	fourth := stateStep{in: markedInput(t, release[2].in, "snapshot", "snapshot", 4)}
 	state, err := buildState(t, release[0].in.ID, fourth, false)
 	stateCheck(t, err)
 	changeRunState(t, &state, func(p *event.AccountStatePayload) { p.PreviousStateID = new("account-state:3") })
@@ -239,4 +242,45 @@ func changeRunState(t *testing.T, state *event.Envelope, change func(*event.Acco
 	stateCheck(t, err)
 	state.PayloadHash = event.HashPayload(state.Payload)
 	return p
+}
+
+// A replacement names the run opened by the log header, including the
+// build, and comes from target-weight (ADR 0016, ADR 0030 §§1–2).
+func checkStateRunEnvelope(t *testing.T) {
+	release, quiet, interleaved := replacementFixtures(t)
+	var other event.TargetWeightConfigurationPayload
+	stateCheck(t, event.DecodeStrict(release[0].in.Payload, &other))
+	other.AccountID = "other-synthetic-account"
+	stateCheck(t, other.Validate())
+	hash := event.TargetWeightConfigurationHash(other)
+	id, rules, build, err := event.DecomposeStrategyVersion(release[0].in.StrategyVersion)
+	stateCheck(t, err)
+	version := event.ComposeStrategyVersion(id, rules, build+"-other")
+
+	bothHash := func(in, d *event.Envelope) { in.ConfigurationHash, d.ConfigurationHash = hash, hash }
+	bothVersion := func(in, d *event.Envelope) { in.StrategyVersion, d.StrategyVersion = version, version }
+	foreignSource := func(_, d *event.Envelope) { d.Source = "foreign-source" }
+	for _, tc := range []stateEnvelopeFault{
+		{"configuration_hash/a", "configuration hash", release, nil, 1, func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
+		{"configuration_hash/b", "configuration hash", release, nil, 1, bothHash},
+		{"configuration_hash/b_quiet", "configuration hash", quiet, nil, 0, bothHash},
+		{"configuration_hash/first_group", "configuration hash", quiet[:2], []int{0}, 1, func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
+		{"strategy_version/a", "strategy version", release, nil, 1, func(_, d *event.Envelope) { d.StrategyVersion = "foreign-version" }},
+		{"strategy_version/b", "strategy version", release, nil, 1, func(_, d *event.Envelope) { d.StrategyVersion = version }},
+		{"strategy_version/c", "strategy version", release, nil, 1, bothVersion},
+		{"strategy_version/c_quiet", "strategy version", quiet, nil, 0, bothVersion},
+		{"strategy_version/first_group", "strategy version", quiet[:2], []int{0}, 1, func(_, d *event.Envelope) { d.StrategyVersion = version }},
+		{"source/a", "source", release, nil, 1, foreignSource},
+		{"source/b", "source", quiet, nil, 0, foreignSource},
+		{"source/first_group", "source", quiet[:2], []int{0}, 1, foreignSource},
+		{"configuration_hash/earlier", "configuration hash", interleaved, []int{1, 3, 4}, 3,
+			func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
+	} {
+		tc.check(t)
+	}
+	// Release, state, engine state, state, state, second release, state.
+	for _, i := range []int{1, 3, 4, 6} {
+		tc := stateEnvelopeFault{fmt.Sprintf("source/interleaved/%d", i), "source", interleaved, []int{1, 3, 4}, i, foreignSource}
+		tc.check(t)
+	}
 }

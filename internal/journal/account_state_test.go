@@ -1823,7 +1823,10 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/input/state_id", checkStateID)
 	t.Run("conclusion/input/consistent_wrong_pair", checkConsistentWrongPair)
 	t.Run("conclusion/input/time", checkStateInputTime)
-	t.Run("conclusion/run", checkStateRunIdentity)
+	t.Run("conclusion/run", func(t *testing.T) {
+		checkStateRunIdentity(t)
+		checkStateRunEnvelope(t)
+	})
 	t.Run("conclusion/run/exempt", checkExemptStateGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)
 	for _, tc := range []struct {
