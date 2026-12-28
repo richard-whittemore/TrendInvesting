@@ -815,6 +815,12 @@ use one record type on purpose: a program older than version 2 finds a version
 it does not know and stops, where it would pass over a type it does not know
 (ADR 0027, note of 2026-12-17).
 
+The [account state tests](#account-state-in-tests) simulate the failure
+after a Momentum sell fills or is canceled and after Boost retires a sell
+as never sent. They check that the original report and its version 2
+mark survive together and that the log blocks resume. The tests leave
+the fresh start checks below unchanged.
+
 - **The engine stops for you.** It answers the adapter with `the engine counted
   ... and then failed, so its state needs investigation`, applies nothing more,
   and exits with an error, so its unit fails and you are paged. The adapter
@@ -1064,6 +1070,11 @@ It keeps a decision rejected for its content if its envelope and all
 earlier envelopes passed their checks. The durable log ends at the
 preceding commit with no clean stop marker.
 
+The serving tests (ADR 0030 §§1, 3) use the same test writer
+after startup. They check the log and the shutdown journal against
+the original inputs and decisions. The account facts are synthetic.
+The tests do not establish how much cash or stock the strategy credited.
+
 The recorder rejects any `strategy.input.refused` decision
 after a successful `Apply` or on an input that never records refusals,
 such as a bar. This includes a bar that returns a plain error.
@@ -1169,6 +1180,12 @@ state still counts. Input 4 must point to `account-state:3`, even if
 input 4 is also refused. Pointing to `account-state:2` gives
 `predecessor mismatch`.
 
+In both paper fixtures, the engine accepts a one-share fill and then
+refuses a fill for an unknown order. Asking again for that refusal
+returns the same error without recording another input. The engine
+accepts the rest of the original order and links its state to the refused
+fill's state.
+
 Every state must name `target-weight` as the source in its envelope.
 The recorder compares its configuration hash and full strategy version,
 including the build, with the header that opened the durable log.
@@ -1205,6 +1222,18 @@ state anywhere in the group. If the handler returns a
   reconciliation even when the handler returns a plain error.
 - If the engine counted the input and then failed, the input's version 2
   mark records `processing_failed` and the underlying cause.
+
+The serving tests require the engine to flush the mark before answering
+with the error, apply nothing further and exit without a clean stop
+marker. In one simulated failure, an order release and an engine state
+change precede the mark. Both stay in the recordings. Neither goes to
+the adapter. The earlier account state is history only.
+
+The observation tests cover the wrong account, a listing of a retired
+order and a Momentum order this run never released, even if the owner
+carried it forward in the approval. A marked observation blocks both
+resume and a fresh start, even with a stated book. Follow the
+[stop instructions](restart.md#the-stop-sentence).
 
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
