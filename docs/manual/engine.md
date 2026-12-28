@@ -1230,6 +1230,23 @@ as possibly named, and nothing else in the strategy changes. The log
 and journal keep the payload byte for byte, the earlier account states
 stay as they were, and both readers refuse the input line.
 
+Engine tests send the same cases through the engine's own composition and
+durable log, with the writer off and on. They compare every line of the
+log and the journal and recompute both hash chains. A resume and a fresh
+run with an approval naming that log's final hash both refuse it for a
+person, leave it in place, and create nothing. Over the socket, a refused
+fill (with `account_id` repeated in other case and with an escape) and a
+nested repeat in a Momentum broker snapshot each get one error reply after
+the mark is on disk. The connection then ends, the next input gets no
+answer, and the run stops by itself with no clean stop marker. Before the
+guard closes, it answers the earlier session close that released an order,
+the same fill sent again, and the next snapshot with the stop alone. None of
+them is applied or written. Two clearances never reach the strategy: one sent
+over the socket under the adapter's name with `account_id` repeated, and one
+in the operator inbox that repeats `decision_id`. Neither is recorded. The
+pending instruction behind it is not delivered or noted, and the log reads
+clean to its previous commit.
+
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
 refused or counted the input. The recorder uses the first processing

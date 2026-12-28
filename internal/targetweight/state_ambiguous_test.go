@@ -684,3 +684,32 @@ func TestAmbiguousPayloadAtApply(t *testing.T) {
 		}
 	})
 }
+
+// The negative control for the whole-handler comparison above: a disposable
+// Momentum twin differs from its replayed copy only in the run-wide fill
+// redelivery index, every order and its own fills restored from the
+// untouched book. A per-order comparison and SameBooksBesideNames miss that;
+// SameState must not (ADR 0026 point 5, ADR 0030 §3).
+func TestSameStateSeesOnlyTheMomentumFillIndex(t *testing.T) {
+	f := ambSetup(t, "momentum", "fill")
+	staged, untouched := f.twin(t), f.twin(t)
+	if !targetweight.SameState(staged, untouched) {
+		t.Fatal("different prefix")
+	}
+	var fill event.TargetWeightFillPayload
+	ambOK(t, event.DecodeStrict(f.clean.Payload, &fill))
+	ambOK(t, staged.StageFillIndex(fill))
+	for _, id := range f.ids {
+		a, okA := staged.MomentumOrder(id)
+		b, okB := untouched.MomentumOrder(id)
+		if !okA || !okB || !reflect.DeepEqual(*a, *b) {
+			t.Fatalf("staging changed order %s itself", id)
+		}
+	}
+	if !targetweight.SameBooksBesideNames(staged, untouched) {
+		t.Fatal("staging changed more than the report book")
+	}
+	if targetweight.SameState(staged, untouched) {
+		t.Fatal("SameState missed a fill entering the run-wide redelivery index")
+	}
+}

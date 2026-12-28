@@ -93,7 +93,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Strategy tests send ambiguous payloads (a repeated key or a key outside
   ASCII) for all six marked input types. Each is refused before counting
   with one mark and no new account state. Its bytes stay intact and both
-  readers refuse the line.
+  readers refuse the line. Engine tests repeat every case through the
+  engine's own composition, with the writer off and on, and check that both
+  `-resume` and a fresh `-approval` refuse the log for a person. Over the
+  socket, a refused fill or snapshot gets one error reply and the run stops
+  with no clean stop marker. After the refusal, the still-open guard answers
+  every request, even the earlier one that released an order, with the stop.
+  An ambiguous clearance sent over the socket, or left in the operator
+  inbox, stops the run before it is applied: nothing is recorded or
+  delivered, and the log reads clean.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
