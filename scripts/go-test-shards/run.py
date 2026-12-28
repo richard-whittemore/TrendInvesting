@@ -15,13 +15,16 @@ started and still holds, through their own Popen handles (TERM, then KILL
 after GRACE seconds), prints what each had written, and exits non-zero
 (docs/development.md, "Ending processes").
 
-Usage: run.py --shards N --shard-package ./cmd/engine --profile coverage.out -- <go test flags>
+Usage: run.py --shards N --shard-package ./cmd/engine [--times FILE] --profile coverage.out -- <go test flags>
 """
 import argparse
+from decimal import Decimal, InvalidOperation
+import json
 import os
 from pathlib import Path
 import re
 import signal
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -60,12 +63,40 @@ def parse_list(output):
     return names
 
 
-def partition(names, shards):
-    """names split round-robin, in sorted order, into at most shards groups."""
+def load_times(path):
+    """Validate the whole timing file before starting Go (docs/development.md, "Sharded Go tests")."""
+    try:
+        times = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal, parse_int=Decimal)
+    except (OSError, ValueError, InvalidOperation) as e:
+        raise ShardError(f"cannot read timings from {path}: {e}") from e
+    if not isinstance(times, dict):
+        raise ShardError(f"{path}: expected a JSON object of test durations")
+    for name, seconds in times.items():
+        if not isinstance(seconds, Decimal) or not seconds.is_finite() or seconds < 0:
+            raise ShardError(f"{path}: expected finite non-negative seconds for {name!r}")
+    return times
+
+
+def partition(names, shards, times=None):
+    """Balance by elapsed time when supplied (docs/development.md, "Sharded Go tests")."""
     groups = [[] for _ in range(min(shards, len(names)))]
-    for i, name in enumerate(sorted(names)):
-        groups[i % len(groups)].append(name)
-    return groups
+    if times is None:
+        for i, name in enumerate(sorted(names)):
+            groups[i % len(groups)].append(name)
+        return groups
+
+    # Keep equal sums of decimal seconds tied for the lowest-index rule.
+    weights = {n: Decimal(str(times[n])) for n in names if n in times}
+    default = median(weights.values()) if weights else 1
+    for name in names:
+        weights.setdefault(name, default)
+    loads = [0] * len(groups)
+    for name in sorted(names, key=lambda n: (-weights[n], n)):
+        i = min(range(len(groups)), key=loads.__getitem__)
+        groups[i].append(name)
+        loads[i] += weights[name]
+    # Zero-second tests can keep picking the same empty-load shard.
+    return [group for group in groups if group]
 
 
 def check_partition(names, shards):
@@ -222,11 +253,13 @@ def main(argv):
     p.add_argument("--shards", type=int, required=True)
     p.add_argument("--shard-package", required=True)
     p.add_argument("--profile", required=True)
+    p.add_argument("--times", type=Path, metavar="FILE")
     p.add_argument("flags", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
     flags = [f for f in a.flags if f != "--"]
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
+    times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
     # (docs/development.md, "Ending processes").
@@ -253,7 +286,7 @@ def main(argv):
         if lister.problem:
             raise ShardError(f"go test -list {a.shard_package} failed")
         names = parse_list(lister.output)
-        shards = partition(names, a.shards)
+        shards = partition(names, a.shards, times)
         check_partition(names, shards)
 
         # The other packages share the processors with the shards (docs/development.md, "Sharded Go tests").
