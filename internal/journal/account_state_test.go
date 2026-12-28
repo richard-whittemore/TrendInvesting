@@ -691,6 +691,17 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 
 func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, fault stateFault, diagnostic func(error) bool) {
 	t.Helper()
+	r.checkRejectionRetries(t, step, fault, diagnostic, func() {
+		t.Helper()
+		if r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
+			t.Fatalf("applied again or changed durable history after %s", step.in.ID)
+		}
+		r.checkJournal(t, held)
+	})
+}
+
+func (r *stateRun) checkRejectionRetries(t *testing.T, step stateStep, fault stateFault, diagnostic func(error) bool, checkEvidence func()) {
+	t.Helper()
 	in := step.in
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
@@ -698,10 +709,7 @@ func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before s
 		if c, ok := r.Committed(in.ID); ok {
 			t.Fatalf("committed %s after rejection: decisions=%d sent=%d", in.ID, len(c.Decisions), c.Sent)
 		}
-		if r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
-			t.Fatalf("applied again or changed durable history after %s", in.ID)
-		}
-		r.checkJournal(t, held)
+		checkEvidence()
 	}
 	checkStopped()
 	next := in

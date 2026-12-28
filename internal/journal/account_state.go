@@ -1,8 +1,11 @@
 package journal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
@@ -159,6 +162,21 @@ func (r *Recorder) openingIdentity(header LogHeader) (account, strategy string, 
 		return "", "", errors.New("missing opening configuration")
 	}
 	opening := r.entries[0].Envelope
+	if err := event.RefuseDuplicateKeys(opening.Payload, "ambiguous opening configuration "+opening.ID); err != nil {
+		return "", "", err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(opening.Payload, &fields); err != nil {
+		return "", "", fmt.Errorf("cannot decode opening configuration %s: %w", opening.ID, err)
+	}
+	account, err = openingIdentityField(fields, "account_id", opening.ID)
+	if err != nil {
+		return "", "", err
+	}
+	strategy, err = openingIdentityField(fields, "strategy_id", opening.ID)
+	if err != nil {
+		return "", "", err
+	}
 	var cfg event.TargetWeightConfigurationPayload
 	if err := event.DecodeStrict(opening.Payload, &cfg); err != nil {
 		return "", "", fmt.Errorf("cannot decode opening configuration %s: %w", opening.ID, err)
@@ -180,10 +198,27 @@ func (r *Recorder) openingIdentity(header LogHeader) (account, strategy string, 
 	if err != nil {
 		return "", "", fmt.Errorf("opening-version decomposition error: %w", err)
 	}
-	if id != cfg.StrategyID {
+	if id != strategy {
 		return "", "", errors.New("opening-strategy mismatch")
 	}
-	return cfg.AccountID, cfg.StrategyID, nil
+	return account, strategy, nil
+}
+
+// Read only the exact key (ADR 0030 §§1–2). A replacement rune could be
+// encoding/json's silent repair of invalid UTF-8 or an unpaired surrogate.
+func openingIdentityField(fields map[string]json.RawMessage, key, id string) (string, error) {
+	raw, ok := fields[key]
+	if !ok {
+		return "", fmt.Errorf("ambiguous opening configuration %s: missing %q", id, key)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("cannot decode opening configuration %s: %s: %w", id, key, err)
+	}
+	if value == "" || strings.TrimSpace(value) != value || !utf8.Valid(raw) || strings.ContainsRune(value, utf8.RuneError) {
+		return "", fmt.Errorf("ambiguous opening configuration %s: %s must decode losslessly to a nonempty, unpadded string", id, key)
+	}
+	return value, nil
 }
 
 // Live and resumed runs hold only preceding committed groups at this

@@ -1063,7 +1063,10 @@ state must still name input 3.
 
 At the first state, the recorder reads the configuration committed at
 input 1. It stops if that input is missing or the configuration cannot
-be decoded and validated at its recorded version. It derives the hash
+be decoded and validated at its recorded version. It reports
+`ambiguous opening configuration` for repeated top-level keys (ignoring
+case) or missing, empty, padded or lossy strings under the exact names
+`account_id` and `strategy_id`. It derives the hash
 from the recorded configuration without applying new defaults. A
 difference from the durable log header gives `opening-to-header mismatch`.
 If the hash matches the header but differs from the opening input's
