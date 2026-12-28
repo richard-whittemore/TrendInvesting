@@ -90,7 +90,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   rejects repeated keys and missing required fields, even when their
   value would be `null`. It stops the whole group if any state's input ID,
   type, sequence number, event time or recording time differs from the
-  recorded input. Times must match to the nanosecond, regardless of offset.
+  recorded input. This includes applied and refused order status reports.
+  The recorder also rejects a state when it and its fill entry give the
+  same wrong input ID or sequence number. When a fill repeats, the state
+  must identify the current input even though the report points back to
+  the original.
+  Times must match to the nanosecond, regardless of offset.
   Each state envelope ID must also match `account-state:` followed by
   that input's decimal sequence number without leading zeros.
   The first state after configuration supplies the account and strategy

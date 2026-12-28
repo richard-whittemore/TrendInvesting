@@ -1049,6 +1049,18 @@ The input ID check starts with the first state. If the state for input 2
 names a different input, the recorder reports `input ID mismatch`.
 Only the opening configuration remains committed.
 
+For both applied and refused order status reports, the recorder stops
+the group if the state gives another input's ID or calls the status
+report a retirement. On a refusal, the original run's journal keeps the
+version 1 mark and the recording error includes the original reason.
+
+For an applied fill, the state and its execution entry can agree with
+each other and still be wrong. If both give sequence number 4 for input
+3, the recorder reports `input sequence mismatch`. If both name another
+input, it reports `input ID mismatch`. When input 3 repeats a fill from
+input 2, the report points back to input 2 and adds no execution. The
+state must still name input 3.
+
 The first state after configuration supplies
 the account and strategy for comparison with every later state, even
 in the same group. The recorder does not yet check that first identity
