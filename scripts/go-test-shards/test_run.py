@@ -21,6 +21,69 @@ run = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run)
 
 
+class RecordTimesTest(unittest.TestCase):
+    def record(self, *args, events=""):
+        return subprocess.run([sys.executable, str(RUN.with_name("record_times.py")), *args],
+                              input=events, text=True, capture_output=True, timeout=10)
+
+    def test_no_completed_top_level_tests_is_an_error(self):
+        result = self.record(events='{"Action":"pass","Test":"TestB/sub","Elapsed":1}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no top-level tests", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_reads_a_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "events.json"
+            path.write_text('{"Action":"pass","Test":"TestFirstState","Elapsed":8.72}\n')
+            result = self.record(str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"TestFirstState": 8.72})
+
+    def test_records_only_completed_top_level_tests_from_stdin(self):
+        result = self.record(events="""noise before JSON
+{"Action":"run","Test":"TestOther"}
+{"Action":"pass","Test":"TestB/sub","Elapsed":1.1}
+{"Action":"pass","Test":"TestB","Elapsed":1.38}
+{"Action":"fail","Test":"TestA","Elapsed":2.456}
+{"Action":"skip","Test":"TestC","Elapsed":0}
+{"Action":"pass","Elapsed":4.2}
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '{\n  "TestA": 2.46,\n  "TestB": 1.38,\n  "TestC": 0.00\n}\n')
+
+
+    def test_events_from_two_packages_are_refused(self):
+        # A ./... log would let another package's same-named test overwrite this one's time.
+        result = self.record(events='{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":1}\n'
+                                    '{"Action":"pass","Package":"p/b","Test":"TestA","Elapsed":9}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("more than one package", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_test_finishing_twice_is_refused(self):
+        # A -count=2 log would keep only the last run's time.
+        result = self.record(events='{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":1}\n'
+                                    '{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":9}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TestA finished more than once", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+class EngineTimesTest(unittest.TestCase):
+    def test_make_and_ci_pass_the_engine_timings_to_the_runner(self):
+        root = RUN.parents[2]
+        timings = "scripts/go-test-shards/engine-times.json"
+        self.assertTrue(run.load_times(root / timings))
+        for source in ("Makefile", ".github/workflows/ci.yml"):
+            with self.subTest(source=source):
+                lines = (root / source).read_text().replace("\\\n", " ").splitlines()
+                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line]
+                self.assertTrue(commands)
+                for command in commands:
+                    self.assertIn("--times " + timings, command.split(" -- ")[0])
+
+
 class ListTest(unittest.TestCase):
     def test_reads_tests_examples_and_fuzz_targets_but_not_benchmarks(self):
         out = "TestB\nTestA\nExampleX\nFuzzY\nBenchmarkZ\nok  \texample.com/p\t0.01s\n"
@@ -43,6 +106,35 @@ class ListTest(unittest.TestCase):
 
 
 class PartitionTest(unittest.TestCase):
+    def test_zero_second_ties_leave_no_empty_shard_to_run(self):
+        names = ["TestA", "TestB", "TestC"]
+        shards = run.partition(names, 3, {"TestA": 1, "TestB": 0, "TestC": 0})
+        self.assertEqual(shards, [["TestA"], ["TestB", "TestC"]])
+        run.check_partition(names, shards)
+
+    def test_no_matching_times_balances_by_count(self):
+        names = ["TestC", "TestB", "TestA"]
+        for times in ({}, {"TestRemoved": 0}):
+            with self.subTest(times=times):
+                self.assertEqual(run.partition(names, 2, times), [["TestA", "TestC"], ["TestB"]])
+
+    def test_new_tests_use_the_median_of_listed_times_only(self):
+        names = ["TestA", "TestB", "TestC", "TestD", "TestE"]
+        times = {"TestD": 10, "TestE": 2, "TestRemoved": 100}
+        self.assertEqual(run.partition(names, 2, times),
+                         [["TestD", "TestC"], ["TestA", "TestB", "TestE"]])
+        times["TestC"] = 2
+        self.assertEqual(run.partition(names, 2, times),
+                         [["TestD"], ["TestA", "TestB", "TestC", "TestE"]])
+
+    def test_longest_first_breaks_ties_by_name_then_shard_index(self):
+        times = {"TestD": 0.2, "TestB": 0.1, "TestC": 0.15, "TestA": 0.15, "TestE": 0.05}
+        for names in (list(times), sorted(times)):
+            shards = run.partition(names, 2, times=times)
+            self.assertEqual(shards, [["TestD", "TestB", "TestE"], ["TestA", "TestC"]])
+            run.check_partition(names, shards)
+            self.assertEqual(run.partition(names, 2), [["TestA", "TestC", "TestE"], ["TestB", "TestD"]])
+
     def test_every_test_falls_in_exactly_one_shard(self):
         names = [f"Test{i:03d}" for i in range(17)]
         shards = run.partition(names, 4)
@@ -238,16 +330,36 @@ class MainTest(unittest.TestCase):
         return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
-    def command(self, shards=2):
+    def command(self, shards=2, times=None):
+        options = [] if times is None else ["--times", str(times)]
         return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", "./cmd/engine",
-                "--profile", str(self.profile), "--", *FLAGS]
+                "--profile", str(self.profile), *options, "--", *FLAGS]
 
-    def run_main(self, shards=2, **extra):
-        return subprocess.run(self.command(shards), cwd=self.dir, env=self.env(**extra), text=True,
+    def run_main(self, shards=2, times=None, **extra):
+        return subprocess.run(self.command(shards, times), cwd=self.dir, env=self.env(**extra), text=True,
                               capture_output=True, timeout=60)
 
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_times_determine_the_shard_commands(self):
+        path = self.dir / "times.json"
+        path.write_text('{"TestA": 1, "TestB": 2, "TestC": 3.5}')
+        result = self.run_main(times=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        patterns = [args[args.index("-run") + 1] for args in self.invocations() if "-run" in args]
+        self.assertCountEqual(patterns, ["^(TestC)$", "^(TestB|TestA)$"])
+
+    def test_bad_times_fail_before_any_go_command(self):
+        path = self.dir / "times.json"
+        for data in (None, "{", "[]", '{"TestA": "1"}', '{"TestRemoved": -1}',
+                     '{"TestA": true}', '{"TestA": NaN}', '{"TestA": Infinity}'):
+            with self.subTest(data=data), mock.patch.object(run, "go") as go:
+                if data is not None:
+                    path.write_text(data)
+                with self.assertRaisesRegex(run.ShardError, "times.json"):
+                    run.main(self.command(times=path)[2:])
+                go.assert_not_called()
 
     def test_a_passing_run_merges_every_profile(self):
         r = self.run_main()
