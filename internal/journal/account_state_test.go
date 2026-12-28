@@ -244,7 +244,9 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 		if fault == noDecisions {
 			return nil, nil
 		}
-		step := steps[in.Sequence-1]
+		// A fresh engine can start at input 2 with no committed opening (ADR 0030 §1).
+		index := in.Sequence - config.Sequence
+		step := steps[index]
 		r.emitted = slices.Clone(step.prefix)
 		for i := range r.emitted {
 			r.emitted[i].Payload = bytes.Clone(r.emitted[i].Payload)
@@ -252,7 +254,7 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 		if in.Sequence == 1 {
 			return r.emitted, step.err
 		}
-		last := in.Sequence == uint64(len(steps))
+		last := index+1 == uint64(len(steps))
 		var failed *event.ProcessingFailedError
 		if errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type) {
 			if last && fault == dropFatalMark {
