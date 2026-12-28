@@ -1061,14 +1061,22 @@ input, it reports `input ID mismatch`. When input 3 repeats a fill from
 input 2, the report points back to input 2 and adds no execution. The
 state must still name input 3.
 
-At the first state, the recorder reads the configuration committed at
-input 1. It stops if that input is missing or the configuration cannot
-be decoded and validated at its recorded version. It reports
-`ambiguous opening configuration` for repeated top-level keys (ignoring
-case) or missing, empty, padded or lossy strings under the exact names
-`account_id` and `strategy_id`. It derives the hash
-from the recorded configuration without applying new defaults. A
-difference from the durable log header gives `opening-to-header mismatch`.
+At the first state, the recorder looks for the configuration the engine
+committed as input 1. If it is missing or its source is anything other
+than `engine`, the recorder stops with `missing opening configuration`.
+It also stops if it cannot decode the configuration or validate it at
+the recorded version. The error includes the reason.
+
+The recorder reports `ambiguous opening configuration` if any object
+repeats a key (ignoring case), even inside a section such as `limits`,
+or if any key contains a non-ASCII character. The keys `account_id` and
+`strategy_id` must have those exact spellings. Their values must be
+nonempty strings with no surrounding whitespace or replacement character
+(`U+FFFD`), even if the decoder inserted it to repair invalid text.
+
+The recorder derives the hash from the recorded configuration without
+applying new defaults. If the hash differs from the durable log header,
+the error is `opening-to-header mismatch`.
 If the hash matches the header but differs from the opening input's
 stamp, the error is `opening-stamp mismatch`.
 

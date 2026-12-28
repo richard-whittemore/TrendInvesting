@@ -64,18 +64,26 @@ func (f openingFixture) source(t *testing.T) (source *stateRun, prior, group []j
 
 func (f openingFixture) reject(t *testing.T, defect string) {
 	t.Helper()
+	f.rejectWithCause(t, defect, "")
+}
+
+func (f openingFixture) rejectWithCause(t *testing.T, defect, leaf string) {
+	t.Helper()
 	source, prior, group := f.source(t)
 	step := f.steps[len(f.steps)-1]
 	want := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission %d: %s",
 		step.in.ID, step.in.Sequence, len(step.prefix)-1, defect)
 	diagnostic := func(err error, _ string) bool {
+		if leaf != "" {
+			return hasStampCause(err, want, leaf)
+		}
 		switch defect {
 		case "opening-version decomposition error":
 			_, _, _, cause := event.DecomposeStrategyVersion(f.header.StrategyVersion)
 			return cause != nil && hasStampCause(err, "", cause.Error()) && strings.Contains(err.Error(), want)
 		case "cannot decode opening configuration":
 			var cause *json.UnmarshalTypeError
-			return errors.As(err, &cause) && strings.Contains(err.Error(), want)
+			return errors.As(err, &cause) && strings.Contains(err.Error(), want+" "+f.steps[0].in.ID)
 		}
 		return err != nil && strings.Contains(err.Error(), want)
 	}
@@ -135,6 +143,9 @@ func momentumOpening(t *testing.T) openingFixture {
 }
 
 func checkOpeningConfiguration(t *testing.T) {
+	t.Run("opening_absent", checkOpeningAbsent)
+	t.Run("opening_undecodable", checkOpeningUndecodable)
+	t.Run("opening_ambiguous", checkOpeningAmbiguous)
 	t.Run("first_state", checkFirstState)
 	t.Run("opening_identity", checkOpeningIdentity)
 	t.Run("opening_strategy", checkOpeningStrategy)
@@ -194,62 +205,85 @@ func checkFirstState(t *testing.T) {
 	}
 }
 
-// A repeated key prevents both readers from returning any records (ADR 0027).
+// A repeated or non-ASCII key prevents both readers from returning any records (ADR 0027).
 // Check the live refusal and the unchanged log directly (ADR 0030 §§1–2).
-func (f openingFixture) rejectRepeatedKey(t *testing.T) {
+func (f openingFixture) rejectOpeningKey(t *testing.T, key string, nonASCII bool) {
 	t.Helper()
 	opening, step := f.steps[0].in, f.steps[1]
 	prior := []journal.Entry{{Kind: journal.KindInput, Envelope: opening}}
 	held := joined(prior, expectedGroup(step, prior, step.prefix))
-	for _, e := range held {
+	records := make([]journal.Record, len(held))
+	for i, e := range held {
 		stateCheck(t, e.Envelope.Validate())
+		records[i] = journal.Record{Sequence: uint64(i + 1), Kind: e.Kind, Envelope: e.Envelope}
 	}
 	_, err := event.DecodeAccountState(f.state().Payload, f.state().SchemaVersion)
 	stateCheck(t, err)
-	const want = "journal: event close at input 2: strategy.account.state at emission 1: ambiguous opening configuration"
-	diagnostic := func(err error) bool { return err != nil && strings.Contains(err.Error(), want) }
+	want := "journal: event close at input 2: strategy.account.state at emission 1: ambiguous opening configuration " + opening.ID
+	cause := event.RefuseAmbiguousPayload(opening.Type, opening.Payload)
+	if cause == nil {
+		t.Fatal("expected an ambiguous payload")
+	}
+	diagnostic := func(err error) bool { return hasStampCause(err, want, cause.Error()) }
+	checkReader := func(t *testing.T, err error, count int) {
+		t.Helper()
+		repeated := wantRepeated(t, err)
+		if count != 0 || repeated.Line != 2 || repeated.Key != key || repeated.NonASCII != nonASCII {
+			t.Fatalf("reader returned %d records and %v, want opening key %q, non-ASCII=%t", count, err, key, nonASCII)
+		}
+	}
 	for _, path := range []string{"recorder", "engine"} {
 		t.Run(path, func(t *testing.T) {
 			r := newStateRunWithHeader(t, f.steps, true, dropState, f.header)
-			_, err := r.through.Apply(t.Context(), opening)
+			out, err := r.through.Apply(t.Context(), opening)
 			stateCheck(t, err)
+			assertEntries(t, r.Entries(), prior)
 			before, ok := r.Committed(opening.ID)
-			if !ok {
+			if !ok || len(out) != 0 || !reflect.DeepEqual(before.Input, opening) {
 				t.Fatal("opening configuration was not committed")
 			}
 			calls, hash := slices.Clone(r.disk.calls), r.log.FinalRecordHash()
 			written, durable := bytes.Clone(r.disk.written.Bytes()), bytes.Clone(r.disk.durable)
-			_, err = journal.RecoverLog(bytes.NewReader(durable))
-			if repeated := wantRepeated(t, err); repeated.Line != 2 || repeated.Key != "account_id" {
-				t.Fatalf("wrong log refusal: %v", repeated)
+			if !bytes.Equal(written, durable) || !bytes.Contains(durable, opening.Payload) {
+				t.Fatal("log did not preserve the opening payload")
 			}
+			recovery, err := journal.RecoverLog(bytes.NewReader(durable))
+			checkReader(t, err, len(recovery.Entries))
 			apply := r.Apply
 			if path == "engine" {
 				apply = r.through.Apply
 			}
-			out, err := apply(t.Context(), step.in)
+			input := step.in
+			input.Payload = bytes.Clone(input.Payload)
+			out, err = apply(t.Context(), input)
+			input.Payload[0] = '!'
+			if !reflect.DeepEqual(r.emitted, step.prefix) {
+				t.Fatal("handler did not emit the expected release and state")
+			}
+			for _, d := range r.emitted {
+				d.Payload[0] = '!'
+			}
+			checkStateCause(t, step, err, dropState)
 			if out != nil || !r.Failed() || !diagnostic(err) {
 				t.Fatalf("released=%d, failed=%t, got %v, want %s", len(out), r.Failed(), err, want)
 			}
+			h, err := r.Header(f.header.ConfigurationHash, f.header.StrategyVersion)
+			stateCheck(t, err)
+			expected := rechainJournal(t, h, records)
 			r.checkRejectionRetries(t, step, dropState, diagnostic, func() {
 				got, ok := r.Committed(opening.ID)
 				if !ok || !reflect.DeepEqual(got, before) || r.calls != 2 || !slices.Equal(calls, r.disk.calls) ||
 					hash != r.log.FinalRecordHash() || !bytes.Equal(written, r.disk.written.Bytes()) || !bytes.Equal(durable, r.disk.durable) {
-					t.Fatal("changed durable history after repeated key")
+					t.Fatal("changed durable history after ambiguous opening")
 				}
 				assertEntries(t, r.Entries(), held)
-				h, err := r.Header(f.header.ConfigurationHash, f.header.StrategyVersion)
-				stateCheck(t, err)
-				var actual, expected bytes.Buffer
+				var actual bytes.Buffer
 				stateCheck(t, r.WriteJournal(&actual, h))
-				stateCheck(t, journal.Write(&expected, h, held))
-				if !bytes.Equal(actual.Bytes(), expected.Bytes()) {
+				if !bytes.Equal(actual.Bytes(), expected) {
 					t.Fatal("journal lost live evidence")
 				}
-				_, _, err = journal.Read(&actual)
-				if repeated := wantRepeated(t, err); repeated.Line != 2 || repeated.Key != "account_id" {
-					t.Fatalf("wrong journal refusal: %v", repeated)
-				}
+				_, read, err := journal.Read(&actual)
+				checkReader(t, err, len(read))
 			})
 		})
 	}
@@ -272,7 +306,7 @@ func checkOpeningIdentity(t *testing.T) {
 				t.Fatal("ambiguous key changed the decoded configuration hash")
 			}
 			if tc.name == "repeated_key" {
-				f.rejectRepeatedKey(t)
+				f.rejectOpeningKey(t, "account_id", false)
 			} else {
 				f.reject(t, "ambiguous opening configuration")
 			}

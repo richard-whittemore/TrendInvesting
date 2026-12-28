@@ -244,7 +244,10 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 		if fault == noDecisions {
 			return nil, nil
 		}
-		step := steps[in.Sequence-1]
+		// Index steps from the first fixture input, so a fixture that omits the
+		// opening configuration can show the recorder refusing it (ADR 0030 §1).
+		index := in.Sequence - config.Sequence
+		step := steps[index]
 		r.emitted = slices.Clone(step.prefix)
 		for i := range r.emitted {
 			r.emitted[i].Payload = bytes.Clone(r.emitted[i].Payload)
@@ -252,7 +255,7 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 		if in.Sequence == 1 {
 			return r.emitted, step.err
 		}
-		last := in.Sequence == uint64(len(steps))
+		last := index+1 == uint64(len(steps))
 		var failed *event.ProcessingFailedError
 		if errors.As(step.err, &failed) || step.err != nil && event.RefusalStopsRun(in.Type) {
 			if last && fault == dropFatalMark {
@@ -294,7 +297,7 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 		original := handler
 		handler = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 			out, err := original.Apply(ctx, in)
-			if in.Sequence == uint64(len(steps)) {
+			if in.Sequence-config.Sequence+1 == uint64(len(steps)) {
 				bad := fatalPrefix(t, in, "engine_state")[0]
 				bad.Source = ""
 				out = append(out, bad)

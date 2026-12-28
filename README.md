@@ -98,9 +98,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Times must match to the nanosecond, regardless of offset.
   Each state envelope ID must also match `account-state:` followed by
   that input's decimal sequence number without leading zeros.
-  The first state must name the account and strategy in the committed
-  opening configuration. The recorder stops if that input is absent or
-  unreadable, its derived hash or stamp disagrees with the log header,
+  The first state must name the account and strategy in the configuration
+  the engine committed as input 1. The recorder stops if that input is
+  missing, comes from another source or cannot be read. It rejects
+  repeated or non-ASCII keys anywhere in the configuration.
+  It also stops if the derived hash or stamp disagrees with the log header
   or the strategy version cannot be read or names another strategy.
   Later states must keep that account and strategy. Every state must
   come from `target-weight` and match the log header's configuration

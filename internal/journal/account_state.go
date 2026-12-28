@@ -153,17 +153,18 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	return errors.Join(problems...)
 }
 
-// openingIdentity binds the first state to the committed configuration
-// at input 1 (ADR 0030 §§1–2). Derive its hash without load-time defaults
+// openingIdentity binds the first state to the engine's configuration
+// committed at input 1 (ADR 0030 §§1–2, ADR 0025 point 3). Refuse ambiguous
+// keys before decoding (ADR 0027). Derive the hash without load-time defaults
 // and check the stamp and the durable header independently (ADR 0016).
 func (r *Recorder) openingIdentity(header LogHeader) (account, strategy string, err error) {
 	if len(r.entries) == 0 || r.entries[0].Kind != KindInput || r.entries[0].Envelope.Sequence != 1 ||
-		r.entries[0].Envelope.Type != event.TargetWeightConfigurationEventType {
+		r.entries[0].Envelope.Type != event.TargetWeightConfigurationEventType || r.entries[0].Envelope.Source != "engine" {
 		return "", "", errors.New("missing opening configuration")
 	}
 	opening := r.entries[0].Envelope
-	if err := event.RefuseDuplicateKeys(opening.Payload, "ambiguous opening configuration "+opening.ID); err != nil {
-		return "", "", err
+	if err := event.RefuseAmbiguousPayload(opening.Type, opening.Payload); err != nil {
+		return "", "", fmt.Errorf("ambiguous opening configuration %s: %w", opening.ID, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(opening.Payload, &fields); err != nil {
