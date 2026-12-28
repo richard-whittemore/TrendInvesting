@@ -1074,6 +1074,23 @@ after startup. They check the log and the shutdown journal against
 the original inputs and decisions. The account facts are synthetic.
 The tests do not establish how much cash or stock the strategy credited.
 
+The tests also interrupt the log write or fail the flush for a complete
+group (ADR 0027 §§4–5). A short write can leave a partial group. A write
+that reports an error after accepting every byte, or a failed flush,
+can leave a readable commit. In all three cases the engine stops without
+a clean stop marker. It returns no decisions from that group, even when
+the bytes include a paper order release. The shutdown journal keeps the
+whole group. If the handler had already stopped on a report or refused
+an observation, the error also keeps that original cause.
+
+The adapter's error reply reports a sequence only for earlier operator
+or Flex inputs confirmed in the same exchange. For example, if a switch
+and a transfer took positions 3 and 4, the adapter's request sent at 3
+was applied at 5. If its flush fails, the reply reports 4. A failed
+instruction gets no delivery note. The engine accepts no retry on that
+run. Preserve the evidence and follow [the stop sentence](restart.md#the-stop-sentence)
+when a stopping refusal is known or suspected.
+
 The recorder rejects any `strategy.input.refused` decision
 after a successful `Apply` or on an input that never records refusals,
 such as a bar. This includes a bar that returns a plain error.
@@ -1222,9 +1239,9 @@ state anywhere in the group. If the handler returns a
 - If the engine counted the input and then failed, the input's version 2
   mark records `processing_failed` and the underlying cause.
 
-The serving tests require the engine to flush the mark before answering
-with the error, apply nothing further and exit without a clean stop
-marker. In one simulated failure, an order release and an engine state
+When recording succeeds, the engine flushes the mark before answering
+with the original error, applies nothing further and exits without a clean
+stop marker. In one simulated failure, an order release and an engine state
 change precede the mark. Both stay in the recordings. Neither goes to
 the adapter. The earlier account state is history only.
 
@@ -1294,9 +1311,9 @@ version 2 mark or a refused broker snapshot's version 1 mark. If the
 engine cannot build the mark or the mark lacks a source, the error
 preserves both the original failure and the recording problem. The
 journal keeps the input and the release. The durable log gets neither.
-With an intact mark the engine commits the whole group, including the
-mark, before answering with the original error and stopping. In both
-cases the adapter receives no release.
+With an intact mark and a successful write and flush, the engine commits
+the whole group before answering with the original error and stopping.
+In both cases the adapter receives no release.
 
 Keep the error with the journal. Only the durable log proves a commit.
 A readable log with no new mark does not give permission to restart.
