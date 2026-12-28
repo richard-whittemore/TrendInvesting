@@ -213,7 +213,8 @@ func (r *cleanStopTrace) check(t *testing.T, f startFixture, control startEviden
 }
 
 // The fragment names the interleaved log record, independent of both
-// envelope sequences and the journal chain (ADR 0027 §§2–3).
+// envelope sequences and the journal chain (ADR 0027, amendment of
+// 2026-12-15: "The marker" and "Why it is not a record").
 func checkCleanStateMarker(t *testing.T, prefix, log []byte, recovered journal.Recovery) {
 	t.Helper()
 	lines := bytes.Split(prefix, []byte("\n"))
