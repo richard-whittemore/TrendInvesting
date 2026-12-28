@@ -6,7 +6,9 @@ import sys
 
 
 def record(lines):
-    times = {}
+    """One package's top-level durations. A log of two packages, or of a test
+    that finished twice, is refused: either would silently overwrite a time."""
+    times, packages = {}, set()
     for line in lines:
         try:
             event = json.loads(line)
@@ -16,6 +18,11 @@ def record(lines):
             continue
         name = event.get("Test")
         if name and "/" not in name:
+            packages.add(event.get("Package"))
+            if len(packages) > 1:
+                sys.exit("record_times: events from more than one package")
+            if name in times:
+                sys.exit(f"record_times: {name} finished more than once")
             times[name] = event["Elapsed"]
     if not times:
         sys.exit("record_times: no top-level tests finished")

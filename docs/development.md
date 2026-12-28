@@ -668,6 +668,10 @@ repository root in Bash, replace the file only if both commands succeed.
 ```
 
 The recorder also accepts a saved `go test -json` log as a path argument.
+It refuses a log of more than one package, or one where a test finished
+twice (`-count` above 1). The command measures without the race detector,
+which the shards run with: the weights rank the tests by relative cost, and
+CI's shard times show whether that ranking still holds.
 It counts top-level pass, fail and skip events. Subtest time is already
 included in the parent's elapsed time.
 

@@ -3,7 +3,8 @@
 (docs/development.md, "Sharded Go tests").
 
 Every other package runs in one `go test` invocation; the sharded package's
-top-level tests, as `go test -list` reports them, are split into N groups,
+top-level tests, as `go test -list` reports them, are split into at most N
+groups (round-robin, or by measured time with --times; never an empty one),
 each run by its own `go test -run '^(...)$'` in its own process, so no test
 shares a process (or a package-level variable) with a test of another shard.
 Every listed test falls in exactly one shard, or the run fails before any
@@ -78,7 +79,9 @@ def load_times(path):
 
 
 def partition(names, shards, times=None):
-    """Balance by elapsed time when supplied (docs/development.md, "Sharded Go tests")."""
+    """names split into at most shards non-empty groups: round-robin in name
+    order, or with times longest-first to the lightest group, which can leave
+    fewer groups when tests weigh zero (docs/development.md, "Sharded Go tests")."""
     groups = [[] for _ in range(min(shards, len(names)))]
     if times is None:
         for i, name in enumerate(sorted(names)):

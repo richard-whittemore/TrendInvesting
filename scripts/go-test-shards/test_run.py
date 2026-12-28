@@ -53,6 +53,23 @@ class RecordTimesTest(unittest.TestCase):
         self.assertEqual(result.stdout, '{\n  "TestA": 2.46,\n  "TestB": 1.38,\n  "TestC": 0.00\n}\n')
 
 
+    def test_events_from_two_packages_are_refused(self):
+        # A ./... log would let another package's same-named test overwrite this one's time.
+        result = self.record(events='{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":1}\n'
+                                    '{"Action":"pass","Package":"p/b","Test":"TestA","Elapsed":9}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("more than one package", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_test_finishing_twice_is_refused(self):
+        # A -count=2 log would keep only the last run's time.
+        result = self.record(events='{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":1}\n'
+                                    '{"Action":"pass","Package":"p/a","Test":"TestA","Elapsed":9}\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TestA finished more than once", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
 class EngineTimesTest(unittest.TestCase):
     def test_make_and_ci_pass_the_engine_timings_to_the_runner(self):
         root = RUN.parents[2]
