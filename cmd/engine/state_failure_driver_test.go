@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -52,6 +53,7 @@ type fsResult struct {
 	input event.Envelope
 	out   []event.Envelope
 	err   error
+	cause error
 }
 
 // Embed the handler to forward arming and stamping. Capture the
@@ -84,8 +86,13 @@ func (p *fsProbe) Apply(ctx context.Context, in event.Envelope) ([]event.Envelop
 	} else {
 		out, err = p.Handler.Apply(ctx, in)
 	}
+	var failed *event.ProcessingFailedError
+	var cause error
+	if errors.As(err, &failed) {
+		cause = failed.Err
+	}
 	in.Payload = bytes.Clone(in.Payload)
-	p.results = append(p.results, fsResult{in, fsCopy(out), err})
+	p.results = append(p.results, fsResult{input: in, out: fsCopy(out), err: err, cause: cause})
 	return out, err
 }
 
@@ -229,6 +236,10 @@ func (r *fsRun) before(t *testing.T, path string, enabled bool) {
 	if n != len(c.releases) {
 		t.Fatalf("committed %d releases, want %d", n, len(c.releases))
 	}
+	if c.counted != "" && n != 0 {
+		sell := fsOrder(t, c.releases[0], c.cfg.AccountID)
+		fsUnreported(t, history.Entries, sell.ClientOrderID)
+	}
 	if enabled && history.Entries[len(history.Entries)-1].Envelope.ID != fmt.Sprintf("account-state:%d", seq) {
 		t.Fatal("last successful group has no final state")
 	}
@@ -325,11 +336,11 @@ func (c *fsCase) startup() int {
 	return 1
 }
 
-func fsSameFailure(t *testing.T, err error, want *event.ProcessingFailedError) {
+func fsSameFailure(t *testing.T, err error, want *event.ProcessingFailedError, cause error) {
 	t.Helper()
 	var got *event.ProcessingFailedError
 	var recording *journal.DurabilityError
-	if !errors.As(err, &got) || got != want || !errors.Is(err, want.Err) || errors.As(err, &recording) ||
+	if !errors.As(err, &got) || got != want || !errors.Is(err, cause) || errors.As(err, &recording) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		t.Fatalf("lost original typed stop or cause: %v", err)
 	}
@@ -337,6 +348,13 @@ func fsSameFailure(t *testing.T, err error, want *event.ProcessingFailedError) {
 
 func (c *fsCase) guardRun(t *testing.T, enabled bool) *fsRun {
 	r := c.newRun(t)
+	// Confine the fallback stop timer to this run (ADR 0014, ADR 0025 point 3).
+	synctest.Test(t, func(t *testing.T) { r.driveGuard(t, enabled) })
+	return r
+}
+
+func (r *fsRun) driveGuard(t *testing.T, enabled bool) {
+	c := r.probe.c
 	comp, err := compose(c.opts.configPath, c.opts.build, mustAsOf(t, c.opts.asOf))
 	startCheck(t, err)
 	handler, err := r.handler(comp, enabled)
@@ -377,7 +395,8 @@ func (c *fsCase) guardRun(t *testing.T, enabled bool) *fsRun {
 			}
 			continue
 		}
-		original := r.probe.results[i].err
+		result := r.probe.results[i]
+		original := result.err
 		failed := c.checkCause(t, original)
 		if !reflect.DeepEqual(reply, event.Envelope{}) || err == nil || err.Error() != original.Error() || !errors.Is(err, original) {
 			t.Errorf("first answer lost committed error or delivered decisions: %v, %v", reply.ID, err)
@@ -389,8 +408,8 @@ func (c *fsCase) guardRun(t *testing.T, enabled bool) *fsRun {
 		if c.plain {
 			startCheck(t, r.exit)
 		} else {
-			fsSameFailure(t, err, failed)
-			fsSameFailure(t, r.exit, failed)
+			fsSameFailure(t, err, failed, result.cause)
+			fsSameFailure(t, r.exit, failed, result.cause)
 			if !strings.Contains(r.exit.Error(), "the run stops for a person to investigate") {
 				t.Fatal(r.exit)
 			}
@@ -412,7 +431,6 @@ func (c *fsCase) guardRun(t *testing.T, enabled bool) *fsRun {
 	var buf bytes.Buffer
 	startCheck(t, rec.WriteJournal(&buf, h))
 	r.journal = buf.Bytes()
-	return r
 }
 
 // Exercise the still-open guard, never the recorder past a stopping
@@ -462,10 +480,11 @@ func (r *fsRun) check(t *testing.T, c *fsCase, off *fsRun, enabled bool) {
 	if len(p.results) != len(c.inputs) || len(off.probe.results) != len(c.inputs) {
 		t.Fatalf("Apply calls = %d, want %d", len(p.results), len(c.inputs))
 	}
-	original := p.results[c.target().Sequence-1].err
+	target := p.results[c.target().Sequence-1]
+	original := target.err
 	failed := c.checkCause(t, original)
 	if failed != nil {
-		fsSameFailure(t, r.exit, failed)
+		fsSameFailure(t, r.exit, failed, target.cause)
 		if p.cause != nil && !errors.Is(original, p.cause) {
 			t.Fatal("lost injected cause")
 		}
@@ -523,15 +542,8 @@ func (r *fsRun) check(t *testing.T, c *fsCase, off *fsRun, enabled bool) {
 	}
 	want := c.expected(t, off.probe.results, enabled)
 	compareStartEntries(t, got.Entries, want)
-	for _, e := range got.Entries {
-		d := e.Envelope
-		if d.Type == event.AccountStateEventType {
-			state, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
-			startCheck(t, err)
-			if state.InputSequence == 2 && c.startup() == 2 {
-				c.checkFacts(t, state, c.inputs[1].ID, false)
-			}
-		}
+	if enabled {
+		c.checkStates(t, got.Entries)
 	}
 	if r.rec != nil {
 		r.checkHeld(t, c, want, original.Error())

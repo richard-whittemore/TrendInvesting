@@ -15,10 +15,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-// The private counter and reservation faults are exercised by
-// targetweight/processing_failed_test.go. Here only their outer Apply
-// result is injected, inside the writer (ADR 0027, note of 2026-12-17,
-// ADR 0030 §§1, 3). The ordinary refusal goes through the real handler.
+// Inject only the outer Apply result of a counter or reservation failure
+// inside the writer (ADR 0027, note of 2026-12-17, ADR 0030 §§1, 3).
+// The ordinary refusal goes through the real handler.
 func TestProcessingFailureCommitsNoStateAndBlocksRestart(t *testing.T) {
 	for _, name := range []string{"fill", "lifecycle", "retirement", "plain/boost", "plain/momentum", "prefix"} {
 		t.Run(name, func(t *testing.T) {
@@ -33,7 +32,6 @@ func TestProcessingFailureCommitsNoStateAndBlocksRestart(t *testing.T) {
 			plain := strings.HasPrefix(name, "plain/")
 			c, o := fsReleased(t, strategy, !plain)
 			at := c.last().EventTime.Add(time.Minute)
-			// Full cause from adapter/ibkr/tests/testdata/engine_log_processing_failed.jsonl.
 			c.counted = "targetweight: buy tw-buy refused: buy cost: debit exceeds the finite monetary range"
 			c.diagnostic = "buy tw-buy refused"
 			switch name {
@@ -138,7 +136,7 @@ func (c *fsCase) retire(t *testing.T, o event.OrderReleasedPayload, at time.Time
 
 // Adapt the held shadow fixtures to first paper runs. Stop at the
 // first close with a sendable order, before simulating any execution
-// (ADR 0026 points 2–3, docs/manual/momentum.md and boost.md).
+// (ADR 0026 points 2–3).
 func fsPaper(t *testing.T, strategy string, sell bool) *fsCase {
 	f := firstFixture(t, strategy, "empty")
 	book := f.approval.StartingBook
@@ -204,7 +202,37 @@ func fsReleased(t *testing.T, strategy string, sell bool) (*fsCase, event.OrderR
 	if strategy == "momentum" && orders[0].QuantityScale != event.FractionalQuantityScale || strategy == "boost" && orders[0].QuantityScale != 0 {
 		t.Fatal("release has wrong share scale")
 	}
+	if sell {
+		fsUnreported(t, r.Entries, orders[0].ClientOrderID)
+	}
 	return c, orders[0]
+}
+
+// The injected report must be the sell's first. Check inputs and
+// decisions alike, including synthetic ends (ADR 0030 §§2–3).
+func fsUnreported(t *testing.T, entries []journal.Entry, sellID string) {
+	t.Helper()
+	for _, e := range entries {
+		d := e.Envelope
+		var id string
+		switch d.Type {
+		case event.FillEventType:
+			var p event.TargetWeightFillPayload
+			startCheck(t, event.DecodeStrict(d.Payload, &p))
+			id = p.ClientOrderID
+		case event.OrderLifecycleEventType:
+			var p event.LimitOrderLifecyclePayload
+			startCheck(t, event.DecodeStrict(d.Payload, &p))
+			id = p.ClientOrderID
+		case event.OrderRetiredEventType:
+			var p event.OrderRetiredPayload
+			startCheck(t, event.DecodeStrict(d.Payload, &p))
+			id = p.ClientOrderID
+		}
+		if id == sellID {
+			t.Fatalf("sell %s already reported by %s %s", sellID, d.Type, d.ID)
+		}
+	}
 }
 
 func fsOrder(t *testing.T, d event.Envelope, account string) event.OrderReleasedPayload {
@@ -228,8 +256,8 @@ func fsEmission(in event.Envelope, id, kind string, v uint32, raw []byte) event.
 		Source: "target-weight", StrategyVersion: in.StrategyVersion, ConfigurationHash: in.ConfigurationHash, PayloadHash: event.HashPayload(raw), Payload: raw}
 }
 
-// Structural prefix from journal/account_state_test.go. No real dry fill
-// or venue delivery is implied (ADR 0030 §§1, 3).
+// The prefix tests decision ordering before a counted failure. It implies
+// no real dry fill or venue delivery (ADR 0030 §§1, 3).
 func fsPrefix(t *testing.T) *fsCase {
 	c := fsOpen(t, firstFixture(t, "boost", "config"))
 	c.bar(t)
@@ -331,7 +359,16 @@ func (c *fsCase) checkCause(t *testing.T, err error) *event.ProcessingFailedErro
 		failed.Err == nil || !strings.Contains(failed.Err.Error(), c.diagnostic) {
 		t.Fatalf("want typed stop for %s with %q, got %v", in.ID, c.diagnostic, err)
 	}
-	want := fmt.Sprintf("the engine refused %s %s, so its state needs investigation: %s", in.Type, in.ID, failed.Err)
+	cause := failed.Err.Error()
+	if strings.HasPrefix(c.diagnostic, "this run has no release for ") {
+		// The diagnostic names the first unreleased row in listing order
+		// (ADR 0026, note of 2026-12-24). No retirement is involved.
+		want := fmt.Sprintf("targetweight: %s %s %s", in.Type, in.ID, c.diagnostic)
+		if cause != want {
+			t.Fatalf("missing-release cause = %q, want %q", cause, want)
+		}
+	}
+	want := fmt.Sprintf("the engine refused %s %s, so its state needs investigation: %s", in.Type, in.ID, cause)
 	if c.counted != "" {
 		want = fmt.Sprintf("the engine counted %s %s and then failed, so its state needs investigation: %s", in.Type, in.ID, c.counted)
 	}
@@ -386,6 +423,71 @@ func (c *fsCase) expected(t *testing.T, control []fsResult, enabled bool) []jour
 		}
 	}
 	return entries
+}
+
+// Check the recorded reports against their original inputs, independently
+// of the stub. Only the strategy books the amounts (ADR 0030 §§2–3).
+func (c *fsCase) checkStates(t *testing.T, entries []journal.Entry) {
+	var in event.Envelope
+	var fills []event.StateFill
+	for _, e := range entries {
+		d := e.Envelope
+		if e.Kind == journal.KindInput {
+			in = c.inputs[d.Sequence-1]
+		}
+		if d.Type != event.AccountStateEventType {
+			continue
+		}
+		state, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+		startCheck(t, err)
+		if state.InputSequence == 2 && c.startup() == 2 {
+			c.checkFacts(t, state, c.inputs[1].ID, false)
+		}
+		switch in.Type {
+		case event.OrderRetiredEventType:
+			var retired event.OrderRetiredPayload
+			startCheck(t, event.DecodeStrict(in.Payload, &retired))
+			r := state.Report
+			if r == nil || r.Outcome != "applied" || !slices.Equal(r.ClientOrderIDs, []string{retired.ClientOrderID}) || r.ExecutionID != nil || len(state.Fills) != 0 {
+				t.Fatalf("want applied retirement of %s, got %+v, fills %+v", retired.ClientOrderID, r, state.Fills)
+			}
+		case event.FillEventType:
+			c.checkFill(t, in, state)
+			fills = append(fills, state.Fills...)
+		}
+	}
+	if c.plain {
+		o := fsOrder(t, c.releases[0], c.cfg.AccountID)
+		if len(fills) != 2 || fills[0].FillID == fills[1].FillID || fills[0].ClientOrderID != o.ClientOrderID || fills[1].ClientOrderID != o.ClientOrderID ||
+			fills[0].QuantityScale != o.QuantityScale || fills[1].QuantityScale != o.QuantityScale ||
+			fills[0].Quantity != event.QuantityUnits(o.QuantityScale) || fills[0].Quantity+fills[1].Quantity != o.Quantity {
+			t.Fatalf("want distinct first share and remainder for %+v, got %+v", o, fills)
+		}
+	}
+}
+
+func (c *fsCase) checkFill(t *testing.T, in event.Envelope, state event.AccountStatePayload) {
+	var f event.TargetWeightFillPayload
+	startCheck(t, event.DecodeStrict(in.Payload, &f))
+	r := state.Report
+	if in.ID == c.target().ID {
+		if r == nil || r.Outcome != "refused" || r.RefusalDecisionID == nil || *r.RefusalDecisionID != "input-refused:"+in.ID ||
+			r.ExecutionID != nil || len(state.Fills) != 0 || len(r.ClientOrderIDs) != 0 || !r.AllEarlierReleases {
+			t.Fatalf("want refusal without execution for %s, got %+v, fills %+v", f.FillID, r, state.Fills)
+		}
+		return
+	}
+	if r == nil || r.Outcome != "applied" || !slices.Equal(r.ClientOrderIDs, []string{f.ClientOrderID}) ||
+		r.ExecutionID == nil || *r.ExecutionID != f.FillID || len(state.Fills) != 1 {
+		t.Fatalf("want applied fill %s for %s, got %+v, fills %+v", f.FillID, f.ClientOrderID, r, state.Fills)
+	}
+	got := state.Fills[0]
+	execution := event.TargetWeightFillPayload{AccountID: got.AccountID, ClientOrderID: got.ClientOrderID, FillID: got.FillID,
+		InstrumentID: got.InstrumentID, Side: got.Side, Quantity: got.Quantity, QuantityScale: got.QuantityScale,
+		Price: got.Price, Commission: got.Commission, FilledAt: got.FilledAt}
+	if got.InputID != in.ID || got.InputSequence != in.Sequence || !execution.SameExecution(f) {
+		t.Fatalf("execution for %s = %+v, want %+v", in.ID, got, f)
+	}
 }
 
 func (c *fsCase) checkMark(t *testing.T, entries []journal.Entry, reason string) {
