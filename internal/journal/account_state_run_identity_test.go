@@ -13,6 +13,19 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
+func TestAccountStateWithoutDurableLog(t *testing.T) {
+	steps := stateSteps(t, "release_after_state")
+	control := newStateRun(t, steps, true, intact)
+	control.commit(t, steps, intact)
+	entries := control.Entries()
+	start := len(entries) - 1 - len(control.emitted)
+	err := journal.CheckAccountStateForTest(entries[:start], entries[start:])
+	const want = "journal: event close at input 3: strategy.account.state at emission 1: no durable log header to compare"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want error containing %q", err, want)
+	}
+}
+
 // An unreadable committed state cannot be replaced as the identity
 // reference by either of two disagreeing replacements (ADR 0030 §§2, 4).
 func TestUnreadableAccountStateReference(t *testing.T) {
@@ -251,12 +264,15 @@ func checkStateRunEnvelope(t *testing.T) {
 		{"configuration_hash/a", "configuration hash", release, nil, 1, func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
 		{"configuration_hash/b", "configuration hash", release, nil, 1, bothHash},
 		{"configuration_hash/b_quiet", "configuration hash", quiet, nil, 0, bothHash},
+		{"configuration_hash/first_group", "configuration hash", quiet[:2], []int{0}, 1, func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
 		{"strategy_version/a", "strategy version", release, nil, 1, func(_, d *event.Envelope) { d.StrategyVersion = "foreign-version" }},
 		{"strategy_version/b", "strategy version", release, nil, 1, func(_, d *event.Envelope) { d.StrategyVersion = version }},
 		{"strategy_version/c", "strategy version", release, nil, 1, bothVersion},
 		{"strategy_version/c_quiet", "strategy version", quiet, nil, 0, bothVersion},
+		{"strategy_version/first_group", "strategy version", quiet[:2], []int{0}, 1, func(_, d *event.Envelope) { d.StrategyVersion = version }},
 		{"source/a", "source", release, nil, 1, foreignSource},
 		{"source/b", "source", quiet, nil, 0, foreignSource},
+		{"source/first_group", "source", quiet[:2], []int{0}, 1, foreignSource},
 		{"configuration_hash/earlier", "configuration hash", interleaved, []int{1, 3, 4}, 3,
 			func(_, d *event.Envelope) { d.ConfigurationHash = hash }},
 	} {

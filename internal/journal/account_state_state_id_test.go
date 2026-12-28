@@ -65,7 +65,7 @@ func (tc stateEnvelopeFault) check(t *testing.T) {
 	t.Helper()
 	t.Run(tc.name, func(t *testing.T) {
 		steps := slices.Clone(tc.steps)
-		step := &steps[2]
+		step := &steps[len(steps)-1]
 		control := newStateRun(t, steps, true, intact)
 		control.commit(t, steps, intact)
 		recorded := control.Entries()
@@ -75,8 +75,9 @@ func (tc stateEnvelopeFault) check(t *testing.T) {
 		for _, i := range tc.extra {
 			decisions = slices.Insert(decisions, i, final)
 		}
-		if d := decisions[tc.index]; d.Type != event.AccountStateEventType || d.ID != "account-state:3" {
-			t.Fatalf("expected input 3's state at emission %d, got %s %s", tc.index, d.Type, d.ID)
+		wantID := fmt.Sprintf("account-state:%d", step.in.Sequence)
+		if d := decisions[tc.index]; d.Type != event.AccountStateEventType || d.ID != wantID {
+			t.Fatalf("expected %s at emission %d, got %s %s", wantID, tc.index, d.Type, d.ID)
 		}
 		tc.change(&step.in, &decisions[tc.index])
 		group := expectedGroup(*step, prior, decisions)

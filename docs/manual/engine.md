@@ -1053,12 +1053,13 @@ state, it stops and identifies the current input, the original input,
 the record number, the decision ID and sequence, and the position within
 the original group. It never takes a replacement as a new reference.
 
-Each replacement's envelope must name `target-weight` as its source.
+Each later state after the run's first state must name `target-weight`
+as the source in its envelope.
 The recorder compares its configuration hash and full strategy version,
 including the build, with the header that opened the durable log.
-If the input and the replacement both name a different build, the
-recorder still stops the group. This applies even when the replacement
-is the only decision or a later state matches the header on exact replay.
+If the input and the state both name a different build, the recorder
+still stops the group. This applies even when the state is the only
+decision or a later state matches the header on exact replay.
 
 For an unreadable state or a mismatch, the error names the input,
 the decision's position (counting from zero) and the reason. The
