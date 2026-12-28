@@ -1039,7 +1039,7 @@ The same checks apply on replay.
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
 
-The serving tests (ADR 0030, 1d-F and 1d-S) use the same test writer
+The serving tests (ADR 0030 §§1, 3) use the same test writer
 after startup. They check the log and the shutdown journal against
 the original inputs and decisions. The account facts are synthetic.
 The tests do not establish how much cash or stock the strategy credited.

@@ -156,7 +156,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   strategy, recording and envelope is left to the first restart reader
   that calls the helper (ADR 0030 §6).
 - The account state tests also cover two stops while serving the adapter
-  (ADR 0030, 1d-F and 1d-S). A failure after counting a report blocks
+  (ADR 0030 §§1, 3). A failure after counting a report blocks
   resume. A refused broker snapshot or reconciliation blocks both resume
   and a fresh start. In each case the engine must flush the mark, return
   only the error and stop without writing a new account state. These

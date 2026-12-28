@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -297,10 +298,13 @@ func (c *fsCase) socket(t *testing.T, enabled bool) *fsRun {
 		startCheck(t, conn.Close())
 		startCheck(t, stop())
 	} else {
-		// A closed write is also a possible end of this connection.
+		// A closed write is also a possible end of this connection. The
+		// server's close ends it as EOF, or as a reset when the close drops
+		// the unread next input (Linux Unix sockets). A byte, a timeout or
+		// any other error means the stopped run kept serving.
 		_, _ = conn.Write(append(wireBytes(t, c.next(t)), '\n'))
-		if b, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
-			t.Fatalf("after refusal got byte %x, error %v, want EOF", b, err)
+		if b, err := reader.ReadByte(); err == nil || !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("after refusal got byte %x, error %v, want EOF or a reset", b, err)
 		}
 		r.exit = awaitRunEnd(t, ended)
 		fsFlushed(t, "run return", atReturn, c.last().Sequence)
