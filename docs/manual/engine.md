@@ -1259,15 +1259,15 @@ the mark is on disk. The connection then ends, the next input gets no
 answer, and the run stops by itself with no clean stop marker. Before the
 guard closes, it answers the earlier session close that released an order,
 the same fill sent again, and the next snapshot with the stop alone. None of
-them is applied or written. Two clearances never reach the strategy: one sent
-over the socket under the adapter's name with `account_id` repeated, and one
-in the operator inbox that repeats `decision_id`. On the socket it is the
-identity check that refuses it, and it refuses a clean clearance there the
-same way, so the socket admits no clearance at all. In the inbox, only a
+them is applied or written. Three clearances never reach the strategy: one sent
+over the socket under the adapter's name with `account_id` repeated, the same
+clearance sent there clean, and one in the operator inbox that repeats
+`decision_id`. On the socket the identity check refuses both, so the tests
+show that no clearance under the adapter's name is admitted there. None of
+the three is recorded, the pending instruction behind it is not delivered or
+noted, and the log reads clean to its previous commit. In the inbox, only a
 top-level repeat is tested so far; a nested repeat or a key outside ASCII is
-not. Neither is recorded. The
-pending instruction behind it is not delivered or noted, and the log reads
-clean to its previous commit.
+not.
 
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine

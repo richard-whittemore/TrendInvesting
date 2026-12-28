@@ -23,9 +23,9 @@ import (
 // reaches Apply, with the writer off and on. Over the socket, under the
 // configured adapter's name, the identity check refuses every clearance
 // before lookup or inbox delivery, a clean one exactly as one that repeats
-// a key, so the socket admits no ambiguous clearance. In the operator
-// inbox, a repeated top-level payload field stops the delivery at that
-// file, before the waiting adapter request is applied.
+// a key, so the socket admits no ambiguous clearance under that name. In
+// the operator inbox, a repeated top-level payload field stops the
+// delivery at that file, before the waiting adapter request is applied.
 // Either way nothing is recorded, nothing pending is delivered or noted,
 // and the log reads clean to its previous commit (ADR 0025 point 3;
 // ADR 0027, "How it is read"; ADR 0030 §§1, 3; docs/manual/operator.md,
