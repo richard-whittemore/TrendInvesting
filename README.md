@@ -84,6 +84,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   If the strategy refuses it, the log keeps the approval and records the
   start as unusable. The engine stops before listening for
   the adapter. Only tests enable this writer and the recorder checks below.
+  After an accepted approval, the tests check that a clean stop installs
+  the journal, reports the run and marks the log in that order. Neither
+  the stopped run nor an older copy of its records can be resumed.
   Once the test engine is listening, a rejected group gets one error
   reply and no decisions. The engine stops before applying the next
   request. The log ends at the previous commit, with no clean stop
@@ -622,8 +625,9 @@ refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. On `main` and non-draft pull requests,
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
-the Go suite (with `cmd/engine`'s tests in four shards) and the adapter
-suite on arm64. A draft runs `make check-main` on amd64, workflow and shell
+the Go and adapter suites on arm64. On both architectures, CI splits
+`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
+A draft runs `make check-main` on amd64, workflow and shell
 lint and the rule-surface check. Marking it ready for
 review runs the rest (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
