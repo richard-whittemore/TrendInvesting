@@ -59,19 +59,37 @@ func checkStrictStateResume(t *testing.T) {
 			source := newStateRun(t, steps, false, dropState)
 			source.commit(t, steps, dropState)
 			assertEntries(t, source.Entries(), joined(prior, group))
-			checkResumeDecodeFailure(t, steps, source, prior, tc.detail, false)
+			location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission 1: ", step.in.ID, step.in.Sequence)
+			checkResumeStateFailure(t, steps, source, prior, location, tc.detail, false)
 			t.Run("intact_source", func(t *testing.T) {
-				checkResumeDecodeFailure(t, steps, control, prior, tc.detail, true)
+				checkResumeStateFailure(t, steps, control, prior, location, tc.detail, true)
 			})
 		})
 	}
 }
 
-func checkResumeDecodeFailure(t *testing.T, steps []stateStep, source *stateRun, prior []journal.Entry, detail string, changed bool) {
+// Exact replay still binds the replacement to input 3, even when both
+// the payload and the state ID name input 4 (ADR 0030 §§1–2, 4).
+func checkMatchingInputResume(t *testing.T) {
+	steps := stateSteps(t, "release_after_state")
+	source, prior, _ := stateReplacementSource(t, steps, false, wrongInputPair(t))
+	step := steps[2]
+	want := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission 1: input sequence mismatch",
+		step.in.ID, step.in.Sequence)
+	checkResumeStateFailure(t, steps, source, prior, "", want, false)
+	t.Run("opted_out", func(t *testing.T) {
+		original := source.snapshot(t)
+		dest := newStateRun(t, steps, false, dropState)
+		_, _, _, err := resumeStateRun(t, source, dest, step)
+		stateCheck(t, err)
+		dest.checkReproduced(t, original)
+	})
+}
+
+func checkResumeStateFailure(t *testing.T, steps []stateStep, source *stateRun, prior []journal.Entry, location, detail string, changed bool) {
 	t.Helper()
 	step := steps[len(steps)-1]
 	in := step.in
-	location := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission 1: ", in.ID, in.Sequence)
 	for _, path := range []string{"recorder", "engine"} {
 		t.Run(path, func(t *testing.T) {
 			dest := newStateRun(t, steps, true, dropState)
@@ -106,9 +124,6 @@ func checkResumeDecodeFailure(t *testing.T, steps []stateStep, source *stateRun,
 			}
 			dest.checkLog(t, prior)
 			dest.checkRejectionEvidence(t, step, before, held, intact, diagnostic)
-			if _, ok := dest.Committed("next"); ok || !dest.Failed() {
-				t.Fatal("recorder advanced after a rejected state")
-			}
 		})
 	}
 }

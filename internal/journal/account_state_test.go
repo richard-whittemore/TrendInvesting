@@ -679,6 +679,9 @@ func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before s
 		if got != nil || !diagnostic(retryErr) {
 			t.Fatalf("after recording stopped, %s returned %d decisions and %v, want the original recording failure", retry.ID, len(got), retryErr)
 		}
+		if _, ok := r.Committed(next.ID); ok || !r.Failed() {
+			t.Fatal("recorder advanced after a rejected group")
+		}
 		checkStateCause(t, step, retryErr, fault)
 		checkStopped()
 	}
@@ -793,7 +796,12 @@ func checkStateResume(t *testing.T, steps []stateStep, optIn bool, sourceFault, 
 		return
 	}
 	stateCheck(t, err)
-	if dest.Failed() || dest.calls != len(steps) || !bytes.Equal(dest.disk.durable, original.durable) {
+	dest.checkReproduced(t, original)
+}
+
+func (dest *stateRun) checkReproduced(t *testing.T, original stateSnapshot) {
+	t.Helper()
+	if dest.Failed() || dest.calls != len(original.commits) || !bytes.Equal(dest.disk.durable, original.durable) {
 		t.Fatal("resume did not reproduce the source")
 	}
 	dest.checkLog(t, original.recovery.Entries)
@@ -1822,6 +1830,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/input", checkStateInputBinding)
 	t.Run("conclusion/input/state_id", checkStateID)
 	t.Run("conclusion/input/consistent_wrong_pair", checkConsistentWrongPair)
+	t.Run("conclusion/input/resume_matching", checkMatchingInputResume)
 	t.Run("conclusion/input/time", checkStateInputTime)
 	t.Run("conclusion/run", func(t *testing.T) {
 		checkStateRunIdentity(t)

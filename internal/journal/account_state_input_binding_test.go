@@ -1,7 +1,6 @@
 package journal_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,7 +9,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// A readable replacement must name the actual recorded input, even on
+// A readable state must name the actual recorded input, even on
 // an ordinary error and even before a valid final state (ADR 0030 §§1–3).
 func checkStateInputBinding(t *testing.T) {
 	release := stateSteps(t, "release_after_state")
@@ -44,6 +43,7 @@ func checkStateInputBinding(t *testing.T) {
 		change           func(*event.AccountStatePayload)
 	}
 	cases := []bindingCase{
+		{"first_state_id", "input ID mismatch", stateSteps(t, "quiet_first"), nil, 0, foreignID},
 		{"id/a", "input ID mismatch", release, nil, 1, foreignID},
 		{"id/b", "input ID mismatch", bar, nil, 1, foreignID},
 		{"id/c", "input ID mismatch", builderSnapshot(t, "urgent_sale", "later"), nil, 1, foreignID},
@@ -83,13 +83,7 @@ func checkStateInputBinding(t *testing.T) {
 			for _, i := range tc.extra {
 				decisions = slices.Insert(decisions, i, final)
 			}
-			state := &decisions[tc.index]
-			p, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
-			stateCheck(t, err)
-			tc.change(&p)
-			state.Payload, err = json.Marshal(p)
-			stateCheck(t, err)
-			state.PayloadHash = event.HashPayload(state.Payload)
+			p := changeRunState(t, &decisions[tc.index], tc.change)
 
 			group := expectedGroup(step, prior, decisions)
 			stateCheck(t, group[0].Envelope.Validate())

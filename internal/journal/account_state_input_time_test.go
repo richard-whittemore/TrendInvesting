@@ -1,27 +1,25 @@
 package journal_test
 
 import (
-	"encoding/json"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // Agreement between the payload and envelope cannot replace agreement
 // with the recorded input sequence (ADR 0030 §2).
 func checkConsistentWrongPair(t *testing.T) {
-	checkStateReplacement(t, "input sequence", func(d *event.Envelope) {
-		p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
-		stateCheck(t, err)
-		p.InputSequence = 4
+	checkStateReplacement(t, "input sequence", wrongInputPair(t))
+}
+
+func wrongInputPair(t *testing.T) func(*event.Envelope) {
+	return func(d *event.Envelope) {
+		changeRunState(t, d, func(p *event.AccountStatePayload) { p.InputSequence = 4 })
 		d.ID = "account-state:4"
-		d.Payload, err = json.Marshal(p)
-		stateCheck(t, err)
-		d.PayloadHash = event.HashPayload(d.Payload)
-	})
+	}
 }
 
 // Both times identify instants, independent of the offset used to
@@ -48,20 +46,17 @@ func checkStateInputTime(t *testing.T) {
 
 // Supply the release and replacement together, suppressing the stub's
 // extra state. Only a faulty source needs to opt out (ADR 0030 §§1–2).
-func checkStateReplacement(t *testing.T, mismatch string, change func(*event.Envelope)) {
+func stateReplacementSource(t *testing.T, steps []stateStep, optIn bool, change func(*event.Envelope)) (source *stateRun, prior, group []journal.Entry) {
 	t.Helper()
-	steps := stateSteps(t, "release_after_state")
 	step := steps[2]
-	control := newStateRun(t, steps, true, intact)
-	control.commit(t, steps, intact)
+	control, decisions := stateReleaseControl(t, steps)
 	recorded := control.Entries()
-	decisions := slices.Clone(control.emitted)
-	prior := recorded[:len(recorded)-1-len(decisions)]
-	if len(decisions) != 2 || decisions[0].Type != event.OrderReleasedEventType || decisions[1].ID != "account-state:3" {
+	prior = recorded[:len(recorded)-1-len(decisions)]
+	if decisions[1].ID != "account-state:3" {
 		t.Fatal("expected a release followed by input 3's state")
 	}
 	change(&decisions[1])
-	group := expectedGroup(step, prior, decisions)
+	group = expectedGroup(step, prior, decisions)
 	for _, entry := range group {
 		d := entry.Envelope
 		stateCheck(t, d.Validate())
@@ -72,11 +67,19 @@ func checkStateReplacement(t *testing.T, mismatch string, change func(*event.Env
 	}
 
 	steps[2].prefix = decisions
-	source := newStateRun(t, steps, mismatch == "", dropState)
+	source = newStateRun(t, steps, optIn, dropState)
 	source.commit(t, steps, dropState)
-	wantGroup := joined(prior, group)
-	assertEntries(t, source.Entries(), wantGroup)
+	assertEntries(t, source.Entries(), joined(prior, group))
+	return source, prior, group
+}
+
+func checkStateReplacement(t *testing.T, mismatch string, change func(*event.Envelope)) {
+	t.Helper()
+	steps := stateSteps(t, "release_after_state")
+	source, prior, group := stateReplacementSource(t, steps, mismatch == "", change)
+	step := steps[2]
 	if mismatch == "" {
+		wantGroup := joined(prior, group)
 		source.checkState(t, step, group[2].Envelope, prior)
 		dest := newStateRun(t, steps, true, dropState)
 		_, _, _, err := resumeStateRun(t, source, dest, step)
@@ -88,5 +91,5 @@ func checkStateReplacement(t *testing.T, mismatch string, change func(*event.Env
 	want := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission 1: %s mismatch",
 		step.in.ID, step.in.Sequence, mismatch)
 	diagnostic := func(err error, _ string) bool { return hasStampCause(err, "", want) }
-	source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic, want)
+	source.checkRejectedEmissions(t, steps, dropState, step.prefix, prior, group, matchingPrefix, diagnostic, want)
 }
