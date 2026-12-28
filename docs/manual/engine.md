@@ -1033,6 +1033,18 @@ The same checks apply on replay.
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
 
+The socket tests use a dry Boost run with synthetic inputs. Once the
+engine is listening, a missing or invalid conclusion stops the run even
+when the handler would ordinarily continue. The adapter gets one error
+reply naming the input, the recording problem and the last committed
+input sequence. It gets no decisions or sequence credit. The engine
+closes the connection without applying a second request already waiting
+on it. It writes the shutdown journal and exits in error. The journal
+keeps the input and every decision before the first invalid envelope.
+It keeps a decision rejected for its content if its envelope and all
+earlier envelopes passed their checks. The durable log ends at the
+preceding commit with no clean stop marker.
+
 The recorder rejects any `strategy.input.refused` decision
 after a successful `Apply` or on an input that never records refusals,
 such as a bar. This includes a bar that returns a plain error.
@@ -1230,9 +1242,20 @@ repeated, misplaced or invalid. For an ordinary refusal missing its final state,
 it checks only the surviving mark's envelope type, version and ID. If any
 of those are wrong, it reports both the invalid mark and the missing state.
 
-The recorder stops before writing the group or returning any decisions. It keeps
-the input and decisions with valid envelopes for the end-of-run journal. Keep the error
-with that journal. Only the durable log proves a commit.
+For example, the tests put a dry order release before a counted fill's
+version 2 mark or a refused broker snapshot's version 1 mark. If the
+engine cannot build the mark or the mark lacks a source, the error
+preserves both the original failure and the recording problem. The
+journal keeps the input and the release. The durable log gets neither.
+With an intact mark the engine commits the whole group, including the
+mark, before answering with the original error and stopping. In both
+cases the adapter receives no release.
+
+Keep the error with the journal. Only the durable log proves a commit.
+A readable log with no new mark does not give permission to restart.
+If a stopping refusal is known or suspected, keep both programs stopped
+and preserve the log, pending input, outbox and journals unchanged.
+Follow the [restart instructions](restart.md).
 
 On resume, the new recorder uses the checks it was created with. If it
 opts in, then in every group that needs a final state it reads each
