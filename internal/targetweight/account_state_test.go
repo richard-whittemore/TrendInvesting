@@ -11,7 +11,8 @@ import (
 )
 
 // A normal bar makes the real handler's approval guard observable without
-// putting an extra input in a startup stream (ADR 0027 §6, ADR 0030 §1).
+// putting an extra input in a startup stream (ADR 0027, amended 2026-10-17,
+// and ADR 0030 §1).
 func TestStateWriterForwardsAwaitApproval(t *testing.T) {
 	h, s := newHandler(t)
 	var seen []targetweight.StateResult
@@ -64,11 +65,19 @@ func startPayload(in event.Envelope) event.AccountStatePayload {
 // Exercise the entry point in the domain suite as well as in the driver.
 // Construction cannot turn a refusal into a success (ADR 0030 §§1, 3).
 func TestStateWriterApprovalResult(t *testing.T) {
-	for _, tc := range []string{"accepted", "unaccepted", "dry", "build error", "invalid state", "fatal"} {
+	for _, tc := range []string{"accepted", "unaccepted", "dry", "build error", "joined build error", "invalid state", "fatal"} {
 		t.Run(tc, func(t *testing.T) {
 			h, s := newHandler(t)
+			// A fresh run may already require approval when the writer wraps it
+			// (ADR 0027, amended 2026-10-17; ADR 0030 §2).
+			armedBeforeWrap := tc == "accepted" || tc == "unaccepted"
+			if armedBeforeWrap {
+				h.AwaitApproval()
+			}
 			at := sessionEnd(0)
 			opening := s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", at, testConfiguration())
+			failBuild := tc == "build error" || tc == "joined build error"
+			refuse := tc == "unaccepted" || failBuild
 			var in event.Envelope
 			switch tc {
 			case "dry":
@@ -77,17 +86,20 @@ func TestStateWriterApprovalResult(t *testing.T) {
 				in = s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "observation", at, struct{}{})
 			default:
 				in = s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, approval(true))
-				if tc == "unaccepted" || tc == "build error" {
+				if refuse {
 					in.ConfigurationHash = event.HashPayload([]byte("different"))
 				}
 			}
 			buildErr := errors.New("synthetic construction failure")
+			if tc == "joined build error" {
+				buildErr = errors.Join(buildErr, &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("builder failed")})
+			}
 			var applied error
 			builds := 0
 			w := targetweight.WithAccountState(h, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
 				builds++
 				applied = r.Err
-				if tc == "build error" {
+				if failBuild {
 					return event.AccountStatePayload{}, buildErr
 				}
 				if tc == "invalid state" {
@@ -100,7 +112,7 @@ func TestStateWriterApprovalResult(t *testing.T) {
 				p.Standing[0].AcceptedApprovalID = new("wrong-id")
 				return p, nil
 			})
-			if tc != "dry" {
+			if !armedBeforeWrap && tc != "dry" {
 				w.AwaitApproval()
 			}
 			if _, err := w.Apply(t.Context(), opening); err != nil {
@@ -118,7 +130,7 @@ func TestStateWriterApprovalResult(t *testing.T) {
 			if builds != 1 {
 				t.Fatalf("got %d builds, want one", builds)
 			}
-			if tc == "build error" || tc == "unaccepted" {
+			if refuse {
 				if applied == nil || !strings.Contains(applied.Error(), "belongs to another configuration") || !errors.Is(err, applied) {
 					t.Fatalf("lost original approval refusal: %v", err)
 				}
@@ -126,6 +138,11 @@ func TestStateWriterApprovalResult(t *testing.T) {
 				t.Fatalf("unexpected application error: %v", applied)
 			}
 			switch tc {
+			case "joined build error":
+				var failed *event.ProcessingFailedError
+				if len(out) != 0 || errors.As(err, &failed) || !strings.Contains(err.Error(), buildErr.Error()) {
+					t.Fatalf("construction failure changed the refusal or lost its cause: %v", err)
+				}
 			case "build error":
 				if len(out) != 0 || !errors.Is(err, buildErr) || !strings.Contains(err.Error(), "build account state") {
 					t.Fatalf("missing construction failure: %v", err)

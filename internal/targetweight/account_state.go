@@ -15,8 +15,13 @@ import (
 type StateHandler interface {
 	replay.Handler
 	AwaitApproval()
+	awaitingApproval() bool
 	stamp(id, eventType string, version uint32, at time.Time, in event.Envelope, payload interface{ Validate() error }) (event.Envelope, error)
 }
+
+// awaitingApproval reports whether this run requires approval, even after
+// the handler accepts it (ADR 0027, amended 2026-10-17).
+func (h *Handler) awaitingApproval() bool { return h.awaiting }
 
 // StateResult gives the builder the completed outer Apply result before
 // recorder stamping (ADR 0030 §§1–3). Treat envelopes and decisions as
@@ -33,7 +38,6 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
-	armed   bool
 }
 
 // WithAccountState opts one run into account state recording (ADR 0030 §§1–3).
@@ -46,9 +50,8 @@ func WithAccountState(inner StateHandler, build func(StateResult) (event.Account
 // WritesAccountState declares the recorder contract before the first input (ADR 0030 §1).
 func (*stateWriter) WritesAccountState() {}
 
-// AwaitApproval arms the real handler before configuration (ADR 0027 §6).
+// AwaitApproval arms the real handler before configuration (ADR 0027, amended 2026-10-17).
 func (w *stateWriter) AwaitApproval() {
-	w.armed = true
 	w.inner.AwaitApproval()
 }
 
@@ -69,18 +72,18 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	var start *event.StateStart
 	if in.Sequence == 2 {
 		start = &event.StateStart{ConfigurationInputID: w.opening.ID, ApprovalDisposition: "dry"}
-		if w.armed {
+		switch {
+		case in.Type == event.OperatorRunApprovedEventType && applyErr == nil:
+			start.ApprovalDisposition = "accepted"
+			start.AcceptedApprovalID = new(in.ID)
+		case w.inner.awaitingApproval():
 			start.ApprovalDisposition = "required-approval-not-accepted"
-			if in.Type == event.OperatorRunApprovedEventType && applyErr == nil {
-				start.ApprovalDisposition = "accepted"
-				start.AcceptedApprovalID = new(in.ID)
-			}
 		}
 		result.ApprovalDisposition = start.ApprovalDisposition
 	}
 	p, err := w.build(result)
 	if err != nil {
-		return out, errors.Join(applyErr, fmt.Errorf("targetweight: build account state for %s: %w", in.ID, err))
+		return out, stateConstructionError(applyErr, fmt.Errorf("targetweight: build account state for %s: %w", in.ID, err))
 	}
 	p.Start = start
 	if p.Start != nil && len(p.Standing) == 1 {
@@ -88,7 +91,17 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	state, err := w.inner.stamp(fmt.Sprintf("account-state:%d", in.Sequence), event.AccountStateEventType, event.AccountStateSchemaVersion, in.EventTime, in, p)
 	if err != nil {
-		return out, errors.Join(applyErr, err)
+		return out, stateConstructionError(applyErr, err)
 	}
 	return append(out, state), applyErr
+}
+
+// Only the handler can report a processing failure that exempts a group
+// from state (ADR 0030 §§1, 3). Keep such a builder or stamp error as text.
+func stateConstructionError(applyErr, cause error) error {
+	var failed *event.ProcessingFailedError
+	if errors.As(cause, &failed) {
+		cause = errors.New(cause.Error())
+	}
+	return errors.Join(applyErr, cause)
 }

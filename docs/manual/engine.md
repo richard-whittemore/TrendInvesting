@@ -1026,9 +1026,10 @@ The same checks apply on replay.
   file stops startup before the engine creates a log. If the file passes
   those checks but the strategy refuses the input, the test engine flushes
   the original approval and a state marked `required-approval-not-accepted`.
-  Both accepted approval IDs are null. There is no acceptance decision
-  or refusal mark. No latch, incident, sale attempt or rebalance carries
-  over. The engine returns the original error before
+  The writer sets the approval IDs in `start` and `standing` to null.
+  The test builder leaves out the starting book, latch, incident, sale
+  attempt and rebalance. There is no acceptance decision or refusal mark.
+  The engine returns the original error before
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
 

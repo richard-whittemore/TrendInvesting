@@ -112,7 +112,8 @@ func firstFixture(t *testing.T, strategy, variant string) startFixture {
 	return f
 }
 
-// Each twin starts with identical prior evidence in an independent directory (ADR 0027 §6).
+// Each twin starts with identical prior evidence in an independent directory
+// (ADR 0027, amended 2026-10-17).
 func (f startFixture) isolated(t *testing.T) options {
 	o := f.opts
 	dir := t.TempDir()
@@ -304,7 +305,8 @@ func (f startFixture) decisionGroup(t *testing.T, later bool) event.StateGroup {
 	return group
 }
 
-// The refusal is inside the writer, after preflight but before restoration (ADR 0027 §6).
+// The refusal is inside the writer, after preflight but before restoration
+// (ADR 0027, amended 2026-10-17).
 type startProbe struct {
 	*targetweight.Handler
 	reject         bool

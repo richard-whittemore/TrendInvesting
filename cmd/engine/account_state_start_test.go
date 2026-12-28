@@ -19,7 +19,82 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
+
+// A failed builder cannot exempt an accepted approval from its required
+// state, even if the builder reports a processing failure (ADR 0030 §§1, 3).
+func TestAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
+	f := firstFixture(t, "momentum", "empty")
+	at := mustAsOf(t, f.opts.asOf)
+	plain := errors.New("cannot build standing")
+	var nilFailure *event.ProcessingFailedError
+	for _, tc := range []string{"plain", "wrapped", "joined", "wrapped nil"} {
+		t.Run(tc, func(t *testing.T) {
+			comp, err := compose(f.opts.configPath, f.opts.build, at)
+			startCheck(t, err)
+			in, err := approvalEnvelope(f.approval, comp, at)
+			startCheck(t, err)
+			failure := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: plain}
+			cause := plain
+			switch tc {
+			case "wrapped":
+				cause = fmt.Errorf("building: %w", failure)
+			case "joined":
+				cause = errors.Join(plain, nil, failure)
+			case "wrapped nil":
+				cause = errors.Join(plain, fmt.Errorf("building: %w", nilFailure))
+			}
+			w := targetweight.WithAccountState(comp.handler.(*targetweight.Handler), func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+				if r.Err != nil || r.ApprovalDisposition != "accepted" || len(r.Decisions) != 1 || r.Decisions[0].Type != event.RunApprovalAcceptedEventType {
+					t.Fatal("builder did not receive a successful Momentum approval")
+				}
+				return event.AccountStatePayload{}, cause
+			})
+			w.AwaitApproval()
+			var dest memoryLog
+			log, err := journal.CreateLog(&dest, logHeader(comp))
+			startCheck(t, err)
+			rec := journal.NewDurableRecorder(w, log, durableRecordLimit)
+			_, err = rec.Apply(t.Context(), comp.configEnvelope)
+			startCheck(t, err)
+			before := bytes.Clone(dest.Bytes())
+			out, err := rec.Apply(t.Context(), in)
+			if _, committed := rec.Committed(in.ID); committed || !rec.Failed() || len(out) != 0 || !bytes.Equal(before, dest.Bytes()) {
+				t.Errorf("committed=%t failed=%t released=%d log changed=%t", committed, rec.Failed(), len(out), !bytes.Equal(before, dest.Bytes()))
+			}
+			var failed *event.ProcessingFailedError
+			if err == nil || errors.As(err, &failed) || !strings.Contains(err.Error(), cause.Error()) ||
+				!strings.Contains(err.Error(), "missing final "+event.AccountStateEventType) {
+				t.Errorf("want construction error and missing state, got %v", err)
+			}
+		})
+	}
+}
+
+// An approval the handler actually accepted is never a dry start, even
+// when the caller did not require approval (ADR 0030 §2).
+func TestFirstStateUnarmedAcceptance(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		t.Run(strategy, func(t *testing.T) {
+			f := firstFixture(t, strategy, "empty")
+			at := mustAsOf(t, f.opts.asOf)
+			comp, err := compose(f.opts.configPath, f.opts.build, at)
+			startCheck(t, err)
+			in, err := approvalEnvelope(f.approval, comp, at)
+			startCheck(t, err)
+			_, w := f.instrument(t, comp, true, false)
+			_, err = w.Apply(t.Context(), comp.configEnvelope)
+			startCheck(t, err)
+			out, err := w.Apply(t.Context(), in)
+			startCheck(t, err)
+			d := out[len(out)-1]
+			s, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+			startCheck(t, err)
+			f.checkFacts(t, s, in.ID, false)
+		})
+	}
+}
 
 // TestFirstState checks the startup group against a separate run without
 // the writer (ADR 0030 §1). Keep these registry and sink overrides serial.
@@ -395,6 +470,40 @@ func (f startFixture) checkStart(t *testing.T, r journal.Recovery, p *startProbe
 	f.checkFacts(t, state, in.ID, reject)
 }
 
+// A refused approval leaves its starting book in the input alone (ADR 0030 §2).
+func emptyStartBooks(books []event.StateBook) bool {
+	if len(books) != 3 {
+		return false
+	}
+	for i, basis := range []string{"cumulative", "daily", "gate"} {
+		want := event.StateBook{Basis: basis, Positions: []event.StatePosition{},
+			InterveningCashlessSnapshotIDs: []string{},
+			FillsThroughBasis:              []event.StateFillReference{}, WindowFills: []event.StateFillReference{}}
+		if !reflect.DeepEqual(books[i], want) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestFirstStateDetectsRefusedStartingCash(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		t.Run(strategy, func(t *testing.T) {
+			f := firstFixture(t, strategy, "empty")
+			got := f.drive(t, true, true)
+			d := got.entries[2].Envelope
+			s, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+			startCheck(t, err)
+			// Simulate a builder copying the owner's cash into the daily comparison.
+			s.Book[1].TotalCashRead = true
+			s.Book[1].TotalCash = &f.approval.StartingBook.TotalCash
+			if emptyStartBooks(s.Book) {
+				t.Fatal("daily basis adopted the refused starting cash undetected")
+			}
+		})
+	}
+}
+
 func (f startFixture) checkFacts(t *testing.T, s event.AccountStatePayload, id string, reject bool) {
 	t.Helper()
 	standing := s.Standing[0]
@@ -403,6 +512,9 @@ func (f startFixture) checkFacts(t *testing.T, s event.AccountStatePayload, id s
 	if reject {
 		disposition = "required-approval-not-accepted"
 		accepted = nil
+		if !emptyStartBooks(s.Book) {
+			t.Errorf("adopted a book from a refused approval: %+v", s.Book)
+		}
 	}
 	if s.Start.ApprovalDisposition != disposition {
 		t.Errorf("approval disposition = %s, want %s", s.Start.ApprovalDisposition, disposition)
@@ -471,7 +583,8 @@ func (f startFixture) checkFacts(t *testing.T, s event.AccountStatePayload, id s
 }
 
 // Resume only the approved starts. A refused start gets a separate fresh
-// recording to inspect its held evidence without claiming a restart veto (ADR 0027 §6).
+// recording to inspect its held evidence without claiming a restart veto
+// (ADR 0027, amended 2026-10-17).
 func (f startFixture) reproduce(t *testing.T, src startEvidence, reject bool) {
 	source := bytes.Clone(src.crash)
 	r := readStart(t, source, false, false)
