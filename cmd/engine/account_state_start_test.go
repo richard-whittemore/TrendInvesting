@@ -75,23 +75,41 @@ func TestAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
 // An approval the handler actually accepted is never a dry start, even
 // when the caller did not require approval (ADR 0030 §2).
 func TestFirstStateUnarmedAcceptance(t *testing.T) {
-	for _, strategy := range []string{"boost", "momentum"} {
-		t.Run(strategy, func(t *testing.T) {
-			f := firstFixture(t, strategy, "empty")
+	for _, tc := range []struct {
+		strategy string
+		reject   bool
+	}{{"boost", false}, {"momentum", false}, {"boost", true}, {"momentum", true}} {
+		name := tc.strategy
+		if tc.reject {
+			name = "rejected/" + name
+		}
+		t.Run(name, func(t *testing.T) {
+			f := firstFixture(t, tc.strategy, "empty")
 			at := mustAsOf(t, f.opts.asOf)
 			comp, err := compose(f.opts.configPath, f.opts.build, at)
 			startCheck(t, err)
 			in, err := approvalEnvelope(f.approval, comp, at)
 			startCheck(t, err)
-			_, w := f.instrument(t, comp, true, false)
+			_, w := f.instrument(t, comp, true, tc.reject)
 			_, err = w.Apply(t.Context(), comp.configEnvelope)
 			startCheck(t, err)
 			out, err := w.Apply(t.Context(), in)
-			startCheck(t, err)
+			if tc.reject {
+				// A refused approval is never a usable dry start, armed or
+				// not (ADR 0030 §2).
+				if err == nil {
+					t.Fatal("refused approval returned no error")
+				}
+			} else {
+				startCheck(t, err)
+			}
 			d := out[len(out)-1]
+			if d.Type != event.AccountStateEventType {
+				t.Fatalf("last decision %s, want an account state", d.Type)
+			}
 			s, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
 			startCheck(t, err)
-			f.checkFacts(t, s, in.ID, false)
+			f.checkFacts(t, s, in.ID, tc.reject)
 		})
 	}
 }

@@ -76,7 +76,9 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 		case in.Type == event.OperatorRunApprovedEventType && applyErr == nil:
 			start.ApprovalDisposition = "accepted"
 			start.AcceptedApprovalID = new(in.ID)
-		case w.inner.awaitingApproval():
+		case w.inner.awaitingApproval(), in.Type == event.OperatorRunApprovedEventType:
+			// A refused approval is never a usable dry start, armed or not
+			// (ADR 0030 §2).
 			start.ApprovalDisposition = "required-approval-not-accepted"
 		}
 		result.ApprovalDisposition = start.ApprovalDisposition
