@@ -23,6 +23,21 @@ func checkStateInputBinding(t *testing.T) {
 
 	refused := refusalStep(t, release[0].in, "lifecycle", "status", "plain", 3)
 	refused.prefix = append(fatalPrefix(t, refused.in, "release"), refused.prefix...)
+	refusedStatus := append(stateSteps(t, "quiet_first"), refused)
+	appliedStatus := builderReport(t, "quiet")
+	appliedStatus[2].prefix = fatalPrefix(t, appliedStatus[2].in, "release")
+	fill := builderReport(t, "release")
+
+	// The repeat names the earlier execution in its report only. The
+	// state still belongs to the new input (ADR 0030 §2).
+	original := markedInput(t, release[0].in, "last_sell", "original", 2)
+	repeat := markedInput(t, release[0].in, "last_sell", "repeat", 3)
+	repeat.Payload, repeat.PayloadHash = original.Payload, original.PayloadHash
+	repeated := []stateStep{
+		release[0],
+		{in: original},
+		{in: repeat, prefix: fatalPrefix(t, repeat, "release"), repeatOf: original.ID},
+	}
 
 	quiet := slices.Clone(release)
 	quiet[2].prefix = nil
@@ -35,6 +50,7 @@ func checkStateInputBinding(t *testing.T) {
 		stateEnvelope(t, in, "release-2", event.OrderReleasedEventType, second.SchemaVersion(), second))
 
 	foreignID := func(p *event.AccountStatePayload) { p.InputID = "foreign-input" }
+	retirement := func(p *event.AccountStatePayload) { p.InputType = event.OrderRetiredEventType }
 	type bindingCase struct {
 		name, diagnostic string
 		steps            []stateStep
@@ -49,10 +65,28 @@ func checkStateInputBinding(t *testing.T) {
 		{"id/c", "input ID mismatch", builderSnapshot(t, "urgent_sale", "later"), nil, 1, foreignID},
 		{"id/d/0", "input ID mismatch", quiet, []int{0}, 0, foreignID},
 		{"id/e", "input ID mismatch", append(stateSteps(t, "quiet_first"), config), nil, 1, foreignID},
-		{"id/ordinary_refusal", "input ID mismatch", append(stateSteps(t, "quiet_first"), refused), nil, 2, foreignID},
+		{"id/ordinary_refusal", "input ID mismatch", refusedStatus, nil, 2, foreignID},
 		{"type", "input type mismatch", release, nil, 1, func(p *event.AccountStatePayload) { p.InputType = event.CompletedBarEventType }},
 		{"sequence/a", "input sequence mismatch", release, nil, 1, func(p *event.AccountStatePayload) { p.InputSequence = 4 }},
 		{"sequence/b", "input sequence mismatch", release, nil, 1, func(p *event.AccountStatePayload) { p.InputSequence = 2 }},
+		{"report_id/a", "input ID mismatch", appliedStatus, nil, 1, foreignID},
+		// Restates id/ordinary_refusal under the report row's name, so the
+		// refused status report row keeps its own subtest (ADR 0030 §2).
+		{"report_id/b", "input ID mismatch", refusedStatus, nil, 2, foreignID},
+		// Keep the applied execution consistent with the state so only
+		// comparison with the recorded input exposes the fault (ADR 0030 §2).
+		{"report_id/c", "input ID mismatch", fill, nil, 1, func(p *event.AccountStatePayload) {
+			foreignID(p)
+			p.Fills[0].InputID = p.InputID
+		}},
+		{"report_id/d", "input sequence mismatch", fill, nil, 1, func(p *event.AccountStatePayload) {
+			p.InputSequence, p.Fills[0].InputSequence = 4, 4
+		}},
+		{"report_type_and_repeat/a1", "input type mismatch", appliedStatus, nil, 1, retirement},
+		{"report_type_and_repeat/a2", "input type mismatch", refusedStatus, nil, 2, retirement},
+		{"report_type_and_repeat/b", "input ID mismatch", repeated, nil, 1, func(p *event.AccountStatePayload) {
+			p.InputID = original.ID
+		}},
 	}
 	// Release, state, engine state, state, state, second release, state.
 	for _, i := range []int{1, 3, 4, 6} {

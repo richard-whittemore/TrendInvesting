@@ -30,7 +30,8 @@ type stateStep struct {
 	in         event.Envelope
 	prefix     []event.Envelope
 	err        error
-	builderErr error // Optional cause for failBuilder, independent of Apply.
+	repeatOf   string // Original input ID for an explicitly repeated fill (ADR 0030 §2).
+	builderErr error  // Optional cause for failBuilder, independent of Apply.
 }
 
 type stateFault int
@@ -194,9 +195,13 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 			var f event.TargetWeightFillPayload
 			stateCheck(t, event.DecodeStrict(in.Payload, &f))
 			p.Report.ClientOrderIDs, p.Report.ExecutionID = []string{f.ClientOrderID}, &f.FillID
-			p.Fills = []event.StateFill{{InputID: in.ID, InputSequence: in.Sequence, AccountID: f.AccountID, FillID: f.FillID,
-				ClientOrderID: f.ClientOrderID, InstrumentID: f.InstrumentID, Side: f.Side, Quantity: f.Quantity,
-				Price: f.Price, FilledAt: f.FilledAt, BookedValueCents: f.Quantity * int64(f.Price*100)}}
+			if step.repeatOf != "" {
+				p.Report.Outcome, p.Report.OriginalInputID = "repeated", &step.repeatOf
+			} else {
+				p.Fills = []event.StateFill{{InputID: in.ID, InputSequence: in.Sequence, AccountID: f.AccountID, FillID: f.FillID,
+					ClientOrderID: f.ClientOrderID, InstrumentID: f.InstrumentID, Side: f.Side, Quantity: f.Quantity,
+					Price: f.Price, FilledAt: f.FilledAt, BookedValueCents: f.Quantity * int64(f.Price*100)}}
+			}
 		}
 	}
 	if in.Sequence <= 2 {
@@ -445,6 +450,16 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 			*p.Report.RefusalDecisionID != "input-refused:"+in.ID {
 			t.Fatalf("wrong refusal reference for %s: %+v", in.ID, p.Report)
 		}
+	case step.repeatOf != "":
+		original, ok := r.Committed(step.repeatOf)
+		if !ok || original.Input.Sequence >= in.Sequence || original.Input.Type != event.FillEventType ||
+			in.Type != event.FillEventType || !bytes.Equal(original.Input.Payload, in.Payload) {
+			t.Fatalf("%s must repeat an earlier committed fill %s", in.ID, step.repeatOf)
+		}
+		if p.Report == nil || p.Report.Outcome != "repeated" || p.Report.OriginalInputID == nil ||
+			*p.Report.OriginalInputID != step.repeatOf || len(p.Fills) != 0 {
+			t.Fatalf("expected a repeat of %s without fill replacements: %+v", step.repeatOf, p.Report)
+		}
 	case in.Type == event.OrderLifecycleEventType || in.Type == event.FillEventType ||
 		in.Type == event.OrderRetiredEventType || in.Type == event.RebalanceClearedEventType:
 		if p.Report == nil || p.Report.Outcome != "applied" || p.Report.RefusalDecisionID != nil {
@@ -452,6 +467,17 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 		}
 	case p.Report != nil:
 		t.Fatalf("unexpected report for %s: %+v", in.ID, p.Report)
+	}
+	if in.Type == event.FillEventType && step.err == nil {
+		var fill event.TargetWeightFillPayload
+		stateCheck(t, event.DecodeStrict(in.Payload, &fill))
+		if p.Report.ExecutionID == nil || *p.Report.ExecutionID != fill.FillID {
+			t.Fatalf("wrong execution for %s: %+v", in.ID, p.Report)
+		}
+		// The report names the affected order, also on a repeat (ADR 0030 §2).
+		if !slices.Equal(p.Report.ClientOrderIDs, []string{fill.ClientOrderID}) {
+			t.Fatalf("wrong client order for %s: %+v", in.ID, p.Report)
+		}
 	}
 	if len(prior) == 1 {
 		if p.Start == nil || p.Start.ConfigurationInputID != config.Input.ID || p.PreviousStateID != nil {
