@@ -1010,21 +1010,24 @@ affected.
 
 The installed engine does not yet write [account state decisions](../account-state-v1.md).
 In tests, a handler can declare before the first input that it writes
-account state. If the handler emits an account state on the opening
-configuration, the recorder rejects the whole group and the log contains
-only the header. An input such as a bar needs no refusal mark. If its
-handler returns a `ProcessingFailedError`, any account state in that
-group also stops recording before commit. In both cases the error names
-the input and the state decision's position, counting from zero.
+account state. The recorder rejects any `strategy.input.refused` decision
+after a successful `Apply` or on an input that never records refusals,
+such as a bar. This includes a bar that returns a plain error.
+Neither the opening configuration nor a bar that returns a
+`ProcessingFailedError` may contain an account state or a refusal mark.
+The recorder stops before commit and names the input and the unexpected
+decision's position, counting from zero. On the opening configuration
+this leaves only the log header.
 
 From the second input on, a success or an ordinary error requires exactly
 one account state decision. An engine state decision alone does not
 count. The account state must come last, after any order release or
 engine state change. Before writing the group, the recorder rejects a
 second account state even if both states are valid and their contents
-differ. The read-only helper checks the same order
-and count when it reads a recording
-([ADR 0030 §§1, 3](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
+differ. Through the requested input, the read-only helper rejects
+duplicate states and any decision after a state in the same group.
+It does not check whether preceding groups contain every required state
+([ADR 0030 §§1, 3–4](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 Before writing a group that needs a final state, the recorder reads each
 account state using the version on that decision. This includes a successful
@@ -1224,8 +1227,8 @@ release and state exactly, an opted-in recorder reports
 reproduces the entire source, including that group.
 
 With the checks enabled, replay stops if a required state or mark is
-missing, repeated or misplaced. It also stops if a state appears where
-none is allowed. This holds even if the source log has the same defect.
+missing, repeated or misplaced. It also stops if a state or mark appears
+where none is allowed. This holds even if the source log has the same defect.
 An exact replay of a wrong predecessor or a reference to an earlier
 refusal mark also stops with the same recording error and no
 `ResumeDivergenceError`. An invalid stamp also stops

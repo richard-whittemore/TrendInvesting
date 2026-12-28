@@ -29,8 +29,8 @@ type AccountStateWriter interface {
 // survived stamping and both original errors. The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. The opening configuration
-// and processing failures on unmarked inputs need no mark and must also
-// contain no account state. Groups requiring a final state must decode every
+// and processing failures on unmarked inputs must contain neither a mark
+// nor an account state. Groups requiring a final state must decode every
 // state at its own version. Its input ID, type, sequence, event time and
 // recording time must match the recorded input. Its envelope ID must use
 // that sequence in decimal. The committed opening configuration sets the
@@ -40,8 +40,8 @@ type AccountStateWriter interface {
 // A start names the opening input and a replacement names the last
 // committed state. A report must agree with Apply and identify its own
 // mark on an ordinary refusal (ADR 0030 §§2–3).
-// A completed group must have exactly one state, last, and no more
-// than one refusal mark (ADR 0030 §§1, 3).
+// A completed group must have exactly one state, last. Only an ordinary
+// refusal may carry a mark, exactly once before that state (ADR 0030 §§1, 3).
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -73,7 +73,8 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		last--
 	}
 	var problems []error
-	if applyErr != nil && event.RecordsRefusal(in.Type) &&
+	ordinaryRefusal := applyErr != nil && event.RecordsRefusal(in.Type)
+	if ordinaryRefusal &&
 		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, applyErr, hasState)) {
 		problems = append(problems, fmt.Errorf("journal: event %s at input %d has no valid %s mark. An ordinary refusal needs its own version 1 mark "+
 			"immediately before the final state, with the exact error text from Apply as its reason",
@@ -200,6 +201,10 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			return fmt.Errorf("journal: event %s at input %d has duplicate %s at emission %d before the final state",
 				in.ID, in.Sequence, event.AccountStateEventType, i)
 		case event.InputRefusedEventType:
+			if !ordinaryRefusal {
+				return fmt.Errorf("journal: event %s at input %d has unexpected %s at emission %d",
+					in.ID, in.Sequence, event.InputRefusedEventType, i)
+			}
 			if firstMark >= 0 {
 				return fmt.Errorf("journal: event %s at input %d has multiple %s marks at emission %d and emission %d",
 					in.ID, in.Sequence, event.InputRefusedEventType, firstMark, i)
@@ -304,12 +309,12 @@ func (r *Recorder) firstAccountState(in event.Envelope) (event.AccountStatePaylo
 	return event.AccountStatePayload{}, false, nil
 }
 
-// A group exempt from a final state cannot establish the run's identity
-// or add a replacement (ADR 0030 §§1–3).
+// The opening configuration and failures on unmarked inputs allow
+// neither an account state nor a refusal mark (ADR 0030 §§1–3).
 func checkNoAccountState(group []Entry) error {
 	in := group[0].Envelope
 	for i, entry := range group[1:] {
-		if entry.Envelope.Type == event.AccountStateEventType {
+		if entry.Envelope.Type == event.AccountStateEventType || entry.Envelope.Type == event.InputRefusedEventType {
 			return fmt.Errorf("journal: event %s at input %d has unexpected %s at emission %d",
 				in.ID, in.Sequence, entry.Envelope.Type, i)
 		}

@@ -333,3 +333,57 @@ func checkDuplicateMarks(t *testing.T) {
 		})
 	}
 }
+
+// A successful Apply and inputs that never record refusals forbid even
+// one mark, with or without a required final state (ADR 0030 §§1, 3–4).
+func TestStateRecordingUnexpectedMarks(t *testing.T) {
+	for _, fixture := range []string{"applied_fill", "plain_bar_error", "opening", "failed_bar"} {
+		for _, variant := range []string{"v1", "v2", "foreign", "unsupported", "duplicate"} {
+			t.Run(fixture+"/"+variant, func(t *testing.T) {
+				var steps []stateStep
+				switch fixture {
+				case "applied_fill":
+					steps = builderReport(t, "release")
+				case "plain_bar_error":
+					steps = stateSteps(t, "unmarked_bar_error")
+				case "opening":
+					steps = stateSteps(t, "quiet_first")[:1]
+					if variant == "duplicate" {
+						steps[0].prefix = []event.Envelope{}
+					}
+				case "failed_bar":
+					steps = unmarkedFailureSteps(t)
+				}
+				c := intactConclusion(t, steps)
+				in := c.step.in
+				index := len(c.step.prefix)
+				// Only the fill can have a locally valid mark. For the other
+				// inputs keep their ID but name a type that records refusals.
+				const reason = "synthetic report error"
+				mark := conclusionMark(t, in, 1, event.FillEventType, reason)
+				switch variant {
+				case "v2":
+					mark = conclusionMark(t, in, 2, event.FillEventType, reason)
+				case "foreign":
+					donor := stateSteps(t, "quiet_first")
+					step := refusalStep(t, donor[0].in, "fill", "donor", "plain", 3)
+					mark = intactConclusion(t, append(donor, step)).decisions[0]
+				case "unsupported":
+					mark.SchemaVersion = 3
+				case "duplicate":
+					c.decisions = slices.Insert(c.decisions, index, mark)
+				}
+				c.decisions = slices.Insert(c.decisions, index, mark)
+				if fixture == "applied_fill" && (variant == "v1" || variant == "v2") {
+					stamped := expectedGroup(c.step, c.prior, c.decisions)[index+1].Envelope
+					got, err := event.RefusalMarkReason(in, stamped)
+					stateCheck(t, err)
+					if got != reason {
+						t.Fatalf("wrong mark reason %q", got)
+					}
+				}
+				c.reject(t, fmt.Sprintf("has unexpected strategy.input.refused at emission %d", index))
+			})
+		}
+	}
+}

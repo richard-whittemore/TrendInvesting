@@ -83,10 +83,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   a handler can opt in to checks by the durable recorder. After
   configuration, each success or ordinary error requires exactly one
   account state as the last decision. A second state stops the recorder
-  before commit, even if the two states differ. The recorder also rejects
-  the whole group if an account state appears on the opening
-  configuration or on a processing failure for an input that takes no
-  refusal mark, such as a bar. This applies even on an exact replay.
+  before commit, even if the two states differ. The recorder rejects any
+  refusal mark after a successful `Apply` or on an input that never records
+  refusals, such as a bar. Neither the opening configuration nor a
+  processing failure on such an input may include an account state.
+  This applies even on an exact replay.
   In groups that need a final state, the recorder reads each account
   state using its recorded version and checks its original JSON bytes. It
   rejects repeated keys and missing required fields, even when their
