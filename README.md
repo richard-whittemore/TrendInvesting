@@ -80,9 +80,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Projections are rebuilt
   from it; there is no database.
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
-  a handler can opt in to checks by the durable recorder. After
-  configuration, each success or ordinary error requires exactly one
-  account state as the last decision. A second state stops the recorder
+  a writer records whether Boost or Momentum accepted the owner's approval.
+  If the strategy refuses it, the log keeps the approval and records the
+  start as unusable. The engine stops before listening for
+  the adapter. Only tests enable this writer and the recorder checks below.
+  After configuration, each success or ordinary error requires exactly
+  one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
   refusal mark after a successful `Apply` or on an input that never records
   refusals, such as a bar. Neither the opening configuration nor a
@@ -121,8 +124,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   A resumed journal keeps only the preceding groups
   it reproduced. These checks also apply after a successful broker
   snapshot or reconciliation. A plain error alone does
-  not establish a refusal. For an ordinary refusal, the input's version 1
-  mark must immediately precede the final state and record the exact
+  not establish a refusal. For a refused fill, order status, retirement
+  or clearance that lets the run continue, the input's version 1 mark
+  must immediately precede the final state and record the exact
   error text returned by `Apply`. An earlier mark in the same group
   stops recording, even if it names another input or uses an unsupported
   version. The report must say `refused` and name
