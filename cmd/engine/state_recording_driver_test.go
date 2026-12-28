@@ -482,7 +482,7 @@ func checkConclusionReply(t *testing.T, s conclusionStep, reply event.Envelope, 
 	i := 0
 	for _, d := range bundle.Decisions {
 		if d.Type == event.AccountStateEventType {
-			continue
+			t.Fatalf("reply for %s leaked account state", s.in.ID)
 		}
 		if i >= len(s.wire) {
 			t.Fatalf("unexpected decision %s for %s", d.ID, s.in.ID)

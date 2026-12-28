@@ -84,6 +84,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   If the strategy refuses it, the log keeps the approval and records the
   start as unusable. The engine stops before listening for
   the adapter. Only tests enable this writer and the recorder checks below.
+  In dry Boost and paper Momentum tests, turning on the writer keeps
+  the first reply byte for byte the same. The log and journal keep
+  account state. The adapter still sees the original decision numbers,
+  including on orders and changes to engine state.
   Once the test engine is listening, a rejected group gets one error
   reply and no decisions. The engine stops before applying the next
   request. The log ends at the previous commit, with no clean stop
@@ -159,7 +163,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
-  The installed engine does not opt in. The read-only helper
+  An ordinary refusal still returns just the error. If operator and Flex
+  inputs went first, the reply still tells the adapter where the engine
+  recorded its input. The installed engine does not opt in.
+  The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
   calls it. The version allowlist for marks, other decisions, inputs,

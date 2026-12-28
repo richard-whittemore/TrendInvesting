@@ -28,17 +28,16 @@ const decisionsEventType = "engine.decisions"
 // a strategy writes: this shape belongs to this command alone.
 const decisionsSchemaVersion uint32 = 1
 
-// decisionsPayload is decisionsEventType's payload: the decisions the
-// recorder committed for one input, in recording order, stamped (Sequence,
-// CausationID, CorrelationID) as the durable log holds them
-// (journal.Recorder.Committed), so the wire and the log carry the same
-// bytes however often the reply is asked for (ADR 0027, section 4).
+// decisionsPayload holds the original decisions in emission order. The
+// wire keeps their sequence numbers from the stream without account state,
+// including slots spent by decisions never bundled. Causation and correlation
+// match storage on every delivery (ADR 0027 §4, ADR 0030 §1).
 //
 // Decisions is never nil on the wire: bundleDecisions normalises a reducer
 // that decided nothing for this input into an empty JSON array, never the
 // `null` a bare json.Marshal of a nil slice would write. The two decode to
 // the same length in Go, which is exactly why a Go-only test would miss the
-// difference — but the LEAN adapter is Python, where `null` and `[]` are not
+// difference — but the IBKR adapter is Python, where `null` and `[]` are not
 // the same value and a consumer written against "a list of decisions" is
 // entitled to assume it is never handed anything else.
 type decisionsPayload struct {
@@ -616,12 +615,12 @@ func (g *wireGuard) runFailure() error {
 // carry several decisions.
 //
 // So this Decider returns exactly one envelope, of Type decisionsEventType,
-// whose Payload is decisionsPayload: the handler's own decisions for this
-// input, in emission order, UNCHANGED. Nothing is picked as "the" decision
-// (that would be a rule about which decision TYPE matters to an order —
-// cmd/ contains no rules, cmd-is-composition-only, .golangci.yml), nothing
-// is summarised, and nothing is dropped. A handler that decided nothing for
-// this input at all (a configuration, for one) is represented honestly as an empty list — never as a
+// whose Payload is decisionsPayload. Only committedReply hides the extra
+// account state and restores the original wire numbering (ADR 0030 §1).
+// The outer sequence remains the recorded input's. Every other decision,
+// including a change of engine state, stays in order. This command makes
+// no choice about which decision matters to an order (.golangci.yml,
+// cmd-is-composition-only). A quiet input has an empty list, never a
 // fabricated envelope pretending to be one of the strategy's own domain
 // events, which is exactly the kind of default docs/development.md's
 // principle 4 ("Fail closed on unknown schemas, missing sequences, stale
@@ -759,7 +758,19 @@ func committedReply(committed journal.Committed, input event.Envelope, sent bool
 	if committed.Refusal != "" {
 		return event.Envelope{}, errors.New(committed.Refusal)
 	}
-	return bundleDecisions(committed.Input, committed.Decisions, strategyVersion, configurationHash)
+	decisions := committed.Decisions
+	if committed.WritesAccountState {
+		// The current state's slot follows every survivor. Only earlier
+		// groups shifted their numbers, even on redelivery (ADR 0030 §1).
+		decisions = make([]event.Envelope, 0, len(committed.Decisions))
+		for _, d := range committed.Decisions {
+			if d.Type != event.AccountStateEventType {
+				d.Sequence -= committed.AccountStatesBefore
+				decisions = append(decisions, d)
+			}
+		}
+	}
+	return bundleDecisions(committed.Input, decisions, strategyVersion, configurationHash)
 }
 
 // sameInput reports whether input is the input committed. The engine

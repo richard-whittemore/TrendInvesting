@@ -1033,8 +1033,27 @@ The same checks apply on replay.
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
 
-The socket tests use a dry Boost run with synthetic inputs. Once the
-engine is listening, a missing or invalid conclusion stops the run even
+The first-reply tests use synthetic inputs for dry Boost and paper
+Momentum. They compare the complete reply with the writer on and off,
+including the payload hash and final newline. The log and journal keep
+the extra account state. The adapter still gets an empty list on a quiet
+input, the plans and releases in their original order on a trade, and
+the reconciliation result followed by the change to Halted when the
+engine halts the account. A release in these tests sends nothing to IBKR.
+
+An ordinary refusal still returns only the error. If an operator
+instruction and a Flex transfer arrive first, the reply gives the actual
+input number. For example, a close sent as input 5 becomes input 7.
+The refused clearance uses decision 1, so the close starts at decision 2
+in the reply and decision 7 in the test log. The reply contains neither
+earlier input. Asking again immediately about a refused second bar
+returns the same error without another record. With no account snapshot,
+the next close still reports a withheld target as decision 1 in the
+reply and decision 4 in the log. Only the test client continues after
+a refusal. The installed engine and adapter are unchanged.
+
+The recording failure tests use a dry Boost run. Once the engine is
+listening, a missing or invalid conclusion stops the run even
 when the handler would ordinarily continue. The adapter gets one error
 reply naming the input, the recording problem and the last committed
 input sequence. It gets no decisions or sequence credit. The engine
