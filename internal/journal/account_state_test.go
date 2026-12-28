@@ -1881,6 +1881,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/history/first_with_predecessor", checkFirstWithPredecessor)
 	t.Run("conclusion/history/predecessor_on_resume", checkPredecessorOnResume)
 	t.Run("conclusion/report/foreign_mark", checkForeignMark)
+	t.Run("conclusion/report/refusal_reference_after_bad_stamp", checkRefusalReferenceAfterBadStamp)
 	t.Run("conclusion/report/false_application", checkFalseApplication)
 	t.Run("conclusion/report/false_refusal", checkFalseRefusal)
 	t.Run("conclusion/report/false_repeat", checkFalseRepeat)

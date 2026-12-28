@@ -166,7 +166,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 				problems = append(problems, problem("report claims refusal on success"))
 			case applyErr != nil && report.Outcome != "refused":
 				problems = append(problems, problem("report claims "+report.Outcome+" on refusal"))
-			case report.RefusalDecisionID != nil && *report.RefusalDecisionID != group[last].Envelope.ID:
+			case report.RefusalDecisionID != nil && *report.RefusalDecisionID != "input-refused:"+in.ID:
 				problems = append(problems, mismatch("report refusal decision ID"))
 			}
 		}

@@ -1,6 +1,7 @@
 package journal_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -40,6 +41,23 @@ func rejectForeignMark(t *testing.T, resume bool) {
 
 func checkForeignMarkOnResume(t *testing.T) {
 	rejectForeignMark(t, true)
+}
+
+func checkRefusalReferenceAfterBadStamp(t *testing.T) {
+	steps := stateSteps(t, "quiet_first")
+	step := refusalStep(t, steps[0].in, "lifecycle", "status", "plain", 2)
+	steps[1] = step
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+
+	r := newStateRun(t, steps, true, badTrailingStamp)
+	r.commit(t, steps[:1], intact)
+	out, err := r.Apply(t.Context(), step.in)
+	if out != nil || !r.Failed() || !hasStampCause(err, "journal: emission 2 of event status cannot be journalled: ", "event source is required") {
+		t.Fatalf("expected a stopped recorder at emission 2, got %d decisions and %v", len(out), err)
+	}
+	if strings.Contains(err.Error(), "report refusal decision ID mismatch") {
+		t.Fatalf("valid refusal reference reported as mismatched: %v", err)
+	}
 }
 
 func checkFalseApplication(t *testing.T) {
