@@ -30,7 +30,9 @@ type AccountStateWriter interface {
 // state at its own version. Its input ID, type, sequence, event time and
 // recording time must match the recorded input. Its envelope ID must use
 // that sequence in decimal. Its account and strategy must match the run's
-// first state (§§1, 2, 4). This does not enforce §1's exactly-one rule.
+// first state (§§1, 2, 4). Each replacement must come from target-weight
+// and match the log header's configuration hash and full strategy version
+// including the build (ADR 0016). This does not enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -121,6 +123,16 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		}
 		if state.StrategyID != first.StrategyID {
 			problems = append(problems, mismatch("strategy"))
+		}
+		header := r.log.Header()
+		if d.ConfigurationHash != header.ConfigurationHash {
+			problems = append(problems, mismatch("configuration hash"))
+		}
+		if d.StrategyVersion != header.StrategyVersion {
+			problems = append(problems, mismatch("strategy version"))
+		}
+		if d.Source != "target-weight" {
+			problems = append(problems, mismatch("source"))
 		}
 	}
 	return errors.Join(problems...)
