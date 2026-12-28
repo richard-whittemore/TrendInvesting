@@ -70,6 +70,8 @@ func checkStateInputBinding(t *testing.T) {
 		{"sequence/a", "input sequence mismatch", release, nil, 1, func(p *event.AccountStatePayload) { p.InputSequence = 4 }},
 		{"sequence/b", "input sequence mismatch", release, nil, 1, func(p *event.AccountStatePayload) { p.InputSequence = 2 }},
 		{"report_id/a", "input ID mismatch", appliedStatus, nil, 1, foreignID},
+		// Restates id/ordinary_refusal under the report row's name, so the
+		// refused status report row keeps its own subtest (ADR 0030 §2).
 		{"report_id/b", "input ID mismatch", refusedStatus, nil, 2, foreignID},
 		// Keep the applied execution consistent with the state so only
 		// comparison with the recorded input exposes the fault (ADR 0030 §2).

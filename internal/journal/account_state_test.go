@@ -474,6 +474,10 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 		if p.Report.ExecutionID == nil || *p.Report.ExecutionID != fill.FillID {
 			t.Fatalf("wrong execution for %s: %+v", in.ID, p.Report)
 		}
+		// The report names the affected order, also on a repeat (ADR 0030 §2).
+		if !slices.Equal(p.Report.ClientOrderIDs, []string{fill.ClientOrderID}) {
+			t.Fatalf("wrong client order for %s: %+v", in.ID, p.Report)
+		}
 	}
 	if len(prior) == 1 {
 		if p.Start == nil || p.Start.ConfigurationInputID != config.Input.ID || p.PreviousStateID != nil {
