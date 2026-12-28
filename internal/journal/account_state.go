@@ -29,10 +29,10 @@ type AccountStateWriter interface {
 // contain no account state. Groups requiring a final state must decode every
 // state at its own version. Its input ID, type, sequence, event time and
 // recording time must match the recorded input. Its envelope ID must use
-// that sequence in decimal. Its account and strategy must match the run's
-// first state (§§1, 2, 4). Each later state after the run's first state
-// must come from target-weight and match the log header's configuration
-// hash and full strategy version, including the build (ADR 0016).
+// that sequence in decimal. The committed opening configuration sets the
+// account and strategy for the first state, which anchors replacements
+// (§§1, 2, 4). Every state must come from target-weight and match the log
+// header's configuration hash and full strategy version (ADR 0016).
 // This does not enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
@@ -75,6 +75,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		problems = append(problems, missingFinalState(in))
 	}
 	first, found, referenceErr := r.firstAccountState(in)
+	account, strategy := first.AccountID, first.StrategyID
 	if referenceErr != nil {
 		problems = append(problems, referenceErr)
 	}
@@ -115,22 +116,27 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		if referenceErr != nil {
 			continue
 		}
-		if !found {
-			first, found = state, true
-			continue
-		}
-		if state.AccountID != first.AccountID {
-			problems = append(problems, mismatch("account"))
-		}
-		if state.StrategyID != first.StrategyID {
-			problems = append(problems, mismatch("strategy"))
-		}
 		if r.log == nil {
 			problems = append(problems, fmt.Errorf("journal: event %s at input %d: %s at emission %d: no durable log header to compare",
 				in.ID, in.Sequence, d.Type, i))
 			continue
 		}
 		header := r.log.Header()
+		if !found {
+			account, strategy, referenceErr = r.openingIdentity(header)
+			if referenceErr != nil {
+				problems = append(problems, fmt.Errorf("journal: event %s at input %d: %s at emission %d: %w",
+					in.ID, in.Sequence, d.Type, i, referenceErr))
+				continue
+			}
+			found = true
+		}
+		if state.AccountID != account {
+			problems = append(problems, mismatch("account"))
+		}
+		if state.StrategyID != strategy {
+			problems = append(problems, mismatch("strategy"))
+		}
 		if d.ConfigurationHash != header.ConfigurationHash {
 			problems = append(problems, mismatch("configuration hash"))
 		}
@@ -142,6 +148,42 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// openingIdentity binds the first state to the committed configuration
+// at input 1 (ADR 0030 §§1–2). Derive its hash without load-time defaults
+// and check the stamp and the durable header independently (ADR 0016).
+func (r *Recorder) openingIdentity(header LogHeader) (account, strategy string, err error) {
+	if len(r.entries) == 0 || r.entries[0].Kind != KindInput || r.entries[0].Envelope.Sequence != 1 ||
+		r.entries[0].Envelope.Type != event.TargetWeightConfigurationEventType {
+		return "", "", errors.New("missing opening configuration")
+	}
+	opening := r.entries[0].Envelope
+	var cfg event.TargetWeightConfigurationPayload
+	if err := event.DecodeStrict(opening.Payload, &cfg); err != nil {
+		return "", "", fmt.Errorf("cannot decode opening configuration %s: %w", opening.ID, err)
+	}
+	if err := cfg.ValidateSchema(opening.SchemaVersion); err != nil {
+		return "", "", fmt.Errorf("invalid opening configuration %s: %w", opening.ID, err)
+	}
+	hash := event.TargetWeightConfigurationHash(cfg)
+	if hash != header.ConfigurationHash {
+		return "", "", errors.New("opening-to-header mismatch")
+	}
+	if opening.ConfigurationHash != hash {
+		return "", "", errors.New("opening-stamp mismatch")
+	}
+	if opening.StrategyVersion != header.StrategyVersion {
+		return "", "", errors.New("opening-version mismatch")
+	}
+	id, _, _, err := event.DecomposeStrategyVersion(opening.StrategyVersion)
+	if err != nil {
+		return "", "", fmt.Errorf("opening-version decomposition error: %w", err)
+	}
+	if id != cfg.StrategyID {
+		return "", "", errors.New("opening-strategy mismatch")
+	}
+	return cfg.AccountID, cfg.StrategyID, nil
 }
 
 // Live and resumed runs hold only preceding committed groups at this
