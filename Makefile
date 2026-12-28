@@ -51,6 +51,7 @@ fmt-check-test:
 ENGINE_TEST_SHARDS ?= 4
 test:
 	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine \
+		--times scripts/go-test-shards/engine-times.json \
 		--profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic
 
 coverage: test

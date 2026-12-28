@@ -637,19 +637,48 @@ until then. `make parallel-tests-test` runs its tests.
 
 ### Sharded Go tests
 
-`make test` runs the Go tests through `scripts/go-test-shards/run.py`, and so
-does CI's `go-arm64` job (four shards, race detector and 20-minute timeout, the
-profile written to `/dev/null`).
-`cmd/engine`'s tests, one package, took most of `go test`'s 20-minute
-per-package timeout on CI's amd64 runner, all in one process. So the runner
-lists that package's top-level tests (`go test -list .`), splits them
-round-robin in name order into `ENGINE_TEST_SHARDS` groups (4 by default;
-set it on make's command line), and runs each group as its own
-`go test -run '^(...)$'` process, at the same time as one `go test` of every
-other package. Each shard is a process of its own, so a test that swaps a
-package-level hook shares it with no test of another shard; within a shard
-the tests run one at a time as before. Every invocation keeps the race
-detector, `-covermode=atomic` and the 20-minute timeout.
+`make test` (including CI's `go-amd64` job) and CI's `go-arm64` job run
+`scripts/go-test-shards/run.py` with four `cmd/engine` shards, the race
+detector and a 20-minute timeout per package. Override `ENGINE_TEST_SHARDS`
+on make's command line to change the count locally. `make test` passes
+`-covermode=atomic`. The arm64 job writes the coverage profile to `/dev/null`.
+
+Slow tests can cluster in one shard and exhaust its timeout. Both commands
+pass `--times scripts/go-test-shards/engine-times.json` to balance the
+predicted running times. The runner lists top-level tests with `go test -list .`
+and assigns the longest first, breaking ties by name. Each test goes to the
+shard with the fewest seconds assigned so far, breaking ties by lowest shard
+index. A new test gets the median time of the listed tests with measurements.
+Removed tests have no effect. If no names match, each test gets weight 1.
+Without `--times`, the runner splits tests round-robin by name. An unreadable
+file, invalid JSON or anything other than an object of finite, non-negative
+numbers stops the runner before it starts Go.
+
+Refresh the measurements from a fresh run of just this package. From the
+repository root in Bash, replace the file only if both commands succeed.
+
+```bash
+(
+  set -eo pipefail
+  dir=scripts/go-test-shards
+  go test -count=1 -timeout 20m -json ./cmd/engine/ |
+    python3 "$dir/record_times.py" > "$dir/engine-times.json.new"
+  mv "$dir/engine-times.json.new" "$dir/engine-times.json"
+)
+```
+
+The recorder also accepts a saved `go test -json` log as a path argument.
+It refuses a log of more than one package, or one where a test finished
+twice (`-count` above 1). The command measures without the race detector,
+which the shards run with: the weights rank the tests by relative cost, and
+CI's shard times show whether that ranking still holds.
+It counts top-level pass, fail and skip events. Subtest time is already
+included in the parent's elapsed time.
+
+Each shard runs in its own `go test -run '^(...)$'` process alongside one
+`go test` of every other package. A test that swaps a package-level hook
+shares it with no test of another shard. Within a shard the tests run one
+at a time as before.
 
 The other-packages `go test` gets `-p` set to the processors the shards
 leave (`os.cpu_count()` minus the shard count, at least 2), rather than
