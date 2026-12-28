@@ -104,9 +104,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   repeated or non-ASCII keys anywhere in the configuration.
   It also stops if the derived hash or stamp disagrees with the log header
   or the strategy version cannot be read or names another strategy.
-  Later states must keep that account and strategy. Every state must
-  come from `target-weight` and match the log header's configuration
-  hash and full strategy version, including the build.
+  The first state's `start` must name the committed configuration input
+  by ID. Later states must keep that account and strategy and point to
+  the last committed state, even when it recorded an ordinary refusal.
+  Every state must come from `target-weight` and match the log header's
+  configuration hash and full strategy version, including the build.
   A valid final state cannot hide an unreadable earlier state.
   An invalid payload or unsupported version stops the whole group
   before any order can be released. If a state
@@ -118,18 +120,21 @@ each piece does, which decision backs it, and what can go wrong. Its table
   snapshot or reconciliation. A plain error alone does
   not establish a refusal. For an ordinary refusal, the input's version 1
   mark must immediately precede the final state and record the exact
-  error text returned by `Apply`. For inputs
-  that record refusals, the last decision must be the input's version 1
-  mark if a refusal stops the run, or its version 2 mark if the engine
-  counted the input and then failed. Neither group may contain an earlier
-  mark or account state. A typed processing failure must name the same
-  input ID and type, even when wrapped or joined with another error.
+  error text returned by `Apply`. The report must say `refused` and name
+  that mark. After a successful `Apply`, a report may say `applied` or
+  `repeated`. For inputs that record refusals, the last decision must be
+  the input's version 1 mark if a refusal stops the run, or its version
+  2 mark if the engine counted the input and then failed. Neither group
+  may contain an earlier mark or account state. A typed processing
+  failure must name the same input ID and type, even when wrapped or
+  joined with another error.
   An earlier input's mark never counts. The recorder checks every stamped
   decision, even on the opening configuration or a failed bar that needs
   no mark. The first invalid decision stops recording before any of that
   group reaches the log, even if a valid mark or state came first.
-  On resume, a missing mark, invalid stamp or unreadable account state
-  stops recording even if the surviving records match the source.
+  On resume, a missing mark, invalid stamp, unreadable account state,
+  wrong predecessor or wrong refusal reference stops recording even
+  if the surviving records match the source.
   The new log keeps only the groups already reproduced. A recorder
   created without these checks can reproduce the same log byte for
   byte without decoding account state. If replay differs from the source, the

@@ -116,13 +116,8 @@ func checkStateRunIdentity(t *testing.T) {
 
 	quiet[1].prefix = fatalPrefix(t, quiet[1].in, "release")
 
-	// The stub links replacements to input 2. Supply input 4's complete
-	// control explicitly so it follows the intact replacement at input 3.
 	fourth := stateStep{in: markedInput(t, release[2].in, "snapshot", "snapshot", 4)}
-	state, err := buildState(t, release[0].in.ID, fourth, false)
-	stateCheck(t, err)
-	changeRunState(t, &state, func(p *event.AccountStatePayload) { p.PreviousStateID = new("account-state:3") })
-	fourth.prefix = append(fatalPrefix(t, fourth.in, "release"), state)
+	fourth.prefix = fatalPrefix(t, fourth.in, "release")
 	later := append(slices.Clone(release), fourth)
 	later[2].prefix = nil
 
@@ -145,7 +140,7 @@ func checkStateRunIdentity(t *testing.T) {
 		{"account/a", accountMismatch, release, intact, nil, 1, foreignAccount},
 		{"account/b", accountMismatch, quiet, intact, nil, 0, foreignAccount},
 		{"account/c", accountMismatch, release, intact, []int{1}, 1, foreignAccount},
-		{"account/a_input4", accountMismatch, later, dropState, nil, 1, foreignAccount},
+		{"account/a_input4", accountMismatch, later, intact, nil, 1, foreignAccount},
 		{"account/first_group", accountMismatch, quiet[:2], intact, []int{1}, 2, foreignAccount},
 		{"strategy", strategyMismatch, release, intact, nil, 1, foreignStrategy},
 		{"strategy/c", strategyMismatch, release, intact, []int{1}, 1, foreignStrategy},
