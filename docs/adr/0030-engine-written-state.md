@@ -93,6 +93,15 @@ records and a Momentum log only Momentum's. The shared core of §6 shares
 code, never a record, a rule or a rules boundary (AGENTS.md rule 4,
 ADR 0029).
 
+**Stricter-only note (2026-12-27, ratified by the supervisor).**
+The recorder binds the first state to the opening configuration's account
+and strategy. It reads the committed input at sequence 1 and refuses the
+state if the configuration is absent or unreadable. The derived
+configuration hash must agree with both the opening stamp and the log
+header. The stamp and header must carry the same full strategy version,
+including the build, and that version must decompose and name the
+configured strategy (ADR 0016).
+
 Here is the group when the fill of the last sell releases buys.
 
 ```text

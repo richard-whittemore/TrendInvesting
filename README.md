@@ -98,11 +98,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Times must match to the nanosecond, regardless of offset.
   Each state envelope ID must also match `account-state:` followed by
   that input's decimal sequence number without leading zeros.
-  The first state after configuration supplies the account and strategy
-  for comparison with every later state, including those in the same group.
-  Each later state after the run's first state must come from
-  `target-weight` and match the log header's configuration hash and
-  full strategy version, including the build.
+  The first state must name the account and strategy in the committed
+  opening configuration. The recorder stops if that input is absent or
+  unreadable, its derived hash or stamp disagrees with the log header,
+  or the strategy version cannot be read or names another strategy.
+  Later states must keep that account and strategy. Every state must
+  come from `target-weight` and match the log header's configuration
+  hash and full strategy version, including the build.
   A valid final state cannot hide an unreadable earlier state.
   An invalid payload or unsupported version stops the whole group
   before any order can be released. If a state

@@ -1061,16 +1061,34 @@ input, it reports `input ID mismatch`. When input 3 repeats a fill from
 input 2, the report points back to input 2 and adds no execution. The
 state must still name input 3.
 
-The first state after configuration supplies
-the account and strategy for comparison with every later state, even
-in the same group. The recorder does not yet check that first identity
-against the opening configuration. If it cannot read the first committed
+At the first state, the recorder reads the configuration committed at
+input 1. It stops if that input is missing or the configuration cannot
+be decoded and validated at its recorded version. It reports
+`ambiguous opening configuration` for repeated top-level keys (ignoring
+case) or missing, empty, padded or lossy strings under the exact names
+`account_id` and `strategy_id`. It derives the hash
+from the recorded configuration without applying new defaults. A
+difference from the durable log header gives `opening-to-header mismatch`.
+If the hash matches the header but differs from the opening input's
+stamp, the error is `opening-stamp mismatch`.
+
+The opening stamp must also carry the header's full strategy version,
+including the build (`opening-version mismatch`). The recorder splits
+that version into strategy, rules version and build. A malformed version
+gives `opening-version decomposition error`. A version naming a different
+strategy from the configuration gives `opening-strategy mismatch`.
+
+The first state must match the opening configuration's `account_id` and
+`strategy_id`. A second configuration or a refused clearance for another
+account cannot change which account the state describes. Even on exact
+replay, a foreign first state stops the group with `account mismatch` or
+`strategy mismatch`. Every later state must keep that identity, including
+one in the same group. If the recorder cannot read the first committed
 state, it stops and identifies the current input, the original input,
 the record number, the decision ID and sequence, and the position within
 the original group. It never takes a replacement as a new reference.
 
-Each later state after the run's first state must name `target-weight`
-as the source in its envelope.
+Every state must name `target-weight` as the source in its envelope.
 The recorder compares its configuration hash and full strategy version,
 including the build, with the header that opened the durable log.
 If the input and the state both name a different build, the recorder

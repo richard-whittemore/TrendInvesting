@@ -230,6 +230,11 @@ type stateRun struct {
 }
 
 func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) *stateRun {
+	config := steps[0].in
+	return newStateRunWithHeader(t, steps, optIn, fault, journal.NewLogHeader(config.ConfigurationHash, config.StrategyVersion))
+}
+
+func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault stateFault, header journal.LogHeader) *stateRun {
 	r := &stateRun{}
 	config := steps[0].in
 	var handler replay.Handler = replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
@@ -303,7 +308,7 @@ func newStateRun(t *testing.T, steps []stateStep, optIn bool, fault stateFault) 
 		handler = stateWriter{handler}
 	}
 	var err error
-	r.log, err = journal.CreateLog(&r.disk, journal.NewLogHeader(config.ConfigurationHash, config.StrategyVersion))
+	r.log, err = journal.CreateLog(&r.disk, header)
 	stateCheck(t, err)
 	r.Recorder = journal.NewDurableRecorder(handler, r.log, journal.DefaultMaxRecords)
 	if fault == noDecisions {
@@ -435,12 +440,14 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 	if !ok {
 		t.Fatal("opening configuration missing")
 	}
+	var cfg event.TargetWeightConfigurationPayload
+	stateCheck(t, event.DecodeStrict(prior[0].Envelope.Payload, &cfg))
 	p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
 	stateCheck(t, err)
 	if d.ID != fmt.Sprintf("account-state:%d", in.Sequence) || d.Type != event.AccountStateEventType || d.SchemaVersion != 1 ||
 		d.Source != "target-weight" || !d.EventTime.Equal(in.EventTime) || !d.RecordedAt.Equal(in.RecordedAt) ||
 		d.StrategyVersion != config.Input.StrategyVersion || d.ConfigurationHash != config.Input.ConfigurationHash ||
-		d.PayloadHash != event.HashPayload(d.Payload) || p.AccountID != "synthetic-boost" || p.StrategyID != "boost" ||
+		d.PayloadHash != event.HashPayload(d.Payload) || p.AccountID != cfg.AccountID || p.StrategyID != cfg.StrategyID ||
 		p.InputID != in.ID || p.InputType != in.Type || p.InputSequence != in.Sequence {
 		t.Fatalf("wrong state for %s: %+v", in.ID, p)
 	}
@@ -684,6 +691,17 @@ func (r *stateRun) checkRejected(t *testing.T, step stateStep, before stateSnaps
 
 func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before stateSnapshot, held []journal.Entry, fault stateFault, diagnostic func(error) bool) {
 	t.Helper()
+	r.checkRejectionRetries(t, step, fault, diagnostic, func() {
+		t.Helper()
+		if r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
+			t.Fatalf("applied again or changed durable history after %s", step.in.ID)
+		}
+		r.checkJournal(t, held)
+	})
+}
+
+func (r *stateRun) checkRejectionRetries(t *testing.T, step stateStep, fault stateFault, diagnostic func(error) bool, checkEvidence func()) {
+	t.Helper()
 	in := step.in
 	r.NoteSent(in.ID, 100+in.Sequence)
 	checkStopped := func() {
@@ -691,10 +709,7 @@ func (r *stateRun) checkRejectionEvidence(t *testing.T, step stateStep, before s
 		if c, ok := r.Committed(in.ID); ok {
 			t.Fatalf("committed %s after rejection: decisions=%d sent=%d", in.ID, len(c.Decisions), c.Sent)
 		}
-		if r.calls != len(before.commits)+1 || !reflect.DeepEqual(r.snapshot(t), before) {
-			t.Fatalf("applied again or changed durable history after %s", in.ID)
-		}
-		r.checkJournal(t, held)
+		checkEvidence()
 	}
 	checkStopped()
 	next := in
@@ -1425,7 +1440,7 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 	in := step.in
 	checkPath := func(t *testing.T, path string) {
 		t.Helper()
-		r := newStateRun(t, steps, true, fault)
+		r := newStateRunWithHeader(t, steps, true, fault, source.log.Header())
 		var before stateSnapshot
 		var held []journal.Entry
 		var out []event.Envelope
@@ -1861,6 +1876,7 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/run", func(t *testing.T) {
 		checkStateRunIdentity(t)
 		checkStateRunEnvelope(t)
+		checkOpeningConfiguration(t)
 	})
 	t.Run("conclusion/run/exempt", checkExemptStateGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)

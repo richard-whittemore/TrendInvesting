@@ -126,22 +126,6 @@ func checkStateRunIdentity(t *testing.T) {
 	later := append(slices.Clone(release), fourth)
 	later[2].prefix = nil
 
-	foreignAccount := func(p *event.AccountStatePayload) {
-		p.AccountID = "foreign-account"
-		for i := range p.Standing {
-			p.Standing[i].AccountID = p.AccountID
-		}
-	}
-	foreignStrategy := func(p *event.AccountStatePayload) {
-		p.StrategyID = event.TargetWeightStrategyMomentum
-		p.Strategy = event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}}
-		p.Releases = []event.StateRelease{}
-		p.CashAccount = []event.StateCashAccount{}
-		if p.Start != nil {
-			// The Momentum dry start includes its cash rule (ADR 0030 §2, cmd/engine/testdata/momentum-dry-run.json).
-			p.CashAccount = []event.StateCashAccount{{AccountID: p.AccountID, CashRule: event.CashRuleSettled}}
-		}
-	}
 	foreignBoth := func(p *event.AccountStatePayload) {
 		foreignAccount(p)
 		foreignStrategy(p)
@@ -229,6 +213,24 @@ func checkStateRunIdentity(t *testing.T) {
 			source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic,
 				location+strings.Join(tc.diagnostics, " and "))
 		})
+	}
+}
+
+func foreignAccount(p *event.AccountStatePayload) {
+	p.AccountID = "foreign-account"
+	for i := range p.Standing {
+		p.Standing[i].AccountID = p.AccountID
+	}
+}
+
+func foreignStrategy(p *event.AccountStatePayload) {
+	p.StrategyID = event.TargetWeightStrategyMomentum
+	p.Strategy = event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}}
+	p.Releases = []event.StateRelease{}
+	p.CashAccount = []event.StateCashAccount{}
+	if p.Start != nil {
+		// The Momentum dry start includes its cash rule (ADR 0030 §2, cmd/engine/testdata/momentum-dry-run.json).
+		p.CashAccount = []event.StateCashAccount{{AccountID: p.AccountID, CashRule: event.CashRuleSettled}}
 	}
 }
 
