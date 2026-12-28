@@ -64,6 +64,7 @@ type logIORun struct {
 	transfersRaw string
 	applied      []event.Envelope
 	want         []journal.Entry
+	bundle       decisionsPayload
 	twin         *logIORun
 }
 
@@ -169,6 +170,8 @@ func (p logIOCase) controlIO(t *testing.T, enabled bool, off *logIORun) *logIORu
 	applied.checkStates(t, got.Entries)
 	if r.diagnostic != "" {
 		r.checkMark(t, got.Entries, r.probe.results[r.failed-1].err.Error())
+	} else {
+		r.checkBundle(t)
 	}
 	if len(r.releases) > 0 {
 		var releases []event.Envelope
@@ -187,6 +190,38 @@ func (p logIOCase) controlIO(t *testing.T, enabled bool, off *logIORun) *logIORu
 	}
 	r.checkDelivery(t, len(r.applied))
 	return r
+}
+
+// Compare the adapter input's stamped decisions in order, leaving
+// account-state projection open (ADR 0027 §4, ADR 0030 §1).
+func (r *logIORun) checkBundle(t *testing.T) {
+	t.Helper()
+	id := r.last().ID
+	var want []event.Envelope
+	for _, e := range r.want {
+		d := e.Envelope
+		if e.Kind == journal.KindDecision && d.CausationID == id && d.Type != event.AccountStateEventType {
+			want = append(want, d)
+		}
+	}
+	i, releases := 0, 0
+	for _, d := range r.bundle.Decisions {
+		if d.Type == event.AccountStateEventType {
+			continue
+		}
+		if i >= len(want) {
+			t.Fatalf("unexpected decision %s for %s", d.ID, id)
+		}
+		compareStartEnvelope(t, d, want[i])
+		i++
+		if d.Type == event.OrderReleasedEventType {
+			fsOrder(t, d, r.cfg.AccountID)
+			releases++
+		}
+	}
+	if i != len(want) || releases != len(r.releases) {
+		t.Fatalf("reply for %s kept %d of %d non-account-state decisions and %d of %d paper releases", id, i, len(want), releases, len(r.releases))
+	}
 }
 
 func (r *logIORun) driveIO(t *testing.T, path string) {
@@ -260,6 +295,10 @@ func (r *logIORun) driveIO(t *testing.T, path string) {
 				startCheck(t, reply.Validate())
 				if reply.Type != decisionsEventType || reply.Sequence != uint64(len(r.applied)) || reply.CausationID != in.ID || g.failure() != nil {
 					t.Fatalf("control did not answer %s at %d", in.ID, len(r.applied))
+				}
+				startCheck(t, event.DecodeStrict(reply.Payload, &r.bundle))
+				if r.bundle.Decisions == nil {
+					t.Fatalf("reply for %s missing decisions array", in.ID)
 				}
 			}
 			committed, ok := r.rec.Committed(in.ID)
@@ -546,8 +585,22 @@ func (r *logIORun) socketIO(t *testing.T) {
 	if !errors.As(r.exit, &failed) {
 		t.Fatal("missing guard diagnostic")
 	}
-	want := transport.Response{Error: &transport.ProtocolError{Code: transport.CodeDeciderFailed, Message: failed.Error(), CausationID: r.last().ID, Sequence: r.progress}}
-	if !bytes.Equal(r.frame, append(startJSON(t, want), '\n')) {
-		t.Fatalf("wrong error frame %s, want %s", r.frame, startJSON(t, want))
+	// No envelope on failure. Only confirmed progress adds a sequence
+	// (ADR 0027 §4). Keep these tags independent of the transport.
+	var want struct {
+		Error struct {
+			Code        string `json:"code"`
+			Message     string `json:"message"`
+			CausationID string `json:"causation_id"`
+			Sequence    uint64 `json:"sequence,omitempty"`
+		} `json:"error"`
+	}
+	want.Error.Code = transport.CodeDeciderFailed
+	want.Error.Message = failed.Error()
+	want.Error.CausationID = r.last().ID
+	want.Error.Sequence = r.progress
+	frame := append(startJSON(t, want), '\n')
+	if !bytes.Equal(r.frame, frame) {
+		t.Fatalf("wrong error frame %q, want %q", r.frame, frame)
 	}
 }

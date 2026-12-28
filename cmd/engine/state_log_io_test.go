@@ -415,7 +415,10 @@ func (r *logIORun) evidence(t *testing.T) {
 func logIOFailure(err error, id string, cause error) *journal.LogFailedError {
 	var d *journal.DurabilityError
 	var l *journal.LogFailedError
-	if id == "" || cause == nil || !errors.As(err, &d) || d == nil || d.Input != id || !errors.As(d.Err, &l) || l == nil || !errors.Is(l.Err, cause) {
+	if id == "" || cause == nil || !errors.As(err, &d) || d == nil || d.Input != id {
+		return nil
+	}
+	if !errors.As(d, &l) || l == nil || !errors.Is(l, cause) || !errors.Is(d, cause) {
 		return nil
 	}
 	return l
