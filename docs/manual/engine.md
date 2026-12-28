@@ -1234,6 +1234,41 @@ carried it forward in the approval. A marked observation blocks both
 resume and a fresh start, even with a stated book. Follow the
 [stop instructions](restart.md#the-stop-sentence).
 
+Strategy tests also send an ambiguous payload after a good start, for
+Boost and Momentum, to a fill, order status, retirement, clearance,
+broker snapshot and reconciliation. The payload repeats a key, at the
+top or nested, or states a key outside ASCII. Fills also repeat
+`account_id` in other case or with an escape, and state the key outside
+ASCII as an escape on a paper buy. A reconciliation repeats a key inside
+its first position. Each case runs directly and through a durable
+recorder with the writer off and on. The engine refuses the input before
+counting it: no credit, no target state and exactly one version 1 mark
+with the exact reason. A fill or order status marks every earlier release
+as possibly named, and nothing else in the strategy changes. The log
+and journal keep the payload byte for byte, the earlier account states
+stay as they were, and both readers refuse the input line.
+
+Engine tests send the same cases through the engine's own composition and
+durable log, with the writer off and on. They compare every line of the
+log and the journal and recompute both hash chains. A resume and a fresh
+run with an approval naming that log's final hash both refuse it for a
+person, leave it in place, and create nothing. Over the socket, a refused
+fill (with `account_id` repeated in other case and with an escape) and a
+nested repeat in a Momentum broker snapshot each get one error reply after
+the mark is on disk. The connection then ends, the next input gets no
+answer, and the run stops by itself with no clean stop marker. Before the
+guard closes, it answers the earlier session close that released an order,
+the same fill sent again, and the next snapshot with the stop alone. None of
+them is applied or written. Three clearances never reach the strategy: one sent
+over the socket under the adapter's name with `account_id` repeated, the same
+clearance sent there clean, and one in the operator inbox that repeats
+`decision_id`. On the socket the identity check refuses both, so the tests
+show that no clearance under the adapter's name is admitted there. None of
+the three is recorded, the pending instruction behind it is not delivered or
+noted, and the log reads clean to its previous commit. In the inbox, only a
+top-level repeat is tested so far; a nested repeat or a key outside ASCII is
+not.
+
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
 refused or counted the input. The recorder uses the first processing
