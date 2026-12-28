@@ -84,6 +84,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   If the strategy refuses it, the log keeps the approval and records the
   start as unusable. The engine stops before listening for
   the adapter. Only tests enable this writer and the recorder checks below.
+  After an accepted approval, the tests check that a clean stop installs
+  the journal, reports the run and marks the log in that order. Neither
+  the stopped run nor an older copy of its records can be resumed.
   Once the test engine is listening, a rejected group gets one error
   reply and no decisions. The engine stops before applying the next
   request. The log ends at the previous commit, with no clean stop
