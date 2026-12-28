@@ -1036,7 +1036,14 @@ object has no accepted approval (`"approval_disposition": "dry"`), it
 must still include `"accepted_approval_id": null` exactly once.
 
 The recorder also stops if any state gives the wrong input ID, type
-or input sequence number. The first state after configuration supplies
+or input sequence number. Each state envelope ID must be `account-state:`
+followed by the recorded input sequence in decimal, without leading zeros
+([ADR 0030 §2](../adr/0030-engine-written-state.md#2-what-version-1-states)).
+For input 3, only `account-state:3` matches. An earlier state with
+`account-state:03` or `ACCOUNT-STATE:3` stops the whole group even if
+the final state has the correct ID and replay matches the source.
+
+The first state after configuration supplies
 the account and strategy for comparison with every later state, even
 in the same group. The recorder does not yet check that first identity
 against the opening configuration. If it cannot read the first committed

@@ -27,9 +27,10 @@ type AccountStateWriter interface {
 // in its only mark and contain no account state. The opening configuration
 // and processing failures on unmarked inputs need no mark and must also
 // contain no account state. Groups requiring a final state must decode every
-// state at its own version and match its input ID, type and sequence to
-// the recorded input and its account and strategy to the run's first
-// state before append (§§1, 2, 4). This does not enforce §1's exactly-one rule.
+// state at its own version. Its input ID, type and sequence must match
+// the recorded input, and its envelope ID must use that sequence in
+// decimal. Its account and strategy must match the run's first state
+// (§§1, 2, 4). This does not enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
 		return nil
@@ -74,6 +75,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 	if referenceErr != nil {
 		problems = append(problems, referenceErr)
 	}
+	wantStateID := fmt.Sprintf("account-state:%d", in.Sequence)
 	for i, entry := range group[1:] {
 		d := entry.Envelope
 		if d.Type != event.AccountStateEventType {
@@ -97,6 +99,9 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		}
 		if state.InputSequence != in.Sequence {
 			problems = append(problems, mismatch("input sequence"))
+		}
+		if d.ID != wantStateID {
+			problems = append(problems, mismatch("state ID"))
 		}
 		if referenceErr != nil {
 			continue
