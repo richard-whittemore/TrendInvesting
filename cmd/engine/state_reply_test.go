@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -13,6 +14,36 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
+
+// TestCommittedReplyRejectsInvalidStateProjection checks that removing the
+// trailing state never hides an earlier state or yields a zero or wrapped
+// decision sequence (ADR 0030 §1).
+func TestCommittedReplyRejectsInvalidStateProjection(t *testing.T) {
+	in := adapterInput(t, "input", 4, flexHash)
+	decision := func(seq uint64) event.Envelope {
+		return event.Envelope{Type: event.OrderReleasedEventType, Sequence: seq}
+	}
+	state := func(seq uint64) event.Envelope {
+		return event.Envelope{Type: event.AccountStateEventType, Sequence: seq}
+	}
+	for _, tc := range []struct {
+		name      string
+		decisions []event.Envelope
+	}{
+		{"sequence equal", []event.Envelope{decision(2), state(3)}},
+		{"sequence below", []event.Envelope{decision(1), state(3)}},
+		{"state not last", []event.Envelope{state(3), decision(4)}},
+		{"two states", []event.Envelope{state(3), state(4)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := journal.Committed{Input: in, Decisions: tc.decisions, WritesAccountState: true, AccountStatesBefore: 2}
+			reply, err := committedReply(group, in, true, in.StrategyVersion, in.ConfigurationHash)
+			if err == nil || !reflect.DeepEqual(reply, event.Envelope{}) {
+				t.Fatalf("want error and no reply, got error %v and reply %q", err, reply.ID)
+			}
+		})
+	}
+}
 
 // TestStateReplyBytes pins the complete adapter frames independently of
 // both recorder settings (ADR 0030 §1 and §7 decision 2).
@@ -258,6 +289,12 @@ func momentumRelease(t *testing.T, p *replyPlan) {
 	}
 }
 
+// checkRelease matches releases to plans and checks their mode. Dry-run
+// Boost cancels each unsent release synthetically, while paper requests
+// sending without a synthetic cancel (ADR 0026 point 3, “Mode”, as amended
+// 2026-10-22, and docs/manual/engine.md, “What it does, step by step”).
+// From cash, 98% of $4,000 at $400 rounds toward zero to nine SPY shares
+// (docs/manual/boost.md, “The one order”).
 func (p *replyPlan) checkRelease(t *testing.T, out []event.Envelope) {
 	if len(out) < 3 || out[0].Type != event.TargetsDecidedEventType {
 		t.Fatal("missing target, plan or release")

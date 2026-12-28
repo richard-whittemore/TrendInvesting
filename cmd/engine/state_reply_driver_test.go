@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -402,11 +401,17 @@ func (q *replyProbe) direct(t *testing.T, o options, projection bool) [][]byte {
 }
 
 func (r *replyRun) hold(t *testing.T, req replyRequest, decide transport.Decider) (reply event.Envelope, cause error) {
-	bound := testWaitBound(t)
+	// Real I/O can stall both Wait and the bubble clock. Like go test's
+	// timeout, abort on the real clock without unwinding the test under a
+	// running recorder. Only the joined bubble may give the sink back.
+	name, bound := t.Name(), testWaitBound(t)
+	watchdog := time.AfterFunc(bound, func() {
+		panic(fmt.Sprintf("%s: timed out after %s waiting for Sync entry, release and decider return for %s", name, bound, req.sent.ID))
+	})
+	defer watchdog.Stop()
+	defer func() { r.sink.beforeSync = nil }()
 	synctest.Test(t, func(t *testing.T) {
 		release, returned := make(chan struct{}), make(chan struct{})
-		unblock := sync.OnceFunc(func() { close(release) })
-		defer unblock()
 		entered := false
 		r.sink.beforeSync = func() {
 			if r.sink.completed.Load() == req.at {
@@ -414,7 +419,6 @@ func (r *replyRun) hold(t *testing.T, req replyRequest, decide transport.Decider
 				<-release
 			}
 		}
-		defer func() { r.sink.beforeSync = nil }()
 		go func() { reply, cause = decide(t.Context(), req.sent); close(returned) }()
 		synctest.Wait()
 		if !entered || r.sink.completed.Load() != req.at {
@@ -425,12 +429,8 @@ func (r *replyRun) hold(t *testing.T, req replyRequest, decide transport.Decider
 			t.Error("returned before Sync")
 		default:
 		}
-		unblock()
-		select {
-		case <-returned:
-		case <-time.After(bound):
-			t.Fatal("no return after Sync")
-		}
+		close(release)
+		<-returned
 		if r.sink.completed.Load() != req.at+1 {
 			t.Fatal("target Sync did not complete")
 		}

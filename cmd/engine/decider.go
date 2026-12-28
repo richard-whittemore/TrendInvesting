@@ -763,11 +763,18 @@ func committedReply(committed journal.Committed, input event.Envelope, sent bool
 		// The current state's slot follows every survivor. Only earlier
 		// groups shifted their numbers, even on redelivery (ADR 0030 §1).
 		decisions = make([]event.Envelope, 0, len(committed.Decisions))
-		for _, d := range committed.Decisions {
-			if d.Type != event.AccountStateEventType {
-				d.Sequence -= committed.AccountStatesBefore
-				decisions = append(decisions, d)
+		for i, d := range committed.Decisions {
+			if d.Sequence <= committed.AccountStatesBefore {
+				return event.Envelope{}, fmt.Errorf("engine: input %s has decision sequence %d after %d earlier account states", input.ID, d.Sequence, committed.AccountStatesBefore)
 			}
+			if d.Type == event.AccountStateEventType {
+				if i != len(committed.Decisions)-1 {
+					return event.Envelope{}, fmt.Errorf("engine: account state at decision sequence %d is not last for input %s", d.Sequence, input.ID)
+				}
+				continue
+			}
+			d.Sequence -= committed.AccountStatesBefore
+			decisions = append(decisions, d)
 		}
 	}
 	return bundleDecisions(committed.Input, decisions, strategyVersion, configurationHash)
