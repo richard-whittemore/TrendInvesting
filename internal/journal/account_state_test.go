@@ -213,7 +213,8 @@ func buildState(t *testing.T, configID string, step stateStep, fail bool) (event
 				FillsThroughBasis: []event.StateFillReference{}, WindowFills: []event.StateFillReference{}})
 		}
 	} else {
-		p.PreviousStateID = new("account-state:2")
+		// The synthetic stream has one state per contiguous input after configuration (ADR 0030 §1).
+		p.PreviousStateID = new(fmt.Sprintf("account-state:%d", in.Sequence-1))
 	}
 	return stateEnvelope(t, in, fmt.Sprintf("account-state:%d", in.Sequence), event.AccountStateEventType, 1, p), nil
 }
@@ -1436,7 +1437,7 @@ func (source *stateRun) checkBadStamp(t *testing.T, steps []stateStep, index int
 // leaves the entire stamped group as live evidence. Neither advances
 // the log, and resume keeps only the prior groups (ADR 0030 §§1, 4).
 func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, fault stateFault, decisions []event.Envelope,
-	prior, surviving []journal.Entry, position int, diagnostic func(error, string) bool, want string) {
+	prior, surviving []journal.Entry, position int, diagnostic func(error, string) bool, want string, paths ...string) {
 	t.Helper()
 	last := len(steps) - 1
 	step := steps[last]
@@ -1493,7 +1494,10 @@ func (source *stateRun) checkRejectedEmissions(t *testing.T, steps []stateStep, 
 		}
 		r.checkRejectionEvidence(t, step, before, held, fault, matches)
 	}
-	for _, path := range []string{"recorder", "engine", "resume"} {
+	if len(paths) == 0 {
+		paths = []string{"recorder", "engine", "resume"}
+	}
+	for _, path := range paths {
 		t.Run(path, func(t *testing.T) { checkPath(t, path) })
 	}
 }
@@ -1871,6 +1875,17 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/invalid_fatal_group", checkInvalidFatalGroups)
 	t.Run("conclusion/stamp", checkStamps)
 	t.Run("conclusion/decode", checkStateDecoding)
+	t.Run("conclusion/history/configuration_id", checkConfigurationLink)
+	t.Run("conclusion/history/predecessor", checkPredecessor)
+	t.Run("conclusion/history/second_start", checkSecondStart)
+	t.Run("conclusion/history/first_with_predecessor", checkFirstWithPredecessor)
+	t.Run("conclusion/history/predecessor_on_resume", checkPredecessorOnResume)
+	t.Run("conclusion/report/foreign_mark", checkForeignMark)
+	t.Run("conclusion/report/false_application", checkFalseApplication)
+	t.Run("conclusion/report/false_refusal", checkFalseRefusal)
+	t.Run("conclusion/report/false_repeat", checkFalseRepeat)
+	t.Run("conclusion/report/repeated_control", checkRepeatedControl)
+	t.Run("conclusion/report/foreign_mark_on_resume", checkForeignMarkOnResume)
 	t.Run("conclusion/input", checkStateInputBinding)
 	t.Run("conclusion/input/state_id", checkStateID)
 	t.Run("conclusion/input/consistent_wrong_pair", checkConsistentWrongPair)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -36,6 +37,9 @@ type AccountStateWriter interface {
 // account and strategy for the first state, which anchors replacements
 // (§§1, 2, 4). Every state must come from target-weight and match the log
 // header's configuration hash and full strategy version (ADR 0016).
+// A start names the opening input and a replacement names the last
+// committed state. A report must agree with Apply and identify its own
+// mark on an ordinary refusal (ADR 0030 §§2–3).
 // This does not enforce §1's exactly-one rule.
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
 	if !r.writesAccountState {
@@ -78,6 +82,15 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		problems = append(problems, missingFinalState(in))
 	}
 	first, found, referenceErr := r.firstAccountState(in)
+	// Only a committed state can be a predecessor, including one that
+	// concluded an ordinary refusal (ADR 0030 §§2–3).
+	var previousID string
+	for _, entry := range slices.Backward(r.entries) {
+		if entry.Kind == KindDecision && entry.Envelope.Type == event.AccountStateEventType {
+			previousID = entry.Envelope.ID
+			break
+		}
+	}
 	account, strategy := first.AccountID, first.StrategyID
 	if referenceErr != nil {
 		problems = append(problems, referenceErr)
@@ -94,10 +107,11 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 				in.ID, in.Sequence, d.Type, i, err))
 			continue
 		}
-		mismatch := func(field string) error {
-			return fmt.Errorf("journal: event %s at input %d: %s at emission %d: %s mismatch",
-				in.ID, in.Sequence, d.Type, i, field)
+		problem := func(detail string) error {
+			return fmt.Errorf("journal: event %s at input %d: %s at emission %d: %s",
+				in.ID, in.Sequence, d.Type, i, detail)
 		}
+		mismatch := func(field string) error { return problem(field + " mismatch") }
 		if state.InputID != in.ID {
 			problems = append(problems, mismatch("input ID"))
 		}
@@ -133,6 +147,28 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 				continue
 			}
 			found = true
+		}
+		// Strict decoding requires either a start or a predecessor, and
+		// a refusal ID exactly for a refused report (ADR 0030 §2).
+		switch {
+		case previousID == "" && state.Start == nil:
+			problems = append(problems, problem("missing first start"))
+		case previousID != "" && state.Start != nil:
+			problems = append(problems, problem("second start"))
+		case state.Start != nil && state.Start.ConfigurationInputID != r.entries[0].Envelope.ID:
+			problems = append(problems, mismatch("configuration input ID"))
+		case state.PreviousStateID != nil && *state.PreviousStateID != previousID:
+			problems = append(problems, mismatch("predecessor"))
+		}
+		if report := state.Report; report != nil {
+			switch {
+			case applyErr == nil && report.Outcome == "refused":
+				problems = append(problems, problem("report claims refusal on success"))
+			case applyErr != nil && report.Outcome != "refused":
+				problems = append(problems, problem("report claims "+report.Outcome+" on refusal"))
+			case report.RefusalDecisionID != nil && *report.RefusalDecisionID != group[last].Envelope.ID:
+				problems = append(problems, mismatch("report refusal decision ID"))
+			}
 		}
 		if state.AccountID != account {
 			problems = append(problems, mismatch("account"))

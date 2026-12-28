@@ -1096,6 +1096,18 @@ state, it stops and identifies the current input, the original input,
 the record number, the decision ID and sequence, and the position within
 the original group. It never takes a replacement as a new reference.
 
+The first state must have a `start` and a null `previous_state_id`.
+Naming the configuration or `account-state:1` as its predecessor gives
+`missing first start`. The start must name the actual ID of the
+configuration input. Rebuilding the ID as `configuration:<hash>` gives
+`configuration input ID mismatch` if the engine used a different ID.
+
+Every later state must point to the last committed state. Starting
+again gives `second start`. If input 3 was an ordinary refusal, its
+state still counts. Input 4 must point to `account-state:3`, even if
+input 4 is also refused. Pointing to `account-state:2` gives
+`predecessor mismatch`.
+
 Every state must name `target-weight` as the source in its envelope.
 The recorder compares its configuration hash and full strategy version,
 including the build, with the header that opened the durable log.
@@ -1167,6 +1179,16 @@ reports both omissions. If a later decision fails to stamp, an account
 state at the end of the surviving prefix does not count as final.
 The recorder never adds a mark or turns the error into a processing failure.
 
+For a refused fill, order status report, retirement or clearance, the
+state's report must say `refused`. Claiming that the input was applied
+or repeated gives `report claims applied on refusal` or
+`report claims repeated on refusal`. The report must name the refusal
+mark immediately before the final state. Naming an earlier input's mark
+gives `report refusal decision ID mismatch`, even if the reasons match.
+After a successful `Apply`, a report that says `refused` gives
+`report claims refusal on success`. The handler decides whether a
+successful report was applied or repeated. The recorder accepts either.
+
 The durable recorder names the input and the unmet requirement if a
 required final state is missing, a state appears where none is allowed,
 the error names another input, or a required mark is missing, repeated,
@@ -1195,9 +1217,11 @@ reproduces the entire source, including that group.
 
 With the checks enabled, replay stops if a required state or mark is
 missing or a state appears where none is allowed, even if the source
-log has the same defect. An invalid stamp also stops replay, even if
-the source contains exactly the release and mark that survived the
-check. The new log and journal keep only the preceding
+log has the same defect. An exact replay of a wrong predecessor or a
+reference to an earlier refusal mark also stops with the same recording
+error and no `ResumeDivergenceError`. An invalid stamp also stops
+replay, even if the source contains exactly the release and mark that
+survived the check. The new log and journal keep only the preceding
 groups. The failing input causes no write or flush, and the source
 stays unchanged.
 
