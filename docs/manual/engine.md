@@ -1385,24 +1385,24 @@ restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
 journal. Across the whole recording it refuses any repeated or decreasing
-input sequence, any account state filed as an input, and any decision
-before the first input.
+input sequence, any account state or refusal mark filed as an input,
+and any decision before the first input.
 
-Each input starts a new group. Up to and including the requested group,
-the helper decodes each account state and refuses a second state or any
-other record after the state in the same group. A later valid state cannot
-hide an earlier state with an unsupported version. Python raises
-`ResolveRefused` with the file, record number and reason. It returns no
-state on refusal.
+Through the requested input, the configuration must stand alone at
+sequence 1. Every later group must end with exactly one version 1 account
+state. The helper checks the input ID, type, sequence and causation, as
+well as the state ID. The first state must name the opening configuration.
+Each replacement must name the preceding state.
 
-The helper's own version check refuses only a non-v1
-`strategy.account.state` payload. Existing recording and envelope checks
-still apply. The version allowlist for marks, other decisions, inputs,
-strategy, recording and envelope is left to the first restart reader
-that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
-The helper does not yet check that every group through the requested input
-has its required state, that marks agree with their groups, or that each
-state's input identity and predecessor match the recording.
+An ordinary refusal needs one matching version 1 mark immediately before
+the state. The report in that state must name the mark. A damaged,
+misplaced or duplicate mark blocks the read. A processing failure or a
+refusal that stops the run gives “state needs investigation” even if a
+state follows. Python raises `ResolveRefused` and returns no state.
+
+Existing recording and envelope checks still apply. The first restart
+reader still needs the full version allowlist
+([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
 
 ## Try it
 
