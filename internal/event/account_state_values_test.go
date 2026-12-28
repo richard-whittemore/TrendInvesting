@@ -484,6 +484,12 @@ func stateReplacementTests(t *testing.T, boost, momentum string) {
 	}
 }
 
+func stateLocalFill() string {
+	fill := stateAt(stateFill, "fill_id", `"a"`)
+	fill = stateAt(fill, "input_id", `"second"`)
+	return stateAt(fill, "input_sequence", "6")
+}
+
 func stateCurrentFill() string {
 	fill := stateAt(stateFill, "input_sequence", "9")
 	return stateAt(fill, "input_id", `"input"`)
@@ -499,7 +505,7 @@ func stateFillInputTests(t *testing.T, boost string) {
 	t.Run("values/fillInput/applied", func(t *testing.T) {
 		stateRoundTrip(t, current)
 		stateRoundTrip(t, stateAt(current, "report.execution_id", "null"))
-		earlier := stateAt(stateAt(stateFill, "fill_id", `"a"`), "input_id", `"second"`)
+		earlier := stateLocalFill()
 		stateRoundTrip(t, stateAt(current, "fills", "["+earlier+","+stateCurrentFill()+"]"))
 	})
 	t.Run("values/fillInput/empty", func(t *testing.T) {
@@ -533,7 +539,7 @@ func stateFillInputTests(t *testing.T, boost string) {
 
 // ADR 0030 §§2, 4 keep application order and scope identities to their run.
 func stateHistoryTests(t *testing.T, boost string) {
-	first := stateAt(stateAt(stateFill, "fill_id", `"a"`), "input_id", `"second"`)
+	first := stateLocalFill()
 	last := stateAt(stateFill, "input_sequence", "8")
 	twoFills := stateAt(strings.ReplaceAll(boost, stateHistory, "[]"), "fills", "["+first+","+last+"]")
 	for _, path := range []string{"book[0].window_fills", "book[0].fills_through_basis"} {
@@ -546,7 +552,7 @@ func stateHistoryTests(t *testing.T, boost string) {
 		t.Run("values/fillReference/"+path+"/local/current", func(t *testing.T) {
 			stateRoundTrip(t, stateAt(stateAppliedFill(boost), path, "["+matching+"]"))
 		})
-		earlier := stateAt(local, "fill_id", `"z"`)
+		earlier := stateAt(stateAt(local, "fill_id", `"z"`), "input_sequence", "7")
 		original := stateAt(earlier, "input_id", `"original"`)
 		t.Run("values/fillReference/"+path+"/local/appliedAsEarlier", func(t *testing.T) {
 			refuseBoth(t, stateAt(stateAppliedFill(boost), path, "["+earlier+"]"), path+"[0].input_id")
@@ -567,6 +573,13 @@ func stateHistoryTests(t *testing.T, boost string) {
 		otherFill := stateAt(twoFills, path, "["+local+","+stateAt(lastRef, "fill_id", `"q"`)+"]")
 		t.Run("values/fillReference/"+path+"/local/reusedInput", func(t *testing.T) {
 			refuseBoth(t, otherFill, path+"[1].fill_id")
+		})
+		reusedSequence := stateAt(otherFill, path+"[1].input_id", `"other"`)
+		t.Run("values/fillReference/"+path+"/local/reusedSequenceDifferentInput", func(t *testing.T) {
+			refuseBoth(t, reusedSequence, path+"[1].fill_id")
+		})
+		t.Run("values/fillReference/"+path+"/prior/reusedSequenceDifferentInput", func(t *testing.T) {
+			stateRoundTrip(t, stateAt(reusedSequence, path+"[1].follow_approval", stateOrigin))
 		})
 		differentSequence := stateAt(otherFill, path+"[1].input_sequence", "5")
 		t.Run("values/fillReference/"+path+"/local/reusedInputDifferentSequence", func(t *testing.T) {

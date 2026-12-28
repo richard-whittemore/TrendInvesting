@@ -32,7 +32,7 @@ const (
  "retired_count":0,"evidence":[{"kind":"plan","record_id":"plan"}],"waiting":{"alarm_time":"2000-01-01T00:00:00Z","qualifying_reading_followed":false}}`
 	statePosition     = `{"instrument_id":"x","quantity":1,"quantity_scale":0}`
 	statePriorFillRef = `{"account_id":"joint","fill_id":"z","input_id":"first","input_sequence":7,"follow_approval":` + stateOrigin + `}`
-	stateLocalFillRef = `{"account_id":"joint","fill_id":"a","input_id":"second","input_sequence":7,"follow_approval":null}`
+	stateLocalFillRef = `{"account_id":"joint","fill_id":"a","input_id":"second","input_sequence":6,"follow_approval":null}`
 	stateHistory      = "[" + statePriorFillRef + "," + stateLocalFillRef + "]"
 	stateBook         = `{"basis":"daily","source_id":"source","source_sequence":7,"cutoff":"2000-01-01T00:00:00Z","currency":"USD","positions":[` + statePosition + `],
  "snapshot_id":"snapshot","reconciliation_input_id":"recon","total_cash_read":true,"total_cash":0,"settled_cash":null,

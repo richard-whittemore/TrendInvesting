@@ -1378,6 +1378,13 @@ even when its payload and hash match
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.
 
+The v1 codec checks both cash histories, `window_fills` and
+`fills_through_basis`, against the state's `fills` list. A history may
+refer to an unchanged fill absent from that list. Within the same run,
+that reference cannot reuse a listed fill's input ID or sequence number,
+even if the other field differs. A reference linked by `follow_approval`
+uses the earlier run's numbering (ADR 0030 §2).
+
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
 `adapter/ibkr/tests/account_state.py`. Both are test-only. Neither is used to
