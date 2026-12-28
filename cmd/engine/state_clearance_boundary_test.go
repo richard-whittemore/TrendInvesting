@@ -19,17 +19,19 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
-// An ambiguous clearance after a paper Boost release never reaches Apply,
-// with the writer off and on. Over the socket, under the configured
-// adapter's name, the identity check refuses it before lookup or inbox
-// delivery. In the operator inbox, a repeated payload field stops the
-// delivery at that file, before the waiting adapter request is applied.
+// A clearance after a paper Boost release that would be ambiguous never
+// reaches Apply, with the writer off and on. Over the socket, under the
+// configured adapter's name, the identity check refuses every clearance
+// before lookup or inbox delivery, a clean one exactly as one that repeats
+// a key, so the socket admits no ambiguous clearance. In the operator
+// inbox, a repeated top-level payload field stops the delivery at that
+// file, before the waiting adapter request is applied.
 // Either way nothing is recorded, nothing pending is delivered or noted,
 // and the log reads clean to its previous commit (ADR 0025 point 3;
 // ADR 0027, "How it is read"; ADR 0030 §§1, 3; docs/manual/operator.md,
 // "The operator inbox").
 func TestStateClearanceBoundary(t *testing.T) {
-	for _, route := range []string{"socket", "inbox"} {
+	for _, route := range []string{"socket", "socket-clean", "inbox"} {
 		t.Run(route, func(t *testing.T) {
 			c, o := fsReleased(t, "boost", false)
 			at := c.last().EventTime.Add(time.Minute)
@@ -44,15 +46,17 @@ func TestStateClearanceBoundary(t *testing.T) {
 			waiting := c.next(t)
 			c.control(t, append(c.inputs[:len(c.inputs):len(c.inputs)], waiting))
 			b := &clearanceBoundary{fsCase: c, route: route, waiting: waiting}
-			if route == "socket" {
+			if route != "inbox" {
 				in := cleared.Envelope(c.last().Sequence+1, c.comp.strategyVersion, c.comp.configurationHash)
 				in.ID, in.Source = "cleared:socket", c.comp.adapter
 				raw := string(in.Payload)
 				if strings.Count(raw, `"account_id":`) != 1 {
 					t.Fatal("wrong clean clearance")
 				}
-				in.Payload = []byte(strings.Replace(raw, "{", `{"account_id":"other-account",`, 1))
-				in.PayloadHash = event.HashPayload(in.Payload)
+				if route == "socket" {
+					in.Payload = []byte(strings.Replace(raw, "{", `{"account_id":"other-account",`, 1))
+					in.PayloadHash = event.HashPayload(in.Payload)
+				}
 				startCheck(t, in.Validate())
 				b.request = in
 				b.parts = []string{`engine: input "cleared:socket" of type "operator.rebalance.cleared" names source "` + c.comp.adapter +

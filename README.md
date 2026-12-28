@@ -102,9 +102,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   socket, a refused fill or snapshot gets one error reply and the run stops
   with no clean stop marker. After the refusal, the still-open guard answers
   every request, even the earlier one that released an order, with the stop.
-  An ambiguous clearance sent over the socket, or left in the operator
-  inbox, stops the run before it is applied: nothing is recorded or
-  delivered, and the log reads clean.
+  Over the socket, a clearance under the adapter's name is refused by
+  the identity check whether its payload is clean or repeats a key. In
+  the operator inbox, a clearance that repeats a top-level field cannot be
+  decoded. Either way the run stops before it is applied: nothing is
+  recorded or delivered, and the log reads clean. A nested repeat or a
+  key outside ASCII in an inbox clearance is not yet tested at this
+  boundary.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
