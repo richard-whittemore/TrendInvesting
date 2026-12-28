@@ -88,8 +88,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   In groups that need a final state, the recorder reads each account
   state using its recorded version and checks its original JSON bytes. It
   rejects repeated keys and missing required fields, even when their
-  value would be `null`. It stops the whole group if any state gives
-  a different input ID, type or sequence number from the recorded input.
+  value would be `null`. It stops the whole group if any state's input ID,
+  type, sequence number, event time or recording time differs from the
+  recorded input. Times must match to the nanosecond, regardless of offset.
   Each state envelope ID must also match `account-state:` followed by
   that input's decimal sequence number without leading zeros.
   The first state after configuration supplies the account and strategy
