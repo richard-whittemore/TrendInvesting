@@ -433,7 +433,7 @@ func (r *stateRun) checkState(t *testing.T, step stateStep, d event.Envelope, pr
 	p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
 	stateCheck(t, err)
 	if d.ID != fmt.Sprintf("account-state:%d", in.Sequence) || d.Type != event.AccountStateEventType || d.SchemaVersion != 1 ||
-		d.Source != "target-weight" || d.EventTime != in.EventTime || d.RecordedAt != in.RecordedAt ||
+		d.Source != "target-weight" || !d.EventTime.Equal(in.EventTime) || !d.RecordedAt.Equal(in.RecordedAt) ||
 		d.StrategyVersion != config.Input.StrategyVersion || d.ConfigurationHash != config.Input.ConfigurationHash ||
 		d.PayloadHash != event.HashPayload(d.Payload) || p.AccountID != "synthetic-boost" || p.StrategyID != "boost" ||
 		p.InputID != in.ID || p.InputType != in.Type || p.InputSequence != in.Sequence {
@@ -1821,6 +1821,8 @@ func TestStateRecording(t *testing.T) {
 	t.Run("conclusion/decode", checkStateDecoding)
 	t.Run("conclusion/input", checkStateInputBinding)
 	t.Run("conclusion/input/state_id", checkStateID)
+	t.Run("conclusion/input/consistent_wrong_pair", checkConsistentWrongPair)
+	t.Run("conclusion/input/time", checkStateInputTime)
 	t.Run("conclusion/run", checkStateRunIdentity)
 	t.Run("conclusion/run/exempt", checkExemptStateGroups)
 	t.Run("conclusion/missing_state/opening", checkStateOpening)

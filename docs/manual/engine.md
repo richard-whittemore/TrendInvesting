@@ -1035,8 +1035,10 @@ or repeated keys, at every depth. For example, when a dry run's `start`
 object has no accepted approval (`"approval_disposition": "dry"`), it
 must still include `"accepted_approval_id": null` exactly once.
 
-The recorder also stops if any state gives the wrong input ID, type
-or input sequence number. Each state envelope ID must be `account-state:`
+The recorder also stops if any state's input ID, type, sequence number,
+event time or recording time differs from the recorded input. Both times
+must match to the nanosecond. Different UTC offsets are fine when they
+represent the same instants. Each state envelope ID must be `account-state:`
 followed by the recorded input sequence in decimal, without leading zeros
 ([ADR 0030 §2](../adr/0030-engine-written-state.md#2-what-version-1-states)).
 For input 3, only `account-state:3` matches. An earlier state with
