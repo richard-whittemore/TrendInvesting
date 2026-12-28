@@ -90,6 +90,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   marker. The shutdown journal keeps the input and every decision up
   to the first one that fails its envelope check; a decision rejected
   for its content is kept.
+  Strategy tests send ambiguous payloads (a repeated key or a key outside
+  ASCII) for all six marked input types. Each is refused before counting
+  with one mark and no new account state. Its bytes stay intact and both
+  readers refuse the line.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any

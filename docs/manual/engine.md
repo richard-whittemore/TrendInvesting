@@ -1216,6 +1216,20 @@ carried it forward in the approval. A marked observation blocks both
 resume and a fresh start, even with a stated book. Follow the
 [stop instructions](restart.md#the-stop-sentence).
 
+Strategy tests also send an ambiguous payload after a good start, for
+Boost and Momentum, to a fill, order status, retirement, clearance,
+broker snapshot and reconciliation. The payload repeats a key, at the
+top or nested, or states a key outside ASCII. Fills also repeat
+`account_id` in other case or with an escape, and state the key outside
+ASCII as an escape on a paper buy. A reconciliation repeats a key inside
+its first position. Each case runs directly and through a durable
+recorder with the writer off and on. The engine refuses the input before
+counting it: no credit, no target state and exactly one version 1 mark
+with the exact reason. A fill or order status marks every earlier release
+as possibly named, and nothing else in the strategy changes. The log
+and journal keep the payload byte for byte, the earlier account states
+stay as they were, and both readers refuse the input line.
+
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
 refused or counted the input. The recorder uses the first processing
