@@ -800,7 +800,8 @@ class LoopTests(unittest.TestCase):
                 self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), input_id)
                 self.repeat_pending_side()
                 text = self.assert_start_refused_before_resume(loop, OutboxInvalid)
-                self.assertEqual(text, '{} states the field "side" twice in one object (input {})'.format(
+                self.assertEqual(text, '{} states the field "side" twice in one object (input {}); check it against IBKR before starting '
+                                 '(docs/manual/redelivery.md)'.format(
                     self.pending, relay_module._shown_id(input_id)))
                 self.assertNotIn("0000000", text)
 

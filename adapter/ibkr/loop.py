@@ -2685,7 +2685,7 @@ class AdapterLoop:
         try:
             json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
         except _StatedTwice as err:
-            raise OutboxInvalid("{} (input {})".format(
+            raise OutboxInvalid("{} (input {}); check it against IBKR before starting (docs/manual/redelivery.md)".format(
                 _stated_twice(self.pending.path, err), _shown_id(waiting["id"]))) from None
         self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"),
                                waiting.get("payload"), shown=_shown_pending_field)
