@@ -5,7 +5,7 @@
 # (docs/manual/alerts-and-dashboard.md, "Maintenance windows"; ADR 0019,
 # "Alerting"): the real ti-maintenance, the real OnFailure hook unit and the
 # real reporter unit, with the stand-in channels of inside-systemd.sh.
-# Needs its helpers: fail, pass, new_episode, fail_engine, wait_hook,
+# Needs its helpers: fail, pass, note, new_episode, fail_engine, wait_hook,
 # instances, run_of, ntfy_pages, pushover_pages, decoded_bodies.
 
 # bodies_since k: the decoded text of every message the stand-in channels took
@@ -14,107 +14,166 @@
 posts_count() { wc -l <"$probe/posts.bodies"; }
 bodies_since() { tail -n "+$(($1 + 1))" "$probe/posts.bodies" | python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()))'; }
 
-# weekday_session_clock reading: whether a New York reading (%u%H%M, from
-# ny_clock) falls Monday to Friday, 05:30 to 15:59, the hours in which a
-# trading day's session is near (docs/manual/alerts-and-dashboard.md, "Paging
-# invariant"). The shell keeps no holiday table, so this is only an upper
-# bound on session-near: a holiday is a weekday here and off-session to the
-# reporter.
-ny_clock() { TZ=America/New_York date +%u%H%M; }
-weekday_session_clock() {
-  local day=${1:0:1} hm=$((10#${1:1}))
-  test "$day" -ge 1 && test "$day" -le 5 && test "$hm" -ge 530 && test "$hm" -le 1559
+# report.SessionNear and Alert.Class (internal/report/paging.go and
+# docs/manual/alerts-and-dashboard.md, "Paging invariant"): 05:30 inclusive
+# to 16:00 exclusive New York time on NYSE trading days, even on early
+# closes. Judge the readings independently of the page. The rehearsal
+# container has this calendar under /adapter.
+ny_clock() { TZ=America/New_York date +%Y-%m-%dT%H:%M:%S%z; }
+engine_class() {
+  python3 - "${BASH_SOURCE[0]}" "$@" <<'PY'
+from datetime import datetime, time
+from pathlib import Path
+import re
+import runpy
+import sys
+
+calendar = runpy.run_path(str(Path(sys.argv[1]).resolve().parents[2] / "adapter/marketdata/nyse_calendar.py"))
+classes = set()
+for reading in sys.argv[2:]:
+    # A Go time.Time in JSON carries up to nine fractional digits; keep six.
+    reading = re.sub(r"(\.\d{6})\d+", r"\1", reading.replace("Z", "+00:00"))
+    at = datetime.fromisoformat(reading).astimezone(calendar["NEW_YORK"])
+    near = calendar["is_trading_day"](at.date()) and time(5, 30) <= at.time() < time(16)
+    classes.add("capital-safety" if near else "operational")
+print(classes.pop() if len(classes) == 1 else "retry")
+PY
 }
 
-# rehearse_maintenance_window: off-session, a unit that fails inside a window
-# and stays failed is recorded and pages once, at the firing after the window
-# closes (a release inside a window is exactly this: ti-release opens and
-# closes the window around its install, and deploy/rehearsal/inside.sh
-# rehearses that); while a session is near, the engine's failure inside a
-# window pages at once as capital-safety; a window that expires on its own
-# stops holding by itself.
+# Count issue creations separately from comments and closes (github_standin.py).
+github_issues() { awk '$0 == "POST /gh/repos/owner/repo/issues" {n++} END {print n+0}' "$probe/posts.github"; }
+
+# Each drill takes its own baseline before failing the unit.
+check_window_pages() {
+  local delta=$1 ntfy push issues
+  ntfy=$(ntfy_pages)
+  push=$(pushover_pages)
+  issues=$(github_issues)
+  { test "$ntfy" = "$((ntfy0 + delta))" && test "$push" = "$((push0 + delta))" && test "$issues" = "$((issues0 + delta))"; } ||
+    fail "$2: expected $delta new page(s) per channel (ntfy $ntfy from $ntfy0, Pushover $push from $push0, GitHub issues $issues from $issues0)"
+}
+
+# cmd/reporter/maintenance.go, holdAlert: the value dates the decision.
+# The timestamp in the key is the window's end.
+held_at() {
+  python3 - "$reports/unit-failures.json" "$1" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as record:
+    for key, at in json.load(record).get("sent", {}).items():
+        if key.startswith("held:") and key.endswith("|" + sys.argv[2]):
+            print(at)
+PY
+}
+
+# With TI_ESCALATE_AFTER=0 both classes reach Pushover. Check the class on
+# the receipt (cmd/reporter/receipts.go, keepReceipt) for this very run.
+check_window_delivery() {
+  local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json
+  check_window_pages 1 "$unit delivery"
+  bodies_since "$posts0" | grep -Fq "$unit failed" || fail "the page does not name $unit"
+  grep -Fq ":$class|$key\"" "$record" || fail "missing $class receipt for $key"
+  grep -Fq "\"github-issues|$key\"" "$record" || fail "no GitHub issue recorded for $key"
+  ! grep -q '"held:' "$record" || fail "a hold remains after paging $key"
+}
+
 rehearse_maintenance_window() {
-  local marker=/run/ti-maintenance/maintenance.json n push0 ntfy0 posts0 clock0 clock1 clock2
   /deploy/release.sh --install >/dev/null || fail "release.sh --install failed"
   test -x /usr/local/sbin/ti-maintenance || fail "release.sh --install did not install ti-maintenance"
-  rehearse_data_hold
-
-  # A window opened by the owner (root), read by the hook and the reporter as
-  # ti-trader, with no permission changed on any other directory.
   new_episode
-  n=$(($(instances) + 1))
-  ntfy0=$(ntfy_pages)
-  push0=$(pushover_pages)
-  posts0=$(posts_count)
-  ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
-  runuser -u ti-trader -- test -r "$marker" || fail "the reporter's user cannot read the window's marker"
-  ti-maintenance status | grep -q 'maintenance window open until' || fail "ti-maintenance status does not show the window"
+  rehearse_data_hold
+  rehearse_engine_window
+  rehearse_window_expiry
+}
 
-  # The engine fails inside the window. Which of two outcomes is right
-  # depends on the hour (docs/manual/alerts-and-dashboard.md, the
-  # `<host>: <unit> failed` row: capital-safety for the engine, adapter and
-  # Gateway services while a session is near; "Maintenance windows":
-  # capital-safety takes precedence over maintenance), and every unit the
-  # reporter monitors is one of those, so the step takes its branch from what
-  # the hook decided: off-session it records the failure and pages no one;
-  # while a session is near it pages each channel at once. The New York clock
-  # either side of the failure checks one way only: a page with neither
-  # reading on a weekday 05:30-15:59 is an operational failure paged inside a
-  # window, the bug this step guards; a hold is accepted whatever the clock
-  # says, since a holiday is off-session to the reporter but a weekday here.
-  clock0=$(ny_clock)
-  fail_engine
-  wait_hook "$n"
-  clock1=$(ny_clock)
-  if test "$(ntfy_pages)" != "$ntfy0" || test "$(pushover_pages)" != "$push0"; then
-    weekday_session_clock "$clock0" || weekday_session_clock "$clock1" ||
-      fail "the failed unit's hook paged inside a window off-session (New York $clock0 to $clock1, %u%H%M)"
-    { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } ||
-      fail "the engine's failure inside a window while a session is near did not page each channel once (ntfy $(ntfy_pages) from $ntfy0, Pushover $(pushover_pages) from $push0)"
-    bodies_since "$posts0" | grep -q "$engine failed" || fail "the page inside the window does not name $engine"
-    ! grep -q 'held:' "$reports/unit-failures.json" 2>/dev/null || fail "the hook paged and also recorded a hold: $(cat "$reports/unit-failures.json")"
-    # A reporter firing inside the window finds the failure already paged and does not page it again.
-    systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
-    { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } || fail "the reporter paged the engine's failure again inside a window"
+# "Maintenance windows" in docs/manual/alerts-and-dashboard.md: capital-safety
+# pages at once. A still-failed operational unit pages at the first firing
+# after the window closes. If a decision straddles a session boundary, repeat
+# with a fresh failure and fresh channel counts instead of guessing its class.
+rehearse_engine_window() {
+  local marker=/run/ti-maintenance/maintenance.json n push0 ntfy0 issues0 posts0
+  local attempt clock0 clock1 clock2 held key class
+  for attempt in 1 2; do
+    if test "$attempt" = 2; then
+      note "session boundary during the engine drill, retrying with a new failure"
+      new_episode
+    fi
+    n=$(($(instances) + 1))
+    ntfy0=$(ntfy_pages)
+    push0=$(pushover_pages)
+    issues0=$(github_issues)
+    posts0=$(posts_count)
+    ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
+    runuser -u ti-trader -- test -r "$marker" || fail "the reporter's user cannot read the window's marker"
+    ti-maintenance status | grep -q 'maintenance window open until' || fail "ti-maintenance status does not show the window"
+
+    clock0=$(ny_clock)
+    fail_engine
+    wait_hook "$n"
+    clock1=$(ny_clock)
+    key="unit-failed:$engine/$(run_of)"
+    held=$(held_at "$key") || fail "cannot read the engine hook's record"
+    class=$(engine_class "$clock0" ${held:+"$held"} "$clock1") || fail "NYSE calendar unavailable for $clock0 to $clock1"
+    case $class in
+      retry)
+        ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
+        continue ;;
+      capital-safety)
+        test -z "$held" || fail "the hook held $key at $held while a session was near"
+        check_window_delivery "$engine" "$key" "$class" ;;
+      operational)
+        check_window_pages 0 "off-session engine hook"
+        test -n "$held" || fail "the hook did not hold $key off-session" ;;
+      *) fail "unknown engine class: $class" ;;
+    esac
+
+    systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed"
+    clock2=$(ny_clock)
     ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
     test ! -e "$marker" || fail "ti-maintenance end left the marker"
-    pass "a session-near engine failure inside a window pages each channel at once, once, as capital-safety (docs/manual/alerts-and-dashboard.md, \"Maintenance windows\"); the hold itself is rehearsed off-session"
-    rehearse_window_expiry
-    return
-  fi
-  # Off-session: the hook paged no one and recorded the failure as held.
-  grep -q 'held:' "$reports/unit-failures.json" || fail "the hook did not record the failure with the window noted: $(cat "$reports/unit-failures.json")"
-  # A reporter firing inside the window still finds the unit failed and pages
-  # no one, unless a session became near since the hold: then the firing
-  # releases it and pages at once ("Maintenance windows"), accepted only when
-  # the New York clock after the hold was not a weekday 05:30-15:59 and the
-  # clock after the firing is.
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
-  clock2=$(ny_clock)
-  if test "$(ntfy_pages)" != "$ntfy0" || test "$(pushover_pages)" != "$push0"; then
-    { ! weekday_session_clock "$clock1" && weekday_session_clock "$clock2"; } ||
-      fail "the hook held a failure while a session was near, or the reporter paged a failed unit inside a window off-session (New York $clock1 after the hold, $clock2 after the firing, %u%H%M)"
-    { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } ||
-      fail "the hold released as a session became near did not page each channel once (ntfy $(ntfy_pages) from $ntfy0, Pushover $(pushover_pages) from $push0)"
-    bodies_since "$posts0" | grep -q "$engine failed" || fail "the page at the hold's release does not name $engine"
-    ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
-    pass "a held engine failure is released and paged once, as capital-safety, by the first firing after a session became near (docs/manual/alerts-and-dashboard.md, \"Maintenance windows\")"
-    rehearse_window_expiry
-    return
-  fi
+    class=$(engine_class "$clock1" "$clock2") || fail "NYSE calendar unavailable for the reporter firing"
+    if test "$class" = retry; then continue; fi
+    if test "$class" = capital-safety; then
+      check_window_delivery "$engine" "$key" "$class"
+      pass "a session-near engine failure pages each channel immediately and only once inside maintenance"
+      return
+    fi
 
-  # The window closes with the unit still failed: the next firing pages once.
-  ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
-  test ! -e "$marker" || fail "ti-maintenance end left the marker"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing after the window failed"
-  # Each channel takes the page, once, and the close sends no message of its own.
-  { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } ||
-    fail "the unit still failed at the window's close did not page each channel once (ntfy $(ntfy_pages) from $ntfy0, Pushover $(pushover_pages) from $push0)"
-  bodies_since "$posts0" | grep -q "$engine failed" || fail "the page at the window's close does not name $engine"
-  systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
-  { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } || fail "the unit paged again at the next firing"
-  pass "a unit that fails inside a window and stays failed is recorded, not paged, and pages once at the firing after the window closes"
-  rehearse_window_expiry
+    check_window_pages 0 "off-session reporter inside maintenance"
+    test -n "$(held_at "$key")" || fail "the reporter lost the hold on $key"
+    systemctl start ti-reporter@boost.service || fail "the reporter's firing after the window failed"
+    class=$(engine_class "$clock2" "$(ny_clock)") || fail "NYSE calendar unavailable at the window's close"
+    if test "$class" = retry; then continue; fi
+    check_window_delivery "$engine" "$key" "$class"
+    systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
+    check_window_pages 1 "second firing after the window"
+    pass "an off-session engine failure stays held until the first firing after maintenance and pages once"
+    return
+  done
+  fail "could not rehearse the engine failure with a stable NYSE session classification"
+}
+
+# The hook is a oneshot. ExecStartPre records its start, and only inactive
+# with a successful result confirms it finished (deploy/systemd/ti-unit-failed@.service).
+wait_data_hook() {
+  local before=$1 unit=$2 state result deadline=$((SECONDS + 15))
+  for _ in $(seq 150); do
+    if test "$(instances)" -gt "$before"; then
+      state=$(systemctl show -p ActiveState --value "$unit") || fail "cannot query $unit state"
+      case $state in
+        inactive)
+          result=$(systemctl show -p Result --value "$unit") || fail "cannot query $unit result"
+          test "$result" = success || fail "$unit finished with Result=$result"
+          if (( SECONDS < deadline )); then return; fi ;;
+        activating|deactivating) ;;
+        *) fail "$unit has unexpected ActiveState=$state" ;;
+      esac
+    fi
+    if (( SECONDS >= deadline )); then break; fi
+    sleep 0.1
+  done
+  fail "$unit did not complete within 15 seconds"
 }
 
 # rehearse_data_hold: the data job's failure is operational at every hour
@@ -124,7 +183,7 @@ rehearse_maintenance_window() {
 # unit's OnFailure= line, as in inside-systemd.sh; the real unit is put back
 # and the record cleared afterwards.
 rehearse_data_hold() {
-  local data_hook=ti-unit-failed@ti-data.service.service ondata before push0 ntfy0
+  local data_hook=ti-unit-failed@ti-data.service.service ondata before push0 ntfy0 issues0 posts0 key
   ondata=$(grep -x 'OnFailure=.*' /deploy/systemd/ti-data.service) || fail "the data job's unit names no OnFailure="
   cat >/etc/systemd/system/ti-data.service <<UNIT
 [Unit]
@@ -136,26 +195,28 @@ Type=oneshot
 ExecStart=/bin/sh -c 'echo "ti-data: HTTP 403 for session 2026-10-23, marker-W" >&2; exit 1'
 UNIT
   systemctl daemon-reload
-  rm -f "$reports/unit-failures.json"
   before=$(instances)
   ntfy0=$(ntfy_pages)
   push0=$(pushover_pages)
+  issues0=$(github_issues)
+  posts0=$(posts_count)
   ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
   systemctl start ti-data.service 2>/dev/null && fail "the stand-in data job did not fail"
-  for _ in $(seq 150); do
-    if test "$(instances)" -gt "$before" && test "$(systemctl show -p ActiveState --value "$data_hook")" != activating; then break; fi
-    sleep 0.1
-  done
-  test "$(instances)" -gt "$before" || fail "systemd did not start $data_hook when ti-data failed inside a window"
-  { test "$(ntfy_pages)" = "$ntfy0" && test "$(pushover_pages)" = "$push0"; } || fail "the data job's hook paged inside a window"
-  grep -qE 'held:[^"|]*\|unit-failed:ti-data\.service/' "$reports/unit-failures.json" ||
-    fail "the data job's hook did not record its failure as held: $(cat "$reports/unit-failures.json" 2>/dev/null)"
+  wait_data_hook "$before" "$data_hook"
+  key="unit-failed:ti-data.service/$(systemctl show -p InvocationID --value ti-data.service)"
+  check_window_pages 0 "data hook inside maintenance"
+  test -n "$(held_at "$key")" || fail "the hook did not hold $key"
+  systemctl start ti-reporter@boost.service || fail "the reporter's firing with the data job failed"
+  check_window_pages 0 "reporter with the failed data job inside maintenance"
+  test -n "$(held_at "$key")" || fail "the reporter lost the hold on $key"
   ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
+  systemctl start ti-reporter@boost.service || fail "the reporter's firing after the data window failed"
+  check_window_delivery ti-data.service "$key" operational
   systemctl reset-failed ti-data.service
   cp /deploy/systemd/ti-data.service /etc/systemd/system/ti-data.service
   rm -f "$reports/unit-failures.json"
   systemctl daemon-reload
-  pass "a data job that fails inside a window is recorded as held and pages no one, at any hour"
+  pass "the hook and reporter hold a failed data job at any hour and page each channel once after maintenance"
 }
 
 # rehearse_window_expiry: a window that expires on its own: nobody ends it,
