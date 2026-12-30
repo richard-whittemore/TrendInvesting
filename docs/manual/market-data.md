@@ -2385,14 +2385,12 @@ Choose between them only with help.
   resumes a batch or asks for a pending input again, the adapter holds every
   saved input's own field names and its envelope's, whatever its type, and
   the nested fields of every saved bar, session close and other data-job
-  input, to the same field-name rule as a stream line. An exact repeat
-  anywhere in the pending input, the outbox or a staged line stops the
-  adapter earlier. That file's reader reports “states the field ... twice
-  in one object” even for `close` and `\u0063lose`
-  ([IBKR adapter](ibkr-adapter.md)). The field-name check here catches
-  only names that repeat under the engine's case-insensitive match
-  (`close` and `CLOSE`), broken escapes and characters too new for the
-  adapter's Python. The stream check reads the input's type
+  input, to the same field-name
+  rule as a stream line (above: no field stated twice, whether spelled
+  exactly alike, written with an escape such as `\u0063lose`, or matched
+  only by the engine's case-insensitive match; no broken escape; no
+  character too new for its Python). It reads every field each input
+  states, so an exact repeat is refused too, and it reads the input's type
   as the engine does, whatever its case (`TYPE` is the type; a pending
   input that states its type only in another case is stopped first by the
   margin check, as one that cannot be classified: [the IBKR

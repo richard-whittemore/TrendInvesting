@@ -231,9 +231,10 @@ that the lock path still names the file it locked. If the lock disappeared
 or changed, the command releases it and refuses. Keep the adapter stopped
 and check the adapter's folder. Never remove the lock file.
 
-The adapter and each owner command that reads the pending input refuse
-it if any object repeats a field, even inside the payload or with
-identical values.
+Each owner command that reads the pending input refuses it if any
+object repeats a field, even inside the payload or with identical
+values. The adapter's own start read keeps its rules ([IBKR
+adapter](ibkr-adapter.md), "What can go wrong").
 `resolve --run-ended` checks the pending input again before recording
 the settlement. A replacement or a change to the input at this check
 stops the command without changing anything.

@@ -1018,7 +1018,7 @@ class PendingInput:
 
     def load_for_owner(self, inspected):
         """Read only the input _lock_for_owner saw (docs/manual/redelivery.md, "Who runs the commands")."""
-        return self._read_for_owner(self.path, "pending file", inspected, self._read_input)
+        return self._read_for_owner(self.path, "pending file", inspected, self._read_input_strict)
 
     def _read_for_owner(self, path, what, inspected, read):
         """Read the file inspected before locking (docs/manual/redelivery.md, "Who runs the commands")."""
@@ -1038,6 +1038,19 @@ class PendingInput:
                 what, path, err)) from err
 
     def _read_input(self, f):
+        try:
+            return json.load(f, parse_float=_stated_float)
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
+
+    def _read_input_strict(self, f):
+        """The owner commands' read: also refuses a field stated twice at any depth.
+
+        An owner command settles only an input it can read one way
+        (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+        AGENTS.md rule 5). The adapter's own start read keeps its own rules
+        (docs/manual/ibkr-adapter.md, "What can go wrong").
+        """
         try:
             return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float)
         except _StatedTwice as err:

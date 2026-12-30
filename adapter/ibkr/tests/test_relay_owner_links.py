@@ -197,8 +197,9 @@ class OwnerLinkTests(unittest.TestCase):
                     relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
                 self.assertEqual(self.pending.run_ended(), [])
                 self.assertEqual(Path(self.pending.path).read_text(), data)
-                with self.assertRaises(relay.OutboxInvalid):
-                    self.pending.load()
+                # Only the owner commands read strictly; the adapter's own
+                # read keeps its start rules (docs/manual/ibkr-adapter.md).
+                self.assertIsInstance(self.pending.load(), dict)
 
     def queued_retirement(self):
         original, journal = self.earlier_input_and_fresh_log()
