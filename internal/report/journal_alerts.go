@@ -65,18 +65,28 @@ type journalReports struct {
 // a reconciliation result as an input. Only an engine decision can settle a
 // pending cash read or raise a reconciliation alert (ADR 0019, "Alerting").
 func RefuseInputReconciliation[T journal.Entry | journal.Record](records []T) error {
-	for i := range records {
-		var kind string
-		var envelope *event.Envelope
-		switch rs := any(records).(type) {
-		case []journal.Entry:
-			kind, envelope = rs[i].Kind, &rs[i].Envelope
-		case []journal.Record:
-			kind, envelope = rs[i].Kind, &rs[i].Envelope
-		}
+	refuse := func(kind string, envelope *event.Envelope) error {
 		if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
 			return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
 		}
+		return nil
+	}
+	switch rs := any(records).(type) {
+	case []journal.Entry:
+		for i := range rs {
+			if err := refuse(rs[i].Kind, &rs[i].Envelope); err != nil {
+				return err
+			}
+		}
+	case []journal.Record:
+		for i := range rs {
+			if err := refuse(rs[i].Kind, &rs[i].Envelope); err != nil {
+				return err
+			}
+		}
+	default:
+		// Fails closed: a record shape this check cannot read is refused.
+		return fmt.Errorf("report: cannot check records of type %T", records)
 	}
 	return nil
 }
