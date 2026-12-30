@@ -6,6 +6,7 @@ check stays the cross-check). Every statement here is synthetic: a made-up
 account, amounts and IDs, never a real statement. No network: the Flex Web
 Service is a fake that answers from the files in testdata/flex.
 """
+import errno
 import fcntl
 import os
 import http.server
@@ -401,6 +402,8 @@ class ReadOnceHarness(unittest.TestCase):
 
 
 class AccountCapabilitiesTests(ReadOnceHarness):
+    EARLIER = b'{"capability": "Cash", "checked_at": "2027-01-14T10:30:00Z", "state": "present"}\n'
+
     @property
     def observation(self):
         return Path(str(self.ledger) + ".account-capabilities.json")
@@ -475,8 +478,10 @@ class AccountCapabilitiesTests(ReadOnceHarness):
     def required_files(self, folder):
         return {p.name: p.read_bytes() for p in folder.iterdir() if p.name != self.observation.name}
 
-    def full_read(self, folder, now=lambda: ExecutionsTests.MORNING, err=None):
+    def full_read(self, folder, now=lambda: ExecutionsTests.MORNING, err=None, previous=None):
         folder.mkdir()
+        if previous is not None:
+            (folder / self.observation.name).write_bytes(previous)
         service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
         out = err if err is not None else io.StringIO()
         result = flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name),
@@ -523,26 +528,60 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         self.assertEqual(reading, baseline)
 
     def test_a_partial_write_leaves_no_temp_file_and_changes_no_other_byte_or_result(self):
+        self.assert_disk_full(None)
+
+    def test_disk_full_preserves_the_previous_observation(self):
+        self.assert_disk_full(self.EARLIER)
+
+    def assert_disk_full(self, previous):
         baseline = self.baseline()
         folder = self.dir / "failed"
+        observation = folder / self.observation.name
+        tmp = str(observation) + ".tmp"
         partial = []
 
         def disk_full(path, *args, **kwargs):
             stream = open(path, *args, **kwargs)
-            if path == str(folder / self.observation.name) + ".tmp":
+            if path in (tmp, str(observation)):
                 write = stream.write
 
                 def fail(text):
                     partial.append(write(text[:5]))
-                    raise OSError("disk full " + ACCOUNT)
+                    raise OSError(errno.ENOSPC, "disk full " + ACCOUNT)
 
                 stream.write = fail
             return stream
 
         with unittest.mock.patch.object(flex, "open", disk_full, create=True):
-            reading, lines = self.full_read(folder)
+            reading, lines = self.full_read(folder, previous=previous)
         self.assertEqual(partial, [5])
-        self.assertFalse((folder / self.observation.name).exists())
+        if previous is None:
+            self.assertFalse(os.path.lexists(observation))
+        else:
+            self.assertEqual(observation.read_bytes(), previous)
+        self.assertFalse(os.path.lexists(tmp))
+        self.assertEqual(reading, baseline)
+        self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
+
+    def test_failed_replace_preserves_the_previous_observation(self):
+        baseline = self.baseline()
+        folder = self.dir / "failed"
+        observation = folder / self.observation.name
+        tmp = str(observation) + ".tmp"
+        replace = os.replace
+        attempts = []
+
+        def fail_replace(src, dst):
+            if dst == str(observation):
+                attempts.append(src)
+                raise OSError(errno.EIO, "cannot replace " + ACCOUNT)
+            replace(src, dst)
+
+        with unittest.mock.patch.object(flex.os, "replace", fail_replace):
+            reading, lines = self.full_read(folder, previous=self.EARLIER)
+        self.assertEqual(observation.read_bytes(), self.EARLIER)
+        self.assertEqual(attempts, [tmp])
+        self.assertFalse(os.path.lexists(tmp))
         self.assertEqual(reading, baseline)
         self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
 
@@ -570,6 +609,43 @@ class AccountCapabilitiesTests(ReadOnceHarness):
                     self.assertFalse(os.path.lexists(tmp))
                 finally:
                     tmp.unlink(missing_ok=True)
+
+    def test_a_link_planted_after_unlink_cannot_redirect_the_observation(self):
+        self.assert_planted_link_refused(os.symlink, ([errno.EEXIST], [errno.ELOOP]))
+
+    def test_a_hard_link_planted_after_unlink_cannot_redirect_the_observation(self):
+        # Only exclusive creation refuses a hard link; no-follow alone opens it.
+        self.assert_planted_link_refused(os.link, ([errno.EEXIST],))
+
+    def assert_planted_link_refused(self, plant, allowed):
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        before = self.observation.read_bytes()
+        tmp = Path(str(self.observation) + ".tmp")
+        tmp.write_bytes(b"stale")
+        target = self.dir / "target"
+        target.write_bytes(b"unchanged")
+        errors = []
+
+        def plant_before_open(path, *args, **kwargs):
+            if path != str(tmp):
+                return open(path, *args, **kwargs)
+            plant(target, tmp)
+            try:
+                return open(path, *args, **kwargs)
+            except OSError as exc:
+                errors.append(exc.errno)
+                raise
+
+        self.out = io.StringIO()
+        service = FakeFlex(statements=(self.activity(self.information("Margin")),))
+        with unittest.mock.patch.object(flex, "open", plant_before_open, create=True):
+            self.assertTrue(self.read(service), self.out.getvalue())
+        self.assertEqual(target.read_bytes(), b"unchanged")
+        self.assertEqual(self.observation.read_bytes(), before)
+        self.assertFalse(os.path.lexists(tmp))
+        self.assertIn(errors, allowed)
+        lines = [line for line in self.out.getvalue().splitlines() if "account capabilities" in line]
+        self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
 
     def test_directory_sync_failure_reports_unconfirmed_recording_after_replacement(self):
         baseline = self.baseline()
@@ -623,8 +699,7 @@ class AccountCapabilitiesTests(ReadOnceHarness):
             self.full_read(self.dir / "stop", err=RejectObservation())
 
     def assert_crash_skips_observation(self, failure, error, closing_pattern):
-        earlier = b'{"capability": "Cash", "checked_at": "2027-01-14T10:30:00Z", "state": "present"}\n'
-        for before in (None, earlier):
+        for before in (None, self.EARLIER):
             with self.subTest(previous=before is not None):
                 if before is not None:
                     self.observation.write_bytes(before)
@@ -2167,9 +2242,9 @@ class ExecutionsTests(ReadOnceHarness):
         order = []
         real = flex._write_whole
 
-        def watched(path, text):
+        def watched(path, text, **kwargs):
             order.append(Path(path).name)
-            real(path, text)
+            real(path, text, **kwargs)
         with unittest.mock.patch.object(flex, "_write_whole", watched):
             self.read_trades()
         self.assertEqual(order[:2], [flex.EXECUTIONS_NAME, self.ledger.name + flex.STATUS_SUFFIX])

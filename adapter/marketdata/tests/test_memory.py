@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from marketdata import __main__ as cli
-from marketdata import encode, history, nyse_calendar, record, sectors
+from marketdata import encode, history, massive, nyse_calendar, record, sectors
 from marketdata.tests.test_marketdata import NOW, make_client, midnight_ms
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_tidata import BASE, Job, after_settle, spy
@@ -558,6 +558,58 @@ def traced(call):
         tracemalloc.stop()
 
 
+# Fetch through write (manual, Market data, "Memory the data job needs").
+# The runs peaked at 189.52 MB (plain) and 189.50 MB (one 429) for 390,000
+# synthetic dividends. The parsed
+# rows of all pages stay in memory until the write, so the peak grows with
+# the answer. About 40% headroom pins that cost while catching another
+# whole parsed copy. A retry may add at most about one page (189.52 MB / 20).
+ACQUISITION_PAGES = 20
+DIVIDENDS_PER_PAGE = 19500
+ACQUISITION_BUDGET = 256 * 1024 * 1024
+RETRY_ALLOWANCE = 10 * 1024 * 1024
+
+
+def acquisition_peak(retry):
+    # Build the fake server's queue before tracing. Each response is encoded
+    # by FakeOpener and parsed afresh by the client inside the measurement.
+    pages = [{"status": "OK", "results": []}]   # no splits
+    for i in range(ACQUISITION_PAGES):
+        day = (dt.date(2024, 4, 1) + dt.timedelta(days=36 * i)).isoformat()
+        rows = [{"id": "D{:02d}-{:05d}".format(i, n), "ticker": "X{:05d}".format(n),
+                 "ex_dividend_date": day, "cash_amount": 1, "currency": "USD", "frequency": 12}
+                for n in range(DIVIDENDS_PER_PAGE)]
+        page = {"status": "OK", "results": rows}
+        if i + 1 < ACQUISITION_PAGES:
+            page["next_url"] = massive.BASE + massive.DIVIDENDS + "?cursor=" + str(i + 1)
+        if retry and i == ACQUISITION_PAGES // 2:
+            pages.append(429)
+        pages.append(page)
+    client, opener, _ = make_client(*pages)
+    with tempfile.TemporaryDirectory() as d:
+        paths = []
+        peak = traced(lambda: paths.extend(history.record_actions(
+            client, dt.date(2024, 3, 28), dt.date(2026, 3, 27), d, now=lambda: NOW)))
+        size = os.path.getsize(paths[1])
+    return peak, size, [req.full_url for req in opener.requests[1:]]
+
+
+class AcquisitionMemoryTest(unittest.TestCase):
+    def test_acquiring_and_recording_paged_dividends_with_and_without_a_retry(self):
+        plain, size, urls = acquisition_peak(False)
+        retry, retried_size, retried_urls = acquisition_peak(True)
+        print("dividend acquisition peak {:.2f} MB, with one 429 {:.2f} MB for a {:.1f} MB recording".format(
+            plain / 1e6, retry / 1e6, size / 1e6))
+        self.assertEqual(len(urls), ACQUISITION_PAGES)
+        middle = ACQUISITION_PAGES // 2
+        self.assertEqual(retried_urls, urls[:middle + 1] + urls[middle:])
+        self.assertGreater(size, 48 * 1000 * 1000)
+        self.assertEqual(retried_size, size)
+        self.assertLess(plain, ACQUISITION_BUDGET)
+        self.assertLess(retry, ACQUISITION_BUDGET)
+        self.assertLess(retry - plain, RETRY_ALLOWANCE)
+
+
 class RecordedWindowCheckMemoryTest(unittest.TestCase):
     def test_a_rerun_checks_a_recorded_window_without_reading_it_whole(self):
         with tempfile.TemporaryDirectory() as d:
@@ -593,6 +645,72 @@ class RecordedWindowCheckMemoryTest(unittest.TestCase):
         print("a collision's window check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
         self.assertLess(peak, CHECK_ALLOWANCE, "collision check peak {:.1f} MB".format(peak / 1e6))
 
+
+# A grouped session a backfill finds recorded, on disk or written by another
+# job first, is checked a bar at a time, so its peak stays under
+# CHECK_ALLOWANCE whatever the recording's size (read whole, the parsed
+# record and the canonical text's copies peaked at several times the file).
+GROUPED_DAY = dt.date(2026, 3, 26)
+
+
+def grouped_session(bars):
+    ms = midnight_ms(GROUPED_DAY)
+    return {"kind": "grouped", "source": "massive", "session": GROUPED_DAY.isoformat(),
+            "fetched_at": "2026-03-26T21:05:00Z", "adjusted": False,
+            "bars": [{"T": "X{:06d}".format(n), "o": 10.0 + n, "h": 11.0 + n, "l": 9.0 + n, "c": 10.5 + n,
+                      "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": ms} for n in range(bars)]}
+
+
+class RecordedGroupedCheckMemoryTest(unittest.TestCase):
+    def test_a_backfill_checks_a_recorded_session_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, grouped_session(WRITE_ROWS))
+            size = os.path.getsize(path)
+            self.assertGreater(size, 20 * 1000 * 1000)
+            got = []
+            peak = traced(lambda: got.append(history.backfill(None, d, asof=GROUPED_DAY, sessions=1)))
+        self.assertEqual(got, [{"sessions": 1, "fetched": 0}])
+        print("a backfill's grouped check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "grouped check peak {:.1f} MB".format(peak / 1e6))
+
+    def test_a_session_another_job_records_first_is_checked_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            rec = grouped_session(WRITE_ROWS)
+            client, _, _ = make_client({"status": "OK", "adjusted": False, "resultsCount": 1,
+                                        "results": rec["bars"][:1]})
+            fetch = client.grouped
+
+            def racing_fetch(session):
+                body = fetch(session)
+                record.write(d, rec)   # the other job's recording lands first
+                rec["bars"].clear()
+                return body
+            client.grouped = racing_fetch
+            got = []
+            peak = traced(lambda: got.append(history.backfill(client, d, asof=GROUPED_DAY, sessions=1,
+                                                              now=lambda: NOW)))
+            size = os.path.getsize(os.path.join(d, "grouped_2026-03-26.json"))
+        self.assertEqual(got, [{"sessions": 1, "fetched": 0}])
+        print("a collision's grouped check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "collision grouped check peak {:.1f} MB".format(peak / 1e6))
+
+
+# The nesting count that runs before every streamed check skips a string's characters without saving
+# state per character, so a string many CHUNKs long, plain or all escapes, costs no more than the chunks
+# of text it holds (a backtracking match over one chunk of a string peaked at several megabytes).
+DEPTH_CHECK_ALLOWANCE = 1024 * 1024
+
+
+class NestingCountMemoryTest(unittest.TestCase):
+    def test_a_long_string_is_counted_inside_the_chunk_bound(self):
+        for name, text in (("plain", "x" * (4 * record.CHUNK)), ("escapes", '"\\' * (2 * record.CHUNK))):
+            with self.subTest(string=name), tempfile.TemporaryDirectory() as d:
+                path = action_window(d, "dividends", [{"id": "D", "ticker": text}])
+                got = []
+                peak = traced(lambda: got.append(record.nested_deeper_than_stream_depth(path)))
+                self.assertEqual(got, [False])
+                print("nesting count over a {} string: {:.2f} MB".format(name, peak / 1e6))
+                self.assertLess(peak, DEPTH_CHECK_ALLOWANCE, "nesting count peak {:.1f} MB".format(peak / 1e6))
 
 if __name__ == "__main__":
     unittest.main()

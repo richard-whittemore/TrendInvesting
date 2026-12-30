@@ -961,8 +961,16 @@ one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
 0.5 MB (read whole, as before 2026-12-26, about 144 MB). The sectors job's
 rerun check of the screener recording is a row at a time too (the iShares
-recording is one text with no list of rows, so it is always read whole). Of
-the recordings checked a row at a time, only one that fails that check is
+recording is one text with no list of rows, so it is always read whole). A
+backfill that finds a session's grouped bars already recorded, on disk or
+written first by another job, checks them a bar at a time too: checking a
+synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
+148 MB). Before checking a row at a time, the job counts the nesting of
+objects and arrays in the recording's text, a chunk at a time. If any part
+nests more than 64 levels deep (a row or bar, another field, or a value that
+a repeated field name later replaces), the recording is not checked a row at
+a time at all: it is read whole once, so it is accepted or refused exactly
+as the whole read decides. Otherwise, only a recording that fails the row check is
 read whole, so it is accepted or refused exactly as before, with the same
 message. A valid recording not laid out as the job
 writes it is read whole once and accepted; it is read whole a second time
@@ -975,8 +983,16 @@ sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to
-about 1.1 GB at only 150 sessions. The budget is 100 MB for the job. The
-477 MB measured on the server on 2026-12-01 was before the job read those
+about 1.1 GB at only 150 sessions. The budget is 100 MB for the job.
+Fetching and recording 390,000 synthetic dividends (20 pages, 50.3 MB on
+disk) peaked above that budget at about 190 MB of Python memory because
+the job still holds all the parsed rows until the write and cannot yet save
+each page to disk as it arrives. Retrying the eleventh page after a 429
+gave the same peak, well within the extra page (10 MiB) the test allows.
+The peak grows with the answer, at about 3.7 times its size on disk, so
+fetching the server's two-year dividend recording (96 MB, above) would peak
+at roughly 350 MB of Python memory.
+The 477 MB measured on the server on 2026-12-01 was before the job read those
 recordings a row at a time. The batch jobs are still the kernel's first
 victims when memory runs out ([the
 server](server.md), "Memory"). If the server is short of memory anyway (the kernel's log,

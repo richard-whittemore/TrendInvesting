@@ -18,6 +18,7 @@ the installed file (a failed sync is NotDurable, whatever the removal did).
 import hashlib
 import json
 import os
+import re
 import tempfile
 
 from . import kinds
@@ -324,26 +325,72 @@ def iter_rows(path, header, key="rows"):
     header.update(fields)
 
 
+# Nesting of objects and arrays, counted in a recording's text from the document itself, beyond which
+# a check reads the recording whole (docs/manual/market-data.md, "Memory the data job needs").
+STREAM_DEPTH = 64
+_BRACKET = re.compile(r'[\[\]{}"]')
+_STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string saves no state per character
+
+
+def nested_deeper_than_stream_depth(path):
+    """Whether the text at ``path`` nests objects and arrays more than STREAM_DEPTH levels, anywhere: in a
+    row, in another field, or in a value a repeated key later replaces. Counted on the text, CHUNK
+    characters at a time, before anything is decoded, so no decoded value can hide a level. Text that is
+    not JSON is counted as far as it goes; the reader that follows refuses it."""
+    depth, in_string, text = 0, False, ""
+    with open(path) as f:
+        while True:
+            chunk = f.read(CHUNK)
+            if not chunk:
+                return False
+            text += chunk
+            pos = 0
+            while True:
+                while in_string:
+                    match = _STRING_STOP.search(text, pos)
+                    if match is None or match.group() == "\\" and match.end() == len(text):
+                        break
+                    pos = match.end() + (match.group() == "\\")   # a backslash and the character it escapes
+                    in_string = match.group() != '"'
+                if in_string:   # the string, or an escape in it, goes on in the next chunk
+                    pos = len(text) if match is None else match.start()
+                    break
+                match = _BRACKET.search(text, pos)
+                if match is None:
+                    pos = len(text)
+                    break
+                pos, char = match.end(), match.group()
+                if char == '"':
+                    in_string = True
+                elif char in "[{":
+                    depth += 1
+                    if depth > STREAM_DEPTH:
+                        return True
+                else:
+                    depth -= 1
+            text = text[pos:]
+
+
 def verify(path, key="rows"):
-    """Checks the recording at ``path`` against its digest, as read does, holding one row of its ``key`` list
-    and CHUNK characters, never the whole file: it accepts and refuses exactly what read does, with the same
+    """Checks the recording at ``path`` against its digest, normally holding one row of its ``key`` list
+    and CHUNK characters. It accepts and refuses exactly what read does, with the same
     exception and message. Used where a recording is checked and not used, as when a rerun or another job's
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
 
-    iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
-    Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
-    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. A valid
-    recording not laid out as write lays it out is read whole once, inside iter_rows, and accepted, except
-    one whose record comes first with its fields out of order and a rows list that is not empty: iter_rows
-    streams its rows, refuses it as Corrupt once it finds the order, and it is read whole once, here. A
-    recording is read whole a second time, here, only when the read inside iter_rows refuses it, it holds no
-    rows list, or its record is not an object. The second read follows the first once its exception is
-    dropped, so where iter_rows refused the peak is about one whole read; where a record in write's layout
-    has no rows list it is more, as iter_rows holds the other fields while it reads the file whole."""
-    refused = False
+    read decides any refusal of iter_rows, including layouts read accepts and text it reports as Corrupt.
+    A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
+    decoding a value alone omits its enclosing containers from the decoder's recursion depth, and a
+    repeated key can drop a deep value before anything decoded shows it.
+
+    If iter_rows has already read a different layout whole, a second read here is needed only if that
+    read failed or the record is not an object with a rows list. Dropping the exception before reading
+    again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
+    as iter_rows holds the other fields while reading the file whole."""
     try:
-        for _ in iter_rows(path, {}, key):
-            pass
+        refused = nested_deeper_than_stream_depth(path)
+        if not refused:
+            for _ in iter_rows(path, {}, key):
+                pass
     except (Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed
     if refused:

@@ -9,6 +9,7 @@ import ast
 import fnmatch
 import json
 import re
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,6 +97,31 @@ class Go(unittest.TestCase):
 
 
 class GoRun(unittest.TestCase):
+    def manual_package_rerun(self, manual):
+        section = manual.split("## What to do with a survivor\n", 1)[1].split("\n## ", 1)[0]
+        commands = re.findall(r"`(?:``\w*\n)?\s*(go tool gremlins unleash\b[^`]+)`", section)
+        self.assertEqual(len(commands), 1, "expected one gremlins rerun in 'What to do with a survivor'")
+        command = commands[0].strip().replace("\\\n", "")
+        self.assertNotIn("\n", command, "missing line continuation in 'What to do with a survivor', step 2")
+        return shlex.split(command)
+
+    def test_manual_package_rerun_rejects_a_missing_continuation(self):
+        manual = (run.ROOT / "docs/manual/mutation-testing.md").read_text()
+        broken = manual.replace("--invert-logical \\\n", "--invert-logical \n", 1)
+        self.assertNotEqual(broken, manual)
+        with self.assertRaisesRegex(AssertionError, "missing line continuation"):
+            self.manual_package_rerun(broken)
+
+    def test_manual_package_rerun_matches_the_driver(self):
+        manual = (run.ROOT / "docs/manual/mutation-testing.md").read_text()
+        command = self.manual_package_rerun(manual)
+
+        # Step 2 of "What to do with a survivor" omits the exclusions for every other package.
+        package = "internal/targetweight/momentum"
+        self.assertEqual([name for name, files in run.GO_TARGETS if files], [package])
+        expected = run.go_command(package, dict(run.GO_TARGETS)[package], 4, Path("$TMPDIR/rerun.json"))
+        self.assertEqual(command, expected)
+
     def test_the_kinds_the_baseline_was_not_recorded_with_are_off(self):
         cmd = run.go_command("internal/orderplan", [], 4, Path("out.json"))
         for flag in ("--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false",

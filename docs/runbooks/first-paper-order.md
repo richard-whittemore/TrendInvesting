@@ -430,9 +430,11 @@ Order of starting, each on the server, each an explicit step of yours:
    its own stream folder are named after it.
 7. **Start the engine:** `sudo systemctl start ti-engine@boost`, then
    `sudo journalctl -u ti-engine@boost -n 20`. Expect "recorded the
-   owner's approval of a fresh run after `<latest>`.log" and "listening on
-   /run/ti-engine-boost/engine.sock": the engine records the approval
-   before it opens its socket. A refusal is in D12.
+   owner's approval of a fresh run after `<latest>`.log" or, if step 5
+   used `-first-run`, "recorded the owner's approval of the account's
+   first run". In either case, confirm the unit is active and the engine
+   reports `listening on /run/ti-engine-boost/engine.sock` before going
+   on. A refusal is in D12.
 8. **Run the new run's warm-up.** A fresh run is never handed the dry run's
    stream folder: its data job's firings refuse it ("run ... has no stream
    yet: run the warm-up once first") until its own warm-up has made its

@@ -26,6 +26,7 @@ Usage: run.py --shards N [--select all|rest|K] --shard-package ./cmd/engine [--t
 import argparse
 from decimal import Decimal, InvalidOperation
 import json
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -83,9 +84,11 @@ def load_times(path):
 
 
 def partition(names, shards, times=None):
-    """names split into at most shards non-empty groups: round-robin in name
-    order, or with times longest-first to the lightest group, which can leave
-    fewer groups when tests weigh zero (docs/development.md, "Sharded Go tests")."""
+    """Split names round-robin by name or, with timings, longest-first into
+    the lightest group (docs/development.md, "Sharded Go tests"). Unmeasured
+    tests use the nearest-rank 90th percentile of listed measurements, or
+    one second if absent or zero. Zero weights can leave fewer non-empty
+    groups than requested."""
     groups = [[] for _ in range(min(shards, len(names)))]
     if times is None:
         for i, name in enumerate(sorted(names)):
@@ -94,7 +97,9 @@ def partition(names, shards, times=None):
 
     # Keep equal sums of decimal seconds tied for the lowest-index rule.
     weights = {n: Decimal(str(times[n])) for n in names if n in times}
-    default = max(weights.values(), default=0) or 1
+    measured = sorted(weights.values())
+    rank = ceil(Decimal("0.9") * len(measured))
+    default = (measured[rank - 1] if measured else None) or Decimal(1)
     for name in names:
         weights.setdefault(name, default)
     loads = [0] * len(groups)

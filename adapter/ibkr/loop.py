@@ -199,7 +199,7 @@ from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReadin
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
-                    order_key, order_label, snapshot_agrees, unverified_receipt)
+                    order_key, order_label, snapshot_agrees, unverified_receipt, _fill_price)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
@@ -208,8 +208,8 @@ from outbox_guard import WhileRunningRefused, check_at_start, check_while_runnin
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _same_json, _shown_name, released_orders, released_quantity, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
+                   _is_text, _same_json, _shown_id, _shown_name, released_orders, released_quantity, run_logs)
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
@@ -463,6 +463,45 @@ def _order_name(record):
 
 def _holding_text(positions, symbols):
     return ", ".join("{} {}".format(s, positions.get(s, 0)) for s in symbols)
+
+
+def _at_zero_instant(text):
+    """Whether a fill's RFC 3339 time (relay.is_fill) is at or before Go's zero time, 0001-01-01T00:00:00Z.
+
+    The engine refuses a fill at Go's zero time (internal/event), so a saved
+    fill at or before it stops the start before resume
+    (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+    """
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return at <= datetime(1, 1, 1, tzinfo=timezone.utc)
+    except (OverflowError, ValueError):
+        # Fail closed (AGENTS.md): a time Python cannot place is never sent.
+        return True
+
+
+def _shown_pending_field(field, value):
+    """Bound every value in a pending or queued fill's version refusal, including both mentions of the version (ADR 0028)."""
+    if field != "schema_version":
+        return _shown_id(value)
+    if type(value) is not int:
+        return _shown_name(json.dumps(value))
+    decimal = str(value)
+    return decimal if len(decimal) <= 64 else decimal[:63] + "…"
+
+
+def _saved_price_unset(value):
+    """Whether a saved fill's price is ibapi's unset marker as Go reads it, a JSON integer as float64.
+
+    An integer past float's range is refused too (AGENTS.md: fail closed;
+    docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+    """
+    if type(value) is int:
+        try:
+            value = float(value)
+        except OverflowError:
+            return True
+    return _fill_price(value, "price") is None
 
 
 def _event_time_readable(payload, field):
@@ -829,6 +868,7 @@ class AdapterLoop:
         # queued (ADR 0019, ADR 0027; docs/manual/ibkr-adapter.md, "The book
         # basis"; docs/manual/restart.md).
         self._check_book_basis()
+        self._check_pending_fill()
         if self.delivery is not None:
             # A batch a stop left queued is taken up before its input
             # awaiting a reply is asked for again (_settle_waiting below), so
@@ -2627,6 +2667,61 @@ class AdapterLoop:
                      PROOF_WAIT_UNTIL.strftime("%H:%M"), "; ".join(reasons))
         return True
 
+    def _check_pending_fill(self):
+        """Check the pending copy after the outbox, before resume or journal seeding, even without streams.
+
+        A queued copy cannot vouch for the one the relay will replay
+        (docs/manual/ibkr-adapter.md, "The book basis").
+        """
+        waiting = self.pending.load()
+        if not isinstance(waiting, dict) or waiting.get("type") != FILL_TYPE or not _is_text(waiting.get("id")):
+            return
+        self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"),
+                               waiting.get("payload"), shown=_shown_pending_field)
+
+    def _check_saved_fill(self, path, input_id, version, payload, *, shown=None):
+        """Check a queued or pending fill's version, then its shape, then its account, then its execution base.
+
+        The version is read first (ADR 0015). Its shape is refused when it is
+        not a fill as relay.is_fill reads one, when its time is at or before
+        Go's zero time, or when its price is IBKR's unset marker (ADR 0019;
+        docs/manual/ibkr-adapter.md, "A fill awaiting a reply"). Then another
+        account's fill is refused, then one whose execution ID has no base or
+        final segment. Every refusal, the queued path's as well as the
+        pending one's, shows the input ID, the order and the version masked
+        and bounded (_shown_pending_field, ADR 0028).
+        """
+        unread = report_versions.problem(input_id, FILL_TYPE, version, payload, shown=shown)
+        if unread:
+            raise ReportRecordInvalid("{} cannot be read: {}".format(path, unread))
+        ident = _shown_id(input_id) if shown is None else shown("id", input_id)
+        # The engine refuses Go's zero time (internal/event), so it is refused
+        # here before resume; so is ibapi's unset price, read by the rule the
+        # adapter reads a reported fill price by (orders._fill_price), an
+        # integer one as Go reads it (_saved_price_unset).
+        if (not is_fill(payload) or _at_zero_instant(payload["filled_at"])
+                or _saved_price_unset(payload["price"])):
+            raise ResolveRefused(
+                "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
+                "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
+                .format(ident, path))
+        # Another account's fill never explains this account's holdings and
+        # cash. Neither account is named: the message reaches logs and pages.
+        if payload["account_id"] != self.config.account_id:
+            raise ResolveRefused(
+                "the fill {} in {} names another account than the one this adapter is configured for, so its "
+                "shares and cash are never counted towards this account's book; check it against IBKR before "
+                "starting (docs/manual/redelivery.md)".format(ident, path))
+        # The journal needs the execution base to recognise corrections.
+        # Its exception quotes the raw execution ID, which must not reach a page (ADR 0028).
+        try:
+            _exec_base(payload["fill_id"])
+        except UnreportableOrder:
+            raise ResolveRefused(
+                "the fill {} in {} has an execution ID without a base or final segment, so a correction cannot "
+                "be identified; check it against IBKR before starting (docs/manual/redelivery.md)"
+                .format(ident, path)) from None
+
     def _book_bases(self, inputs=None):
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
 
@@ -2680,24 +2775,8 @@ class AdapterLoop:
         # aside: a copy under a committed ID is never left unchecked
         # (ADR 0015; AGENTS.md: fail closed).
         for entry in fills:
-            # The version first, with its own guidance, then the fill itself,
-            # before its order is asked for (ADR 0015; AGENTS.md: fail closed).
-            unread = report_versions.problem(entry["id"], FILL_TYPE, entry["schema_version"], entry["payload"])
-            if unread:
-                raise ReportRecordInvalid("{} cannot be read: {}".format(self.outbox.path, unread))
-            if not is_fill(entry["payload"]):
-                raise ResolveRefused(
-                    "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
-                    "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
-                    .format(entry["id"], self.outbox.path))
-            if entry["payload"]["account_id"] != self.config.account_id:
-                # Another account's fill never explains this account's
-                # holdings and cash, as the journal's (book_basis._fill_of).
-                # The account is not named: the message reaches logs and pages.
-                raise ResolveRefused(
-                    "the fill {} in {} names another account than the one this adapter is configured for, so its "
-                    "shares and cash are never counted towards this account's book; check it against IBKR before "
-                    "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
+            self._check_saved_fill(self.outbox.path, entry["id"], entry["schema_version"], entry["payload"],
+                                  shown=_shown_pending_field)
             # A queued copy is set aside below only as the very input the
             # engine committed under its ID, as the drain strikes one off
             # (AGENTS.md: fail closed).
@@ -2780,7 +2859,9 @@ class AdapterLoop:
         version this build does not read, not a fill as the adapter records
         one, or one of another account than the one configured, or a fill
         naming another input's execution, stops the reading as it stops
-        the start (_book_bases: ReportRecordInvalid, ResolveRefused).
+        the start (_book_bases: ReportRecordInvalid, ResolveRefused); so does
+        a queued fill at or before Go's zero time, at IBKR's unset price, or
+        whose execution ID has no base or final segment (_check_saved_fill).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor

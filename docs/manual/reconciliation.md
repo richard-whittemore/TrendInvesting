@@ -606,9 +606,17 @@ account's **Activity Flex Query** (step 1 below). Look beside the cash
 ledger in `cash-movements.jsonl.account-capabilities.json`. The reader
 records the observation under the ledger lock only after accepting the
 cash statement and finishing the costs, any enabled dividends, the final
-cash status and the executions proof. If it refuses the cash statement or
-cannot write the final cash status, it leaves any previous observation
-in place.
+cash status and the executions proof.
+
+Any previous observation stays in place if the reader sets the cash
+reading aside or stops before replacing the file. This includes a busy
+token, a failed Activity query, a refused cash statement or log chain,
+a coverage gap, an ambiguous transfer, unreadable transfer decisions, or
+an error reading or writing the cash ledger or its coverage. The same
+holds if the reader cannot write the final cash status, crashes during
+the proof step or while releasing the token, or cannot prepare or replace
+the observation. The reader removes any stale `.tmp` entry and refuses
+to write through a link that appears in its place.
 
 Match `checked_at` to `checked_at` in `cash-movements.jsonl.status.json`
 to identify the same reading. Check that the cash status says `read` to

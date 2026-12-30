@@ -31,6 +31,7 @@ from test_relay import CONFIGURATION, chained, fill_payload, lifecycle_payload, 
 import book_basis  # noqa: E402
 import probe  # noqa: E402
 import relay  # noqa: E402
+import report_versions  # noqa: E402
 import reports  # noqa: E402
 from wire import kinds, marketdata_module  # noqa: E402
 
@@ -73,6 +74,22 @@ def payload_of(event_type, scale=WHOLE):
 
 
 class VersionListTests(unittest.TestCase):
+    def test_unlisted_text_is_unchanged_without_a_display_function(self):
+        payload = dict(payload_of(FILL), client_order_id="order\none")
+        for version in (UNKNOWN, None, "v\n9", int("9" * 200)):
+            expected = (
+                f"input a\nb is a report from IBKR, execution.fill version {version}, on order order\none, "
+                "and this build reads only versions 5 and 6 of it. Treat the order as sent: look for it at IBKR first. "
+                f"Then install the adapter and data job build that reads version {version}, and an engine that reads "
+                'it, and do the usual fresh run, stating the book you read at IBKR (docs/manual/order-lifecycle.md, '
+                '"After a refused report")')
+            for diagnostic in (report_versions.unlisted, report_versions.problem):
+                with self.subTest(version=version, diagnostic=diagnostic.__name__):
+                    self.assertEqual(diagnostic("a\nb", FILL, version, payload), expected)
+        self.assertEqual(report_versions.unlisted("a\nb", FILL, 6, payload), "")
+        self.assertEqual(report_versions.problem("a\nb", FILL, 6, payload),
+                         "input a\nb is execution.fill version 6, whose version and quantity_scale disagree")
+
     def test_every_version_ever_written_is_listed_and_the_current_one_is_the_last(self):
         self.assertEqual(versions_fault(kinds), "")
         self.assertEqual({t: set(s) for t, s in kinds.VENUE_REPORT_VERSIONS.items()},

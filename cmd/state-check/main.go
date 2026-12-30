@@ -95,6 +95,9 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 		if e.Sequence <= input {
 			return nil, fmt.Errorf("record %d: input sequence %d must be greater than %d", i+1, e.Sequence, input)
 		}
+		if i > 0 && e.Sequence != input+1 {
+			return nil, fmt.Errorf("record %d: input sequence %d, want %d", i+1, e.Sequence, input+1)
+		}
 		input = e.Sequence
 		if i == 0 {
 			if e.Sequence != 1 || e.Type != event.TargetWeightConfigurationEventType {
@@ -178,6 +181,9 @@ func openingLinks(in event.Envelope) (stateLinks, error) {
 
 // groupState requires one concluding replacement. A stopping mark blocks
 // even a seemingly complete replacement (ADR 0030 §§1, 3–4).
+// Stricter than the recorder under ADR 0030 §1, the helper refuses reads
+// from a repeated configuration onward, even if it has a state
+// (docs/manual/engine.md, "Account state in tests").
 func groupState(group []journal.Entry, record int, links stateLinks) (*event.AccountStatePayload, error) {
 	in := group[0].Envelope
 	if in.Type == event.TargetWeightConfigurationEventType {
@@ -198,6 +204,9 @@ func groupState(group []journal.Entry, record int, links stateLinks) (*event.Acc
 		case event.InputRefusedEventType:
 			if _, err := event.RefusalMarkReason(in, d); err != nil {
 				return nil, fmt.Errorf("record %d: %w", record+i, err)
+			}
+			if field := stampMismatch(in, d); field != "" {
+				return nil, fmt.Errorf("record %d: %s mismatch", record+i, field)
 			}
 			if i != last-1 || group[last].Envelope.Type != event.AccountStateEventType {
 				return nil, fmt.Errorf("record %d: refusal mark must be immediately before account state", record+i)
@@ -223,12 +232,33 @@ func groupState(group []journal.Entry, record int, links stateLinks) (*event.Acc
 	return nil, fmt.Errorf("record %d: missing account state for input %d", record, in.Sequence)
 }
 
+// stampMismatch checks a refusal mark or account state against its input
+// (ADR 0030 §§2–4). stateAt checks both sequences and the run identity.
+func stampMismatch(in, d event.Envelope) string {
+	stamp := replay.Stamp(in, d, d.Sequence)
+	switch {
+	case d.CausationID != stamp.CausationID:
+		return "causation"
+	case d.CorrelationID != stamp.CorrelationID:
+		return "correlation"
+	case d.Source != "target-weight":
+		return "source"
+	case d.ConfigurationHash != in.ConfigurationHash:
+		return "configuration hash"
+	case d.StrategyVersion != in.StrategyVersion:
+		return "strategy version"
+	case !d.EventTime.Equal(in.EventTime):
+		return "event time"
+	case !d.RecordedAt.Equal(in.RecordedAt):
+		return "recorded at"
+	}
+	return ""
+}
+
 // linkMismatch checks the decoded replacement against recorded evidence.
 // The codec requires exactly one of start and predecessor, and a refusal
 // reference exactly for a refused report (ADR 0030 §§2–4).
 func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, links stateLinks, markID string) string {
-	// stateAt has checked the output sequence independently (ADR 0030 §§2, 4).
-	stamp := replay.Stamp(in, d, d.Sequence)
 	switch {
 	case state.InputID != in.ID:
 		return "input ID"
@@ -236,16 +266,11 @@ func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, links 
 		return "input type"
 	case state.InputSequence != in.Sequence:
 		return "input sequence"
-	case d.CausationID != stamp.CausationID:
-		return "causation"
-	case d.CorrelationID != stamp.CorrelationID:
-		return "correlation"
-	case d.Source != "target-weight":
-		return "source"
-	case !d.EventTime.Equal(in.EventTime):
-		return "event time"
-	case !d.RecordedAt.Equal(in.RecordedAt):
-		return "recorded at"
+	}
+	if field := stampMismatch(in, d); field != "" {
+		return field
+	}
+	switch {
 	case state.AccountID != links.account:
 		return "account"
 	case state.StrategyID != links.strategy:

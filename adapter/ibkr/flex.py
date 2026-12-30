@@ -577,16 +577,19 @@ def _account_capabilities(statement, account_id):
 
 def _write_account_capabilities(path, observation):
     """Replace only the observation under the ledger lock (docs/manual/reconciliation.md, "Account Capabilities").
-    Remove a stale temporary entry first so a link cannot redirect the write to another file.
+    Remove a stale temporary entry, then require a new file so a link cannot redirect the write.
     A directory sync failure leaves the replacement visible but durability uncertain.
     """
+    def create_tmp(tmp, _flags):
+        return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+
     tmp = path + ".tmp"
     try:
         os.unlink(tmp)
     except FileNotFoundError:
         pass
     try:
-        _write_whole(path, json.dumps(observation, sort_keys=True) + "\n")
+        _write_whole(path, json.dumps(observation, sort_keys=True) + "\n", opener=create_tmp)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1416,10 +1419,13 @@ def _checked_cost(record, restatement=False):
     return record
 
 
-def _write_whole(path, text):
-    """text at path, whole or not at all: a temporary file beside it, flushed, then renamed over it."""
+def _write_whole(path, text, *, opener=None):
+    """text at path, whole or not at all: a temporary file beside it, flushed, then renamed over it.
+    A custom opener may ignore the flags open passes (O_TRUNC among them), so it must create
+    the temporary file new, as the Account Capabilities opener does with O_EXCL.
+    """
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", opener=opener) as f:
         f.write(text)
         f.flush()
         os.fsync(f.fileno())

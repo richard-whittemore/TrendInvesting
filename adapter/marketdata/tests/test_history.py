@@ -1,14 +1,17 @@
 """Tests for the bar history, corporate-action recording and adjustment.
 Synthetic data only."""
 import datetime as dt
+import hashlib
 import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from marketdata import adjust, history, massive, record, steps
 from marketdata.tests import backward_adjust
-from marketdata.tests.test_marketdata import LATER, NOW, bar, grouped, make_client, ny
+from marketdata.tests.test_marketdata import (LATER, NOW, bar, depth_boundary_document, grouped, make_client,
+                                              nested_document, ny)
 
 D = dt.date
 
@@ -106,6 +109,187 @@ class BackfillTest(unittest.TestCase):
             history.backfill(client, d, asof=D(2026, 3, 27), sessions=3, now=lambda: NOW)
             self.assertEqual(record.read(os.path.join(d, "grouped_2026-03-27.json")), before)
             self.assertEqual(len(opener.requests), 2)
+
+
+REUSED = D(2026, 3, 26)
+DROP = object()
+
+
+def grouped_rec(**fields):
+    rec = {"kind": "grouped", "source": "massive", "session": REUSED.isoformat(), "fetched_at": "x",
+           "adjusted": False, "bars": [bar("A", day=REUSED), bar("B", day=REUSED)]}
+    rec.update(fields)
+    return {k: v for k, v in rec.items() if v is not DROP}
+
+
+def placed(directory, rec):
+    """Records ``rec`` (whatever its kind and session) under the grouped name for REUSED."""
+    scratch = os.path.join(directory, "scratch")
+    path = record.write(scratch, rec)
+    final = os.path.join(directory, "grouped_{}.json".format(REUSED.isoformat()))
+    os.replace(path, final)
+    os.rmdir(scratch)
+    return final
+
+
+def raw(directory, text):
+    final = os.path.join(directory, "grouped_{}.json".format(REUSED.isoformat()))
+    with open(final, "wb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode())
+    return final
+
+
+def document(rec, sha=None, record_first=True, sort=False):
+    """A recording's document as text, optionally out of write's layout."""
+    digest = sha or hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+    doc = {"record": rec, "sha256": digest} if record_first else {"sha256": digest, "record": rec}
+    return json.dumps(doc, sort_keys=sort)
+
+
+def tampered(directory, rec):
+    path = placed(directory, rec)
+    with open(path) as f:
+        doc = json.load(f)
+    doc["sha256"] = "0" * 64
+    with open(path, "w") as f:
+        json.dump(doc, f, sort_keys=True)
+    return path
+
+
+BAD_T = dict(bar("A", day=REUSED), t="1")
+OTHER_DAY = bar("B", day=D(2026, 3, 25))
+
+# Each file a backfill may find recorded under a grouped session's name.
+GROUPED_FILES = {
+    "good": lambda d: placed(d, grouped_rec()),
+    "good, one bar": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED)])),
+    "bar at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars")),
+    "field at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "field")),
+    "repeated bar field at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "repeated")),
+    "wrong kind": lambda d: placed(d, grouped_rec(kind="universe")),
+    "wrong session": lambda d: placed(d, grouped_rec(session="2026-03-25")),
+    "no kind": lambda d: raw(d, document(grouped_rec(kind=DROP), sort=True)),
+    "empty bars": lambda d: placed(d, grouped_rec(bars=[])),
+    "null bars": lambda d: placed(d, grouped_rec(bars=None)),
+    "no bars": lambda d: placed(d, grouped_rec(bars=DROP)),
+    "adjusted true": lambda d: placed(d, grouped_rec(adjusted=True)),
+    "no adjusted": lambda d: placed(d, grouped_rec(adjusted=DROP)),
+    "adjusted zero": lambda d: placed(d, grouped_rec(adjusted=0)),
+    "bars an object": lambda d: placed(d, grouped_rec(bars={"A": 1})),
+    "bars a string": lambda d: placed(d, grouped_rec(bars="AB")),
+    "bar with text t": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED), BAD_T])),
+    "bar with float t": lambda d: placed(d, grouped_rec(bars=[dict(bar("A", day=REUSED), t=1.0)])),
+    "bar with no t": lambda d: placed(d, grouped_rec(bars=[{"T": "A"}])),
+    "bar not an object": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED), 7])),
+    "bar out of range": lambda d: placed(d, grouped_rec(bars=[dict(bar("A", day=REUSED), t=10 ** 20)])),
+    "bar on another day": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED), OTHER_DAY])),
+    "two bad bars, first kept": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED), OTHER_DAY, BAD_T])),
+    "wrong kind and a bad bar": lambda d: placed(d, grouped_rec(kind="universe", bars=[BAD_T])),
+    "wrong session and a bad bar": lambda d: placed(d, grouped_rec(session="2026-03-25", bars=[OTHER_DAY])),
+    "adjusted true and a bad bar": lambda d: placed(d, grouped_rec(adjusted=True, bars=[BAD_T])),
+    "corrupt digest": lambda d: tampered(d, grouped_rec()),
+    "corrupt digest and a bad bar": lambda d: tampered(d, grouped_rec(bars=[BAD_T])),
+    "corrupt digest and wrong kind": lambda d: tampered(d, grouped_rec(kind="universe")),
+    "truncated": lambda d: raw(d, document(grouped_rec(), sort=True)[:-40]),
+    "empty file": lambda d: raw(d, ""),
+    "not utf-8": lambda d: raw(d, b"\xff\xfe{}"),
+    "document a list": lambda d: raw(d, "[1, 2]"),
+    "record not an object": lambda d: raw(d, document([1, 2])),
+    "record a string": lambda d: raw(d, document("grouped")),
+    "record null": lambda d: raw(d, document(None)),
+    "digest first, good": lambda d: raw(d, document(grouped_rec(), record_first=False)),
+    "digest first, bad bar": lambda d: raw(d, document(grouped_rec(bars=[OTHER_DAY]), record_first=False)),
+    "digest first, wrong kind": lambda d: raw(d, document(grouped_rec(kind="universe"), record_first=False)),
+    "fields out of order, good": lambda d: raw(d, document(dict(reversed(list(grouped_rec().items()))))),
+    "fields out of order, bad bar": lambda d: raw(d, document(dict(reversed(list(
+        grouped_rec(bars=[bar("A", day=REUSED), BAD_T]).items()))))),
+    "fields out of order, adjusted true and a bad bar": lambda d: raw(d, document(dict(reversed(list(
+        grouped_rec(adjusted=True, bars=[BAD_T]).items()))))),
+    "repeated field": lambda d: raw(d, document(grouped_rec(), sort=True).replace(
+        '"adjusted": false', '"adjusted": true, "adjusted": false')),
+}
+
+
+def outcome(call):
+    try:
+        return "accepted", call()
+    except Exception as e:   # every refusal is compared by type and message
+        return type(e), str(e)
+
+
+class GroupedReuseCheckTest(unittest.TestCase):
+    """A grouped session a backfill finds recorded, on disk or written by another
+    job first, is accepted or refused exactly as read_grouped decides it, with
+    the same exception and message (docs/manual/market-data.md, "Memory the
+    data job needs"). Synthetic data only."""
+
+    def expected(self, directory, make):
+        """read_grouped's decision on the file ``make`` places in ``directory``, which it leaves there."""
+        path = make(directory)
+        kind, value = outcome(lambda: history.read_grouped(path, REUSED))
+        return (kind, None) if kind == "accepted" else (kind, value)
+
+    def test_the_cases_cover_acceptance_and_every_refusal(self):
+        kinds = {}
+        for name, make in GROUPED_FILES.items():
+            with tempfile.TemporaryDirectory() as d:
+                kinds[name] = self.expected(d, make)[0]
+        for name in ("bar", "field", "repeated bar field"):
+            self.assertIs(kinds[name + " at decoder depth limit"], record.Corrupt)
+        self.assertEqual(set(kinds.values()), {"accepted", record.Corrupt, steps.MissingData, history.Gap})
+
+    def test_verify_grouped_streams_a_document_64_levels_deep_and_reads_the_whole_file_at_65(self):
+        for where in ("row", "field", "repeated"):
+            for levels, whole_reads in ((64, 0), (65, 1)):
+                with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
+                    path = raw(d, nested_document(grouped_rec(bars=[bar("A", day=REUSED)]), "bars", levels, where))
+                    self.assertIsNotNone(history.read_grouped(path, REUSED))
+                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read:
+                        self.assertIsNone(history.verify_grouped(path, REUSED))
+                        self.assertEqual(read.call_count, whole_reads)
+
+    def test_verify_grouped_decides_as_read_grouped(self):
+        for name, make in GROUPED_FILES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                want = self.expected(d, make)
+                path = os.path.join(d, "grouped_2026-03-26.json")
+                got = outcome(lambda: history.verify_grouped(path, REUSED))
+                self.assertEqual((got[0], None if got[0] == "accepted" else got[1]), want)
+
+    def test_a_backfill_finding_the_session_on_disk_decides_as_read_grouped(self):
+        for name, make in GROUPED_FILES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                want = self.expected(d, make)
+                client, opener, _ = make_client()
+                got = outcome(lambda: history.backfill(client, d, asof=REUSED, sessions=1, now=lambda: NOW))
+                self.assertEqual(len(opener.requests), 0)
+                if want[0] == "accepted":
+                    self.assertEqual(got, ("accepted", {"sessions": 1, "fetched": 0}))
+                else:
+                    self.assertEqual(got, want)
+
+    def test_a_backfill_losing_the_race_to_another_job_decides_as_read_grouped(self):
+        for name, make in GROUPED_FILES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                want = self.expected(d, make)
+                os.remove(os.path.join(d, "grouped_2026-03-26.json"))
+                client, opener, _ = make_client(grouped(bar("Z", day=REUSED)))
+                fetch = client.grouped
+
+                def racing_fetch(session):
+                    make(d)   # the other job's recording lands between the check and the write
+                    return fetch(session)
+
+                client.grouped = racing_fetch
+                got = outcome(lambda: history.backfill(client, d, asof=REUSED, sessions=1, now=lambda: NOW))
+                self.assertEqual(len(opener.requests), 1)
+                if want[0] == "accepted":
+                    self.assertEqual(got, ("accepted", {"sessions": 1, "fetched": 0}))
+                else:
+                    self.assertEqual(got, want)
 
 
 class LoadTest(unittest.TestCase):

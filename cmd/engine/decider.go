@@ -28,17 +28,16 @@ const decisionsEventType = "engine.decisions"
 // a strategy writes: this shape belongs to this command alone.
 const decisionsSchemaVersion uint32 = 1
 
-// decisionsPayload is decisionsEventType's payload: the decisions the
-// recorder committed for one input, in recording order, stamped (Sequence,
-// CausationID, CorrelationID) as the durable log holds them
-// (journal.Recorder.Committed), so the wire and the log carry the same
-// bytes however often the reply is asked for (ADR 0027, section 4).
+// decisionsPayload holds the original decisions in emission order. The
+// wire keeps their sequence numbers from the stream without account state,
+// including slots spent by decisions never bundled. Causation and correlation
+// match storage on every delivery (ADR 0027 §4, ADR 0030 §1).
 //
 // Decisions is never nil on the wire: bundleDecisions normalises a reducer
 // that decided nothing for this input into an empty JSON array, never the
 // `null` a bare json.Marshal of a nil slice would write. The two decode to
 // the same length in Go, which is exactly why a Go-only test would miss the
-// difference — but the LEAN adapter is Python, where `null` and `[]` are not
+// difference — but the IBKR adapter is Python, where `null` and `[]` are not
 // the same value and a consumer written against "a list of decisions" is
 // entitled to assume it is never handed anything else.
 type decisionsPayload struct {
@@ -112,7 +111,8 @@ type decisionsPayload struct {
 type wireGuard struct {
 	mu sync.Mutex
 	// Writers hold mu and stopMu, so either lock suffices to read the
-	// reason an abandoned decision or a closed run refuses further input.
+	// reason an abandoned decision, a committed group that cannot be
+	// delivered (reply) or a closed run refuses further input.
 	poisoned error
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
@@ -616,12 +616,12 @@ func (g *wireGuard) runFailure() error {
 // carry several decisions.
 //
 // So this Decider returns exactly one envelope, of Type decisionsEventType,
-// whose Payload is decisionsPayload: the handler's own decisions for this
-// input, in emission order, UNCHANGED. Nothing is picked as "the" decision
-// (that would be a rule about which decision TYPE matters to an order —
-// cmd/ contains no rules, cmd-is-composition-only, .golangci.yml), nothing
-// is summarised, and nothing is dropped. A handler that decided nothing for
-// this input at all (a configuration, for one) is represented honestly as an empty list — never as a
+// whose Payload is decisionsPayload. Only committedReply hides the extra
+// account state and restores the original wire numbering (ADR 0030 §1).
+// The outer sequence remains the recorded input's. Every other decision,
+// including a change of engine state, stays in order. This command makes
+// no choice about which decision matters to an order (.golangci.yml,
+// cmd-is-composition-only). A quiet input has an empty list, never a
 // fabricated envelope pretending to be one of the strategy's own domain
 // events, which is exactly the kind of default docs/development.md's
 // principle 4 ("Fail closed on unknown schemas, missing sequences, stale
@@ -706,7 +706,8 @@ func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recor
 			// reducer rejects, a bound journal.Recorder itself enforces
 			// (journal.RecordLimitError, journal.EmissionLimitError), a
 			// non-contiguous sequence (replay.Engine.Apply), or a
-			// wireGuard poisoned by an earlier abandoned decision, all reach
+			// wireGuard poisoned by an earlier abandoned decision or an
+			// undeliverable committed group (wireGuard.reply), all reach
 			// the adapter as a protocol error (transport/server.go's
 			// decisionErrorCode maps any non-nil error here to
 			// CodeDeciderFailed, absent a deadline of its own). Nothing is
@@ -714,26 +715,60 @@ func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recor
 			// is refused with that error (wireGuard.answer).
 			return event.Envelope{}, err
 		}
-		reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
-		if replyErr != nil && err != nil && committed.Refusal != "" {
-			// The first answer to a refused input: the committed refusal's
-			// text, which a later re-delivery repeats, unwrapping to the
-			// error the reducer returned.
-			replyErr = &refusalError{text: committed.Refusal, err: err}
-		}
-		if replyErr != nil && committed.Refusal != "" && committed.Input.Sequence != input.Sequence && sameInput(committed.Input, input, sent) {
-			// Operator inputs were recorded first, so the refusal states
-			// where the input was recorded, in the reply's Sequence
-			// (transport.SequencedError), and the adapter continues from it
-			// (the wire contract, engine.go).
-			replyErr = &transport.SequencedError{
-				Sequence: committed.Input.Sequence,
-				Err:      fmt.Errorf("%w (operator inputs were recorded first, so %s was applied at sequence %d)", replyErr, input.ID, committed.Input.Sequence),
-			}
-		}
-		return reply, replyErr
+		return guard.reply(committed, input, sent, err, strategyVersion, configurationHash)
 	}
 }
+
+// reply is newDecider's answer for an input that answer found committed: the
+// committed group's reply (committedReply), err the error applying it
+// returned on its first answer. A group whose decisions cannot be projected
+// into a reply (errUndeliverable) is durable, perhaps with a release in it,
+// and can never be delivered, so the guard is poisoned (poison) and refuses
+// every later input: fail closed (docs/development.md principle 4). A
+// different input under a committed ID and a committed refusal are refusals
+// of that input alone.
+func (g *wireGuard) reply(committed journal.Committed, input event.Envelope, sent bool, err error, strategyVersion, configurationHash string) (event.Envelope, error) {
+	reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
+	if errors.Is(replyErr, errUndeliverable) {
+		return event.Envelope{}, g.poison(fmt.Errorf("engine: the decisions committed for input %s cannot be delivered, so this engine's committed state can no longer be delivered, and no further decisions will be made: %w", input.ID, replyErr))
+	}
+	if replyErr != nil && err != nil && committed.Refusal != "" {
+		// The first answer to a refused input: the committed refusal's
+		// text, which a later re-delivery repeats, unwrapping to the
+		// error the reducer returned.
+		replyErr = &refusalError{text: committed.Refusal, err: err}
+	}
+	if replyErr != nil && committed.Refusal != "" && committed.Input.Sequence != input.Sequence && sameInput(committed.Input, input, sent) {
+		// Operator inputs were recorded first, so the refusal states
+		// where the input was recorded, in the reply's Sequence
+		// (transport.SequencedError), and the adapter continues from it
+		// (the wire contract, engine.go).
+		replyErr = &transport.SequencedError{
+			Sequence: committed.Input.Sequence,
+			Err:      fmt.Errorf("%w (operator inputs were recorded first, so %s was applied at sequence %d)", replyErr, input.ID, committed.Input.Sequence),
+		}
+	}
+	return reply, replyErr
+}
+
+// poison refuses every later input with cause, which it returns. Like the
+// other writers of poisoned it holds mu, then stopMu; an earlier cause is
+// kept.
+func (g *wireGuard) poison(cause error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopMu.Lock()
+	defer g.stopMu.Unlock()
+	if g.poisoned == nil {
+		g.poisoned = cause
+	}
+	return cause
+}
+
+// errUndeliverable marks a committed group whose decisions break the
+// projection a reply needs (ADR 0030 §1): a decision numbered at or below
+// the account states before it, or an account state that is not last.
+var errUndeliverable = errors.New("its decisions cannot be numbered for the wire")
 
 // refusalError is a committed refusal answered for the first time.
 type refusalError struct {
@@ -759,7 +794,26 @@ func committedReply(committed journal.Committed, input event.Envelope, sent bool
 	if committed.Refusal != "" {
 		return event.Envelope{}, errors.New(committed.Refusal)
 	}
-	return bundleDecisions(committed.Input, committed.Decisions, strategyVersion, configurationHash)
+	decisions := committed.Decisions
+	if committed.WritesAccountState {
+		// The current state's slot follows every survivor. Only earlier
+		// groups shifted their numbers, even on redelivery (ADR 0030 §1).
+		decisions = make([]event.Envelope, 0, len(committed.Decisions))
+		for i, d := range committed.Decisions {
+			if d.Sequence <= committed.AccountStatesBefore {
+				return event.Envelope{}, fmt.Errorf("engine: input %s has decision sequence %d after %d earlier account states: %w", input.ID, d.Sequence, committed.AccountStatesBefore, errUndeliverable)
+			}
+			if d.Type == event.AccountStateEventType {
+				if i != len(committed.Decisions)-1 {
+					return event.Envelope{}, fmt.Errorf("engine: account state at decision sequence %d is not last for input %s: %w", d.Sequence, input.ID, errUndeliverable)
+				}
+				continue
+			}
+			d.Sequence -= committed.AccountStatesBefore
+			decisions = append(decisions, d)
+		}
+	}
+	return bundleDecisions(committed.Input, decisions, strategyVersion, configurationHash)
 }
 
 // sameInput reports whether input is the input committed. The engine

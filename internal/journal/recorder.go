@@ -114,6 +114,9 @@ type Recorder struct {
 	durable bool
 	// writesAccountState is fixed before the first input, even on resume.
 	writesAccountState bool
+	// committedStates counts only successful appends, including ordinary
+	// refusals without a mark (ADR 0030 §§1, 3).
+	committedStates uint64
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
@@ -128,9 +131,10 @@ type Recorder struct {
 // committedGroup locates one committed group in entries, with the error the
 // handler returned for its input, if any.
 type committedGroup struct {
-	start, end int
-	refusal    string
-	sent       uint64
+	start, end          int
+	refusal             string
+	sent                uint64
+	accountStatesBefore uint64
 }
 
 // Committed is one input as it was committed, with the decisions recorded
@@ -140,11 +144,18 @@ type committedGroup struct {
 // Sent is the sequence the input was sent with, as its caller stated it
 // (Recorder.NoteSent), or zero when none was stated. The log holds the input
 // as recorded, not as sent, so a group Resume recovers has none.
+//
+// WritesAccountState identifies an opted-in run. AccountStatesBefore
+// counts its state decisions strictly before this group, so a reply can
+// recover the original decision numbers without changing storage (ADR
+// 0030 §1). Both values are in memory only and rebuilt on resume.
 type Committed struct {
-	Input     event.Envelope
-	Decisions []event.Envelope
-	Refusal   string
-	Sent      uint64
+	Input               event.Envelope
+	Decisions           []event.Envelope
+	Refusal             string
+	Sent                uint64
+	WritesAccountState  bool
+	AccountStatesBefore uint64
 }
 
 // Committed returns the group committed for the input with this ID: made
@@ -166,7 +177,10 @@ func (r *Recorder) Committed(inputID string) (Committed, bool) {
 	if !ok {
 		return Committed{}, false
 	}
-	c := Committed{Input: cloneEnvelope(r.entries[g.start].Envelope), Refusal: g.refusal, Sent: g.sent}
+	c := Committed{
+		Input: cloneEnvelope(r.entries[g.start].Envelope), Refusal: g.refusal, Sent: g.sent,
+		WritesAccountState: r.writesAccountState, AccountStatesBefore: g.accountStatesBefore,
+	}
 	for _, e := range r.entries[g.start+1 : g.end] {
 		c.Decisions = append(c.Decisions, cloneEnvelope(e.Envelope))
 	}
@@ -380,11 +394,17 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
+	// The writer check permits at most one state, always last. Even a
+	// repeated ID whose first index entry we keep advances the stream.
+	before := r.committedStates
+	if r.writesAccountState && len(group) > 1 && group[len(group)-1].Envelope.Type == event.AccountStateEventType {
+		r.committedStates++
+	}
 	if _, seen := r.committed[input.ID]; !seen {
 		if r.committed == nil {
 			r.committed = map[string]committedGroup{}
 		}
-		g := committedGroup{start: start, end: len(r.entries)}
+		g := committedGroup{start: start, end: len(r.entries), accountStatesBefore: before}
 		if refusal != nil {
 			g.refusal = refusal.Error()
 		}

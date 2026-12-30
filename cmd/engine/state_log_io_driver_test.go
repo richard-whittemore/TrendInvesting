@@ -171,7 +171,7 @@ func (p logIOCase) controlIO(t *testing.T, enabled bool, off *logIORun) *logIORu
 	if r.diagnostic != "" {
 		r.checkMark(t, got.Entries, r.probe.results[r.failed-1].err.Error())
 	} else {
-		r.checkBundle(t)
+		r.checkBundle(t, off)
 	}
 	if len(r.releases) > 0 {
 		var releases []event.Envelope
@@ -192,22 +192,27 @@ func (p logIOCase) controlIO(t *testing.T, enabled bool, off *logIORun) *logIORu
 	return r
 }
 
-// Compare the adapter input's stamped decisions in order, leaving
-// account-state projection open (ADR 0027 §4, ADR 0030 §1).
-func (r *logIORun) checkBundle(t *testing.T) {
+// Compare the adapter input's stamped decisions in order with the
+// writer-off stream: the reply keeps its original bytes, numbering
+// included, and carries no account state (ADR 0027 §4, ADR 0030 §1).
+func (r *logIORun) checkBundle(t *testing.T, off *logIORun) {
 	t.Helper()
 	id := r.last().ID
+	enabled := r.enabled
+	r.enabled = false
+	original := r.predict(t, off)
+	r.enabled = enabled
 	var want []event.Envelope
-	for _, e := range r.want {
+	for _, e := range original {
 		d := e.Envelope
-		if e.Kind == journal.KindDecision && d.CausationID == id && d.Type != event.AccountStateEventType {
+		if e.Kind == journal.KindDecision && d.CausationID == id {
 			want = append(want, d)
 		}
 	}
 	i, releases := 0, 0
 	for _, d := range r.bundle.Decisions {
 		if d.Type == event.AccountStateEventType {
-			continue
+			t.Fatalf("reply for %s carries account state %s", id, d.ID)
 		}
 		if i >= len(want) {
 			t.Fatalf("unexpected decision %s for %s", d.ID, id)

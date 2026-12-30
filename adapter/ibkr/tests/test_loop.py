@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
-from test_relay import saved_evidence
+from test_relay import fill_payload, saved_evidence
 from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged, ConnectFailed, MaintenanceExpired, StopRequested
 import engine_client
@@ -47,7 +47,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
 import loop as loop_module
 import relay as relay_module
 from masking import mask_account_numbers
-from reports import FILL_TYPE, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
+from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from urgent_snapshot import ID_SUFFIX
 from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
 
@@ -722,6 +722,304 @@ class LoopTests(unittest.TestCase):
                     self.assertIn(part, str(caught.exception))
                 self.assertEqual(engine.inputs(), [])
                 self.assertEqual(Path(outbox).read_bytes(), before)
+
+    def fill_loop(self, streams=True):
+        if not streams:
+            return self.loop()
+        folder = Path(self.dir.name) / "streams"
+        (folder / "engine").mkdir(parents=True)
+        return self.loop(streams=str(folder))
+
+    def save_pending_fill(self, loop, payload, input_id, version=FILL_VERSION):
+        """An input awaiting its reply in this run, with the hash and sequence the adapter sends (ADR 0014)."""
+        entry = {"id": input_id, "event_type": FILL_TYPE, "schema_version": version,
+                 "event_time": "2026-10-17T13:30:01Z", "payload": payload}
+        waiting = loop._envelope(entry, read_engine_log(self.engine_log))
+        if version is None:
+            del waiting["schema_version"]
+        loop.pending.record_run(input_id, run_identity(self.engine_log), "engine.log")
+        loop.pending.save(waiting)
+        return entry
+
+    def assert_start_refused_before_resume(self, loop, error):
+        before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
+        with mock.patch.object(loop_module.Deliverer, "resume", wraps=loop.delivery and loop.delivery.resume) as resume:
+            with self.assertRaises(error) as caught:
+                loop.start()
+            resume.assert_not_called()
+        self.assertIsNone(loop.reports)
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+        return str(caught.exception)
+
+    def assert_pending_fill_refused(self, payload, reason="not a fill", *, input_id="U1234567\nx",
+                                    version=FILL_VERSION, error=ResolveRefused, stream_modes=(True, False)):
+        # The pending copy must stand on its own, before delivery or journal
+        # seeding (docs/manual/ibkr-adapter.md, "The book basis").
+        for streams in stream_modes:
+            with self.subTest(streams=streams):
+                self.setUp()
+                loop = self.fill_loop(streams)
+                self.save_pending_fill(loop, payload, input_id, version)
+                text = self.assert_start_refused_before_resume(loop, error)
+                shown = relay_module._shown_id(input_id)
+                for part in (self.pending, shown, reason):
+                    self.assertIn(part, text)
+                for secret in (ACCOUNT, OTHER_ACCOUNT, "1234567", "x" * 65):
+                    self.assertNotIn(secret, text)
+                self.assertEqual(text.splitlines(), [text])
+                if error is ReportRecordInvalid:
+                    self.assertIn("input {} is".format(shown), text)
+                    if version != FILL_VERSION:
+                        self.assertIn("on order {},".format(relay_module._shown_id(payload["client_order_id"])), text)
+                        value = str(version) if type(version) is int else relay_module._shown_name(json.dumps(version))
+                        bounded = value if len(value) <= 64 else value[:63] + "…"
+                        self.assertEqual(text.count("version {},".format(bounded)), 2)
+                        self.assertIn("install the adapter and data job build", text)
+                else:
+                    self.assertIn("the fill {} in {}".format(shown, self.pending), text)
+                    self.assertIn("check it against IBKR", text)
+
+    def test_a_pending_fill_with_a_bad_side_stops_the_start_before_resume(self):
+        self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), side="short"), stream_modes=(True,))
+
+    def test_a_pending_fill_with_a_bad_side_stops_the_start_with_no_streams(self):
+        self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), side="short"), stream_modes=(False,))
+
+    def test_a_pending_fill_missing_its_commission_stops_the_start_before_resume(self):
+        payload = fill_payload("e.1.01", ACCOUNT)
+        del payload["commission"]
+        self.assert_pending_fill_refused(payload)
+
+    def test_a_pending_fill_missing_its_fill_id_stops_the_start_before_resume(self):
+        payload = fill_payload("e.1.01", ACCOUNT)
+        del payload["fill_id"]
+        self.assert_pending_fill_refused(payload)
+
+    def test_a_pending_fill_with_a_wrong_typed_field_or_time_stops_the_start_before_resume(self):
+        for field, value in (("quantity", "10"), ("price", "1.5"), ("filled_at", "2026-10-17T13:30:00.000Z"),
+                             ("filled_at", "2026-10-17T13:30:00")):
+            with self.subTest(field=field, value=value):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), **{field: value}))
+
+    def test_a_pending_fill_at_an_unread_version_stops_the_start_before_resume(self):
+        self.assert_pending_fill_refused(fill_payload("e.1.01", ACCOUNT), "Treat the order as sent",
+                                         version=99, error=ReportRecordInvalid)
+
+    def test_a_pending_fill_without_a_version_stops_the_start_before_resume(self):
+        self.assert_pending_fill_refused(fill_payload("e.1.01", ACCOUNT), "Treat the order as sent",
+                                         version=None, error=ReportRecordInvalid)
+
+    def test_a_pending_fill_whose_version_and_scale_disagree_stops_the_start_before_resume(self):
+        payload = dict(fill_payload("e.1.01", ACCOUNT), quantity_scale=10000)
+        self.assert_pending_fill_refused(payload, "version and quantity_scale disagree", error=ReportRecordInvalid)
+
+    def test_a_pending_fill_version_refusal_shows_each_field_safely(self):
+        for field in ("id", "client_order_id", "schema_version"):
+            for value in ("idU1234567z", "line\nbreak", "x" * 200):
+                with self.subTest(field=field, value=value):
+                    payload = fill_payload("e.1.01", ACCOUNT)
+                    if field == "client_order_id":
+                        payload[field] = value
+                    self.assert_pending_fill_refused(payload, "Treat the order as sent",
+                                                     input_id=value if field == "id" else "U1234567\nx",
+                                                     version=value if field == "schema_version" else 99,
+                                                     error=ReportRecordInvalid)
+        self.assert_pending_fill_refused(fill_payload("e.1.01", ACCOUNT), "Treat the order as sent",
+                                         version=int("9" * 200), error=ReportRecordInvalid)
+
+    def test_a_pending_fill_of_another_account_stops_the_start_naming_the_pending_file(self):
+        self.assert_pending_fill_refused(fill_payload("e.1.01", OTHER_ACCOUNT), "names another account")
+
+    def test_a_pending_fill_without_an_execution_base_or_last_segment_stops_the_start_before_resume(self):
+        for fill_id in ("idU1234567z", ".01", "e.1."):
+            with self.subTest(fill_id=fill_id):
+                self.assert_pending_fill_refused(fill_payload(fill_id, ACCOUNT), "execution ID")
+
+    def test_a_pending_fill_at_the_zero_instant_stops_the_start_before_resume(self):
+        # The engine refuses Go's zero time (internal/event), so the start stops first.
+        for value in ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00", "0001-01-01T01:00:00+01:00",
+                      "0001-01-01T00:30:00+01:00"):
+            with self.subTest(value=value):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), filled_at=value))
+
+    def test_a_fill_typed_pending_entry_without_a_text_id_stops_the_start_before_resume(self):
+        for streams in (True, False):
+            for ident in (None, 7, ""):
+                with self.subTest(streams=streams, ident=ident):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:waiting")
+                    waiting = json.loads(Path(self.pending).read_text())
+                    if ident is None:
+                        del waiting["id"]
+                    else:
+                        waiting["id"] = ident
+                    Path(self.pending).write_text(json.dumps(waiting, separators=(",", ":")))
+                    # The start's saved-input check refuses it first (outbox_guard.check_at_start),
+                    # so _check_pending_fill never meets one.
+                    text = self.assert_start_refused_before_resume(loop, OutboxInvalid)
+                    self.assertIn(self.pending, text)
+                    self.assertIn("no usable ID", text)
+
+    def test_an_invalid_pending_fill_beside_a_valid_outbox_copy_of_its_id_stops_the_start(self):
+        # The queued copy cannot vouch for the pending one (independent copies).
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                self.setUp()
+                loop = self.fill_loop(streams)
+                entry = self.save_pending_fill(loop, dict(fill_payload("e.1.01", ACCOUNT), side="short"),
+                                               "ibkr:execution.fill:9")
+                loop.outbox.append(dict(entry, payload=fill_payload("e.1.01", ACCOUNT)))
+                text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                self.assertIn("the fill {} in {}".format(relay_module._shown_id("ibkr:execution.fill:9"),
+                                                         self.pending), text)
+                self.assertIn("not a fill", text)
+
+    def test_a_queued_fill_without_an_execution_base_or_last_segment_stops_the_start_before_resume(self):
+        for fill_id in ("idU1234567z", ".01", "e.1."):
+            for streams in (True, False):
+                with self.subTest(fill_id=fill_id, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": fill_payload(fill_id, ACCOUNT)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "execution ID", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, "1234567"):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_queued_fill_at_the_zero_instant_stops_the_start_before_resume(self):
+        # A queued fill is held to the same time rule as a pending one
+        # (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in ("0001-01-01T00:00:00Z", "0001-01-01T00:30:00+01:00"):
+            for streams in (True, False):
+                with self.subTest(value=value, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), filled_at=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertNotIn(ACCOUNT, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_pending_fill_at_ibkrs_unset_price_stops_the_start_before_resume(self):
+        # ibapi marks an unset price with sys.float_info.max, read as unset at
+        # 1.7e308 or more (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in (sys.float_info.max, 1.7e308):
+            with self.subTest(value=value):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), price=value))
+
+    def test_a_queued_fill_at_ibkrs_unset_price_stops_the_start_before_resume(self):
+        for value in (sys.float_info.max, 1.7e308):
+            for streams in (True, False):
+                with self.subTest(value=value, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), price=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_fill_at_ibkrs_unset_price_as_an_integer_stops_the_start_before_resume(self):
+        # Go reads a JSON integer price as float64, so an integer at the unset
+        # marker is the marker; one past float's range is refused too
+        # (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in (int(sys.float_info.max), 17 * 10 ** 307, 10 ** 400):
+            with self.subTest(value=value, saved="pending"):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), price=value))
+            for streams in (True, False):
+                with self.subTest(value=value, saved="queued", streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), price=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_queued_fill_version_refusal_shows_each_field_masked_and_bounded(self):
+        # No raw value on a page (ADR 0028): the queued path shows the ID,
+        # the order and the version as the pending path does.
+        ident = "idU1234567\n" + "x" * 200
+        for version, quantity_scale, reason in ((99, None, "Treat the order as sent"),
+                                                (FILL_VERSION, 10000, "version and quantity_scale disagree")):
+            for streams in (True, False):
+                with self.subTest(reason=reason, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    payload = dict(fill_payload("e.1.01", ACCOUNT), client_order_id=ident)
+                    if quantity_scale is not None:
+                        payload["quantity_scale"] = quantity_scale
+                    loop.outbox.append({"id": ident, "event_type": FILL_TYPE, "schema_version": version,
+                                        "event_time": "2026-10-17T13:30:01Z", "payload": payload})
+                    text = self.assert_start_refused_before_resume(loop, ReportRecordInvalid)
+                    for part in (loop.outbox.path, "input {} is".format(relay_module._shown_id(ident)), reason):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, "1234567", "x" * 65):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+                    self.assertLess(len(text), 1500)
+
+    def test_a_queued_fill_refusal_shows_its_input_id_masked_and_bounded(self):
+        # No raw value on a page (ADR 0028): the queued path shows the ID as the pending path does.
+        ident = "idU1234567\n" + "x" * 200
+        for payload, reason in ((dict(fill_payload("e.1.01", ACCOUNT), side="short"), "not a fill"),
+                                (fill_payload("e.1.01", OTHER_ACCOUNT), "names another account"),
+                                (fill_payload(".01", ACCOUNT), "execution ID")):
+            for streams in (True, False):
+                with self.subTest(reason=reason, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": ident, "event_type": FILL_TYPE, "schema_version": FILL_VERSION,
+                                        "event_time": "2026-10-17T13:30:01Z", "payload": payload})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, relay_module._shown_id(ident), reason):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, OTHER_ACCOUNT, "1234567", "x" * 65):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_valid_pending_fill_with_its_outbox_copy_resumes_and_replays_unchanged(self):
+        loop = self.fill_loop()
+        entry = self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:execution.fill:9")
+        loop.outbox.append(entry)
+        saved = Path(self.pending).read_bytes()
+        with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+            loop.start()
+            resume.assert_called_once_with()
+        self.assertEqual(len(self.engine.received), 1)
+        self.assertEqual(json.dumps(self.engine.received[0], separators=(",", ":"), allow_nan=False).encode(), saved)
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertFalse(Path(self.pending).exists())
+
+    def assert_queued_fill_refused_first(self, payload):
+        loop = self.fill_loop()
+        entry = self.save_pending_fill(loop, payload, "ibkr:waiting")
+        loop.outbox.append(dict(entry, id="ibkr:queued", schema_version=99, payload=fill_payload("e.2.01", ACCOUNT)))
+        text = self.assert_start_refused_before_resume(loop, ReportRecordInvalid)
+        for part in (loop.outbox.path, "input {}".format(relay_module._shown_id("ibkr:queued")), "version 99",
+                     "Treat the order as sent"):
+            self.assertIn(part, text)
+        self.assertNotIn("ibkr:waiting", text)
+        self.assertNotIn(self.pending + " cannot be read", text)
+
+    def test_an_invalid_queued_fill_beside_a_valid_pending_fill_keeps_its_outbox_refusal(self):
+        self.assert_queued_fill_refused_first(fill_payload("e.1.01", ACCOUNT))
+
+    def test_an_invalid_queued_fill_is_refused_before_an_invalid_pending_fill(self):
+        self.assert_queued_fill_refused_first(dict(fill_payload("e.1.01", ACCOUNT), side="short"))
 
     def test_reapprove_zero(self):
         from book_basis import previous_close

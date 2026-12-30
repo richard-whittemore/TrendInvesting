@@ -243,7 +243,7 @@ sudo ls /var/lib/trend-investing/engines/boost/
 ```text
 active
 Started ti-engine@boost.service - Trend Investing engine for account boost (own adapter client ID, config, durable log).
-recorded the owner's approval of a fresh run after  at sequence 2; the adapter's first input carries sequence 3
+recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3
 listening on /run/ti-engine-boost/engine.sock
 run-2026-10-24.log
 ```
@@ -1081,8 +1081,10 @@ only with the IRA's own executions proof (ADR 0019, amended 2026-10-27), and
 until 09:00 New York a morning start of the adapter waits for it rather than
 deliver, so I-7 would not be ready in its five minutes without it. Its own
 Flex reader writes it, firing at 05:45, 06:45 and 07:45, after Boost's (the
-drop-in provisioning installs). Run it once, check it, then enable its timer,
-with the same token and queries as Boost's ("Monday after the close"):
+drop-in provisioning installs). Run it once, check it, then enable its timer.
+It reads the IRA's own Flex token and query IDs in `accounts/trad-ira.env`,
+never Boost's, which belong to a different login
+([reconciliation](../manual/reconciliation.md), "What you set up once"):
 
 ```sh
 sudo systemctl start ti-flex@trad-ira

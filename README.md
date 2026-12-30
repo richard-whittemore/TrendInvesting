@@ -88,6 +88,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
   Only tests enable this writer and the recorder checks below.
+  In dry Boost and paper Momentum tests, turning on the writer keeps
+  the first reply byte for byte the same. The log and journal keep
+  account state. The adapter still sees the original decision numbers,
+  including on orders and changes to engine state.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -182,6 +186,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
+  An ordinary refusal still returns just the error. If operator and Flex
+  inputs went first, the reply still tells the adapter where the engine
+  recorded its input.
   The test-only v1 codec compares same-run cash history references with
   the fills listed in the same state record, and with each other across
   both histories of every book basis. It rejects reuse of an input ID or
@@ -190,10 +197,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   among references to that log. The same reference may repeat in several
   histories.
   The installed engine does not opt in. The read-only helper
-  and its Python handoff are also test-only. Through the requested input,
-  the helper requires the configuration to stand alone and each later
-  group to end in one state linked to its input and predecessor. It checks
-  refusal marks and stops on a processing failure or stopping refusal.
+  and its Python handoff are also test-only. The helper checks for gaps
+  in both input and decision sequences across the whole recording.
+  Through the requested input, it requires the configuration to stand
+  alone and each later group to end in one state linked to its input and
+  predecessor. It checks each ordinary refusal mark's stamp against its
+  group and stops on a processing failure or stopping refusal.
   No running reader calls it. The first restart reader still needs the
   full version allowlist (ADR 0030 §6).
 - The account state tests also cover two stops while serving the adapter
@@ -287,7 +296,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   the same check first, walking afresh every linked log it needs (back
   to both bases and each named order's release), and stops for a
   person before any retry or resume; that includes a first snapshot
-  committed while its reconciliation is still queued
+  committed while its reconciliation is still queued. After checking
+  the outbox, the adapter checks any pending fill's own version, fields,
+  account and execution ID before resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
@@ -670,8 +681,9 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
-The runner warns about unmeasured tests and gives each the weight of
-the slowest measured test in the listing.
+The runner warns about unmeasured tests and gives each the 90th percentile
+of measured times in the listing, or one second if that percentile is
+zero or no listed test has a timing.
 On amd64 each shard has its own runner. CI merges their coverage with
 the other packages before checking the floor. A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
