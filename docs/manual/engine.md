@@ -1373,7 +1373,12 @@ custom `As` method as well as those in the error tree, even without
 account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
-path, or panics during unwrapping, formatting or matching. It reports
+path, or panics during unwrapping, formatting or matching. It also stops
+once it has looked at 1024 errors in the whole tree, so an error that
+repeats itself in many branches cannot hang it. It looks at each error
+value once: when the same error appears in two branches, the second
+copy reuses what the first look found, so a method that would only fail
+when asked a second time is never asked again. It reports
 a diagnostic in place of a typed nil or an unsafe branch and keeps
 other causes it can inspect safely.
 
@@ -1475,7 +1480,10 @@ stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp or state error. It identifies the first difference by decision ID
+stamp or state error. A durability error the handler returns in place
+of the recorder's own error does not hide that divergence: only the
+recorder's own failure speaks for what it recorded. The recorder identifies the
+first difference by decision ID
 and group position, counting the input as position 1. For example, if
 replay changes a valid state after an order release to one with
 `"orders": null`, the recorder reports both the invalid list and the

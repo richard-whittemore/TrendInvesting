@@ -186,3 +186,96 @@ func TestResumeRejectsPanickingSecondAs(t *testing.T) {
 		t.Fatalf("failed=%t err=%v", r.Failed(), err)
 	}
 }
+
+// fanOut is non-comparable, so the cycle check skips it, and it unwraps to
+// itself twice: without a cap on total nodes the walk doubles at every
+// level up to the depth bound (ADR 0030 §3).
+type fanOut struct{ self []error }
+
+func (e fanOut) Error() string   { return "fan-out" }
+func (e fanOut) Unwrap() []error { return []error{e.self[0], e.self[0]} }
+
+func TestApplyErrorInspectionBoundsTotalNodes(t *testing.T) {
+	e := fanOut{self: make([]error, 1)}
+	e.self[0] = e
+	r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, e
+	}))
+	out, err := r.Apply(t.Context(), testEnvelope(1))
+	if !r.Failed() || out != nil || err == nil || strings.Count(err.Error(), "exceeds inspection limit of 1024 errors, so it cannot be inspected") != 1 {
+		t.Fatalf("failed=%t released=%d err=%.300v", r.Failed(), len(out), err)
+	}
+}
+
+// secondAsPanics passes its first As call and panics on every later one.
+type secondAsPanics struct {
+	error
+	calls int
+}
+
+func (e *secondAsPanics) As(target any) bool {
+	if _, ok := target.(**event.ProcessingFailedError); ok {
+		e.calls++
+		if e.calls > 1 {
+			panic("second As")
+		}
+	}
+	return false
+}
+
+// A wrapper shared by two branches passes its first probe and panics on
+// the second. The walk inspects each node once and reuses what that
+// inspection found, so the wrapper's later copy is not probed again and
+// the valid refusal is recorded (ADR 0027, ADR 0030 §3).
+func TestApplyErrorInspectsSharedWrapperOnce(t *testing.T) {
+	sibling := errors.New("sibling")
+	w := &secondAsPanics{error: errors.New("handler")}
+	applyErr := errors.Join(w, w, sibling)
+	r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, applyErr
+	}))
+	out, err := r.Apply(t.Context(), testEnvelope(1))
+	_, committed := r.Committed("evt-1")
+	if w.calls != 1 || r.Failed() || !committed || len(out) != 1 || !errors.Is(err, sibling) {
+		t.Fatalf("As calls=%d failed=%t committed=%t released=%d err=%v", w.calls, r.Failed(), committed, len(out), err)
+	}
+}
+
+func leaves(n int) error {
+	errs := make([]error, n)
+	for i := range errs {
+		errs[i] = fmt.Errorf("leaf %d", i)
+	}
+	return errors.Join(errs...)
+}
+
+// The node budget is 1024 errors in the whole tree. A tree that fits
+// exactly is kept; one more error, even a match a custom As supplies after
+// the budget is spent, is refused as uninspectable (ADR 0030 §3).
+func TestApplyErrorNodeBudgetBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"at_limit", leaves(1023), ""},
+		{"past_limit", leaves(1024), "exceeds inspection limit"},
+		{"as_match_past_limit", processingFailureAs{leaves(1022), &event.ProcessingFailedError{Err: errors.New("outside")}}, "exceeds inspection limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, tc.err
+			}))
+			_, err := r.Apply(t.Context(), testEnvelope(1))
+			if tc.want == "" {
+				if r.Failed() || !errors.Is(err, tc.err) {
+					t.Fatalf("lost valid refusal: %v", err)
+				}
+				return
+			}
+			if !r.Failed() || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Count(err.Error(), tc.want) != 1 {
+				t.Fatalf("failed=%t err=%.300v", r.Failed(), err)
+			}
+		})
+	}
+}

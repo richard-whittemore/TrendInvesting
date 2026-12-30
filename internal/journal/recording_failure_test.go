@@ -534,3 +534,30 @@ func TestRecorderRejectsUnprintableApplyError(t *testing.T) {
 		})
 	}
 }
+
+// After an opted-in recorder's stamp failure, the divergence lives in the
+// recorder's own failure. A DurabilityError the handler returns in place of
+// the recorder's error must not hide it: only the recorder's own
+// DurabilityError speaks for the recorder (ADR 0027 §6, ADR 0030 §§1, 4).
+func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
+	config := stateSteps(t, "quiet_first")[0].in
+	header := journal.NewLogHeader(config.ConfigurationHash, config.StrategyVersion)
+	log, err := journal.CreateLog(&disk{}, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := journal.NewDurableRecorder(stateWriter{replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), nil
+	})}, log, journal.DefaultMaxRecords)
+	handlerErr := &journal.DurabilityError{Input: config.ID, Err: errors.New("handler's own")}
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, _ = r.Apply(ctx, in)
+		return nil, handlerErr
+	})
+	recovery := journal.Recovery{Header: header, Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: config}}}
+	err = journal.Resume(t.Context(), through, r, recovery)
+	var divergence *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &divergence) || divergence.Input != config.ID {
+		t.Fatalf("failed=%t err=%v, want the stamp divergence at %s", r.Failed(), err, config.ID)
+	}
+}

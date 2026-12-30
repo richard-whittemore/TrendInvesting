@@ -345,7 +345,8 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
 func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	safe, failures, problem := inspectBranch(err, nil, func(node error) error {
+	walk := &errorWalk{budget: maxApplyErrorNodes, seen: map[error]inspection{}}
+	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
 			return fmt.Errorf("journal: nil %T in Apply error", node)
@@ -365,20 +366,56 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 
 const maxApplyErrorDepth = 64
 
+// maxApplyErrorNodes bounds the whole walk, not just one path: a shared or
+// self-repeating non-comparable cause would otherwise multiply the work at
+// every level up to the depth bound (ADR 0027, ADR 0030 §3).
+const maxApplyErrorNodes = 1024
+
+// errApplyErrorTooLarge refuses a walk whose node budget ran out.
+var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
+
+// errorWalk is one Apply error's inspection: the nodes it may still visit,
+// and what each comparable node's single inspection found. A custom method
+// can pass once and panic later, so a node is never probed twice; a later
+// copy reuses the first result (ADR 0027 §6, ADR 0030 §3).
+type errorWalk struct {
+	budget    int
+	exhausted bool // the budget refusal has been reported once
+	seen      map[error]inspection
+}
+
+type inspection struct {
+	safe     error
+	failures []*event.ProcessingFailedError
+	problem  error
+}
+
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
 // siblings for diagnosis (ADR 0027, ADR 0030 §3).
-func inspectBranch(node error, path []error, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
+func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
 		return nil, nil, nil
 	}
+	if walk.budget <= 0 {
+		walk.exhausted = true
+		return nil, nil, errApplyErrorTooLarge
+	}
+	walk.budget--
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
 	if len(path) >= maxApplyErrorDepth {
 		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth)
 	}
-	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
+	keyable := reflect.ValueOf(node).Comparable()
+	if keyable && slices.Contains(path, node) {
 		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
+	}
+	if keyable {
+		if done, ok := walk.seen[node]; ok {
+			return done.safe, slices.Clone(done.failures), done.problem
+		}
+		defer func() { walk.seen[node] = inspection{safe, slices.Clone(failures), problem} }()
 	}
 	path = append(path, node)
 	if err := visit(node); err != nil {
@@ -393,7 +430,19 @@ func inspectBranch(node error, path []error, visit func(error) error) (safe erro
 	}
 	var causes []error
 	for i, child := range next {
-		cause, matches, issue := inspectBranch(child, path, visit)
+		if walk.budget <= 0 {
+			// The remaining children cannot be inspected, so none is kept.
+			if problem == nil {
+				causes = slices.Clone(next)
+			}
+			if problem == nil || !walk.exhausted {
+				problem = errors.Join(problem, errApplyErrorTooLarge)
+			}
+			walk.exhausted = true
+			clear(causes[i:])
+			break
+		}
+		cause, matches, issue := inspectBranch(child, path, walk, visit)
 		failures = append(failures, matches...)
 		if issue != nil {
 			if problem == nil {
@@ -429,7 +478,7 @@ func inspectBranch(node error, path []error, visit func(error) error) (safe erro
 				copy(failures[1:i+1], failures[:i])
 				failures[0] = failed
 			} else {
-				_, matches, issue := inspectBranch(failed, path, visit)
+				_, matches, issue := inspectBranch(failed, path, walk, visit)
 				if issue != nil {
 					return errors.Join(next...), nil, issue
 				}

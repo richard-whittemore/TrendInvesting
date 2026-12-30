@@ -132,9 +132,10 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	return nil
 }
 
-// resumeError stops on an unreproduced input before considering a handler's
-// durability error (ADR 0027 §6). A custom As can panic even if it succeeded
-// during Apply, so guard classification separately from the handler call.
+// resumeError stops on an unreproduced input, then on the recorder's own
+// failure, before considering a handler's durability error (ADR 0027 §6).
+// A custom As can panic even if it succeeded during Apply, so guard
+// classification separately from the handler call.
 func (r *Recorder) resumeError(input string, applyErr error) (err error) {
 	missingGroup := func(cause error) error {
 		r.expected = nil
@@ -158,11 +159,16 @@ func (r *Recorder) resumeError(input string, applyErr error) (err error) {
 		return applyErr
 	case r.expected != nil:
 		return missingGroup(applyErr)
-	case errors.As(applyErr, &durability) && durability != nil:
-		return applyErr
 	case r.failed != nil:
 		// Even a reproduced group can lack its required state (ADR 0030 §1).
+		// The recorder's own failure, which holds any DurabilityError it
+		// produced and any divergence, comes before a DurabilityError the
+		// handler supplied, so the handler's cannot hide it.
 		return r.failed
+	case errors.As(applyErr, &durability) && durability != nil:
+		// Recording has not stopped, so this is the handler's own claim:
+		// it still stops the resume (ADR 0027).
+		return applyErr
 	case errors.As(applyErr, &failed):
 		return applyErr
 	}
