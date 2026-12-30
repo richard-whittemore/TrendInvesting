@@ -481,13 +481,27 @@ def _at_zero_instant(text):
 
 
 def _shown_pending_field(field, value):
-    """Bound every value in a pending version refusal, including both mentions of the version (ADR 0028)."""
+    """Bound every value in a pending or queued fill's version refusal, including both mentions of the version (ADR 0028)."""
     if field != "schema_version":
         return _shown_id(value)
     if type(value) is not int:
         return _shown_name(json.dumps(value))
     decimal = str(value)
     return decimal if len(decimal) <= 64 else decimal[:63] + "…"
+
+
+def _saved_price_unset(value):
+    """Whether a saved fill's price is ibapi's unset marker as Go reads it, a JSON integer as float64.
+
+    An integer past float's range is refused too (AGENTS.md: fail closed;
+    docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+    """
+    if type(value) is int:
+        try:
+            value = float(value)
+        except OverflowError:
+            return True
+    return _fill_price(value, "price") is None
 
 
 def _event_time_readable(payload, field):
@@ -2673,8 +2687,9 @@ class AdapterLoop:
         Go's zero time, or when its price is IBKR's unset marker (ADR 0019;
         docs/manual/ibkr-adapter.md, "A fill awaiting a reply"). Then another
         account's fill is refused, then one whose execution ID has no base or
-        final segment. Every refusal shows the input ID masked and bounded
-        (_shown_id, ADR 0028), the queued path as well as the pending one.
+        final segment. Every refusal, the queued path's as well as the
+        pending one's, shows the input ID, the order and the version masked
+        and bounded (_shown_pending_field, ADR 0028).
         """
         unread = report_versions.problem(input_id, FILL_TYPE, version, payload, shown=shown)
         if unread:
@@ -2682,9 +2697,10 @@ class AdapterLoop:
         ident = _shown_id(input_id) if shown is None else shown("id", input_id)
         # The engine refuses Go's zero time (internal/event), so it is refused
         # here before resume; so is ibapi's unset price, read by the rule the
-        # adapter reads a reported fill price by (orders._fill_price).
+        # adapter reads a reported fill price by (orders._fill_price), an
+        # integer one as Go reads it (_saved_price_unset).
         if (not is_fill(payload) or _at_zero_instant(payload["filled_at"])
-                or _fill_price(payload["price"], "price") is None):
+                or _saved_price_unset(payload["price"])):
             raise ResolveRefused(
                 "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
                 "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
@@ -2759,7 +2775,8 @@ class AdapterLoop:
         # aside: a copy under a committed ID is never left unchecked
         # (ADR 0015; AGENTS.md: fail closed).
         for entry in fills:
-            self._check_saved_fill(self.outbox.path, entry["id"], entry["schema_version"], entry["payload"])
+            self._check_saved_fill(self.outbox.path, entry["id"], entry["schema_version"], entry["payload"],
+                                  shown=_shown_pending_field)
             # A queued copy is set aside below only as the very input the
             # engine committed under its ID, as the drain strikes one off
             # (AGENTS.md: fail closed).

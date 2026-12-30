@@ -166,7 +166,8 @@ It requires a commission even when zero, and a fill time in whole seconds
 with a time zone, after 0001-01-01T00:00:00Z (the engine refuses that
 zero time). It refuses a price at IBKR's "no price" marker (the largest
 number the gateway can send, read as unset from 1.7e308 up, as for a fill
-IBKR reports). It also checks that the execution ID has a base and a
+IBKR reports); a price saved as a whole number is read as the engine reads it,
+so one at that marker, or too large to read, is refused too. It also checks that the execution ID has a base and a
 final segment separated by a dot so the journal can recognise corrections.
 A queued fill in the outbox is held to the same time, price and
 execution-ID rules.
@@ -174,7 +175,8 @@ execution-ID rules.
 If any check fails, the adapter stops before resuming delivery, seeding
 the order journal or replaying the input. The message names the pending
 file (or the outbox, for a queued fill) and quotes the input ID with
-account numbers masked and line breaks escaped. The same protection applies to an order ID in a version refusal.
+account numbers masked and line breaks escaped. The same protection applies to an order ID in a version refusal,
+for a queued fill as for a pending one.
 Each displayed value, including each mention of the version, is limited
 to 64 characters. Leave the adapter stopped and the files intact. Check
 IBKR's orders and executions and give the message to the developer.

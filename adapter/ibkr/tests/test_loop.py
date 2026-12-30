@@ -930,6 +930,48 @@ class LoopTests(unittest.TestCase):
                         self.assertIn(part, text)
                     self.assertEqual(text.splitlines(), [text])
 
+    def test_a_fill_at_ibkrs_unset_price_as_an_integer_stops_the_start_before_resume(self):
+        # Go reads a JSON integer price as float64, so an integer at the unset
+        # marker is the marker; one past float's range is refused too
+        # (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in (int(sys.float_info.max), 17 * 10 ** 307, 10 ** 400):
+            with self.subTest(value=value, saved="pending"):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), price=value))
+            for streams in (True, False):
+                with self.subTest(value=value, saved="queued", streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), price=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_queued_fill_version_refusal_shows_each_field_masked_and_bounded(self):
+        # No raw value on a page (ADR 0028): the queued path shows the ID,
+        # the order and the version as the pending path does.
+        ident = "idU1234567\n" + "x" * 200
+        for version, quantity_scale, reason in ((99, None, "Treat the order as sent"),
+                                                (FILL_VERSION, 10000, "version and quantity_scale disagree")):
+            for streams in (True, False):
+                with self.subTest(reason=reason, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    payload = dict(fill_payload("e.1.01", ACCOUNT), client_order_id=ident)
+                    if quantity_scale is not None:
+                        payload["quantity_scale"] = quantity_scale
+                    loop.outbox.append({"id": ident, "event_type": FILL_TYPE, "schema_version": version,
+                                        "event_time": "2026-10-17T13:30:01Z", "payload": payload})
+                    text = self.assert_start_refused_before_resume(loop, ReportRecordInvalid)
+                    for part in (loop.outbox.path, "input {} is".format(relay_module._shown_id(ident)), reason):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, "1234567", "x" * 65):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+                    self.assertLess(len(text), 1500)
+
     def test_a_queued_fill_refusal_shows_its_input_id_masked_and_bounded(self):
         # No raw value on a page (ADR 0028): the queued path shows the ID as the pending path does.
         ident = "idU1234567\n" + "x" * 200
@@ -967,7 +1009,8 @@ class LoopTests(unittest.TestCase):
         entry = self.save_pending_fill(loop, payload, "ibkr:waiting")
         loop.outbox.append(dict(entry, id="ibkr:queued", schema_version=99, payload=fill_payload("e.2.01", ACCOUNT)))
         text = self.assert_start_refused_before_resume(loop, ReportRecordInvalid)
-        for part in (loop.outbox.path, "input ibkr:queued", "version 99", "Treat the order as sent"):
+        for part in (loop.outbox.path, "input {}".format(relay_module._shown_id("ibkr:queued")), "version 99",
+                     "Treat the order as sent"):
             self.assertIn(part, text)
         self.assertNotIn("ibkr:waiting", text)
         self.assertNotIn(self.pending + " cannot be read", text)
