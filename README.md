@@ -40,6 +40,7 @@ still here (ADR 0029, “Consequences”).
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
 "Built today and not built yet" is the one list of what is finished.
+Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
 
 ## How it is built
 
