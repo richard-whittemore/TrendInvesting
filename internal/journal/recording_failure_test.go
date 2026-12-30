@@ -566,3 +566,39 @@ func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
 		t.Fatalf("resume error = %v, want recorder failure first and handler durability error", err)
 	}
 }
+
+// A fully stamped group can still differ from the log. The recorder's
+// first difference must survive a handler's own failure (ADR 0027 §6).
+func TestResumeHandlerDurabilityErrorKeepsDecisionDivergence(t *testing.T) {
+	in := testEnvelope(1)
+	recorded := decisionFor(1, 0)
+	replayed := decisionFor(1, 1)
+	recovery := journal.Recovery{
+		Header:  testLogHeader(),
+		Entries: expectedGroup(stateStep{in: in}, nil, []event.Envelope{recorded}),
+	}
+	d := &disk{}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{replayed}, nil
+	}), d)
+	before := len(d.calls)
+	handlerErr := &journal.DurabilityError{Input: in.ID, Err: errors.New("handler's own")}
+	var original *journal.ResumeDivergenceError
+	through := replay.HandlerFunc(func(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
+		out, err := r.Apply(ctx, input)
+		if out != nil || !errors.As(err, &original) {
+			t.Fatalf("released=%d err=%v, want a decision mismatch", len(out), err)
+		}
+		return nil, handlerErr
+	})
+	err := journal.Resume(t.Context(), through, r, recovery)
+	var got *journal.ResumeDivergenceError
+	if !errors.As(err, &got) || got != original || got.Input != in.ID ||
+		!strings.Contains(got.Reason, "position 2") || !strings.Contains(got.Reason, recorded.ID) ||
+		!strings.Contains(got.Reason, replayed.ID) || !errors.Is(err, handlerErr) {
+		t.Fatalf("resume error = %v, want original mismatch %v before handler failure", err, original)
+	}
+	if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
+		t.Fatalf("failed=%t committed=%t log calls=%d", r.Failed(), committed, len(d.calls)-before)
+	}
+}

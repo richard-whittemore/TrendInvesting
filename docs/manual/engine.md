@@ -1374,12 +1374,10 @@ account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
-allows up to 1024 errors in the whole tree. Each visit counts toward
-that limit, including repeat visits. The recorder inspects each comparable
-error value without its own `As` or `Is` method once and reuses the result.
-It inspects all other errors each time they appear. It reports a diagnostic
-in place of a typed nil or an unsafe branch and keeps other causes it can
-inspect safely.
+allows up to 1024 errors in the whole tree. If the same error appears
+more than once, the recorder inspects it each time and counts each
+occurrence toward that limit. It reports a diagnostic in place of a
+typed nil or an unsafe branch and keeps other causes it can inspect safely.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

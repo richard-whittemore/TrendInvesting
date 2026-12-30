@@ -233,9 +233,9 @@ func (e *countingIs) Is(error) bool {
 	return false
 }
 
-// A comparable wrapper without custom matching is inspected once. A
-// custom Is or As must pass on each visit (ADR 0027 §6, ADR 0030 §3).
-func TestApplyErrorInspectsSharedWrapperOnce(t *testing.T) {
+// The recorder inspects each occurrence of a shared error (ADR 0027 §6,
+// ADR 0030 §3).
+func TestApplyErrorInspectsSharedWrapperOnEveryVisit(t *testing.T) {
 	plain := &cyclicCause{next: errors.New("cause")}
 	matcher := &countingIs{error: errors.New("handler")}
 	applyErr := errors.Join(plain, plain, matcher, matcher)
@@ -244,12 +244,83 @@ func TestApplyErrorInspectsSharedWrapperOnce(t *testing.T) {
 	}))
 	out, err := r.Apply(t.Context(), testEnvelope(1))
 	_, committed := r.Committed("evt-1")
-	if plain.calls != 1 || matcher.calls != 2 || r.Failed() || !committed || len(out) != 1 || any(err) != any(applyErr) {
+	if plain.calls != 2 || matcher.calls != 2 || r.Failed() || !committed || len(out) != 1 || any(err) != any(applyErr) {
 		t.Fatalf("Unwrap calls=%d Is calls=%d failed=%t committed=%t released=%d err=%v", plain.calls, matcher.calls, r.Failed(), committed, len(out), err)
 	}
 	var failed *event.ProcessingFailedError
 	if errors.As(err, &failed) {
 		t.Fatalf("unexpected processing failure: %v", failed)
+	}
+}
+
+type secondUnwrapPanics struct {
+	error
+	calls int
+}
+
+func (e *secondUnwrapPanics) Unwrap() error {
+	e.calls++
+	if e.calls > 1 {
+		panic("second Unwrap")
+	}
+	return e.error
+}
+
+type secondMultiUnwrapPanics struct{ secondUnwrapPanics }
+
+func (e *secondMultiUnwrapPanics) Unwrap() []error {
+	return []error{e.secondUnwrapPanics.Unwrap()}
+}
+
+// Shared branches must pass the same inspection on every path before
+// the recorder appends or releases a group (ADR 0027, ADR 0030 §3).
+func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
+	leaf := errors.New("cause")
+	sibling := errors.New("sibling")
+	var matcher error = &secondAsPanics{error: leaf}
+	parent := fmt.Errorf("ctx: %w", matcher)
+	single := &secondUnwrapPanics{error: leaf}
+	multi := &secondMultiUnwrapPanics{secondUnwrapPanics{error: leaf}}
+
+	// Nine joins expand two initial errors to 1535 visits.
+	var expanded error = &event.ProcessingFailedError{InputID: "evt-1", InputType: testEnvelope(1).Type, Err: leaf}
+	for range 9 {
+		expanded = errors.Join(expanded, expanded)
+	}
+	// The outer join puts the shared wrapper at depth 64 and its cause at 65.
+	shared := fmt.Errorf("shared: %w", leaf)
+	deep := shared
+	for range 62 {
+		deep = fmt.Errorf("wrap: %w", deep)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"wrapped_as", errors.Join(parent, parent, sibling), "cannot be inspected"},
+		{"unwrap", errors.Join(single, single), "cannot be unwrapped"},
+		{"multi_unwrap", errors.Join(multi, multi), "cannot be unwrapped"},
+		{"expanded", expanded, "exceeds inspection limit of 1024 errors"},
+		{"shallow_first", errors.Join(shared, deep), "exceeds inspection depth 64"},
+		{"deep_first", errors.Join(deep, shared), "exceeds inspection depth 64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, tc.err
+			}), d)
+			before := len(d.calls)
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			_, committed := r.Committed("evt-1")
+			if !r.Failed() || committed || out != nil || len(d.calls) != before || len(r.Entries()) != 0 ||
+				err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("failed=%t committed=%t released=%d log calls=%d err=%.300v", r.Failed(), committed, len(out), len(d.calls)-before, err)
+			}
+			if tc.name == "wrapped_as" && !errors.Is(err, sibling) {
+				t.Fatalf("lost independent sibling: %v", err)
+			}
+		})
 	}
 }
 

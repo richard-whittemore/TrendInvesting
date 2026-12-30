@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -109,25 +110,55 @@ type errorList []error
 func (errorList) Error() string     { return "errors" }
 func (e errorList) Unwrap() []error { return e }
 
+// Count the join itself as the first visit. A failure just beyond the
+// search limit must still be reported exactly once (ADR 0027 §6).
+func TestResumeErrorIdentityBudget(t *testing.T) {
+	failure := errors.New("recording stopped")
+	for _, position := range []int{1024, 1025} {
+		t.Run(fmt.Sprintf("visit_%d", position), func(t *testing.T) {
+			children := make([]error, position-1)
+			for i := range children {
+				children[i] = errors.New("handler context")
+			}
+			children[len(children)-1] = failure
+			applyErr := errors.Join(children...)
+			r := Recorder{failed: failure}
+			got := r.resumeError("evt-1", applyErr)
+			if position == 1024 {
+				if any(got) != any(applyErr) {
+					t.Fatal("lost handler context at the search limit")
+				}
+				return
+			}
+			if !errors.Is(got, failure) || errors.Is(got, applyErr) || strings.Count(got.Error(), failure.Error()) != 1 ||
+				!strings.Contains(got.Error(), "inspection limit") {
+				t.Fatalf("want recorder failure once and a limit diagnostic, got %.150v", got)
+			}
+		})
+	}
+}
+
 func TestContainsErrorIdentity(t *testing.T) {
 	target := errors.New("failure")
 	cycle := make(errorList, 1)
 	cycle[0] = cycle
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name      string
+		err       error
+		found     bool
+		exhausted bool
 	}{
-		{"nil", nil, false},
-		{"typed_nil", (*DurabilityError)(nil), false},
-		{"empty", errorList{}, false},
-		{"same_text", errors.New("failure"), false},
-		{"wrapped", errorList{nil, panicMatcher{target}, fmt.Errorf("apply: %w", target)}, true},
-		{"cycle", cycle, false},
+		{"nil", nil, false, false},
+		{"typed_nil", (*DurabilityError)(nil), false, false},
+		{"empty", errorList{}, false, false},
+		{"same_text", errors.New("failure"), false, false},
+		{"wrapped", errorList{nil, panicMatcher{target}, fmt.Errorf("apply: %w", target)}, true, false},
+		{"cycle", cycle, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := containsErrorIdentity(tc.err, target); got != tc.want {
-				t.Errorf("containsErrorIdentity = %t, want %t", got, tc.want)
+			found, exhausted := containsErrorIdentity(tc.err, target)
+			if found != tc.found || exhausted != tc.exhausted {
+				t.Errorf("found=%t exhausted=%t, want %t, %t", found, exhausted, tc.found, tc.exhausted)
 			}
 		})
 	}

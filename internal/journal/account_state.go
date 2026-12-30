@@ -345,7 +345,7 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
 func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk := &errorWalk{budget: maxApplyErrorNodes, seen: map[error]inspection{}}
+	walk := &errorWalk{budget: maxApplyErrorNodes}
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
@@ -371,23 +371,16 @@ const maxApplyErrorDepth = 64
 // every level up to the depth bound (ADR 0027, ADR 0030 §3).
 const maxApplyErrorNodes = 1024
 
-// errApplyErrorTooLarge refuses a walk whose node budget ran out.
+// errApplyErrorTooLarge stops recording when inspection exceeds the limit
+// (ADR 0027, docs/manual/engine.md, "Account state in tests").
 var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
 
-// errorWalk counts visits for one Apply error and reuses inspections only
-// for comparable nodes without their own As or Is. A custom matcher can
-// pass once and panic later, so probe it on every visit (ADR 0027 §6,
-// ADR 0030 §3).
+// errorWalk counts every occurrence toward the 1024-error limit. The
+// recorder inspects a shared error each time it appears because its
+// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
 type errorWalk struct {
 	budget    int
 	exhausted bool // the budget refusal has been reported once
-	seen      map[error]inspection
-}
-
-type inspection struct {
-	safe     error
-	failures []*event.ProcessingFailedError
-	problem  error
 }
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
@@ -407,18 +400,11 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if len(path) >= maxApplyErrorDepth {
 		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth)
 	}
-	keyable := reflect.ValueOf(node).Comparable()
-	if keyable && slices.Contains(path, node) {
+	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
 		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
 	}
 	as, hasAs := any(node).(interface{ As(any) bool })
 	is, hasIs := any(node).(interface{ Is(error) bool })
-	if keyable && !hasAs && !hasIs {
-		if done, ok := walk.seen[node]; ok {
-			return done.safe, slices.Clone(done.failures), done.problem
-		}
-		defer func() { walk.seen[node] = inspection{safe, slices.Clone(failures), problem} }()
-	}
 	path = append(path, node)
 	if err := visit(node); err != nil {
 		return nil, nil, err
