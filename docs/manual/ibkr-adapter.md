@@ -1346,8 +1346,9 @@ refusals).
   mirrored check's limit and detail are masked, and any other field that
   holds the configured account, or anything shaped like an account number,
   is refused and nothing is written. Every text is kept to one line, with
-  no control or text-direction character. Run, input, order and instrument
-  IDs, including order IDs in the list of reservations, must contain at
+  no control or text-direction character. The run ID (`run`) may be null.
+  When given, it follows the same rule as input, order and instrument IDs,
+  including order IDs in the list of reservations. Each ID must contain at
   least one character. Only printable ASCII characters are allowed, with
   no spaces, so invisible characters and Unicode look-alikes cannot make
   two different IDs look the same.

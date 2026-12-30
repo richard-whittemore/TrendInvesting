@@ -38,7 +38,8 @@ no other key is allowed:
   input_sequence, input_event_time, instrument_id, side, quantity and
   risk_reducing are the same on every attempt of one order (a retry
   carries its input unchanged)
-  identifiers          run, input_id, client_order_id, instrument_id and each
+  identifiers          run may be null. When given, it follows the same rule
+                       as input_id, client_order_id, instrument_id and each
                        reservation: one or more printable ASCII characters
                        with no spaces (U+0021 through U+007E)
   configuration_hash   "sha256:" and 64 lower-case hex (ADR 0016), or null
