@@ -67,6 +67,9 @@ def generate(original):
                          "each exactly as written, and no other built-table marker comments")
 
     start, end = markers[0][0], markers[1][0]
+    if any(not line.startswith(b"|") and line.strip() for line in lines[start + 1:end]):
+        raise ValueError(f"{README}: only the generated table may stand between the built-table markers")
+
     # A second copy of the table outside the markers would stand stale beside the generated one.
     heading = header_cells(HEADER.splitlines()[0])
     if any(header_cells(line) == heading

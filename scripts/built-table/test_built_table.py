@@ -48,7 +48,7 @@ class BuiltTableTest(unittest.TestCase):
 
     def test_prefix_order_ignores_readme_and_preserves_surrounding_bytes(self):
         (self.rows / "README.md").write_text("Instructions\n")
-        self.readme.write_bytes(BEFORE + b"old table\n" + AFTER)
+        self.readme.write_bytes(BEFORE + b" \t\r\n" + HEADER + LAST + b"\n" + AFTER)
         for _ in range(2):
             result = self.generate()
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -150,6 +150,21 @@ class BuiltTableTest(unittest.TestCase):
                     with self.subTest(token=token, altered_start=data.startswith(START), args=args):
                         self.readme.write_bytes(data)
                         self.assert_refused("marker", *args)
+
+    def test_non_table_content_between_markers_is_refused(self):
+        prose = b"Keep this manual paragraph.\n"
+        for content in (prose,
+                        b"<!--\nbuilt-table:end -->\n" + prose,
+                        b"<!-- built table:start -->\n" + prose,
+                        b"<!-- built_table:start -->\n" + prose,
+                        b"<!--- built-table:start -->\n" + prose,
+                        "<!-- built-\u200btable:start -->\n".encode() + prose,
+                        b" | Indented | Table | Row |\n"):
+            for args in ((), ("--check",)):
+                with self.subTest(content=content, args=args):
+                    self.readme.write_bytes(CURRENT.replace(END, content + END))
+                    self.assert_refused("docs/manual/README.md: only the generated table may stand "
+                                        "between the built-table markers", *args)
 
     def test_a_row_without_its_newline_is_refused(self):
         self.first.write_bytes(FIRST.rstrip(b"\n"))
