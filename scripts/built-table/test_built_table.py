@@ -146,6 +146,8 @@ class BuiltTableTest(unittest.TestCase):
                      b"| **Piece** | Built today | Not built yet |",
                      b"| _Piece_ | `Built today` | Not built yet |",
                      b"Piece | `Built today` | Not built yet",
+                     b"`Piece | Built today | Not built yet`",
+                     b"``Piece | `Built today` | Not built yet``",
                      b"``Piece | Built today | Not built yet`",
                      b"`Piece | Built today | Not built yet``",
                      b"``Piece`` | Built today | ``Not built yet``",
@@ -180,7 +182,7 @@ class BuiltTableTest(unittest.TestCase):
                      b"``Piece | `Built today` | Not built yet``\n",
                      b"``[Piece] | `Built today` | Not built yet``\n",
                      b"  `Piece | ``Built today`` | Not built yet` \t\r\n", example):
-            for data in (code + b"\n" + CURRENT, CURRENT + b"\n\n" + code):
+            for data in (code + b"\n" + CURRENT, CURRENT + b"\n\n" + code, CURRENT + b"\n\n" + code + LAST):
                 for args in ((), ("--check",)):
                     with self.subTest(code=code, before=data.startswith(code), args=args):
                         self.readme.write_bytes(data)

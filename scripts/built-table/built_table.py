@@ -22,13 +22,18 @@ def mentions_marker(line):
     return "<!--built-table" in "".join(line.decode(errors="surrogateescape").split()).lower()
 
 
+def is_divider(cells):
+    """Return whether the cells form a three-column delimiter row (GFM §4.10)."""
+    return len(cells) == 3 and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
+
+
 def is_data_row(row):
     """Recognize three-cell rows excluding the status header and dividers (AGENTS.md rule 8)."""
     if not row.startswith(b"| ") or not row.endswith(b" |"):
         return False
     cells = header_cells(row)
     return (len(cells) == 3 and bare_cells(row) != bare_cells(HEADER.splitlines()[0])
-            and not all(re.fullmatch(r":?-+:?", cell) for cell in cells))
+            and not is_divider(cells))
 
 
 def read_row(path):
@@ -72,7 +77,11 @@ def header_cells(line):
 
 
 def is_code_line(line):
-    """A single code span ends at the first matching backtick run (CommonMark §6.1)."""
+    """Return whether the stripped line is exactly one code span (CommonMark §6.1).
+
+    The first subsequent backtick run of exactly the opener's length closes
+    the span and must end the stripped line.
+    """
     line = line.strip()
     opening = BACKTICKS.match(line)
     if not opening:
@@ -88,11 +97,9 @@ def bare_cells(line):
     """Header cells with inline formatting removed inside each cell (AGENTS.md rule 8).
 
     Links (inline, reference or shortcut) keep their text; an HTML tag counts as a space;
-    emphasis, strikethrough, code, brackets and escapes are dropped. Formatting is removed only after the row is
-    split, and a line that is one code span is an example, not a header.
+    emphasis, strikethrough, code, brackets and escapes are dropped. Formatting is removed
+    only after the row is split.
     """
-    if is_code_line(line):
-        return []
     return [" ".join(FORMATTING.sub("", TAG.sub(" ", LINK.sub(r"\1", cell))).split())
             for cell in header_cells(line)]
 
@@ -119,8 +126,13 @@ def generate(original):
 
     # A formatted copy of the header outside the markers still marks a stale table (AGENTS.md rule 8).
     heading = bare_cells(header[0])
-    if any(bare_cells(line) == heading
-           for i, line in enumerate(lines) if not start < i < end):
+    for i, line in enumerate(lines):
+        if start < i < end or bare_cells(line) != heading:
+            continue
+        # GFM §4.10 splits table cells even inside code spans. Without a divider
+        # immediately below it, a whole-line code span is just an example.
+        if is_code_line(line) and (i + 1 == len(lines) or not is_divider(header_cells(lines[i + 1]))):
+            continue
         raise ValueError(f"{README}: a status table header stands outside the built-table markers")
     rows = [read_row(path) for path in row_files()]
     lines[start + 1:end] = [HEADER, *rows]
