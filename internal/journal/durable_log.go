@@ -126,10 +126,18 @@ type LogFailedError struct {
 }
 
 func (e *LogFailedError) Error() string {
+	if e == nil {
+		return "journal: nil log failure"
+	}
 	return fmt.Sprintf("journal: the durable log failed and accepts nothing further; restart from it to recover what it holds: %v", e.Err)
 }
 
-func (e *LogFailedError) Unwrap() error { return e.Err }
+func (e *LogFailedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // LogWriter streams a run's records to stable storage as they are decided:
 // a header, then for each input one group (the input, the decisions it
@@ -328,8 +336,19 @@ type LogReadError struct {
 	Err error
 }
 
-func (e *LogReadError) Error() string { return e.Err.Error() }
-func (e *LogReadError) Unwrap() error { return e.Err }
+func (e *LogReadError) Error() string {
+	if e == nil {
+		return "journal: nil log read error"
+	}
+	return e.Err.Error()
+}
+
+func (e *LogReadError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // LogDamageError reports a durable log that is damaged in a way a crash
 // during an Append cannot cause, or that is refused as damage to fail closed.

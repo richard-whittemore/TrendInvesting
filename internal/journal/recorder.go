@@ -273,18 +273,28 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 // or that a durable Recorder refused after recording stopped (ADR 0027).
 // Err holds the cause, including a log or stamp failure, a record or
 // emission limit, or missing or invalid state or mark from an AccountStateWriter.
-// In the last case the live recorder keeps the input and stamped prefix for
-// the journal without committing them (ADR 0030 §1). No decisions are released.
+// For an AccountStateWriter, a state or mark violation or any stamp failure
+// leaves the input and stamped prefix in the live journal without a commit,
+// even if the group requires neither state nor mark (ADR 0030 §§1, 3).
+// No decisions are released.
 type DurabilityError struct {
 	Input string
 	Err   error
 }
 
 func (e *DurabilityError) Error() string {
+	if e == nil {
+		return "journal: nil durability error"
+	}
 	return fmt.Sprintf("journal: the records of event %s are not durable, so none of its decisions is released: %v", e.Input, e.Err)
 }
 
-func (e *DurabilityError) Unwrap() error { return e.Err }
+func (e *DurabilityError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // Failed reports whether recording has stopped. A committed input can
 // still have an incomplete decision group (docs/manual/engine.md, "What
@@ -336,21 +346,22 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
-	// Even a group exempt from state and mark checks must stamp in full
-	// before an AccountStateWriter can commit it (ADR 0030 §1).
-	missing := r.missingAccountState(group, applyErr, stampErr)
-	if missing != nil || r.writesAccountState && stampErr != nil {
-		r.failed = errors.Join(applyErr, stampErr, missing)
+	// Check the original Apply error before either call to record. A
+	// stamp failure would otherwise replace it for a partial append.
+	// An AccountStateWriter must stamp even exempt groups in full (ADR 0030 §1).
+	invalid := r.missingAccountState(group, applyErr, stampErr)
+	if invalid != nil || r.writesAccountState && stampErr != nil {
+		r.failed = errors.Join(applyErr, stampErr, invalid)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a
 		// difference from the source is a divergence (ADR 0027 §6).
-		if r.expected == nil {
-			r.entries = append(r.entries, group...)
-		} else {
+		if r.expected != nil {
 			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 				r.failed = errors.Join(r.failed, divergence)
 			}
 			r.expected = nil
+		} else if r.writesAccountState {
+			r.entries = append(r.entries, group...)
 		}
 		return nil, r.failed
 	}

@@ -58,6 +58,12 @@ func checkRefusalReferenceAfterBadStamp(t *testing.T) {
 	if strings.Contains(err.Error(), "report refusal decision ID mismatch") {
 		t.Fatalf("valid refusal reference reported as mismatched: %v", err)
 	}
+	if strings.Contains(err.Error(), "has no valid") {
+		t.Fatalf("valid refusal mark reported as missing: %v", err)
+	}
+	if !strings.Contains(err.Error(), "missing final strategy.account.state") {
+		t.Fatalf("state before the stamp failure counted as final: %v", err)
+	}
 }
 
 func checkFalseApplication(t *testing.T) {

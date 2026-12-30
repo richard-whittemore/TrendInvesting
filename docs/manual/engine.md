@@ -1357,8 +1357,10 @@ failure for the mark reason and keeps the original error and all its causes.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
-retirements. Even on inputs that require no mark, the recorder rejects
-a nil `*ProcessingFailedError` anywhere in the error tree.
+retirements. Every recorder rejects a nil `*ProcessingFailedError` anywhere
+in the error tree, even without account-state checks. A nil journal error
+wrapper also stops recording. Neither case commits the group or releases
+decisions.
 
 The recorder checks every stamped envelope in order, including any
 output from the opening configuration. The same check applies when a
@@ -1386,6 +1388,8 @@ refusal. When a plain error on any of these six input types comes with
 neither the final state nor the input's version 1 mark, the recorder
 reports both omissions. If a later decision fails to stamp, an account
 state at the end of the surviving prefix does not count as final.
+The recorder still checks the ordinary refusal mark immediately before
+that state.
 The recorder never adds a mark or turns the error into a processing failure.
 
 For a refused fill, order status report, retirement or clearance, the
@@ -1399,11 +1403,12 @@ After a successful `Apply`, a report that says `refused` gives
 successful report was applied or repeated. The recorder accepts either.
 
 The durable recorder names the input and the unmet requirement if a
-required final state is missing or repeated, a state appears where none
-is allowed, the error names another input, or a required mark is missing,
-repeated, misplaced or invalid. For an ordinary refusal missing its final state,
-it checks only the surviving mark's envelope type, version and ID. If any
-of those are wrong, it reports both the invalid mark and the missing state.
+required final state is missing or repeated, a state or refusal mark appears
+where none is allowed, the error names another input, or a required mark is
+missing, repeated, misplaced or invalid. For an ordinary refusal with no
+trailing state, it checks only the surviving mark's envelope type, version
+and ID. If any of those are wrong, it reports both the invalid mark and
+the missing state.
 
 For example, the tests put a dry order release before a counted fill's
 version 2 mark or a refused broker snapshot's version 1 mark. If the

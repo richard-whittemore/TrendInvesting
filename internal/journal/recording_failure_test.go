@@ -18,6 +18,48 @@ func invalidGroup(k int) []event.Envelope {
 	return out
 }
 
+func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
+	var failure *event.ProcessingFailedError
+	for _, tc := range []struct {
+		name     string
+		err      error
+		badStamp bool
+	}{
+		{"direct", failure, false},
+		{"joined", errors.Join(errors.New("context"), failure), false},
+		{"bad_stamp", failure, true},
+	} {
+		for _, mode := range []string{"memory", "durable"} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if tc.badStamp {
+						return invalidGroup(1), tc.err
+					}
+					return []event.Envelope{decisionFor(2, 0)}, tc.err
+				})
+				r := journal.NewRecorder(handler)
+				d := &disk{}
+				if mode == "durable" {
+					r = durableRecorder(t, handler, d)
+				}
+				before := len(d.calls)
+				for _, in := range testInputs(2) {
+					out, err := r.Apply(t.Context(), in)
+					_, committed := r.Committed(in.ID)
+					if out != nil || !r.Failed() || calls != 1 || committed || r.Len() != 0 || len(d.calls) != before ||
+						!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "nil processing failure") ||
+						strings.Contains(err.Error(), "cannot be journalled") != tc.badStamp {
+						t.Fatalf("released=%d failed=%t calls=%d committed=%t records=%d log calls=%d err=%v",
+							len(out), r.Failed(), calls, committed, r.Len(), len(d.calls)-before, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestRecordingFailureKeepsDurableEvidenceAndStops(t *testing.T) {
 	for k := range 3 {
 		for _, counted := range []bool{false, true} {

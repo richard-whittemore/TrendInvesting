@@ -1729,6 +1729,29 @@ func checkBuilderFailures(t *testing.T) {
 // before another decision or an ordinary refusal mark (ADR 0030 §§1–4).
 func checkStateDecoding(t *testing.T) {
 	checkStrictStateResume(t)
+	t.Run("two_unreadable_states", func(t *testing.T) {
+		steps := stateSteps(t, "release")
+		control, decisions := stateReleaseControl(t, steps)
+		prior := control.Entries()[:control.Len()-1-len(decisions)]
+		decisions = append(decisions, decisions[1])
+		changeStateKeys(t, &decisions[1], `,"report":null`, "")
+		changeStateKeys(t, &decisions[2], `"approval_disposition":"dry","accepted_approval_id":null`, `"approval_disposition":"dry"`)
+		step := &steps[len(steps)-1]
+		step.prefix = decisions
+		group := expectedGroup(*step, prior, decisions)
+		source := newStateRun(t, steps, false, dropState)
+		source.commit(t, steps, dropState)
+		want := fmt.Sprintf("journal: event %s at input %d cannot decode strategy.account.state at emission 1: account state.report is required\n"+
+			"journal: event %s at input %d cannot decode strategy.account.state at emission 2: account state.start.accepted_approval_id is required",
+			step.in.ID, step.in.Sequence, step.in.ID, step.in.Sequence)
+		diagnostic := func(err error, _ string) bool {
+			for errors.Unwrap(err) != nil {
+				err = errors.Unwrap(err)
+			}
+			return err != nil && err.Error() == want
+		}
+		source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic, want)
+	})
 	refused := stateSteps(t, "quiet_first")
 	status := refusalStep(t, refused[0].in, "lifecycle", "status", "plain", 3)
 	plainRefused := append(slices.Clone(refused), status)

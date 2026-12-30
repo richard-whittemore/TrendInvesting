@@ -24,9 +24,10 @@ type AccountStateWriter interface {
 	WritesAccountState()
 }
 
-// missingAccountState checks an opted-in handler's state and marks before
-// append (ADR 0030 §§1, 3). Pass the input followed by the decisions that
-// survived stamping and both original errors. The input and Apply error
+// missingAccountState rejects nil failures for every recorder and checks
+// an opted-in handler's state and marks before append (ADR 0030 §§1, 3).
+// Pass the input followed by the decisions that survived stamping and
+// both original errors. The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. The opening configuration
 // and processing failures on unmarked inputs must contain neither a mark
@@ -43,21 +44,21 @@ type AccountStateWriter interface {
 // A completed group must have exactly one state, last. Only an ordinary
 // refusal may carry a mark, exactly once before that state (ADR 0030 §§1, 3).
 func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
-	if !r.writesAccountState {
-		return nil
-	}
 	in := group[0].Envelope
 	if err := walkProcessingFailures(applyErr, failureCheck(in, nil)); err != nil {
 		return err
 	}
+	if !r.writesAccountState {
+		return nil
+	}
 	if len(r.entries) == 0 && in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
-		return checkNoAccountState(group)
+		return checkNoConclusion(group)
 	}
 	var failed *event.ProcessingFailedError
 	typed := errors.As(applyErr, &failed)
 	if applyErr != nil && (typed || event.RefusalStopsRun(in.Type)) {
 		if !event.RecordsRefusal(in.Type) {
-			return checkNoAccountState(group)
+			return checkNoConclusion(group)
 		}
 		if typed {
 			if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
@@ -66,9 +67,10 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 		}
 		return checkFatalGroup(group, failed, applyErr, stampErr)
 	}
-	// A stamp error leaves only a prefix, even if it ends in state.
+	// A trailing state locates the ordinary refusal mark even when a
+	// later stamp failure prevents that state from being final (ADR 0030 §§1, 3).
 	last := len(group) - 1
-	hasState := stampErr == nil && last > 0 && group[last].Envelope.Type == event.AccountStateEventType
+	hasState := last > 0 && group[last].Envelope.Type == event.AccountStateEventType
 	if hasState {
 		last--
 	}
@@ -80,7 +82,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			"immediately before the final state, with the exact error text from Apply as its reason",
 			in.ID, in.Sequence, event.InputRefusedEventType))
 	}
-	if !hasState {
+	if stampErr != nil || !hasState {
 		problems = append(problems, missingFinalState(in))
 	}
 	first, found, referenceErr := r.firstAccountState(in)
@@ -311,7 +313,7 @@ func (r *Recorder) firstAccountState(in event.Envelope) (event.AccountStatePaylo
 
 // The opening configuration and failures on unmarked inputs allow
 // neither an account state nor a refusal mark (ADR 0030 §§1–3).
-func checkNoAccountState(group []Entry) error {
+func checkNoConclusion(group []Entry) error {
 	in := group[0].Envelope
 	for i, entry := range group[1:] {
 		if entry.Envelope.Type == event.AccountStateEventType || entry.Envelope.Type == event.InputRefusedEventType {
@@ -362,7 +364,12 @@ func walkProcessingFailures(err error, check func(*event.ProcessingFailedError) 
 		last := len(pending) - 1
 		node := pending[last]
 		pending = pending[:last]
-		// Inspect this node before unwrapping it, including a typed nil.
+		// A nil journal wrapper cannot establish a valid failure chain
+		// (ADR 0030 §3). Keep it safe to inspect in the returned error.
+		switch any(node) {
+		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
+			return fmt.Errorf("journal: nil %T in Apply error", node)
+		}
 		switch e := any(node).(type) {
 		case *event.ProcessingFailedError:
 			if mismatch := check(e); mismatch != nil {

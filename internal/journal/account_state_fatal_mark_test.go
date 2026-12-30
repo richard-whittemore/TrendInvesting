@@ -163,6 +163,30 @@ func TestStateRecordingUnmarkedFailure(t *testing.T) {
 	newStateRun(t, steps, true, intact).commit(t, steps, intact)
 }
 
+func TestStateRecordingNilWrapper(t *testing.T) {
+	for _, wrapper := range []error{(*journal.DurabilityError)(nil), (*journal.LogFailedError)(nil), (*journal.LogReadError)(nil)} {
+		t.Run(fmt.Sprintf("%T", wrapper), func(t *testing.T) {
+			steps := fatalSteps(t, "fill", "later", "counted")
+			step := &steps[len(steps)-1]
+			step.err = errors.Join(step.err, wrapper)
+			r := newStateRun(t, steps, true, intact)
+			r.commit(t, steps[:len(steps)-1], intact)
+			before, prior := r.snapshot(t), r.Entries()
+			out, err := r.Apply(t.Context(), step.in)
+			diagnostic := func(err error) bool {
+				var divergence *journal.ResumeDivergenceError
+				return errors.Is(err, step.err) && !errors.As(err, &divergence) &&
+					strings.Contains(err.Error(), fmt.Sprintf("nil %T", wrapper))
+			}
+			if out != nil || !r.Failed() || !diagnostic(err) {
+				t.Fatalf("released %d, failed=%t, expected rejection of %T", len(out), r.Failed(), wrapper)
+			}
+			held := joined(prior, expectedGroup(*step, prior, step.prefix))
+			r.checkRejectionEvidence(t, *step, before, held, intact, diagnostic)
+		})
+	}
+}
+
 func TestStateRecordingFatalFailureNil(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -173,6 +197,7 @@ func TestStateRecordingFatalFailureNil(t *testing.T) {
 		{"first", fatalSteps(t, "fill", "later", "stopping"), true},
 		{"bar/joined", unmarkedFailureSteps(t), false},
 		{"bar/direct", unmarkedFailureSteps(t), true},
+		{"opening", stateSteps(t, "quiet_first")[:1], true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := tc.steps
@@ -204,6 +229,9 @@ func TestStateRecordingFatalFailureNil(t *testing.T) {
 }
 
 func TestStateRecordingFatalFailureResume(t *testing.T) {
+	t.Run("opening/nil", func(t *testing.T) {
+		checkFatalFailureResume(t, stateSteps(t, "quiet_first")[:1], "nil")
+	})
 	for _, variant := range []string{"conflict", "nil", "joined_nil"} {
 		t.Run(variant, func(t *testing.T) {
 			checkFatalFailureResume(t, fatalSteps(t, "fill", "later", "counted"), variant)

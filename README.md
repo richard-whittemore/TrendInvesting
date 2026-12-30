@@ -154,7 +154,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   before any order can be released. If a state
   marked version 2 sits between two valid version 1 states, the error
   names its exact position. The live journal keeps every successfully
-  stamped decision in the refused group, including the unreadable state.
+  stamped decision in the stopped group, including the unreadable state.
   A resumed journal keeps only the preceding groups
   it reproduced. These checks also apply after a successful broker
   snapshot or reconciliation. A plain error alone does
