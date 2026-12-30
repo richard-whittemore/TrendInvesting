@@ -15,8 +15,9 @@
 // # Wire contract: the adapter's first input continues the engine's own
 //
 // This run's own configuration input is always delivered first, at Sequence
-// configurationSequence (1), before the socket opens. A fresh run after an
-// earlier one then delivers the owner's approval as its second input, at
+// configurationSequence (1), before the socket opens. A run started with
+// the owner's approval (an account's first run, or a fresh run after an
+// earlier one) then delivers that approval as its second input, at
 // Sequence approvalSequence (2; approval.go), also before the socket opens.
 // The adapter's bars, session closes and account snapshots continue that
 // SAME sequence — it does not start a numbering of its own — so its very
@@ -137,8 +138,8 @@ type options struct {
 	outPath    string
 	logPath    string
 	resumePath string
-	// approvalPath names the owner's operator.run.approved file for a
-	// fresh run after an earlier one (approval.go).
+	// approvalPath names the owner's operator.run.approved file for an
+	// account's first run or a fresh run after an earlier one (approval.go).
 	approvalPath string
 	// operatorDir names the operator inbox (operator.go), where the
 	// operator tool records the owner's kill switch and rebalance
@@ -492,8 +493,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return fmt.Errorf("engine: apply the configuration input: %w", err)
 	}
 	if approval != nil {
-		// A fresh run after an earlier one: the owner's approval is its
-		// second input, before the socket opens (approval.go).
+		// The owner's approval is the second input, before the socket
+		// opens, including on the account's first run (ADR 0027).
 		envelope, err := approvalEnvelope(*approval, comp, asOf.UTC())
 		if err != nil {
 			return err
@@ -501,8 +502,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		if _, err := wireEngine.Apply(ctx, envelope); err != nil {
 			return fmt.Errorf("engine: apply the approval input: %w", err)
 		}
-		if _, err := fmt.Fprintf(out, "recorded the owner's approval of a fresh run after %s at sequence %d; the adapter's first input carries sequence %d\n",
-			approval.PreviousLog, approvalSequence, approvalSequence+1); err != nil {
+		approvedRun := "the account's first run"
+		if approval.PreviousLog != "" {
+			approvedRun = "a fresh run after " + approval.PreviousLog
+		}
+		if _, err := fmt.Fprintf(out, "recorded the owner's approval of %s at sequence %d; the adapter's first input carries sequence %d\n",
+			approvedRun, approvalSequence, approvalSequence+1); err != nil {
 			return fmt.Errorf("engine: report the approval: %w", err)
 		}
 	}
@@ -605,17 +610,13 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
 	writeRecorded := func(w io.Writer) error { return recorder.WriteJournal(w, header) }
+	// Fail closed on a missing journal or an unflushed directory, keeping
+	// any earlier stop reason first (docs/development.md, principle 4).
+	// The recorder can hold a group whose append failed. The durable log
+	// holds the decisions committed before the failure, and recovery
+	// establishes where it ends (ADR 0027, sections 4 and 5).
 	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
-		// Fail closed (docs/development.md principle 4: "Fail closed on
-		// unknown schemas, missing sequences, stale data, or uncertain
-		// brokerage state"; applied here to a journal write, the same
-		// principle a stale or unrecognised event fails on): a journal that
-		// fails to write is reported as a failure of this command, never
-		// folded into a nil error — this exit code is the only signal an
-		// operator has that the run's decisions are not on disk, or, when
-		// the journal was installed and only the flush of its directory
-		// failed, that its name may not survive a power loss.
-		return errors.Join(serveErr, journalWriteFailure(installed, writeErr))
+		return errors.Join(serveErr, journalWriteFailure(installed, opts.logPath, writeErr))
 	}
 	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
 		opts.outPath, recorder.Len(),
@@ -700,15 +701,30 @@ func journalExistsError(path string) error {
 }
 
 // journalWriteFailure is how run reports a failed journal write. A journal
-// that was installed and whose directory then failed to flush is written and
-// readable; only its name's durability is in doubt, so it is never reported
-// as not written — a rerun to the same path is refused because it exists
-// (ADR 0018).
-func journalWriteFailure(installed bool, err error) error {
+// that was installed before the directory flush failed occupies its path
+// even if verification fails, so a rerun to that path is refused (ADR 0018).
+// An earlier error still takes precedence (docs/manual/restart.md, "The
+// stop sentence"). Both a failed install and an installed journal whose directory
+// did not flush return before MarkStopped, so the durable log carries no
+// stopped mark (ADR 0027, amended 2026-12-15) and an unmarked log alone
+// cannot justify a resume (ADR 0027, amended 2026-10-17). run reaches this
+// only after serving ends — asked to stop, or stopped on an earlier error
+// that errors.Join puts first — so a crash never prints it, and the message
+// offers no resume.
+func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
-		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
+		return fmt.Errorf("engine: the journal was written, but its name is not yet durable. "+
+			"Follow the stop sentence (docs/manual/restart.md) first. "+
+			"If any earlier error was reported, stop for a person and do not approve a fresh run until it is resolved. "+
+			"Recover the durable log %s to see where it ends. Never resume this run: "+
+			"once all stop conditions are resolved, the next start is a fresh run with the owner's approval "+
+			"(ADR 0027, amended 2026-10-17 and 2026-12-15): %w", logPath, err)
 	}
-	return fmt.Errorf("engine: the journal was not written; this run's decisions are not on disk: %w", err)
+	return fmt.Errorf("engine: the journal was not written; the durable log %s holds the decisions committed before the failure. "+
+		"Follow the stop sentence (docs/manual/restart.md) first. Whatever error came before, never resume this run. "+
+		"The engine reports this only after it stops serving, never after a crash. "+
+		"Fix the cause (often a full disk) and recover the log to see where it ends. "+
+		"Once all stop conditions are resolved, the next start is a fresh run with the owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15): %w", logPath, err)
 }
 
 // writeJournal installs the run's journal
@@ -759,7 +775,9 @@ func writeJournal(path string, write func(io.Writer) error) (installed bool, err
 		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; committing the journal to git is what makes the record durable (ADR 0017): %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is installed at %s, but flushing the directory %s to disk failed, so its name may not survive a power loss. "+
+			"Keep a copy in private server storage, never committed, even if journal-query verification fails "+
+			"(an IRA journal holds private data, docs/manual/glide-path.md): %w", path, directory, err)
 	}
 	return true, nil
 }

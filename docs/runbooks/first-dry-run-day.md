@@ -243,7 +243,7 @@ sudo ls /var/lib/trend-investing/engines/boost/
 ```text
 active
 Started ti-engine@boost.service - Trend Investing engine for account boost (own adapter client ID, config, durable log).
-recorded the owner's approval of a fresh run after  at sequence 2; the adapter's first input carries sequence 3
+recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3
 listening on /run/ti-engine-boost/engine.sock
 run-2026-10-24.log
 ```

@@ -165,7 +165,7 @@ func dialAfterClose(t *testing.T, socketPath string) (net.Conn, *bufio.Reader) {
 // encoding/json's limit, so it is not an invalid_frame. Neither the durable
 // log (three objects deeper) nor the journal (two deeper) can encode it, so
 // the run stops on the recording failure, installs no journal, and its stop
-// error says the run's decisions are not on disk (ADR 0018; ADR 0027, "How
+// error points to the durable log (ADR 0018; ADR 0027, "How
 // it is read"; docs/manual/engine.md, "An input that repeats a key"; fail
 // closed, AGENTS.md).
 func TestAPayloadTheSocketAdmitsButNoJournalCanHoldStopsWithNoJournal(t *testing.T) {
@@ -186,7 +186,7 @@ func TestAPayloadTheSocketAdmitsButNoJournalCanHoldStopsWithNoJournal(t *testing
 	}
 	_ = conn.Close()
 	const recording = "engine: recording failed, so the run stops; recover the log to see where it ends"
-	const unwritten = "the journal was not written; this run's decisions are not on disk"
+	unwritten := "the journal was not written; the durable log " + opts.logPath + " holds the decisions committed before the failure"
 	if err := stop(); err == nil || !strings.Contains(err.Error(), recording) || !strings.Contains(err.Error(), unwritten) {
 		t.Fatalf("run = %v, want it stopped with %q and %q", err, recording, unwritten)
 	}

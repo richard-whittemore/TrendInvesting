@@ -203,8 +203,8 @@ func (r *cleanStopTrace) check(t *testing.T, f startFixture, control startEviden
 	checkStartJournal(t, r.reportJournal, prefix)
 	h, err := prefix.JournalHeader()
 	startCheck(t, err)
-	want := fmt.Sprintf("recorded the owner's approval of a fresh run after %s at sequence 2; the adapter's first input carries sequence 3\n"+
-		"listening on %s\nwrote %s: %d record(s) over %s to %s\n", f.approval.PreviousLog, o.socketPath, o.outPath,
+	want := fmt.Sprintf("recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3\n"+
+		"listening on %s\nwrote %s: %d record(s) over %s to %s\n", o.socketPath, o.outPath,
 		len(prefix.Entries), h.SpanStart.UTC().Format(time.RFC3339), h.SpanEnd.UTC().Format(time.RFC3339))
 	if r.outputAtMarker != want || r.start.output.String() != want {
 		t.Fatalf("output at marker %q, final %q, want %q", r.outputAtMarker, r.start.output.String(), want)
