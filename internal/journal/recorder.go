@@ -326,13 +326,14 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
+	applyErr, failures, invalid := inspectApplyError(input, applyErr)
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
 	// handler chooses.
 	if len(decisions) > MaxEmissionsPerInput {
 		ceiling := &EmissionLimitError{Input: input.ID, Emitted: len(decisions), Limit: MaxEmissionsPerInput}
-		r.failed = errors.Join(applyErr, ceiling)
+		r.failed = errors.Join(applyErr, ceiling, invalid)
 		return nil, r.failed
 	}
 
@@ -351,7 +352,9 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// An AccountStateWriter must stamp even exempt groups in full (ADR 0030 §1).
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
-	invalid := r.missingAccountState(group, applyErr, stampErr)
+	if invalid == nil {
+		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
+	}
 	if invalid != nil && (r.writesAccountState || stampErr == nil) || r.writesAccountState && stampErr != nil {
 		r.failed = errors.Join(applyErr, stampErr, invalid)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).

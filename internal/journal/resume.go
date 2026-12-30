@@ -129,7 +129,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		var durability *DurabilityError
 		var failed *event.ProcessingFailedError
 		switch {
-		case errors.As(applyErr, &divergence), errors.As(applyErr, &durability):
+		case errors.As(applyErr, &divergence), errors.As(applyErr, &durability) && durability != nil:
 			return applyErr
 		case recorder.expected != nil:
 			recorder.expected = nil

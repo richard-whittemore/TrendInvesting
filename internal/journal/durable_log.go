@@ -340,6 +340,9 @@ func (e *LogReadError) Error() string {
 	if e == nil {
 		return "journal: nil log read error"
 	}
+	if e.Err == nil {
+		return "journal: log read error with nil cause"
+	}
 	return e.Err.Error()
 }
 

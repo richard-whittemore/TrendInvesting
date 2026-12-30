@@ -24,11 +24,10 @@ type AccountStateWriter interface {
 	WritesAccountState()
 }
 
-// missingAccountState rejects nil processing failures and nil journal error
-// wrappers for every recorder, and checks
-// an opted-in handler's state and marks before append (ADR 0030 §§1, 3).
-// Pass the input followed by the decisions that survived stamping and
-// both original errors. The input and Apply error
+// missingAccountState checks an opted-in handler's state and marks before
+// append (ADR 0030 §§1, 3). Pass the input followed by the decisions that
+// survived stamping, the validated Apply error, the stamp error and the
+// processing failures in the Apply error. The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. The opening configuration
 // and processing failures on unmarked inputs must contain neither a mark
@@ -44,11 +43,8 @@ type AccountStateWriter interface {
 // mark on an ordinary refusal (ADR 0030 §§2–3).
 // A completed group must have exactly one state, last. Only an ordinary
 // refusal may carry a mark, exactly once before that state (ADR 0030 §§1, 3).
-func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) error {
+func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, failures []*event.ProcessingFailedError) error {
 	in := group[0].Envelope
-	if err := walkProcessingFailures(applyErr, failureCheck(in, nil)); err != nil {
-		return err
-	}
 	if !r.writesAccountState {
 		return nil
 	}
@@ -62,7 +58,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error) 
 			return checkNoConclusion(group)
 		}
 		if typed {
-			if mismatch := checkFailureInput(in, applyErr, failed); mismatch != nil {
+			if mismatch := checkFailureInput(in, failed, failures); mismatch != nil {
 				return mismatch
 			}
 		}
@@ -329,16 +325,17 @@ func missingFinalState(in event.Envelope) error {
 	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
-// Before exemptions, check only for nil. On marked inputs all failures must
-// name the input and agree with the first on refusal (ADR 0030 §3).
-func failureCheck(in event.Envelope, first *event.ProcessingFailedError) func(*event.ProcessingFailedError) error {
-	return func(failed *event.ProcessingFailedError) error {
-		if failed == nil {
-			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
-		}
-		if first == nil {
-			return nil
-		}
+// On marked inputs, all failures must name the input and agree on refusal.
+// errors.As selects the first failure for the mark reason (ADR 0030 §3).
+func checkFailureInput(in event.Envelope, first *event.ProcessingFailedError, failures []*event.ProcessingFailedError) error {
+	if first == nil {
+		return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+	}
+	// A custom As method can supply a failure outside the unwrapped tree.
+	if len(failures) == 0 || failures[0] != first {
+		failures = append([]*event.ProcessingFailedError{first}, failures...)
+	}
+	for _, failed := range failures {
 		if failed.InputID != in.ID || failed.InputType != in.Type {
 			return fmt.Errorf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
 				in.ID, in.Sequence, in.Type, failed.InputID, failed.InputType)
@@ -346,43 +343,78 @@ func failureCheck(in event.Envelope, first *event.ProcessingFailedError) func(*e
 		if failed.Refused != first.Refused {
 			return fmt.Errorf("journal: event %s at input %d has conflicting processing failure Refused flags", in.ID, in.Sequence)
 		}
-		return nil
-	}
-}
-
-// errors.As selects the first failure for the mark reason (ADR 0030 §3).
-func checkFailureInput(in event.Envelope, err error, first *event.ProcessingFailedError) error {
-	check := failureCheck(in, first)
-	if mismatch := check(first); mismatch != nil {
-		return mismatch
-	}
-	return walkProcessingFailures(err, check)
-}
-
-func walkProcessingFailures(err error, check func(*event.ProcessingFailedError) error) error {
-	pending := []error{err}
-	for len(pending) > 0 {
-		last := len(pending) - 1
-		node := pending[last]
-		pending = pending[:last]
-		// A nil journal wrapper cannot establish a valid failure chain
-		// (ADR 0030 §3). Keep it safe to inspect in the returned error.
-		switch any(node) {
-		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
-			return fmt.Errorf("journal: nil %T in Apply error", node)
-		}
-		if e, ok := any(node).(*event.ProcessingFailedError); ok {
-			if mismatch := check(e); mismatch != nil {
-				return mismatch
-			}
-		}
-		next, err := unwrapNode(node)
-		if err != nil {
-			return err
-		}
-		pending = append(pending, next...)
 	}
 	return nil
+}
+
+// inspectApplyError checks every recorder's failure chain before exemptions
+// (ADR 0030 §3). Even after a violation, inspect every branch so a later
+// panic cannot reach callers through a retained wrapper.
+func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	safe, problem := inspectBranch(err, func(node error) {
+		if invalid != nil {
+			return
+		}
+		switch any(node) {
+		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
+			invalid = fmt.Errorf("journal: nil %T in Apply error", node)
+			return
+		}
+		switch e := any(node).(type) {
+		case *LogReadError:
+			if e.Err == nil {
+				invalid = errors.New("journal: LogReadError with nil cause in Apply error")
+			}
+		case *event.ProcessingFailedError:
+			if e == nil {
+				invalid = fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+				return
+			}
+			failures = append(failures, e)
+		}
+	})
+	if problem != nil {
+		return safe, nil, errors.Join(problem, invalid)
+	}
+	return safe, failures, invalid
+}
+
+// inspectBranch keeps an intact error by identity. If a branch cannot be
+// inspected, discard it and every wrapper leading to it, retaining safe
+// siblings for diagnosis (ADR 0027, ADR 0030 §3).
+func inspectBranch(node error, visit func(error)) (safe, problem error) {
+	if node == nil {
+		return nil, nil
+	}
+	visit(node)
+	next, err := unwrapNode(node)
+	if err != nil {
+		return nil, err
+	}
+	var causes []error
+	for i, child := range next {
+		cause, issue := inspectBranch(child, visit)
+		if issue != nil {
+			if problem == nil {
+				causes = slices.Clone(next)
+			}
+			causes[i] = cause
+			problem = errors.Join(problem, issue)
+		}
+	}
+	if problem != nil {
+		return errors.Join(causes...), problem
+	}
+	// Probe the refusal text only after checking the children. If Error
+	// panics, those children can still be inspected without their parent.
+	defer func() {
+		if recover() != nil {
+			safe = errors.Join(next...)
+			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
+		}
+	}()
+	_ = node.Error()
+	return node, nil
 }
 
 // unwrapNode stops recording when a wrapper's Unwrap panics, for example
