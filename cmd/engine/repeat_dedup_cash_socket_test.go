@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -138,14 +139,30 @@ func bookedFillReconciliation(t *testing.T, start func(*testing.T) cashBookedRun
 	return event.ReconciliationResultPayload{}, counted
 }
 
-// fillCostCents is buy p's cost in whole cents: its value and its
-// commission, each rounded to the cent. The amendment rounds an order's
-// commission once per order (ADR 0019, amended 2026-12-02); rounding per
-// fill agrees with it only for an order's sole fill, which is the only case
-// these runs build.
+// fillCostCents returns buy p's cost in cents. ADR 0019 (amended 2026-12-02)
+// rounds the exact fill value and the order's total commission separately,
+// half away from zero. The fill must be the order's only fill.
 func fillCostCents(p event.TargetWeightFillPayload) int64 {
-	value := p.Price * float64(p.Quantity) / float64(event.QuantityUnits(p.QuantityScale))
-	return int64(math.Round(value*100)) + int64(math.Round(p.Commission*100))
+	roundCents := func(dollars *big.Rat) int64 {
+		cents := new(big.Rat).Mul(dollars, big.NewRat(100, 1))
+		cents.Add(cents, big.NewRat(int64(cents.Sign()), 2))
+		return new(big.Int).Quo(cents.Num(), cents.Denom()).Int64()
+	}
+	shares := big.NewRat(p.Quantity, event.QuantityUnits(p.QuantityScale))
+	value := new(big.Rat).Mul(event.DecimalRat(p.Price), shares)
+	return roundCents(value) + roundCents(event.DecimalRat(p.Commission))
+}
+
+func TestFillCostCentsRoundsHalfCentsSeparately(t *testing.T) {
+	p := event.TargetWeightFillPayload{
+		Side: event.OrderSideBuy, Quantity: 305000, QuantityScale: event.FractionalQuantityScale,
+		Price: 79.71, Commission: 0.005,
+	}
+	// 30.5 × $79.71 is exactly $2431.155. ADR 0019 (amended 2026-12-02)
+	// rounds the fill to 243116 cents and the order's commission to 1 cent.
+	if got := fillCostCents(p); got != 243117 {
+		t.Errorf("fillCostCents = %d cents, want 243117", got)
+	}
 }
 
 // The commission and cash of a fill a paper run counted, Boost or Momentum,
