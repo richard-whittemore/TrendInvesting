@@ -575,13 +575,14 @@ func pageEpisode(u *unitState, unit, episode string, sample unitSample, journalc
 	run := sample.invocation
 	if run == unnamedRun {
 		if episode == "" {
-			// A restart between the sample and delivery is a later run
-			// (startedBeforeFailure). Resolve-only units sample under the lock.
-			observed := sampledAt
-			if observed.IsZero() {
-				observed = at
+			// Only a firing's sample says the unit was failed at that
+			// instant, so only its stamp can confirm a run later
+			// (startedBeforeFailure). Resolve-only units sample under the
+			// lock and are named by the time of the page, as the hook is.
+			run = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
+			if !sampledAt.IsZero() {
+				run = sampledUnnamed + sampledAt.UTC().Format("20060102T150405.000000000Z")
 			}
-			run = unnamedRun + "-" + observed.UTC().Format("20060102T150405.000000000Z")
 		} else {
 			run = ""
 		}
@@ -632,29 +633,19 @@ var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a
 // for.
 const unnamedRun = "unnamed"
 
+// sampledUnnamed begins the name of an episode a firing opened from its own
+// sample of the unit failed with no invocation: the only unnamed stamp that
+// startedBeforeFailure trusts.
+const sampledUnnamed = unnamedRun + "-sampled-"
+
 // recoveredKey marks an episode whose unit was seen well while a channel kept
 // its record because the resolve failed there: the episode is over.
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
-// failedRunKey records the latest run, optionally followed by the confirmed
-// opening ID of an unnamed episode (alerts-and-dashboard.md, "The reporter
-// itself"). The record stays bounded however long the episode.
+// failedRunKey records run as the latest later failed run of the episode
+// keyed key, at the time it was recorded; only the latest is kept, and
+// runsKey counts them, so the record stays bounded however long the episode.
 func failedRunKey(run, key string) string { return channelKey("run:"+run, key) }
-
-// recordedRuns reads the latest and optional opening IDs for handleRuns and
-// noteLaterRun. Older records contain just the latest ID.
-func recordedRuns(k, key string) (latest, opening string) {
-	ids, ok := strings.CutPrefix(k, "run:")
-	if !ok {
-		return "", ""
-	}
-	ids, ok = strings.CutSuffix(ids, channelKey("", key))
-	if !ok {
-		return "", ""
-	}
-	latest, opening, _ = strings.Cut(ids, ":")
-	return latest, opening
-}
 
 // runsKey counts the later failed runs of the episode keyed key.
 func runsKey(key string) string { return channelKey("runs", key) }
@@ -675,53 +666,50 @@ func remindedKey(channel, key string) string { return channelKey("reminded:"+cha
 
 // noteLaterRun keeps the latest run for handleRuns and counts new failures
 // for reminders. Only a firing's sample can confirm the run behind an
-// unnamed page. A hook may name a new run, and the reporter never samples
-// itself (alerts-and-dashboard.md, "The reporter itself").
+// unnamed page a firing opened (startedBeforeFailure). A hook may name a new
+// run, and the reporter never samples itself (alerts-and-dashboard.md, "The
+// reporter itself").
 func noteLaterRun(u *unitState, unit, episode, run string, at, sampledAt time.Time, started int64) {
 	key := report.UnitFailedKey(unit, episode)
-	if run == "" {
+	if run == "" || !u.sent[failedRunKey(run, key)].IsZero() {
 		return
 	}
-	previous, opening := episode, ""
+	previous := episode
 	for k := range u.sent {
-		latest, first := recordedRuns(k, key)
-		if latest == "" {
-			continue
+		if latest, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(latest, channelKey("", key)) {
+			previous = strings.TrimSuffix(latest, channelKey("", key))
+			delete(u.sent, k)
 		}
-		if run == latest || run == first {
+	}
+	if !sampledAt.IsZero() && remindsUnit(unit) && !strings.HasPrefix(unit, "ti-reporter@") && invocationShape.MatchString(run) {
+		if failed, ok := startedBeforeFailure(started, previous); ok {
+			// The run that paged unnamed, recorded uncounted at that
+			// failure's sample, so it never holds back a newer sample of
+			// the unit well.
+			u.sent[failedRunKey(run, key)] = failed
 			return
 		}
-		previous, opening = latest, first
-		// With no later failures counted, the sole ID confirmed the
-		// opening run. Keep it when the latest run changes.
-		if u.repeats[runsKey(key)] == 0 && strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(latest) {
-			opening = latest
-		}
-		delete(u.sent, k)
-	}
-	confirming := !sampledAt.IsZero() && remindsUnit(unit) && !strings.HasPrefix(unit, "ti-reporter@") &&
-		invocationShape.MatchString(run) && startedBeforeFailure(started, previous)
-	if opening != "" {
-		run += ":" + opening
 	}
 	u.sent[failedRunKey(run, key)] = at
-	if !confirming {
-		u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
-	}
+	u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
 }
 
-// startedBeforeFailure reports whether the sampled start predates the
-// unnamed failure. Unix seconds cannot order two events in the same second.
-// With missing or ambiguous evidence count the run now, even if its hook
-// never comes. A duplicate is better than a missed failure and a page never
-// waits for confirmation (docs/manual/alerts-and-dashboard.md, "The reporter itself").
-func startedBeforeFailure(started int64, previous string) bool {
-	stamp, ok := strings.CutPrefix(previous, unnamedRun+"-")
+// startedBeforeFailure reports whether the sampled start predates previous,
+// an unnamed failure a firing sampled (sampledUnnamed), and returns that
+// sample's time. Unix seconds cannot order two events in the same second. Any
+// other stamp is no such evidence: an unnamed hook's is the time it ran, after
+// the failure, a held record's is the time it was held, and an older
+// reporter's is its delivery, so a restart can predate each. With missing or
+// ambiguous evidence count the run now, even if its hook never comes. A
+// duplicate is better than a missed failure and a page never waits for
+// confirmation (docs/manual/alerts-and-dashboard.md, "The reporter itself").
+func startedBeforeFailure(started int64, previous string) (time.Time, bool) {
+	stamp, ok := strings.CutPrefix(previous, sampledUnnamed)
 	if !ok || started <= 0 {
-		return false
+		return time.Time{}, false
 	}
 	failed, err := time.Parse("20060102T150405.000000000Z", stamp)
-	return err == nil && started < failed.Unix()
+	return failed, err == nil && started < failed.Unix()
 }
 
 // remindRun reminds each channel that took the episode's page once at least
@@ -1327,8 +1315,8 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
-// handleRuns records the failed runs of the episode keyed key (its first run,
-// its confirmed ID and the latest later one; intermediate runs are not
+// handleRuns records the failed runs of the episode keyed key (its first run
+// and the latest later one noteLaterRun kept; intermediate runs are not
 // remembered) as resolved, keeping the newest maxHandledRuns of unit, ties
 // in time broken toward the greater invocation ID so eviction is
 // deterministic (ADR 0019, "Alerting": each incident once, within that
@@ -1343,12 +1331,8 @@ func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 	}
 	handle(episode)
 	for k := range u.sent {
-		latest, opening := recordedRuns(k, key)
-		if latest != "" {
-			handle(latest)
-		}
-		if opening != "" {
-			handle(opening)
+		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
+			handle(strings.TrimSuffix(run, channelKey("", key)))
 		}
 	}
 	prefix := channelKey("handled", unit+"/")

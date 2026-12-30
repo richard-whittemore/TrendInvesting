@@ -1286,7 +1286,10 @@ func TestFirstHookInvocationAfterAnUnnamedPageCountsAsANewRun(t *testing.T) {
 	}
 }
 
-func TestTwoUnnamedHooksThenAConfirmedSecondRunAcrossReloads(t *testing.T) {
+// A run sampled after two unnamed hooks counts, though systemd shows it
+// started between them: a hook's stamp is when it ran, so it confirms nothing
+// (alerts-and-dashboard.md, "The reporter itself").
+func TestTwoUnnamedHooksThenASampledRunCountsEachRunAcrossReloads(t *testing.T) {
 	const unit = "ti-engine@boost.service"
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
@@ -1307,8 +1310,8 @@ func TestTwoUnnamedHooksThenAConfirmedSecondRunAcrossReloads(t *testing.T) {
 		}
 	}
 	for _, host := range []string{ntfyHost, pdHost} {
-		if pagesFor(r, host, unit) != 1 || count(r.to(host), ", 2 failed runs") != 1 {
-			t.Errorf("%s: want one page and two failed runs, got %v", host, r.to(host))
+		if pagesFor(r, host, unit) != 1 || count(r.to(host), ", 3 failed runs") != 1 {
+			t.Errorf("%s: want one page and three failed runs, got %v", host, r.to(host))
 		}
 	}
 }
@@ -1389,7 +1392,11 @@ func TestRestartBetweenUnnamedSampleAndPageCounts(t *testing.T) {
 	}
 }
 
-func TestConfirmedOpeningRunSurvivesALaterFailureAndRecovery(t *testing.T) {
+// A firing that finds the unit failed with no invocation pages at once. Each
+// firing reloads the shared record. The first ID a later firing samples, for
+// a run systemd shows started before that look, confirms the run that paged
+// (alerts-and-dashboard.md, "The reporter itself").
+func TestFirstConfirmedInvocationOfAnUnnamedEpisodeCountsOnceAcrossReloads(t *testing.T) {
 	const unit = "ti-engine@boost.service"
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
@@ -1397,90 +1404,24 @@ func TestConfirmedOpeningRunSurvivesALaterFailureAndRecovery(t *testing.T) {
 	systemd := newStandInSystemd(t)
 	systemd.fail(unit)
 	systemd.invoke("")
-	if err := notifyAt(t, r, dir, systemd, twoChannels(), start, unit); err != nil {
-		t.Fatal(err)
-	}
-	fire := func(id string, after time.Duration) {
-		t.Helper()
-		systemd.invoke(id)
-		if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fire(firstRun, 5*time.Minute)
-	fire(secondRun, 10*time.Minute)
-	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), start.Add(15*time.Minute), unit); err != nil {
-		t.Fatal(err)
-	}
-	fire(secondRun, time.Hour)
-	for _, host := range []string{ntfyHost, pdHost} {
-		if count(r.to(host), ", 2 failed runs") != 1 {
-			t.Errorf("%s: delayed opening hook changed the two-run count", host)
-		}
-	}
-	systemd.fail()
-	fire("", 65*time.Minute)
-	systemd.fail(unit)
-	fire(firstRun, 70*time.Minute)
-	fire(secondRun, 75*time.Minute)
-	events := pdEvents(r)
-	if count(events, "resolve "+report.UnitFailedKeyPrefix(unit)) != 1 || count(events, "trigger "+report.UnitFailedKeyPrefix(unit)) != 2 ||
-		pagesFor(r, ntfyHost, unit) != 1 {
-		t.Errorf("want only the page, reminder and resolve under the opening key, got %v", events)
-	}
-}
-
-func TestLatestRunWithoutOpeningFieldReloads(t *testing.T) {
-	const unit = "ti-engine@boost.service"
-	dir := t.TempDir()
-	path := filepath.Join(dir, "unit-failures.json")
-	key := report.UnitFailedKey(unit, "unnamed-20240102T210000.000000000Z")
-	sent := map[string]time.Time{
-		channelKey("observed", key):    t0,
-		"run:" + secondRun + "|" + key: t0.Add(time.Minute),
-	}
-	if err := saveState(path, nil, sent, map[string]int{runsKey(key): 1}, nil); err != nil {
-		t.Fatal(err)
-	}
-	r := &relay{sent: map[string][]string{}}
-	systemd := newStandInSystemd(t)
-	systemd.fail(unit)
-	systemd.invoke(secondRun)
-	if err := firing(t, r, dir, systemd, t0.Add(time.Hour), unit); err != nil {
-		t.Fatal(err)
-	}
-	_, _, repeats, _, err := loadUnitRecord(path)
-	if err != nil || repeats[runsKey(key)] != 1 {
-		t.Fatalf("legacy latest run should still be a duplicate: repeats %v, err %v", repeats, err)
-	}
-}
-
-// The hook pages even when systemctl's answer is unreadable. Each firing
-// reloads the shared record. The first ID sampled by a firing confirms the
-// run that paged (alerts-and-dashboard.md, "The reporter itself").
-func TestFirstConfirmedInvocationOfAnUnnamedEpisodeCountsOnceAcrossReloads(t *testing.T) {
-	const unit = "ti-engine@boost.service"
-	r := &relay{sent: map[string][]string{}}
-	dir := t.TempDir()
-	start := t0.Add(time.Hour)
-	broken := standInSystemd{dir: t.TempDir()}
-	linkStandIn(t, broken.dir, "systemctl", "#!/bin/sh\necho ActiveState=failed\necho SubState\necho InvocationID="+firstRun+"\n")
-	if err := notifyAt(t, r, dir, broken, twoChannels(), start, unit); err != nil {
-		t.Fatal(err)
-	}
-	events := pdEvents(r)
-	if len(events) != 1 || !strings.HasPrefix(events[0], "trigger "+report.UnitFailedKey(unit, unnamedRun+"-")) {
-		t.Fatalf("want an immediate page under an unnamed key, got %v", events)
-	}
-
-	systemd := newStandInSystemd(t)
-	systemd.fail(unit)
 	fire := func(after time.Duration) {
 		t.Helper()
 		if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
 			t.Fatal(err)
 		}
 	}
+	fire(0)
+	var events []string
+	for _, e := range pdEvents(r) {
+		if strings.Contains(e, report.UnitFailedKeyPrefix(unit)) {
+			events = append(events, e)
+		}
+	}
+	if len(events) != 1 || !strings.HasPrefix(events[0], "trigger "+report.UnitFailedKey(unit, sampledUnnamed)) {
+		t.Fatalf("want an immediate page under an unnamed key, got %v", events)
+	}
+
+	systemd.invoke(firstRun)
 	fire(5 * time.Minute)
 	fire(time.Hour)
 	systemd.invoke(secondRun)
@@ -1505,6 +1446,85 @@ func TestFirstConfirmedInvocationOfAnUnnamedEpisodeCountsOnceAcrossReloads(t *te
 	}
 	if count(pdEvents(r), events[0]) != 3 {
 		t.Errorf("the page and both reminders must share the original key: %v", pdEvents(r))
+	}
+}
+
+// Only a firing's sample of the unit failed is evidence that no later run had
+// started by then. An unnamed hook stamps the time it ran, after the failure,
+// and a record an older reporter wrote stamps its delivery, so a run sampled
+// later counts even when systemd shows it started before that stamp (ADR 0019,
+// "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "The reporter itself").
+func TestARunStartedBeforeAnUnsampledUnnamedStampCounts(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	start := t0.Add(time.Hour)
+	stamp := "unnamed-" + start.UTC().Format("20060102T150405.000000000Z")
+	key := report.UnitFailedKey(unit, stamp)
+	for _, tc := range []struct {
+		name string
+		open func(t *testing.T, r *relay, dir string)
+	}{
+		{"an unnamed hook", func(t *testing.T, r *relay, dir string) {
+			broken := standInSystemd{dir: t.TempDir()}
+			linkStandIn(t, broken.dir, "systemctl", "#!/bin/sh\necho ActiveState=failed\necho SubState\n")
+			if err := notifyAt(t, r, dir, broken, twoChannels(), start, unit); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"an older reporter's record", func(t *testing.T, _ *relay, dir string) {
+			sent := map[string]time.Time{channelKey("observed", key): start}
+			if err := saveState(filepath.Join(dir, "unit-failures.json"), nil, sent, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			dir := t.TempDir()
+			tc.open(t, r, dir)
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			systemd.invoke(secondRun)
+			systemd.started(t, fmt.Sprintf("@%d", start.Add(-30*time.Second).Unix()))
+			if err := firing(t, r, dir, systemd, start.Add(5*time.Minute), unit); err != nil {
+				t.Fatal(err)
+			}
+			_, _, repeats, _, err := loadUnitRecord(filepath.Join(dir, "unit-failures.json"))
+			if err != nil || repeats[runsKey(key)] != 1 {
+				t.Fatalf("a run sampled after an unsampled unnamed stamp must count: repeats %v, err %v", repeats, err)
+			}
+		})
+	}
+}
+
+// A firing that confirms the run behind an unnamed page records it at that
+// failure's own sample time, so another reporter's newer sample of the unit
+// well still ends the episode and the next failure pages afresh (ADR 0019,
+// "Alerting": each incident once, and a new failure is a new page).
+func TestAConfirmationNeverHoldsBackANewerRecovery(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "unit-failures.json")
+	step := func(sample unitSample, sampledAt, at time.Time) {
+		t.Helper()
+		if _, err := unitStep(path, []string{unit}, nil, map[string]unitSample{unit: sample}, sampledAt, systemd.journalctl(), nil, senders, setAside, at, nil, sessionNear(at), time.Hour, nil, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(unitSample{failed: true, state: "failed"}, t0, t0.Add(time.Minute))
+	// One reporter samples the opening run failed; another samples the unit
+	// well after it, but the first saves its confirmation last.
+	confirmed := unitSample{failed: true, state: "failed", invocation: firstRun, started: t0.Add(-30 * time.Second).Unix()}
+	step(confirmed, t0.Add(10*time.Minute), t0.Add(20*time.Minute))
+	step(unitSample{state: "active", subState: "running", invocation: firstRun}, t0.Add(15*time.Minute), t0.Add(21*time.Minute))
+	if count(pdEvents(r), "resolve "+report.UnitFailedKeyPrefix(unit)) != 1 {
+		t.Fatalf("a newer sample of the unit well must end the episode, got %v", pdEvents(r))
 	}
 }
 
