@@ -212,6 +212,18 @@ for a in "\$@"; do
   fi
 done
 STUB
+# The stand-in cp fails for a destination matching FAKE_CP_FAIL (a pattern),
+# as a full disk would; otherwise it is the real one.
+real_cp=$(command -v cp)
+cat >"$work/path/cp" <<STUB
+#!/bin/bash
+last=\${*: -1}
+if test -n "\${FAKE_CP_FAIL:-}" && [[ "\$last" == \$FAKE_CP_FAIL ]]; then
+  echo "cp: No space left on device" >&2
+  exit 1
+fi
+exec "$real_cp" "\$@"
+STUB
 # The stand-in sleep fails when FAKE_SLEEP_FAIL is set, as a sleep cut short
 # by a signal does; otherwise it is the real one.
 real_sleep=$(command -v sleep)
@@ -220,7 +232,7 @@ cat >"$work/path/sleep" <<STUB
 if test -n "\${FAKE_SLEEP_FAIL:-}"; then echo "sleep: interrupted" >&2; exit 1; fi
 exec "$real_sleep" "\$@"
 STUB
-chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
+chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/cp" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
 export PATH="$work/path:$PATH"
 # The installers need flock(1); a machine without it (the Mac the tests run
 # on) gets the stand-in beside this file.
@@ -694,6 +706,54 @@ for damage in none set-deleted build-retagged; do
   if test "$damage" = none; then want=hand-build; else want=invalid; fi
   grep -qx "engine before last --engine: $want" "$work/out" || fail "status with a snapshot ($damage) does not say $want: $(cat "$work/out")"
 done
+
+# keep_engine builds its new copy in initial.new and swaps it in only when it
+# is whole, so a copy that fails leaves the snapshot from before as it was
+# (docs/manual/server.md, "If a release fails part way").
+# tree_sums DIR: each file under DIR with its digest, sorted.
+tree_sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do echo "$f $(sha "$f")"; done); }
+# bin_sums: the digests of the engine, its operator and BUILD.
+bin_sums() { for f in ti-engine operator BUILD; do echo "$f $(sha "$TI_PREFIX/bin/$f")"; done; }
+for path in install rollback; do
+  fresh_server
+  before_dir=$TI_PREFIX/releases/.engine-before
+  run --engine v1.0.0 >/dev/null
+  if test "$path" = install; then args=(--engine v1.1.0); else run --engine v1.1.0 >/dev/null; args=(--engine --rollback); fi
+  snap_sums=$(tree_sums "$before_dir/initial")
+  bin_was=$(bin_sums)
+  expect "a failed copy ($path)" nonzero "$(nonzero "$(FAKE_CP_FAIL='*/.engine-before/initial*/operator' run "${args[@]}")")"
+  says "a failed copy ($path)" 'could not keep a copy of the installed engine; nothing installed'
+  expect "a failed copy ($path) keeps the snapshot from before" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+  expect "a failed copy ($path) leaves bin" "$bin_was" "$(bin_sums)"
+  test ! -e "$before_dir/pending" || fail "a failed copy ($path) left pending"
+done
+# A leftover initial.new is ignored by --status and removed by the next run.
+mkdir -p "$before_dir/initial.new"
+printf 'stray\n' >"$before_dir/initial.new/stray"
+expect "status beside initial.new" 0 "$(run --status)"
+grep -qx 'engine before last --engine: v1.0.0' "$work/out" || fail "status beside initial.new does not name the snapshot: $(cat "$work/out")"
+expect "an install over a leftover initial.new" 0 "$(run --engine v1.0.0)"
+test ! -e "$before_dir/initial.new" || fail 'an install left initial.new behind'
+test ! -e "$before_dir/initial/stray" || fail 'an install kept a stray from initial.new'
+expect "the snapshot after a leftover initial.new" "$(sha "$work/rel/v1.1.0/ti-engine")" "$(sha "$before_dir/initial/ti-engine")"
+# A failure between the removal of the old snapshot and the rename of the new
+# one leaves no pending, so nothing trusts either name, and bin unchanged; the
+# next run rebuilds the snapshot from bin.
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+bin_was=$(bin_sums)
+expect "a failed snapshot rename" nonzero "$(nonzero "$(FAKE_MV_FAIL=$before_dir/initial run --engine v1.1.0)")"
+says "a failed snapshot rename" 'could not keep a copy of the installed engine; nothing installed'
+expect "a failed snapshot rename leaves bin" "$bin_was" "$(bin_sums)"
+test ! -e "$before_dir/pending" || fail 'a failed snapshot rename left pending'
+test ! -e "$before_dir/initial" || fail 'a failed snapshot rename left a snapshot'
+expect "status after a failed snapshot rename" 0 "$(run --status)"
+grep -qx 'engine before last --engine: invalid' "$work/out" || fail "status after a failed snapshot rename does not say invalid: $(cat "$work/out")"
+rm -f "$before_dir/initial.failed-once"
+expect "a retry after a failed snapshot rename" 0 "$(run --engine v1.1.0)"
+test ! -e "$before_dir/initial.new" || fail 'a retry after a failed snapshot rename left initial.new'
+expect "the snapshot rebuilt from bin" "$(sha "$work/rel/v1.0.0/ti-engine")" "$(sha "$before_dir/initial/ti-engine")"
 
 fresh_server
 expect "engine install and recovery both fail" nonzero "$(nonzero "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-engine FAKE_MV_FAIL_N=2 run --engine v1.0.0)")"
@@ -4635,7 +4695,7 @@ fresh_server
 expect "a flushed first install" 0 "$(synced --engine v1.0.0)"
 for f in $programs BUILD checksums.txt; do flushed "a first install, before the first program" "releases/initial/$f hand unmarked "; done
 for f in releases/initial releases releases/current.new; do flushed "a first install, before the first program" "$f hand unmarked "; done
-for f in /initial/ti-engine /initial/operator /initial/BUILD /initial/checksums.txt /initial ''; do
+for f in /initial.new/ti-engine /initial.new/operator /initial.new/BUILD /initial.new/checksums.txt /initial.new/engine-set /initial.new ''; do
   flushed "an --engine install, before the first program" "releases/.engine-before$f hand unmarked initial"
 done
 for at in releases/initial/ti-engine releases/initial releases/current.new; do
@@ -4648,7 +4708,7 @@ for at in releases/initial/ti-engine releases/initial releases/current.new; do
   says "the retry after $at not flushed" "current and previous are missing but a saved build exists"
   on "the retry after $at not flushed" hand hand
 done
-for at in /initial/ti-engine /initial ''; do
+for at in /initial.new/ti-engine /initial.new ''; do
   fresh_server
   run v1.0.0 >/dev/null
   expect "an engine snapshot, '$at' not flushed" 1 "$(FAKE_SYNC_FAIL="releases/.engine-before$at *" synced --engine v1.1.0)"

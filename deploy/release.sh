@@ -2314,16 +2314,20 @@ keep_engine() {
   test "$engine" = 1 || return 0
   # It follows the wait for a window (server.md, Installing a build).
   require_publish releases/.engine-before
-  local d=$releases/.engine-before/initial
+  local snap=$releases/.engine-before/initial
+  local d=$snap.new
   if test -f "$releases/.engine-before/pending"; then
     log "keeping the pending engine snapshot from the unfinished install"
     return 0
   fi
   # The snapshot is the only way back to the engine a crashed run needs, so a
   # copy that does not match the installed bytes stops the install before
-  # anything is replaced (ADR 0027 §6).
+  # anything is replaced (ADR 0027 §6). The copy is built in initial.new and
+  # swapped in only once it is whole and on disk, so a failed copy leaves the
+  # snapshot from before as it was; a leftover initial.new from a failed run is
+  # never trusted and is removed first (server.md, "If a release fails part way").
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
-  if ! rm -rf "$d" || ! mkdir -p "$d" || ! : >"$d/checksums.txt"; then die "$keep_failed"; fi
+  if ! rm -rf "$d" || ! mkdir -p "$releases/.engine-before" || ! mkdir "$d" || ! : >"$d/checksums.txt"; then die "$keep_failed"; fi
   if test -f "$bin/ti-engine"; then
     if ! cp "$bin/ti-engine" "$d/ti-engine" || ! cmp -s "$bin/ti-engine" "$d/ti-engine"; then die "$keep_failed"; fi
     if ! printf '%s  ti-engine\n' "$(sha "$d/ti-engine")" >"$d/checksums.txt"; then die "$keep_failed"; fi
@@ -2350,9 +2354,14 @@ keep_engine() {
   done
   if ! printf '%s' "$record" >"$d/engine-set"; then die "$keep_failed"; fi
   test -z "$(engine_set_problem "$d")" || die "$keep_failed"
-  # On disk before the mark that says it is whole, and both before anything is
-  # replaced.
+  # On disk before it replaces the snapshot from before. Until pending is
+  # written nothing in bin has changed, so a failure between the removal and
+  # the rename leaves no snapshot that anything trusts, and the next run
+  # rebuilds it from bin. mv onto a directory that is still there would move
+  # the copy into it, so the removal is checked first.
   flush "$d"/* "$d" || die "$keep_failed"
+  if ! rm -rf "$snap" || test -e "$snap" || ! mv "$d" "$snap" || ! flush "$releases/.engine-before"; then die "$keep_failed"; fi
+  # Both on disk before anything is replaced.
   if ! : >"$releases/.engine-before/pending" || ! flush "$releases/.engine-before" "$releases"; then
     rm -f "$releases/.engine-before/pending" || true
     die "could not mark the engine copy; nothing installed"
