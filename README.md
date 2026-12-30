@@ -103,6 +103,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   reuses a committed ID with different content or at a disallowed
   sequence gets only a conflict. Both repeats and conflicts leave pending
   operator and Flex inputs untouched.
+  The crash tests resume a copy taken after a group was flushed. With
+  the writer off and on, the new log matches the copy byte for byte.
+  The engine sends nothing until asked, even with a clearance and
+  transfer already waiting when it resumes. A matching repeat at the original
+  number returns the same reply or refusal without recording another
+  release or crediting a fill twice.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -197,7 +203,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   created without these checks can reproduce the same log byte for
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
-  adds beyond what the source log records.
+  adds beyond what the source log records. Resume reports that difference
+  first even if the handler returns a different error or one the recorder
+  cannot safely inspect.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.

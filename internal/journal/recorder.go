@@ -120,6 +120,9 @@ type Recorder struct {
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
+	// Keep the first difference independent of handler error inspection
+	// and of clearing the expected group (ADR 0027 §6).
+	divergence *ResumeDivergenceError
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -365,6 +368,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// difference from the source is a divergence (ADR 0027 §6).
 		if r.expected != nil {
 			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
+				r.divergence = divergence
 				r.failed = errors.Join(r.failed, divergence)
 			}
 			r.expected = nil
@@ -380,13 +384,17 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		r.failed = errors.Join(applyErr, stampErr, invalid)
 		if r.log != nil && r.expected == nil {
 			if err := r.record(input, group, stampErr); err != nil {
-				r.failed = errors.Join(r.failed, err)
+				// The append failure goes first, so a bounded
+				// reinspection on resume reaches it (ADR 0027 §6).
+				r.failed = errors.Join(err, r.failed)
 			}
 		}
 		return nil, r.failed
 	}
 	if err := r.record(input, group, applyErr); err != nil {
-		r.failed = errors.Join(applyErr, err)
+		// The divergence or append failure goes first, so a bounded
+		// reinspection on resume reaches it (ADR 0027 §6).
+		r.failed = errors.Join(err, applyErr)
 		return nil, r.failed
 	}
 	return decisions, applyErr
@@ -401,6 +409,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
 	if r.expected != nil {
 		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
+			r.divergence = divergence
 			return divergence
 		}
 		r.expected = nil
