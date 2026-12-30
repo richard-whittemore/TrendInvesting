@@ -633,9 +633,9 @@ const unnamedRun = "unnamed"
 // its record because the resolve failed there: the episode is over.
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
-// failedRunKey records run as the latest later failed run of the episode
-// keyed key, at the time it was recorded; only the latest is kept, and
-// runsKey counts them, so the record stays bounded however long the episode.
+// failedRunKey records the latest run identified after the episode opened,
+// including the first confirmed invocation of an unnamed episode. Only the
+// latest is kept, so the record stays bounded however long the episode.
 func failedRunKey(run, key string) string { return channelKey("run:"+run, key) }
 
 // runsKey counts the later failed runs of the episode keyed key.
@@ -655,22 +655,26 @@ func latestRun(u *unitState, key string) time.Time {
 // remindedKey is when channel was last reminded of the episode keyed key.
 func remindedKey(channel, key string) string { return channelKey("reminded:"+channel, key) }
 
-// noteLaterRun records run, a later failed run of the episode begun by
-// episode, as its latest and counts it once (none when run is empty): the
-// record the reminders count and, for the data job, the one handleRuns reads
-// when the episode resolves (ADR 0019, "Alerting").
+// noteLaterRun keeps the latest run for handleRuns and counts new failures
+// for reminders. When the episode opened without an invocation ID, the first
+// confirmed ID identifies the run already counted by the page
+// (alerts-and-dashboard.md, "The reporter itself").
 func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
 	key := report.UnitFailedKey(unit, episode)
 	if run == "" || !u.sent[failedRunKey(run, key)].IsZero() {
 		return
 	}
+	confirming := strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(run)
 	for k := range u.sent {
 		if strings.HasPrefix(k, "run:") && strings.HasSuffix(k, channelKey("", key)) {
+			confirming = false
 			delete(u.sent, k)
 		}
 	}
 	u.sent[failedRunKey(run, key)] = at
-	u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
+	if !confirming {
+		u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
+	}
 }
 
 // remindRun counts run, a later failed run of the episode begun by episode

@@ -1244,6 +1244,59 @@ func TestAnUnnamedFailedRunIsOneEpisode(t *testing.T) {
 	}
 }
 
+// The hook pages even when systemctl's answer is unreadable. Each firing
+// reloads the shared record. The first confirmed ID identifies the run that
+// paged (alerts-and-dashboard.md, "The reporter itself").
+func TestFirstConfirmedInvocationOfAnUnnamedEpisodeCountsOnceAcrossReloads(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	start := t0.Add(time.Hour)
+	broken := standInSystemd{dir: t.TempDir()}
+	linkStandIn(t, broken.dir, "systemctl", "#!/bin/sh\necho ActiveState=failed\necho SubState\necho InvocationID="+firstRun+"\n")
+	if err := notifyAt(t, r, dir, broken, twoChannels(), start, unit); err != nil {
+		t.Fatal(err)
+	}
+	events := pdEvents(r)
+	if len(events) != 1 || !strings.HasPrefix(events[0], "trigger "+report.UnitFailedKey(unit, unnamedRun+"-")) {
+		t.Fatalf("want an immediate page under an unnamed key, got %v", events)
+	}
+
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	fire := func(after time.Duration) {
+		t.Helper()
+		if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fire(5 * time.Minute)
+	fire(time.Hour)
+	systemd.invoke(secondRun)
+	fire(time.Hour + 5*time.Minute)
+	fire(2 * time.Hour)
+	for _, host := range []string{ntfyHost, pdHost} {
+		var reminders []string
+		for _, m := range r.to(host) {
+			if strings.Contains(m, unit+" still failing") {
+				reminders = append(reminders, m)
+			}
+		}
+		if pagesFor(r, host, unit) != 1 || len(reminders) != 2 {
+			t.Fatalf("%s: want one page and two hourly reminders, got %v", host, r.to(host))
+		}
+		if strings.Contains(reminders[0], "failed runs") {
+			t.Errorf("%s: first confirmation should have no run count: %s", host, reminders[0])
+		}
+		if !strings.Contains(reminders[1], ", 2 failed runs") {
+			t.Errorf("%s: second invocation should give two failed runs: %s", host, reminders[1])
+		}
+	}
+	if count(pdEvents(r), events[0]) != 3 {
+		t.Errorf("the page and both reminders must share the original key: %v", pdEvents(r))
+	}
+}
+
 // TestAnEpisodesBookkeepingIsBoundedAndGoneWhenItEnds: an episode of many
 // failed runs keeps a bounded record, and once it ends (even through a
 // resolve that failed first) nothing of it is left in the record.
