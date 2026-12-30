@@ -375,9 +375,11 @@ def _pending_there(pending):
 
 
 def _restated(err, text):
-    """err's own type saying text; a decoder error keeps its position, an OS error its number.
+    """Keep the running stop readable (docs/manual/ibkr-adapter.md, "The margin ratio").
 
-    Any other type whose message would not read as text becomes relay.OutboxInvalid.
+    Rebuild OS errors with their number when present. For other errors,
+    replace the arguments, keeping a JSON decoder's position. If the result
+    does not print as text (KeyError adds quotes), use relay.OutboxInvalid.
     """
     if isinstance(err, OSError):
         return type(err)(err.errno, text) if err.errno is not None else type(err)(text)
@@ -389,10 +391,9 @@ class WhileRunningRefused(relay.OutboxInvalid):
     """The running check's refusal, and every relay.OutboxInvalid check_while_running raises
     (docs/manual/ibkr-adapter.md, "The margin ratio").
 
-    A decoder or OS error a loader raises keeps its own type and is not
-    this class. Any other loader error whose message cannot be restated in
-    its own type, and every relay.OutboxInvalid, the pending loader's own
-    included, stops as this class.
+    A pending UnicodeDecodeError, every relay.OutboxInvalid and any error
+    _restated cannot express in its own type stop as this class. A pending
+    JSONDecodeError and OS errors keep their types.
 
     Invariant: it is never read as an order due or as none, nor named as
     a delivery waiting; the rule is stated at AdapterLoop._order_due and
@@ -425,15 +426,16 @@ def check_while_running(pending, outbox, delivery=None):
     never refuses what the next start would pass, and writes nothing. A
     refusal raises WhileRunningRefused, a relay.OutboxInvalid and a stop for
     a person; so does every relay.OutboxInvalid raised here, a pending file
-    that is not UTF-8 and either loader's own among them. A decoder or OS
-    error keeps its type, naming the file; any other loader error whose
-    message cannot be restated in its own type stops as WhileRunningRefused.
+    that is not UTF-8 and either loader's own among them. A pending JSON
+    syntax error or an OS error keeps its type, naming the file. Any other
+    loader error whose message cannot be restated in its own type stops
+    as WhileRunningRefused.
 
     Every stop ends with one line: a summary, the check-IBKR line when a
-    pending file is there, then the do-not-edit line. A failed-unit page
-    reads only that last line, and only its first 300 characters
+    pending file is there, then the do-not-edit list. The private failed-unit
+    page keeps at most 300 characters of the cleaned last journal line
     (internal/report.UnitFailedReason), so the summary and the check-IBKR
-    line come before the long file list.
+    warning come first. The public page omits the journal line.
     """
     refusals = []
     # One conservative lookup decides both the check-IBKR line and whether a

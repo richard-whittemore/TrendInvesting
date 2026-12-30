@@ -295,8 +295,14 @@ each piece does, which decision backs it, and what can go wrong. Its table
   before that turn the same way, except that a zero is not refused, before
   any cleanup or send; what the turn itself records is checked at the top
   of the next turn. With a pending input waiting, that stop says to check
-  IBKR for orders it may already have released.
+  IBKR for orders it may already have released. At startup an unreadable
+  delivery record can stop the adapter before that warning. Check IBKR
+  for any orders a pending input may have released even then.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
+- **Before handing over any order**, the relay checks that every decision
+  in the engine's reply is an object with a non-empty text `type`. If any
+  decision fails this check, the relay refuses the whole reply and keeps
+  the input pending.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
