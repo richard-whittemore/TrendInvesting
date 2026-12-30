@@ -475,7 +475,9 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
     (`momentum/execution.py`'s one-session delay is the nearest measured
     case);
   - the IBKR IRA account type, and whether it lets a buy use unsettled sale
-    proceeds, are confirmed with IBKR (D5);
+    proceeds, are confirmed with IBKR (D5). For the Traditional IRA, a Cash
+    account, IBKR's cash-account documentation and the `cash-account` cash
+    rule are recorded in ADR 0026, amendment of 2026-12-25;
   - **whole shares**: on the ~$30k IRA a name gets about $1,000. A stock
     priced above its target cannot be held, and one priced at a large share
     of it cannot be kept within the band. Decision D7: fractional shares
@@ -679,7 +681,11 @@ merge needs CI green on both architectures and no unresolved review threads
   on 2026-11-29 the Traditional IRA is a Cash account** (#742): the switch
   to IRA Margin is the owner's pending step, being made in Client Portal
   (recorded by #744). Until it is done, a cash account's settled-cash
-  limits apply to it. Still to
+  limits apply to it. For a Cash-type IRA the `cash-account` cash rule is
+  decided and its first slice built (Momentum rules 1.52.0; ADR 0026,
+  amendment of 2026-12-25); no configuration uses it yet, and the paper IRA
+  stays on `total-cash` until the slices for unseen sales and the settlement
+  calendar land. Still to
   confirm with IBKR (#331): SPY's house margin, whether the joint account's
   paper account mirrors its move to the intraday margin standards, and that
   each IRA's paper account is the same type. The joint account's

@@ -161,7 +161,10 @@ type Committed struct {
 // Committed returns the group committed for the input with this ID: made
 // durable for a durable Recorder, recorded for an in-memory one. It reports
 // false on resume divergence, a record or emission limit, or a failed log
-// append. For an AccountStateWriter, an invalid stamped decision or a
+// append. An invalid or uninspectable Apply error stops any recorder
+// without a commit, except for the stamp-failure evidence a plain durable
+// recorder keeps (ADR 0027, ADR 0030 §3).
+// For an AccountStateWriter, an invalid stamped decision or a
 // missing or invalid required state or mark stops recording without a
 // commit. The live journal keeps the input and every decision that passed
 // stamping before the first bad stamp, even an unreadable state (ADR 0030 §§1, 3).
@@ -273,18 +276,28 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 // or that a durable Recorder refused after recording stopped (ADR 0027).
 // Err holds the cause, including a log or stamp failure, a record or
 // emission limit, or missing or invalid state or mark from an AccountStateWriter.
-// In the last case the live recorder keeps the input and stamped prefix for
-// the journal without committing them (ADR 0030 §1). No decisions are released.
+// For an AccountStateWriter, a state or mark violation or any stamp failure
+// leaves the input and stamped prefix in the live journal without a commit,
+// even if the group requires neither state nor mark (ADR 0030 §§1, 3).
+// No decisions are released.
 type DurabilityError struct {
 	Input string
 	Err   error
 }
 
 func (e *DurabilityError) Error() string {
+	if e == nil {
+		return "journal: nil durability error"
+	}
 	return fmt.Sprintf("journal: the records of event %s are not durable, so none of its decisions is released: %v", e.Input, e.Err)
 }
 
-func (e *DurabilityError) Unwrap() error { return e.Err }
+func (e *DurabilityError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // Failed reports whether recording has stopped. A committed input can
 // still have an incomplete decision group (docs/manual/engine.md, "What
@@ -316,13 +329,14 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
+	applyErr, failures, invalid := inspectApplyError(input, applyErr)
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
 	// handler chooses.
 	if len(decisions) > MaxEmissionsPerInput {
 		ceiling := &EmissionLimitError{Input: input.ID, Emitted: len(decisions), Limit: MaxEmissionsPerInput}
-		r.failed = errors.Join(applyErr, ceiling)
+		r.failed = errors.Join(applyErr, ceiling, invalid)
 		return nil, r.failed
 	}
 
@@ -336,21 +350,26 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		group = append(group, Entry{Kind: KindDecision, Envelope: cloneEnvelope(stamped)})
 	}
-	// Even a group exempt from state and mark checks must stamp in full
-	// before an AccountStateWriter can commit it (ADR 0030 §1).
-	missing := r.missingAccountState(group, applyErr, stampErr)
-	if missing != nil || r.writesAccountState && stampErr != nil {
-		r.failed = errors.Join(applyErr, stampErr, missing)
+	// Check the original Apply error before either call to record. A
+	// stamp failure would otherwise replace it for a partial append.
+	// An AccountStateWriter must stamp even exempt groups in full (ADR 0030 §1).
+	// A recorder without account-state checks keeps a stamp failure's
+	// valid prefix below even when the Apply error is also invalid (ADR 0027).
+	if invalid == nil {
+		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
+	}
+	if invalid != nil && (r.writesAccountState || stampErr == nil) || r.writesAccountState && stampErr != nil {
+		r.failed = errors.Join(applyErr, stampErr, invalid)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a
 		// difference from the source is a divergence (ADR 0027 §6).
-		if r.expected == nil {
-			r.entries = append(r.entries, group...)
-		} else {
+		if r.expected != nil {
 			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 				r.failed = errors.Join(r.failed, divergence)
 			}
 			r.expected = nil
+		} else if r.writesAccountState {
+			r.entries = append(r.entries, group...)
 		}
 		return nil, r.failed
 	}
@@ -358,7 +377,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// Preserve the live log's input and valid prefix (ADR 0027).
 		// A candidate or resume must never match that prefix as a
 		// complete group. Leaving expected set makes Resume diverge.
-		r.failed = errors.Join(applyErr, stampErr)
+		r.failed = errors.Join(applyErr, stampErr, invalid)
 		if r.log != nil && r.expected == nil {
 			if err := r.record(input, group, stampErr); err != nil {
 				r.failed = errors.Join(r.failed, err)

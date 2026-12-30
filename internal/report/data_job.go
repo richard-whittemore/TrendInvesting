@@ -47,7 +47,7 @@ func DataJobLine(unit string, props map[string]string, propsErr error, lines []s
 	head := "Data job (" + unit + "): "
 	unknown := func(why string) string { return head + "last run unknown (" + why + "); not shown as success" }
 	if propsErr != nil {
-		return unknown("systemctl show could not be run")
+		return unknown("systemctl show failed or its answer could not be read")
 	}
 	load := props["LoadState"]
 	if load == "" {
@@ -139,24 +139,50 @@ var dataJobInvocation = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // not shown (ErrJournalNotRead). The dashboard shows this line, its unit
 // having no journal group; the daily summary shows ReadDataJob's.
 func ReadDataJobState(run UnitCommand, systemctl, unit string) string {
-	out, err := run(systemctl, dataJobShowArgs(unit)...)
-	return DataJobLine(unit, parseShow(out), err, nil, ErrJournalNotRead)
+	props, err := dataJobProperties(run, systemctl, unit)
+	return DataJobLine(unit, props, err, nil, ErrJournalNotRead)
 }
 
-// dataJobShowArgs is systemctl's arguments for DataJobLine's properties.
-func dataJobShowArgs(unit string) []string {
-	return []string{"show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit}
-}
-
-// parseShow is systemctl show's KEY=VALUE lines.
-func parseShow(out string) map[string]string {
-	props := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			props[k] = v
-		}
+// dataJobProperties reads DataJobLine's properties only from a successful
+// systemctl command (ADR 0019, "Alerting": fail closed; docs/manual/server.md,
+// "A failed unit").
+func dataJobProperties(run UnitCommand, systemctl, unit string) (map[string]string, error) {
+	out, err := run(systemctl, "show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
+	if err != nil {
+		return nil, err
 	}
-	return props
+	return ParseSystemdShow(out)
+}
+
+var systemdPropertyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ParseSystemdShow reads one unit's systemctl show answer.
+// A malformed line or repeated key invalidates the entire answer, so
+// ambiguous evidence cannot clear an incident (ADR 0019, "Alerting";
+// docs/manual/server.md, "A failed unit").
+func ParseSystemdShow(out string) (map[string]string, error) {
+	props := map[string]string{}
+	for i, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d has no '='", i+1)
+		}
+		if key == "" {
+			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d has an empty key", i+1)
+		}
+		if !systemdPropertyName.MatchString(key) {
+			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d has an invalid property name", i+1)
+		}
+		if _, seen := props[key]; seen {
+			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d repeats key %q", i+1, key)
+		}
+		props[key] = value
+	}
+	return props, nil
 }
 
 // ReadDataJob is DataJobLine for unit's last run, read through run: systemd's
@@ -166,8 +192,7 @@ func parseShow(out string) map[string]string {
 // systemctl printed is taken as evidence (AGENTS.md: fail closed). The
 // daily summary shows this line.
 func ReadDataJob(run UnitCommand, systemctl, journalctl, unit string) string {
-	out, err := run(systemctl, dataJobShowArgs(unit)...)
-	props := parseShow(out)
+	props, err := dataJobProperties(run, systemctl, unit)
 	var lines []string
 	linesErr := errors.New("systemd named no invocation of the shape it gives, so no journal lines were read")
 	if inv := props["InvocationID"]; err == nil && dataJobInvocation.MatchString(inv) {

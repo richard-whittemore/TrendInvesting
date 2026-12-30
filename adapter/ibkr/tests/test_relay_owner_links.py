@@ -19,6 +19,7 @@ import test_relay
 @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
 class OwnerLinkTests(unittest.TestCase):
     setUp = test_relay.OwnerCommandTests.setUp
+    files = test_relay.OwnerCommandTests.files
 
     def resolve(self):
         relay.resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1", today=self.today)
@@ -159,23 +160,132 @@ class OwnerLinkTests(unittest.TestCase):
                 self.assertIn("pending file {} changed".format(self.pending.path), str(err))
                 self.assertIsInstance(err, relay.SettledNotCleared)
 
-    def malformed_retirement_and_replacement(self):
+    def test_run_ended_retry_refuses_a_rewrite_under_the_settled_id(self):
+        original, err = self.run_ended_with_input_replaced_during(relay.Outbox, "strike_all", in_place=True)
+        self.assertIsInstance(err, relay.SettledNotCleared)
+        self.assertEqual(self.pending.run_ended()[0]["input"], original)
+        before = self.files()
+        with self.assertRaisesRegex(relay.ResolveRefused, "does not match") as caught:
+            relay.resolve_run_ended(self.pending, "session:0", "retry", str(self.folder / "fresh.log"),
+                                    today=self.today)
+        self.assertNotIsInstance(caught.exception, relay.SettledNotCleared)
+        self.assertEqual(self.files(), before)
+
+    def test_run_ended_refuses_an_id_recorded_only_in_another_inputs_outbox(self):
+        original, journal = self.earlier_input_and_fresh_log()
+        entry = {"id": original["id"], "event_type": original["type"], "schema_version": 1,
+                 "event_time": original["recorded_at"], "payload": {}}
+        self.pending.record_run_ended({"input": {"id": "session:9"}, "refused": "run ended", "reason": "fresh",
+                                       "run": "earlier", "unsent": [], "outbox": [entry],
+                                       "at": original["recorded_at"], "session_date": self.today.isoformat()})
+        Path(self.pending.lock_path).touch()
+        before = self.files()
+        with self.assertRaisesRegex(relay.ResolveRefused, "does not match"):
+            relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
+        self.assertEqual(self.files(), before)
+
+    def test_run_ended_refuses_repeated_pending_fields_before_recording(self):
+        for field in ("id", "session"):
+            with self.subTest(field=field):
+                self.pending = relay.PendingInput(str(self.folder / field))
+                original, journal = self.earlier_input_and_fresh_log()
+                original["payload"] = {"session": "2026-10-16"}
+                key = json.dumps(field) + ":"
+                data = json.dumps(original).replace(key, key + '"other",' + key)
+                Path(self.pending.path).write_text(data)
+                with self.assertRaisesRegex(relay.OutboxInvalid, "states the field .* twice"):
+                    relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
+                self.assertEqual(self.pending.run_ended(), [])
+                self.assertEqual(Path(self.pending.path).read_text(), data)
+                # Only the owner commands read strictly; the adapter's own
+                # read keeps its start rules (docs/manual/ibkr-adapter.md).
+                self.assertIsInstance(self.pending.load(), dict)
+
+    def queued_retirement(self):
         original, journal = self.earlier_input_and_fresh_log()
         order = json.loads((test_relay.TESTDATA / "paper_released.json").read_text())
         relay.retire_order(self.pending, order, "session over", "its session is over", "adapter",
                            test_relay.RETIRED_AT, self.today, "session:0")
         outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
         [entry] = outbox.load()
+        return original, journal, outbox, entry
+
+    def stop_before_strike(self):
+        original, journal, outbox, entry = self.queued_retirement()
+        with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+        self.assertEqual(self.pending.run_ended()[0]["outbox"], [entry])
+        self.assertEqual(outbox.load(), [entry])
+        return original, journal, outbox, entry
+
+    def test_run_ended_retry_strikes_only_its_recorded_entries_before_a_late_replacement(self):
+        original, journal, outbox, _ = self.stop_before_strike()
+        other = {"id": "session:8", "event_type": original["type"], "schema_version": 1,
+                 "event_time": original["recorded_at"], "payload": {}}
+        self.pending.record_run_ended(dict(self.pending.run_ended()[0], input={"id": "session:9"}, outbox=[other]))
+        fresh = dict(other, id="session:10")
+        outbox.extend([other, fresh])
+        recorded = Path(self.pending.run_ended_path).read_bytes()
+        replacement = dict(original, id="e:1")
+        strike_all = relay.Outbox.strike_all
+
+        def strike_then_replace(box, ids):
+            strike_all(box, ids)
+            self.pending.save(replacement)
+
+        with mock.patch.object(relay.Outbox, "strike_all", strike_then_replace):
+            with self.assertRaisesRegex(relay.SettledNotCleared, "outbox entries struck"):
+                relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
+        self.assertEqual(self.pending.load(), replacement)
+        self.assertEqual(Path(self.pending.run_ended_path).read_bytes(), recorded)
+        self.assertEqual(outbox.load(), [other, fresh])
+
+    def test_run_ended_retry_refuses_a_changed_recorded_outbox_entry(self):
+        original, journal, outbox, entry = self.stop_before_strike()
+        entry["payload"]["detail"] = "different retirement"
+        outbox._write([entry])
+        before = self.files()
+        with self.assertRaisesRegex(relay.ResolveRefused, "outbox entry .* does not match"):
+            relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
+        self.assertEqual(self.files(), before)
+
+    def malformed_retirement_and_replacement(self, rewrite=None):
+        original, journal, outbox, entry = self.queued_retirement()
         entry["schema_version"] = True
         outbox._write([entry])
         [(_, text)] = outbox.load_texts()
         strike_all = relay.Outbox.strike_all
 
-        def replace_then_strike(box, ids):
-            self.pending.save(dict(original, id="e:1"))
+        def strike_then_replace(box, ids):
             strike_all(box, ids)
+            if rewrite is None:
+                self.pending.save(dict(original, id="e:1"))
+            else:
+                Path(self.pending.path).write_bytes(rewrite)
 
-        return journal, text, mock.patch.object(relay.Outbox, "strike_all", replace_then_strike)
+        return journal, text, mock.patch.object(relay.Outbox, "strike_all", strike_then_replace)
+
+    def test_run_ended_reports_settlement_on_a_failed_final_read(self):
+        for case, data, failure in (
+                ("torn", b'{"id":', json.JSONDecodeError),
+                ("encoding", b'\xff', UnicodeDecodeError),
+                ("underflow", b'{"amount":1e-400}', relay.OutboxInvalid),
+                ("repeat", b'{"id":"other","id":"session:0","type":"market.session.closed",'
+                           b'"sequence":2,"recorded_at":"2026-10-16T20:00:00Z"}', relay.OutboxInvalid),
+                ("nested", b'[' * (sys.getrecursionlimit() + 1), (RecursionError, json.JSONDecodeError)),
+                ("changed", b'{}', relay.ResolveRefused)):
+            with self.subTest(case=case):
+                self.pending = relay.PendingInput(str(self.folder / case))
+                journal, text, replace = self.malformed_retirement_and_replacement(data)
+                with replace, self.assertRaises(relay.SettledNotCleared) as caught:
+                    relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today,
+                                            set_aside_malformed=True)
+                self.assertIsInstance(caught.exception.__cause__, failure)
+                self.assertEqual(caught.exception.set_aside, [text])
+                self.assertEqual(self.pending.run_ended()[0]["set_aside"], [text])
+                self.assertEqual(relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX).load(), [])
+                self.assertEqual(Path(self.pending.path).read_bytes(), data)
 
     def test_settled_not_cleared_carries_the_set_aside_retirement(self):
         journal, text, replace = self.malformed_retirement_and_replacement()
@@ -238,6 +348,29 @@ class OwnerLinkTests(unittest.TestCase):
                 with self.assertRaisesRegex(relay.ResolveRefused, "lock .* changed; check the adapter's folder"):
                     self.resolve()
                 flock.assert_not_called()
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_lock_replaced_by_a_locked_file_between_open_and_flock_is_refused(self):
+        self.pending.save(test_relay.envelope(0))
+        self.pending.mark("tw-1", "handing-over")
+        replacement = self.folder / "replacement"
+        flock = relay.fcntl.flock
+        opened = []
+
+        def swap_then_lock(fd, flags):
+            opened.append(fd)
+            replacement.replace(self.pending.lock_path)
+            flock(fd, flags)
+
+        with replacement.open("w") as held:
+            flock(held, relay.fcntl.LOCK_EX)
+            with mock.patch.object(relay.fcntl, "flock", swap_then_lock):
+                with self.assertRaisesRegex(relay.ResolveRefused, "lock .* changed; check the adapter's folder"):
+                    self.resolve()
+            self.assertTrue(os.path.samestat(os.fstat(held.fileno()), os.lstat(self.pending.lock_path)))
+            with self.assertRaises(OSError):
+                os.fstat(opened[0])
         self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
         self.assertEqual(self.pending.decisions(), [])
 

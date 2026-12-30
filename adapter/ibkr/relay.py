@@ -573,7 +573,7 @@ class ResolveRefused(ValueError):
 
 
 class SettledNotCleared(ResolveRefused):
-    """The settlement was recorded and its outbox entries struck, but the pending file changed before removal.
+    """The settlement was recorded and its outbox entries struck, but the final pending file check failed.
 
     The file was left in place. set_aside holds the entry texts to show the owner
     (docs/manual/redelivery.md, "Who runs the commands").
@@ -1018,7 +1018,7 @@ class PendingInput:
 
     def load_for_owner(self, inspected):
         """Read only the input _lock_for_owner saw (docs/manual/redelivery.md, "Who runs the commands")."""
-        return self._read_for_owner(self.path, "pending file", inspected, self._read_input)
+        return self._read_for_owner(self.path, "pending file", inspected, self._read_input_strict)
 
     def _read_for_owner(self, path, what, inspected, read):
         """Read the file inspected before locking (docs/manual/redelivery.md, "Who runs the commands")."""
@@ -1040,6 +1040,21 @@ class PendingInput:
     def _read_input(self, f):
         try:
             return json.load(f, parse_float=_stated_float)
+        except _ReadsAsZero as err:
+            raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
+
+    def _read_input_strict(self, f):
+        """The owner commands' read: also refuses a field stated twice at any depth.
+
+        An owner command settles only an input it can read one way
+        (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+        AGENTS.md rule 5). The adapter's own start read keeps its own rules
+        (docs/manual/ibkr-adapter.md, "What can go wrong").
+        """
+        try:
+            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float)
+        except _StatedTwice as err:
+            raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
@@ -2673,6 +2688,11 @@ def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
         if lock is not None and not os.path.samestat(lock, opened):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # flock protects the opened inode. A replacement at the path
+        # could already be locked by the adapter (AGENTS.md rule 5).
+        current = _owner_stat(pending.lock_path)
+        if current is None or not os.path.samestat(current, opened):
+            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
     except BlockingIOError:
         os.close(held)
         raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
@@ -2895,9 +2915,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
-    would name no run, which run_ended refuses). If the pending file has
+    would name no run, which run_ended refuses). A retry must match the
+    recorded input and any of its recorded outbox entries still queued,
+    type for type as JSON (AGENTS.md rule 5). If the pending file has
     changed at the check before recording, the command also refuses
-    without changing anything. A change found just before removal raises
+    without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
     recorded, its outbox entries struck and the pending file in place.
     A refusal record that is not as record_refusal writes one
@@ -2974,6 +2996,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         outbox = Outbox(pending.path + OUTBOX_SUFFIX)
         settled = pending.run_ended()
         recorded = {e["input"]["id"] for e in settled} | {o["id"] for e in settled for o in e["outbox"]}
+        previous = [e for e in settled if e["input"]["id"] == input_id]
+        if input_id in recorded and (not previous or any(not _same_json(waiting, e["input"]) for e in previous)):
+            raise ResolveRefused(
+                "the pending input {} in {} does not match the settlement record in {}; check the adapter's "
+                "folder and the engine's logs before starting".format(input_id, pending.path, pending.run_ended_path))
         earlier = set()
         for path in _earlier_logs(pending, engine_log_path, waiting):
             earlier |= released_client_order_ids(path)
@@ -3015,6 +3042,24 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         for e in malformed:
             if _orders_retired(e) & own:
                 raise _fresh_runs_malformed_retirement(outbox.path, e, _orders_retired(e) & own, engine_log_path)
+        # A stop after recording can leave this input's entries queued.
+        # Finish that strike only for the same entries, never another
+        # settlement's or a reused ID (fail closed, AGENTS.md rule 5), so the
+        # fresh run's first book reading sees what an uninterrupted
+        # settlement leaves (ADR 0019).
+        prior_entries = [entry for e in previous for entry in e["outbox"]]
+        unstruck = []
+        if prior_entries:
+            by_id = {e["id"]: e for e in queued}
+            for entry in prior_entries:
+                ident = entry["id"]
+                if ident not in by_id:
+                    continue
+                if not _same_json(by_id[ident], entry):
+                    raise ResolveRefused(
+                        "outbox entry {} does not match the settlement record in {}; check the adapter's "
+                        "folder before starting".format(_shown_id(ident), pending.run_ended_path))
+                unstruck.append(ident)
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
@@ -3030,7 +3075,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             unread = report_versions.problem(*report)
             if unread:
                 raise ResolveRefused("nothing is settled: {}".format(unread))
-        named = [t for e in settled if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
+        named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
         settlement = None
         if input_id not in recorded or behind or unnamed:
@@ -3060,13 +3105,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
-        outbox.strike_all([input_id] + [e["id"] for e in behind + malformed])
+        outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed])
         try:
             unchanged()
-        except ResolveRefused as err:
+        except (ValueError, RecursionError) as err:
+            # Decode errors, OutboxInvalid and ResolveRefused are ValueErrors.
+            # Even unreadable or deeply nested JSON leaves the settlement in
+            # force (docs/manual/redelivery.md, "Who runs the commands").
             raise SettledNotCleared(
                 "input {} is settled (recorded in {}, its outbox entries struck) but the pending file {} changed "
-                "before it was removed, so it is left in place: check the replacement against the engine's logs "
+                "or could not be read before removal, so it is left in place: check it against the engine's logs "
                 "and the adapter's folder before starting".format(input_id, pending.run_ended_path, pending.path),
                 named + unnamed) from err
         pending.clear()

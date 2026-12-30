@@ -1363,22 +1363,36 @@ The log reads cleanly to its previous commit.
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
 refused or counted the input. The recorder uses the first processing
-failure for the mark reason and keeps the original error and all its causes.
+failure for the mark reason. It keeps the original error and all its
+causes when it can inspect them safely.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
-retirements. Even on inputs that require no mark, the recorder rejects
-a nil `*ProcessingFailedError` anywhere in the error tree.
+retirements. Every recorder checks processing failures supplied by a
+custom `As` method as well as those in the error tree, even without
+account-state checks. A nil `*ProcessingFailedError`, a nil journal error
+wrapper or a `LogReadError` with no cause stops recording. The recorder
+also stops if a branch contains a cycle, exceeds 64 errors along one
+path, or panics during unwrapping, formatting or matching. It reports
+a diagnostic in place of a typed nil or an unsafe branch and keeps
+other causes it can inspect safely.
 
-The recorder checks every stamped envelope in order, including any
-output from the opening configuration. The same check applies when a
-bar returns a `ProcessingFailedError` without a refusal mark and when
-the handler returns a plain refusal. At the first invalid envelope the
-recorder reports the input, the decision's position (counting from zero)
-and the reason, such as a missing source or a payload hash that does
-not match. It keeps the original application error, including its
-wrappers, the processing failure and its cause, and any errors joined
-with it.
+None of these failures releases decisions. The group stays out of the
+durable log unless a decision also fails to stamp and the recorder runs
+without account-state checks. In that case the plain durable recorder
+commits the input and the valid decisions before the bad stamp as
+evidence only (ADR 0027). That commit does not permit a resume.
+
+With account-state checks enabled, the recorder checks every stamped
+envelope in order, including any output from the opening configuration.
+The same check applies when a bar returns a `ProcessingFailedError`
+without a refusal mark and when the handler returns a plain refusal.
+At the first invalid envelope the recorder reports the input, the
+decision's position (counting from zero) and the reason, such as a
+missing source or a payload hash that does not match. If the recorder
+can inspect the application error safely, it keeps the original error,
+including its wrappers, the processing failure and its cause, and any
+errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
 a valid mark or state came first. The original run's journal keeps the
@@ -1396,6 +1410,8 @@ refusal. When a plain error on any of these six input types comes with
 neither the final state nor the input's version 1 mark, the recorder
 reports both omissions. If a later decision fails to stamp, an account
 state at the end of the surviving prefix does not count as final.
+The recorder still checks the ordinary refusal mark immediately before
+that state.
 The recorder never adds a mark or turns the error into a processing failure.
 
 For a refused fill, order status report, retirement or clearance, the
@@ -1409,11 +1425,12 @@ After a successful `Apply`, a report that says `refused` gives
 successful report was applied or repeated. The recorder accepts either.
 
 The durable recorder names the input and the unmet requirement if a
-required final state is missing or repeated, a state appears where none
-is allowed, the error names another input, or a required mark is missing,
-repeated, misplaced or invalid. For an ordinary refusal missing its final state,
-it checks only the surviving mark's envelope type, version and ID. If any
-of those are wrong, it reports both the invalid mark and the missing state.
+required final state is missing or repeated, a state or refusal mark appears
+where none is allowed, the error names another input, or a required mark is
+missing, repeated, misplaced or invalid. For an ordinary refusal with no
+trailing state, it checks only the surviving mark's envelope type, version
+and ID. If any of those are wrong, it reports both the invalid mark and
+the missing state.
 
 For example, the tests put a dry order release before a counted fill's
 version 2 mark or a refused broker snapshot's version 1 mark. If the
@@ -1691,8 +1708,12 @@ it sells again, sized from the 14 shares held.
   adapter, and its first month-end rebalance filled on 2026-12-01
   ([momentum](momentum.md), "Where this stands"). Still open for it:
   fractional orders (IBKR's API refuses them, so orders are whole shares)
-  and the owner's decision on buys from unsettled proceeds in the real
-  IRA, a cash account, before it goes live.
+  and, because the real IRA is a cash account, the rest of the
+  `cash-account` budget source before it goes live: covering sales the run
+  cannot see, the recorded settlement calendar and the adapter's cash
+  limit, then switching its configuration to it (ADR 0026, amendment of
+  2026-12-25), or else the account switched to IRA Margin, the owner's
+  pending step under plan decision D5.
 
 Re-delivery of released orders after a restart is built: see
 [re-delivery](redelivery.md). The README's

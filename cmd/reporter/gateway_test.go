@@ -1300,6 +1300,8 @@ func TestTheSamplerRejectsOutputItCannotTrust(t *testing.T) {
 		"empty ActiveState": "NRestarts=0\nActiveState=\nSubState=running\n",
 		"unknown state":     "NRestarts=0\nActiveState=confused\nSubState=running\n",
 		"NRestarts a word":  "NRestarts=many\nActiveState=active\nSubState=running\n",
+		"bare property":     "NRestarts=0\nActiveState\nActiveState=active\nSubState=running\n",
+		"repeated count":    "NRestarts=5\nNRestarts=0\nActiveState=active\nSubState=running\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newStandInGateway(t)
