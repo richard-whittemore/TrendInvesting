@@ -231,24 +231,27 @@ that the lock path still names the file it locked. If the lock disappeared
 or changed, the command releases it and refuses. Keep the adapter stopped
 and check the adapter's folder. Never remove the lock file.
 
-The adapter and owner commands refuse a pending input that repeats a
-field in any object, even inside the payload or with identical values.
+The adapter and each owner command that reads the pending input refuse
+it if any object repeats a field, even inside the payload or with
+identical values.
 `resolve --run-ended` checks the pending input again before recording
 the settlement. A replacement or a change to the input at this check
 stops the command without changing anything.
 
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
-with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
-entries have been struck from the outbox. The command prints any entries
+with a refusal. The settlement stands in `PENDING_FILE.run-ended` even
+if some entries are still in the outbox. The command prints any entries
 it set aside and leaves the pending file in place.
 
 If the command stopped after recording but before striking the entries,
-a retry finishes striking this input's recorded entries still in the
-outbox. The waiting input and those entries must match the settlement
-as JSON, including each value's type. Field order can differ. An ID
-alone is insufficient. **“Does not match the settlement record”** means
-the retry changed nothing. After either refusal, leave the adapter
+a retry records nothing new for those entries and strikes none of them.
+The settlement names them, so the adapter strikes them at start and
+never sends them. The waiting input and any of those entries still in
+the outbox must match the settlement as JSON, including each value's
+type. Field order can differ. An ID alone is insufficient. If anything
+differs, the retry refuses with **“does not match the settlement
+record”** and changes nothing. After either refusal, leave the adapter
 stopped, keep the files intact and check the pending input and outbox
 against the settlement and the engine's logs before starting.
 

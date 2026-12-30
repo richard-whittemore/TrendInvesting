@@ -573,9 +573,11 @@ class ResolveRefused(ValueError):
 
 
 class SettledNotCleared(ResolveRefused):
-    """The settlement was recorded and its outbox entries struck, but the final pending file check failed.
+    """The settlement was recorded, but the final pending file check failed.
 
-    The file was left in place. set_aside holds the entry texts to show the owner
+    Its outbox entries were struck or are named in the settlement so the
+    adapter strikes them at start. The pending file was left in place.
+    set_aside holds the entry texts to show the owner
     (docs/manual/redelivery.md, "Who runs the commands").
     """
 
@@ -2907,8 +2909,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     type for type as JSON (AGENTS.md rule 5). If the pending file has
     changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
-    SettledNotCleared with the set-aside texts. The settlement stays
-    recorded, its outbox entries struck and the pending file in place.
+    SettledNotCleared with the set-aside texts. The settlement stands
+    and the pending file stays in place. At start the adapter strikes
+    any outbox entries the settlement names that are still queued.
     A refusal record that is not as record_refusal writes one
     (PendingInput.refusal) raises HandoverRecordInvalid with nothing
     recorded, struck or removed, so the
@@ -3030,10 +3033,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             if _orders_retired(e) & own:
                 raise _fresh_runs_malformed_retirement(outbox.path, e, _orders_retired(e) & own, engine_log_path)
         # A stop after recording can leave this input's entries queued.
-        # Finish that strike only for the same entries, never another
-        # settlement's or a reused ID (fail closed, AGENTS.md rule 5).
+        # Refuse a changed copy before any write. Leave an unchanged copy
+        # queued because the settlement names it and the adapter strikes it
+        # at start (docs/manual/redelivery.md, "Who runs the commands";
+        # AGENTS.md rule 5).
         prior_entries = [entry for e in previous for entry in e["outbox"]]
-        unstruck = []
         if prior_entries:
             by_id = {e["id"]: e for e in queued}
             for entry in prior_entries:
@@ -3044,7 +3048,6 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                     raise ResolveRefused(
                         "outbox entry {} does not match the settlement record in {}; check the adapter's "
                         "folder before starting".format(_shown_id(ident), pending.run_ended_path))
-                unstruck.append(ident)
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
@@ -3090,7 +3093,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
-        outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed])
+        outbox.strike_all([input_id] + [e["id"] for e in behind + malformed])
         try:
             unchanged()
         except (ValueError, RecursionError) as err:
@@ -3098,9 +3101,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             # Even unreadable or deeply nested JSON leaves the settlement in
             # force (docs/manual/redelivery.md, "Who runs the commands").
             raise SettledNotCleared(
-                "input {} is settled (recorded in {}, its outbox entries struck) but the pending file {} changed "
-                "or could not be read before removal, so it is left in place: check it against the engine's logs "
-                "and the adapter's folder before starting".format(input_id, pending.run_ended_path, pending.path),
+                "input {} is settled (recorded in {}, its outbox entries struck, or named there so the adapter "
+                "strikes them at start) but the pending file {} changed or could not be read before removal, "
+                "so it is left in place: check it against the engine's logs and the adapter's folder before "
+                "starting".format(input_id, pending.run_ended_path, pending.path),
                 named + unnamed) from err
         pending.clear()
         # Every entry this input's settlements set aside, so a rerun after a

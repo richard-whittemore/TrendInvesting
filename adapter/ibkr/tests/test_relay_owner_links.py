@@ -156,7 +156,7 @@ class OwnerLinkTests(unittest.TestCase):
                 self.assertEqual([e["input"] for e in self.pending.run_ended()], [original])
                 self.assertIn("input session:0 is settled", str(err))
                 self.assertIn(self.pending.run_ended_path, str(err))
-                self.assertIn("outbox entries struck", str(err))
+                self.assertIn("outbox entries struck, or named there so the adapter strikes them at start", str(err))
                 self.assertIn("pending file {} changed".format(self.pending.path), str(err))
                 self.assertIsInstance(err, relay.SettledNotCleared)
 
@@ -218,8 +218,8 @@ class OwnerLinkTests(unittest.TestCase):
         self.assertEqual(outbox.load(), [entry])
         return original, journal, outbox, entry
 
-    def test_run_ended_retry_strikes_only_its_recorded_entries_before_a_late_replacement(self):
-        original, journal, outbox, _ = self.stop_before_strike()
+    def test_run_ended_retry_leaves_its_recorded_entries_to_the_settlement_before_a_late_replacement(self):
+        original, journal, outbox, entry = self.stop_before_strike()
         other = {"id": "session:8", "event_type": original["type"], "schema_version": 1,
                  "event_time": original["recorded_at"], "payload": {}}
         self.pending.record_run_ended(dict(self.pending.run_ended()[0], input={"id": "session:9"}, outbox=[other]))
@@ -234,11 +234,12 @@ class OwnerLinkTests(unittest.TestCase):
             self.pending.save(replacement)
 
         with mock.patch.object(relay.Outbox, "strike_all", strike_then_replace):
-            with self.assertRaisesRegex(relay.SettledNotCleared, "outbox entries struck"):
+            with self.assertRaises(relay.SettledNotCleared) as caught:
                 relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
         self.assertEqual(self.pending.load(), replacement)
         self.assertEqual(Path(self.pending.run_ended_path).read_bytes(), recorded)
-        self.assertEqual(outbox.load(), [other, fresh])
+        self.assertEqual(outbox.load(), [entry, other, fresh])
+        self.assertIn("named there", str(caught.exception))
 
     def test_run_ended_retry_refuses_a_changed_recorded_outbox_entry(self):
         original, journal, outbox, entry = self.stop_before_strike()
