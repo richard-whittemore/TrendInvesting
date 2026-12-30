@@ -104,6 +104,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
+  In synthetic crash logs for dry Boost and approved paper Momentum,
+  changing only `orders_unknown` in the first state stops replay at
+  input 2 even with a valid hash chain. The new log keeps only the
+  configuration. Unchanged copies resume byte for byte.
   Once the test engine is listening, a rejected group gets no decisions
   and one error reply if it fits and the decision finishes in time.
   The engine stops before applying the next request. The log ends at

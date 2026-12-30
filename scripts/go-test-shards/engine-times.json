@@ -380,6 +380,7 @@
   "TestStateEncodingLimits": 72.33,
   "TestStateFatalLogIO": 1.12,
   "TestStateLogIOHelpers": 0.00,
+  "TestStateOnlyDivergence": 1.72,
   "TestStatePreludeLogIO": 1.48,
   "TestStateRecording": 17.24,
   "TestStateRecordingCleanup": 0.00,
