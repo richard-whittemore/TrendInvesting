@@ -126,6 +126,25 @@ class RelayLockTests(unittest.TestCase):
         self.check_change(change, self.owner, relay.ResolveRefused)
 
     @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+    def test_relay_refuses_lock_whose_owner_changed_during_flock(self):
+        lstat = relay._owner_stat
+
+        def other_owner(path, **options):
+            found = lstat(path, **options)
+            if path != self.pending.lock_path or found is None:
+                return found
+            fields = list(found[:10])
+            fields[4] += 1
+            return os.stat_result(fields)
+
+        def change():
+            patcher = mock.patch.object(relay, "_owner_stat", other_owner)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.check_change(change)
+
+    @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
     def test_relay_refuses_replacement_held_by_owner(self):
         def replace():
             self.lock.rename(self.other)
@@ -183,6 +202,28 @@ class LockIntactTests(unittest.TestCase):
         self.lock.rename(self.other)
         self.lock.symlink_to(self.other)
         self.refused()
+
+    def held_shows(self, field, delta):
+        fstat = os.fstat
+
+        def changed(fd):
+            found = fstat(fd)
+            if fd != self.fd:
+                return found
+            fields = list(found[:10])
+            fields[field] += delta
+            return os.stat_result(fields)
+
+        return mock.patch.object(relay.os, "fstat", changed)
+
+    def test_refuses_extra_link_seen_on_held_descriptor(self):
+        with self.held_shows(3, 1):
+            self.refused()
+
+    def test_refuses_other_owner_seen_on_held_descriptor(self):
+        with self.held_shows(4, 1):
+            with self.assertRaisesRegex(relay.ResolveRefused, str(self.lock)):
+                relay._lock_intact(self.fd, str(self.lock), owner=os.getuid())
 
     def test_refuses_other_owner(self):
         with self.assertRaisesRegex(relay.ResolveRefused, str(self.lock)):

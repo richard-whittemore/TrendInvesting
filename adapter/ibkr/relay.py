@@ -557,7 +557,7 @@ class OrderUnsendable(ValueError):
 
 
 class PendingInUse(Exception):
-    """The relay cannot safely take the pending lock, another holder has it, or this relay was closed."""
+    """The pending lock is unsafe to take, another holder has it, or this relay was closed (other OS errors propagate)."""
 
 
 class RelayCloseTimeout(Exception):
@@ -2017,8 +2017,9 @@ def _lock(path, *, owner=None, inspected=None):
                                  "folder".format(path))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # flock protects only the opened inode. The other caller could
-        # already hold a replacement at the path (AGENTS.md rule 5).
-        _lock_intact(fd, path, owner=owner)
+        # already hold a replacement at the path, and the file's owner must
+        # be the one it had when opened (AGENTS.md rule 5).
+        _lock_intact(fd, path, owner=opened.st_uid)
     except BlockingIOError:
         os.close(fd)
         return None
@@ -2031,16 +2032,18 @@ def _lock(path, *, owner=None, inspected=None):
 def _lock_intact(fd, path, *, owner=None):
     """Raise ResolveRefused unless path is still the one regular file fd locks, with one link (and owner's, if given).
 
-    flock holds an inode, not a path: a lock removed, replaced or linked
-    while it was being taken lets another caller lock the file now at the
-    path, so _lock checks it once the flock is held and refuses to start
-    (docs/manual/ibkr-adapter.md, "Every stop, and the command that settles
-    it"; fail closed, AGENTS.md rule 5).
+    flock holds an inode, not a path: a lock removed or replaced while it
+    was being taken lets another caller lock the file now at the path. A
+    second hard link or another owner breaks the single-file rule. _lock
+    checks both the locked descriptor and the path once the flock is held
+    and refuses to start (docs/manual/ibkr-adapter.md, "Every stop, and the
+    command that settles it"; fail closed, AGENTS.md rule 5).
     """
     held = os.fstat(fd)
     current = _owner_stat(path)
-    if (current is None or not os.path.samestat(current, held) or current.st_nlink != 1
-            or owner is not None and current.st_uid != owner):
+    if (current is None or not os.path.samestat(current, held)
+            or current.st_nlink != 1 or held.st_nlink != 1
+            or owner is not None and (current.st_uid != owner or held.st_uid != owner)):
         raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
 
 
