@@ -279,7 +279,7 @@ func (p *conclusionPlan) open(t *testing.T, fault bool, source replay.Handler) *
 	if _, ok := outer.(journal.AccountStateWriter); ok != (source == nil) {
 		t.Fatal("wrong writer declaration before Apply")
 	}
-	r.rec = testRecorderConstructor(source == nil)(outer, r.log, durableRecordLimit)
+	r.rec = testRecorder(t, source == nil, outer, r.log)
 	r.engine, err = replay.New(r.rec)
 	startCheck(t, err)
 	return r

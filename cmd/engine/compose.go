@@ -21,7 +21,7 @@ type composition struct {
 	handler replay.Handler
 	// The composition chooses the recorder before any input, including
 	// on resume. Only tests enable account-state checks (ADR 0030 §§1, 3).
-	newRecorder       func(replay.Handler, *journal.LogWriter, int) *journal.Recorder
+	recorder          recorderKind
 	configurationHash string
 	strategyVersion   string
 	configEnvelope    event.Envelope
@@ -36,6 +36,34 @@ type composition struct {
 	// adapter is the adapter the configuration names (ADR 0025, point 3),
 	// the one a serving engine accepts.
 	adapter string
+}
+
+type recorderKind uint8
+
+const (
+	plainDurableRecorder recorderKind = iota + 1
+	accountStateRecorder
+)
+
+// constructor resolves the choice before log creation. Both choices bind
+// the handler to the run's durable log before any input (ADR 0027 §4).
+func (kind recorderKind) constructor(handler replay.Handler) (func(*journal.LogWriter) *journal.Recorder, error) {
+	switch kind {
+	case plainDurableRecorder:
+		return func(log *journal.LogWriter) *journal.Recorder {
+			return journal.NewDurableRecorder(handler, log, durableRecordLimit)
+		}, nil
+	case accountStateRecorder:
+		writer, ok := handler.(journal.AccountStateWriter)
+		if !ok {
+			return nil, errors.New("engine: the account-state recorder requires an account-state writer")
+		}
+		return func(log *journal.LogWriter) *journal.Recorder {
+			return journal.NewAccountStateRecorder(writer, log, durableRecordLimit)
+		}, nil
+	default:
+		return nil, errors.New("engine: the composition chose no recorder")
+	}
 }
 
 // configurationKind is the one field read before a configuration is decoded:
@@ -192,7 +220,7 @@ func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigu
 		Payload:           encoded,
 	}
 	return composition{
-		handler: handler, newRecorder: journal.NewDurableRecorder,
+		handler: handler, recorder: plainDurableRecorder,
 		configurationHash: hash, strategyVersion: strategyVersion,
 		configEnvelope: envelope, mode: cfg.Mode, accountID: cfg.AccountID, strategyID: cfg.StrategyID, adapter: cfg.Adapter,
 	}, nil

@@ -37,6 +37,21 @@ func TestDurableRecorderRefusesPromotedAccountStateWriter(t *testing.T) {
 	}
 }
 
+func TestResumePreservesRecorderConstructionError(t *testing.T) {
+	type wrapper struct{ stateWriter }
+	resume := func(h replay.Handler) error {
+		d := &disk{}
+		r := durableRecorder(t, h, d)
+		return journal.Resume(t.Context(), r, r, recoverLog(t, d.durable))
+	}
+	if err := resume(wrapper{stateWriter{&runningTotal{}}}); !errors.Is(err, journal.ErrAccountStateRecorderRequired) {
+		t.Errorf("Resume with a promoted writer = %v, want ErrAccountStateRecorderRequired", err)
+	}
+	if err := resume((*runningTotal)(nil)); err == nil || !strings.Contains(err.Error(), "requires a handler") {
+		t.Errorf("Resume with a typed nil = %v, want a missing handler error", err)
+	}
+}
+
 // Embedding replay.Handler hides the marker. Only the original writer can
 // be passed to NewAccountStateRecorder (ADR 0030 §§1, 3).
 func TestHandlerWrapperStaysPlainAndAccountStateRecorderRequiresState(t *testing.T) {

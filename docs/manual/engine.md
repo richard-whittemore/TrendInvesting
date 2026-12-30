@@ -1125,13 +1125,18 @@ On conflicting content in a running account,
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+Resume tests cover that range only with the account state writer disabled.
+[The operator resume test](../../cmd/engine/operator_test.go)
 (`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
 both ends of that range and rejects numbers outside it.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
-the same order comes back without another release. Repeating requests
-after a crash with the account state writer enabled is still untested here.
+the same order comes back without another release.
+
+With the writer enabled, [`TestAccountStateResumeRedeliversCommittedRelease`](../../cmd/engine/state_redelivery_test.go)
+resumes a Boost log with no clean stop marker. Repeating the request
+returns the committed release byte for byte. After replay, only the next
+new observation reaches the handler and adds a group to the log.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1485,10 +1490,13 @@ If a stopping refusal is known or suspected, keep both programs stopped
 and preserve the log, pending input, outbox and journals unchanged.
 Follow the [restart instructions](restart.md).
 
-The engine chooses the checks by selecting a recorder, including on
-resume. If the strategy composition leaves that choice unset, the engine
-stops before creating the log. Both durable constructors refuse a missing
-handler, including a typed nil.
+On both a fresh start and a resume, the strategy composition declares one
+of two durable recorders. Boost and Momentum use the plain recorder.
+Only tests select the account state recorder. The engine refuses an unset
+or unknown choice before creating the log. It binds either recorder to
+the run's own log so every decision is flushed before delivery (ADR 0027 §4).
+Both constructors refuse a missing handler, including a typed nil.
+Resume reports the cause if recorder construction fails.
 
 `NewAccountStateRecorder` enables the account state
 and refusal mark checks. The outer handler must declare `WritesAccountState`.

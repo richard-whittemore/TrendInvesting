@@ -23,13 +23,18 @@ import (
 
 // Choose the recorder from the fixture's declared mode. Losing the marker
 // in a wrapper must fail an enabled test before Apply (ADR 0030 §§1, 3).
-func testRecorderConstructor(enabled bool) func(replay.Handler, *journal.LogWriter, int) *journal.Recorder {
-	if !enabled {
-		return journal.NewDurableRecorder
+func testRecorderKind(enabled bool) recorderKind {
+	if enabled {
+		return accountStateRecorder
 	}
-	return func(h replay.Handler, log *journal.LogWriter, limit int) *journal.Recorder {
-		return journal.NewAccountStateRecorder(h.(journal.AccountStateWriter), log, limit)
-	}
+	return plainDurableRecorder
+}
+
+func testRecorder(t *testing.T, enabled bool, h replay.Handler, log *journal.LogWriter) *journal.Recorder {
+	t.Helper()
+	newRecorder, err := testRecorderKind(enabled).constructor(h)
+	startCheck(t, err)
+	return newRecorder(log)
 }
 
 func startCheck(t *testing.T, err error) {
@@ -497,7 +502,7 @@ func (f startFixture) installWriter(sink *startSink, enabled bool, wrap func(com
 			comp, err := s.compose(path, raw, build, at)
 			if err == nil {
 				comp.handler = wrap(comp)
-				comp.newRecorder = testRecorderConstructor(enabled)
+				comp.recorder = testRecorderKind(enabled)
 			}
 			return comp, err
 		}

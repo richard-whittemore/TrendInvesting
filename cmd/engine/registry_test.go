@@ -129,17 +129,47 @@ func refusedStart(t *testing.T, opts options, want string) {
 }
 
 func TestRunRefusesMissingRecorderBeforeCreatingLog(t *testing.T) {
-	original := liveStrategies
-	defer func() { liveStrategies = original }()
-	liveStrategies = slices.Clone(original)
-	for i, strategy := range original {
-		liveStrategies[i].compose = func(path string, raw []byte, build string, at time.Time) (composition, error) {
-			c, err := strategy.compose(path, raw, build, at)
-			c.newRecorder = nil
-			return c, err
-		}
+	for _, tc := range []struct {
+		kind recorderKind
+		want string
+	}{
+		{0, "composition chose no recorder"},
+		{255, "composition chose no recorder"},
+		{accountStateRecorder, "requires an account-state writer"},
+	} {
+		t.Run(fmt.Sprintf("choice %d", tc.kind), func(t *testing.T) {
+			original := liveStrategies
+			defer func() { liveStrategies = original }()
+			liveStrategies = slices.Clone(original)
+			for i, strategy := range original {
+				liveStrategies[i].compose = func(path string, raw []byte, build string, at time.Time) (composition, error) {
+					c, err := strategy.compose(path, raw, build, at)
+					c.recorder = tc.kind
+					return c, err
+				}
+			}
+			refusedStart(t, boostOptions(t, t.TempDir()), tc.want)
+		})
 	}
-	refusedStart(t, boostOptions(t, t.TempDir()), "composition chose no recorder")
+}
+
+// Both recorder choices must flush the approval and its decisions to the
+// run's log before the engine can listen (ADR 0027 §4, ADR 0030 §1).
+func TestRunBindsEachRecorderToItsLog(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("account state %t", enabled), func(t *testing.T) {
+			f := firstFixture(t, "momentum", "empty")
+			var trace startTrace
+			restore := f.install(t, enabled, false, &trace)
+			startCheck(t, os.WriteFile(f.opts.socketPath, nil, 0o600))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			err := run(ctx, f.opts, &trace)
+			restore()
+			requireText(t, err, "is not a socket")
+			f.checkStart(t, recoverFile(t, f.opts.logPath), trace.probe, enabled, false)
+		})
+	}
 }
 
 // TestTheBacktestModeIsRefused: the retired backtest mode (ADR 0029, point 4)

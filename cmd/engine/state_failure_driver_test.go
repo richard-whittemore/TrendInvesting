@@ -182,7 +182,7 @@ func (r *fsRun) install(t *testing.T, enabled bool) func() {
 			comp, err := s.compose(path, raw, build, at)
 			if err == nil {
 				comp.handler, err = r.handler(comp, enabled)
-				comp.newRecorder = testRecorderConstructor(enabled)
+				comp.recorder = testRecorderKind(enabled)
 			}
 			return comp, err
 		}
@@ -370,7 +370,7 @@ func (r *fsRun) driveGuard(t *testing.T, enabled bool) {
 	r.sink.SyncWriter = file
 	log, err := journal.CreateLog(&r.sink, logHeader(comp))
 	startCheck(t, err)
-	rec := testRecorderConstructor(enabled)(handler, log, durableRecordLimit)
+	rec := testRecorder(t, enabled, handler, log)
 	r.rec = rec
 	engine, err := replay.New(rec)
 	startCheck(t, err)

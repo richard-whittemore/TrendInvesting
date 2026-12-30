@@ -111,8 +111,11 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	if recorder.log == nil {
 		return errors.New("journal: resume requires a durable recorder, so the resumed run keeps a durable log")
 	}
-	if len(recorder.entries) != 0 || recorder.failed != nil {
+	if len(recorder.entries) != 0 {
 		return errors.New("journal: resume requires a recorder that has recorded nothing yet")
+	}
+	if recorder.failed != nil {
+		return fmt.Errorf("journal: cannot resume with a failed recorder: %w", recorder.failed)
 	}
 	if recorder.log.Header() != recovery.Header {
 		return fmt.Errorf("journal: the durable log was recorded by run %s / %s, not this run %s / %s; a log resumes only into the run that recorded it",

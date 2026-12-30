@@ -318,8 +318,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if comp.newRecorder == nil {
-		return errors.New("engine: the composition chose no recorder")
+	newRecorder, err := comp.recorder.constructor(comp.handler)
+	if err != nil {
+		return err
 	}
 	if err := checkModeBinding(opts.mode, comp); err != nil {
 		return err
@@ -341,7 +342,6 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		}
 	}
 	configurationHash, strategyVersion, configEnvelope := comp.configurationHash, comp.strategyVersion, comp.configEnvelope
-	reducer := comp.handler
 
 	// # Durability: journal-before-send
 	//
@@ -405,7 +405,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
-	recorder := comp.newRecorder(reducer, log, durableRecordLimit)
+	recorder := newRecorder(log)
 	if inbox != nil {
 		inbox.recorder = recorder
 	}

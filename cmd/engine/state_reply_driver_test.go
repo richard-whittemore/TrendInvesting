@@ -164,7 +164,7 @@ func (q *replyProbe) install(o options) func() {
 				c, err := s.compose(path, raw, build, at)
 				if err == nil {
 					c.handler = q.wrap(c)
-					c.newRecorder = testRecorderConstructor(q.enabled)
+					c.recorder = testRecorderKind(q.enabled)
 				}
 				return c, err
 			}
@@ -357,7 +357,7 @@ func (q *replyProbe) direct(t *testing.T, o options, projection bool) [][]byte {
 	if o.approvalPath != "" {
 		startCheck(t, armApproval(h, &p.approval))
 	}
-	r.rec = testRecorderConstructor(q.enabled)(h, r.log, durableRecordLimit)
+	r.rec = testRecorder(t, q.enabled, h, r.log)
 	if r.inbox != nil {
 		r.inbox.recorder = r.rec
 		r.guard.ledger.recorder = r.rec
