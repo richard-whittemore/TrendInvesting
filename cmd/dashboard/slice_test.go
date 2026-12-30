@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -124,12 +125,8 @@ func TestTheJournalSliceTakesAWindowAndSaysWhatEachRunCovers(t *testing.T) {
 	}
 }
 
-// TestTheJournalSliceSaysWhichJournalRaisedTheAlert: asked for an alert by
-// its key's hash (the alert issue's hidden key line), the slice marks the
-// span line of the journal whose own alerts include it, so the triage job
-// takes coverage from the alert's own account and run, never another's.
-func TestTheJournalSliceSaysWhichJournalRaisedTheAlert(t *testing.T) {
-	path := writeJournal(t, t.TempDir())
+func firstAlertHash(t *testing.T, path string) string {
+	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +140,41 @@ func TestTheJournalSliceSaysWhichJournalRaisedTheAlert(t *testing.T) {
 		t.Fatalf("the fixture raises no alert: %v", err)
 	}
 	sum := sha256.Sum256([]byte(alerts[0].Key))
-	own := hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:])
+}
+
+// TestTheJournalSliceRefusesAReconciliationResultRecordedAsAnInput: only
+// an engine decision can settle a pending cash read (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
+// The slice withholds the whole log and still serves the other account.
+func TestTheJournalSliceRefusesAReconciliationResultRecordedAsAnInput(t *testing.T) {
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	bad := writeJournalWith(t, t.TempDir(), journal.Entry{Kind: journal.KindInput,
+		Envelope: envelope(t, 4, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result", result)})
+	h := newHandlerFor([]string{bad, writeIRALog(t)}, nil)
+	rec := get(h, http.MethodGet, "/api/journal-slice?alert="+firstAlertHash(t, bad))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	refused, healthy, ok := strings.Cut(rec.Body.String(), "## run.log: covers ")
+	if !ok || !strings.Contains(healthy, "## run.log: journal-query orders") {
+		t.Errorf("slice lacks the healthy run's span or orders:\n%s", rec.Body)
+	}
+	if refused != "## joint.journal: journal unavailable\n\n" {
+		t.Errorf("want only journal unavailable for the refused log, got:\n%s", refused)
+	}
+}
+
+// TestTheJournalSliceSaysWhichJournalRaisedTheAlert: asked for an alert by
+// its key's hash (the alert issue's hidden key line), the slice marks the
+// span line of the journal whose own alerts include it, so the triage job
+// takes coverage from the alert's own account and run, never another's.
+func TestTheJournalSliceSaysWhichJournalRaisedTheAlert(t *testing.T) {
+	path := writeJournal(t, t.TempDir())
+	own := firstAlertHash(t, path)
 	h := newHandlerFor([]string{path}, nil)
 	body := get(h, http.MethodGet, "/api/journal-slice?alert="+own).Body.String()
 	if !strings.Contains(body, "## joint.journal: covers 2024-01-02T21:00:00Z to 2024-01-02T21:00:00Z, and raised the alert\n") {

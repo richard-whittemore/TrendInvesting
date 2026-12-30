@@ -1280,11 +1280,30 @@ state anywhere in the group. If the handler returns a
 - If the engine counted the input and then failed, the input's version 2
   mark records `processing_failed` and the underlying cause.
 
-When recording succeeds, the engine flushes the mark before answering
-with the original error, applies nothing further and exits without a clean
-stop marker. In one simulated failure, an order release and an engine state
-change precede the mark. Both stay in the recordings. Neither goes to
-the adapter. The earlier account state is history only.
+When recording succeeds within the decision deadline, the engine flushes
+the mark before answering with the original error, applies nothing further
+and exits without a clean stop marker. In one simulated failure, an order
+release and an engine state change precede the mark. Both stay in the
+recordings. Neither goes to the adapter. The earlier account state is
+history only.
+
+**If the connection ends during the flush**, shutdown still waits.
+In dry-run Momentum tests a broker snapshot repeats a nested key.
+Within the decision deadline, the engine sends the refusal only after
+the flush succeeds. If the deadline passes first, the test client gets
+a timeout. It then sends a frame with a repeated top-level key on the
+same connection. The engine replies with a frame error and closes the
+connection. Neither transport error confirms recording.
+
+The tests check that the engine is waiting for the decision before it
+writes the shutdown journal. Whether the flush succeeds or fails, the
+journal keeps the snapshot and refusal mark. The engine sends no late
+reply and exits in error without a clean stop marker. The final error
+names the frame refusal first and preserves the late failure. If the
+flush failed, even a visible commit leaves durability unknown. Keep
+the stop error with the recordings and follow the
+[stop sentence](restart.md#the-stop-sentence) even if the first error
+mentions a fresh run.
 
 The observation tests cover the wrong account, a listing of a retired
 order and a Momentum order this run never released, even if the owner

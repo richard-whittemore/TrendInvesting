@@ -61,6 +61,29 @@ type journalReports struct {
 	unreadableID error
 }
 
+// RefuseInputReconciliation rejects a journal whose records hold a
+// reconciliation result as an input: reconciliation evidence is an input and
+// its consequence is the engine's decision, so only a decision can settle a
+// pending cash read or raise a reconciliation alert (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
+func RefuseInputReconciliation(records []journal.Record) error {
+	for i := range records {
+		if err := refuseInputReconciliation(records[i].Kind, &records[i].Envelope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseInputReconciliation is RefuseInputReconciliation's rule for one
+// record or entry, by its journal kind and envelope.
+func refuseInputReconciliation(kind string, envelope *event.Envelope) error {
+	if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
+		return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
+	}
+	return nil
+}
+
 // journalAlerts builds the shared list in delivery order (ADR 0019,
 // "Alerting"). The reporter refuses unreadable orders. The dashboard
 // warns about missing notices and sale outcomes it cannot verify.
@@ -69,12 +92,9 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if err != nil {
 		return nil, nil, err
 	}
-	// Both refuse a reconciliation result recorded as an input: it is no
-	// engine decision (ADR 0019, "Alerting").
 	for i := range entries {
-		e := &entries[i]
-		if e.Kind == journal.KindInput && e.Envelope.Type == event.ReconciliationResultEventType {
-			return nil, nil, fmt.Errorf("report: %s %q is recorded as an input", e.Envelope.Type, e.Envelope.ID)
+		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
+			return nil, nil, err
 		}
 	}
 	// Both refuse an approval acceptance the engine cannot read back by its

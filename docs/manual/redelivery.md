@@ -214,15 +214,28 @@ Stop the adapter first. On the server, run the commands from
 adapter's files. All relay commands refuse root and other users without
 changing any files.
 
-Every form of `resolve` (including `--run-ended`) and both acknowledgement
-commands (`acknowledge-correction` and `acknowledge-late-fill`) check the
-pending file's owner before taking the lock. If no input is waiting,
-they check the lock file's owner, or the directory's owner if neither
-file exists.
+All relay commands check the pending file's owner before taking the lock.
+If no input is waiting, `retire` refuses and the other commands check the
+lock file's owner, or the directory's owner if neither file exists.
+In that case `settle-ended-run` also requires a regular `.handover.decisions`
+file owned by the same user.
 If the pending file or the lock is a link (even one pointing nowhere) or
 a folder, the command refuses without changing anything: the adapter's
 files are never links. It also refuses when the lock belongs to another
-user than the pending file, or can't be opened. Check the adapter's folder.
+user than the pending file, or can't be opened. A command that reads the
+pending input refuses if the file appeared, disappeared or was replaced
+(even by a link to the same file) since the owner check. A command also
+refuses if someone replaces an existing lock or the required decisions
+file between the owner check and the moment the command opens it.
+Check the adapter's folder.
+
+`resolve --run-ended` checks the pending input again before recording
+the settlement. If the file has been replaced or rewritten, the command
+refuses without changing anything. If the final check just before removal
+finds a change, the command has already recorded the settlement and struck
+its entries from the outbox. It prints any entries it set aside and
+leaves the pending file in place. Before starting the adapter, check the
+replacement against the engine's logs and inspect the adapter's folder.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
