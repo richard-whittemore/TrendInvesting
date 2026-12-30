@@ -503,8 +503,11 @@ install unfinished and says the build
 `could NOT be put back`. A snapshot from an older `ti-release` has no record:
 recovery refuses it (roll forward with `sudo ti-release --engine <tag>` at the
 approved fresh run), and `--status` shows `engine before last --engine:
-invalid` until the next `--engine` install ([server](docs/manual/server.md),
-"If a release fails part way").
+invalid` until the next `--engine` install. The new snapshot is built in
+`.engine-before/initial.new` and replaces the one from before only when it is
+whole and on disk, so a copy that fails leaves the old snapshot as it was and
+installs nothing; never restore by hand from `initial.new`
+([server](docs/manual/server.md), "If a release fails part way").
 
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
