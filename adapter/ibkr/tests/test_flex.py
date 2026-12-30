@@ -31,7 +31,7 @@ for p in (str(tests_dir), str(adapter_dir)):
 import flex
 from cli import main
 from engine_double import LoggedEngine, final_hash, run_approval
-from fake_tws import ACCOUNT
+from fake_tws import ACCOUNT, OTHER_ACCOUNT
 from test_delivery import commit
 from thread_guard import fail_on_thread_exceptions
 
@@ -398,6 +398,99 @@ class ReadOnceHarness(unittest.TestCase):
 
     def coverage(self):
         return json.loads(Path(str(self.ledger) + flex.COVERAGE_SUFFIX).read_text())
+
+
+class AccountCapabilitiesTests(ReadOnceHarness):
+    @property
+    def observation(self):
+        return Path(str(self.ledger) + ".account-capabilities.json")
+
+    def activity(self, *sections):
+        return fixture("statement.xml").replace(b"<CashTransactions>", "".join(sections).encode()
+                                                 + b"<CashTransactions>")
+
+    def information(self, value, account=ACCOUNT):
+        return ('<AccountInformation accountId="{}" currency="USD" accountType="Individual" '
+                'accountCapabilities="{}"/>').format(account, value)
+
+    def assert_observed(self, xml, state, **fields):
+        self.out = io.StringIO()
+        self.assertTrue(self.read(FakeFlex(statements=(xml,))), self.out.getvalue())
+        lines = self.out.getvalue().splitlines()
+        expected = "flex: account capabilities: " + state
+        if state == "present":
+            expected += " ({})".format(fields["capability"])
+        self.assertEqual([line for line in lines if "account capabilities" in line], [expected])
+        self.assertNotEqual(lines[-1], expected)
+        text = self.observation.read_text()
+        for secret in (ACCOUNT, OTHER_ACCOUNT, TOKEN):
+            self.assertNotIn(secret, text + self.out.getvalue())
+        self.assertEqual(json.loads(text), dict(checked_at=self.status()["checked_at"], state=state, **fields))
+
+    def test_only_exact_capabilities_in_the_instances_statement_are_present(self):
+        other = '<FlexStatement accountId="{}">{}</FlexStatement>'.format(
+            OTHER_ACCOUNT, self.information("Cash", OTHER_ACCOUNT))
+        for value in ("Margin", "Cash", "Portfolio Margin"):
+            with self.subTest(value=value):
+                xml = self.activity(self.information(value)).replace(
+                    b'<FlexStatements count="1">', b'<FlexStatements count="2">' + other.encode())
+                self.assert_observed(xml, "present", capability=value)
+
+    def test_unavailable_or_ambiguous_information_never_states_a_capability(self):
+        margin = self.information("Margin")
+        for state, xml in (
+                ("absent", self.activity()),
+                ("missing", self.activity('<AccountInformation accountType="Margin"/>')),
+                ("repeated", self.activity(margin, margin)),
+                ("other-account", self.activity(self.information("Cash", OTHER_ACCOUNT)))):
+            with self.subTest(state=state):
+                self.assert_observed(xml, state)
+
+    def test_unrecognised_text_is_masked_printable_and_bounded_without_guessing(self):
+        for value, text in (
+                ("margin", "margin"), ("Cash&#10;é", "Cash"), ("", ""),
+                ("{} {} {}".format(ACCOUNT, OTHER_ACCOUNT, TOKEN), "<secret> <account> <secret>"),
+                ("type&#10;" + OTHER_ACCOUNT, "type<account>"),
+                (OTHER_ACCOUNT[:3] + "&#10;" + OTHER_ACCOUNT[3:], "<account>"),
+                ("x" * 100, "x" * 64)):
+            with self.subTest(text=text):
+                self.assert_observed(self.activity(self.information(value)), "unrecognised", text=text)
+
+    def test_a_refused_statement_leaves_the_previous_observation_alone(self):
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        before = self.observation.read_bytes()
+        self.out = io.StringIO()
+        xml = self.activity(self.information("Margin")).replace(b"CashTransactions", b"NoCash")
+        self.assert_set_aside(xml, "no Cash Transactions")
+        self.assertEqual(self.observation.read_bytes(), before)
+        self.assertNotIn("account capabilities", self.out.getvalue())
+
+    def test_an_unwritable_observation_changes_no_other_byte_or_result(self):
+        def run(folder):
+            folder.mkdir()
+            service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+            result = flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name),
+                                    get=service, sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING,
+                                    err=self.out, trades_query_id="654321", dividends=True)
+            return result, {p.name: p.read_bytes() for p in folder.iterdir()}
+
+        write = flex._write_whole
+
+        def disk_full(path, text):
+            if Path(path).name == self.observation.name:
+                raise OSError("disk full " + ACCOUNT)
+            write(path, text)
+
+        with unittest.mock.patch.object(flex, "_write_whole", disk_full):
+            failed = run(self.dir / "failed")
+        self.assertTrue(failed[0], self.out.getvalue())
+        lines = self.out.getvalue().splitlines()
+        self.assertEqual([line for line in lines if "account capabilities" in line],
+                         ["flex: account capabilities: could not be written"])
+        self.assertNotIn(ACCOUNT, self.out.getvalue())
+        with unittest.mock.patch.object(flex, "_observe_account_capabilities"):
+            baseline = run(self.dir / "baseline")
+        self.assertEqual(failed, baseline)
 
 
 class ReadOnceTests(ReadOnceHarness):

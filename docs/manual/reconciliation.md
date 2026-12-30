@@ -600,6 +600,30 @@ word. Dividends and withholding tax are written only with the dividends
 switch on (below, "The dividends file"); with it off, as on the server
 today, they are read but not written.
 
+**Account Capabilities (built, pending installation).** To see what IBKR
+reports, add **Account Information** with **Account Capabilities** to each
+account's **Activity Flex Query** (step 1 below). After a successful cash
+reading, look beside the cash ledger in
+`cash-movements.jsonl.account-capabilities.json`. Its `checked_at` must
+match the timestamp in `cash-movements.jsonl.status.json` for the same
+reading. If the cash statement is refused, the reader leaves any previous
+observation in place. If it cannot write the file, it logs the failure and
+carries on.
+
+Only when `state` is `present` does the file include `capability`, one of
+`Cash`, `Margin` or `Portfolio Margin`. The unit logs one line such as
+`flex: account capabilities: present (Margin)`. Otherwise it logs the state
+alone. Look for `absent` if the section is missing, `missing` if the field
+is missing, `repeated` for multiple sections or `other-account` if the
+section names another account. For `unrecognised`, the file keeps up to
+64 printable ASCII characters of masked `text`. The observation includes
+no account number.
+
+This is for observation only. It changes neither the reading's result nor
+trading or sizing. The check that would refuse an order before sending it
+when IBKR's report disagrees with the configured `account_type` is not built.
+First confirm that both accounts show `present` after installation.
+
 **The dividends file (built 2026-12-12, switched off).** Run with
 `--dividends`, the reader also writes each dividend, payment in lieu of a
 dividend and withholding-tax row to a file of its own,
@@ -1317,7 +1341,8 @@ developer.
    Flex Query → +**. Give it a name, tick the **Cash Transactions** section
    and, inside it, select all fields (or at least Account ID, Currency, Type,
    Date/Time, Amount, Transaction ID, Level of Detail, Symbol: the dividends
-   reader refuses a dividend with no symbol). Set **Format** to
+   reader refuses a dividend with no symbol). In **Account Information**,
+   select **Account Capabilities** for each account's query. Set **Format** to
    XML, **Period** to *Last 30 Calendar Days*, and leave the date
    format (`yyyyMMdd`), the time format (`HHmmss`) and the date/time
    separator (`;`) at their defaults: the reader refuses any other. Save it

@@ -258,6 +258,7 @@ SOURCE = "ibkr-flex"
 ID_PREFIX = "ibkr-flex:"
 STATUS_SUFFIX = ".status.json"
 COVERAGE_SUFFIX = ".coverage.json"
+ACCOUNT_CAPABILITIES_SUFFIX = ".account-capabilities.json"
 COSTS_NAME = "costs.jsonl"
 # The dividends file, beside the costs ledger, written only with the dividends switch on (ADR 0019, amended
 # 2026-12-12: the installed engine never reads it, so nothing it reads changes).
@@ -503,7 +504,10 @@ def _account_statement(data, account_id):
 
 def parse_statement(data, account_id):
     """The Statement for account_id in the Flex query response data (bytes); StatementRefused otherwise."""
-    statement = _account_statement(data, account_id)
+    return _cash_statement(_account_statement(data, account_id), account_id)
+
+
+def _cash_statement(statement, account_id):
     section = statement.find("CashTransactions")
     if section is None:
         raise StatementRefused("the Flex statement has no Cash Transactions section; add it to the Flex query in "
@@ -543,6 +547,47 @@ def parse_statement(data, account_id):
         raise StatementRefused("the Flex statement does not state its period as fromDate and toDate (yyyyMMdd, the "
                                "first not after the last), so the days it covers cannot be checked")
     return Statement(account_id, from_date, to_date, postings)
+
+
+def _account_capabilities(statement, account_id, token):
+    """Read Account Information in the selected FlexStatement (docs/manual/reconciliation.md, "Account Capabilities").
+    Match before cleaning the diagnostic text so a malformed value can never become a capability.
+    """
+    sections = statement.findall("AccountInformation")
+    if not sections:
+        return {"state": "absent"}
+    if len(sections) != 1:
+        return {"state": "repeated"}
+    section = sections[0]
+    if section.get("accountId", account_id) != account_id:
+        return {"state": "other-account"}
+    value = section.get("accountCapabilities")
+    if value is None:
+        return {"state": "missing"}
+    if value in ("Cash", "Margin", "Portfolio Margin"):
+        return {"state": "present", "capability": value}
+    # Removing a separator can hide an account number inside a word or join its parts (ADR 0028).
+    printable = re.sub(r"[^ -~]", "", mask(value, token, account_id))
+    return {"state": "unrecognised", "text": mask(printable, token, account_id)[:64]}
+
+
+def _observe_account_capabilities(statement, account_id, token, ledger_path, checked_at, say):
+    """Record IBKR's observation separately from the configured account_type (ADR 0026, amendment of 2026-12-25).
+    Neither the file nor its log line may set the reading aside (docs/manual/reconciliation.md, "Account Capabilities").
+    """
+    observation = _account_capabilities(statement, account_id, token)
+    observation["checked_at"] = checked_at
+    message = observation["state"]
+    if "capability" in observation:
+        message += " ({})".format(observation["capability"])
+    try:
+        _write_whole(ledger_path + ACCOUNT_CAPABILITIES_SUFFIX, json.dumps(observation, sort_keys=True) + "\n")
+    except OSError:
+        message = "could not be written"
+    try:
+        say("flex: account capabilities: " + message)
+    except OSError:
+        pass
 
 
 Executions = namedtuple("Executions", "section from_date to_date rows")
@@ -1579,8 +1624,9 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                 ledger = read_ledger(ledger_path)
                 coverage = read_coverage(coverage_path)
                 resolutions = read_resolutions(ledger_path + RESOLUTIONS_SUFFIX)
-                statement = parse_statement(fetch_statement(token, query_id, get=get, sleep=sleep, pacer=pacer),
-                                            account_id)
+                activity = _account_statement(fetch_statement(token, query_id, get=get, sleep=sleep, pacer=pacer),
+                                              account_id)
+                statement = _cash_statement(activity, account_id)
                 approved_at, snapshots = read_chain(engine_log_path)
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
                 written, skipped, date_only, resolved = new_movements(statement, ledger, approved_at, snapshots,
@@ -1620,6 +1666,7 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                               covered_to=covered_to, postings=len(statement.postings), in_first_book=len(skipped),
                               date_only_on_approval_day=len(date_only), resolved=len(resolved),
                               out_of_order=len(out_of_order), unknown_types=unknown)
+                _observe_account_capabilities(activity, account_id, token, ledger_path, checked_at, say)
                 say("flex: read {} postings for {} to {}; wrote {} cash movement(s)".format(
                     len(statement.postings), statement.from_date, statement.to_date, len(written)))
                 ok = True
