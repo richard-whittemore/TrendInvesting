@@ -948,7 +948,7 @@ may add under 2 MiB on Boost's daily firing, its rerun and the momentum
 stream. Each firing makes three passes over every action recording, one
 for the windows, one for the ids it needs and one for their rows, and
 each pass first counts the recording's nesting (below). The price is
-time: on a synthetic 71 MB recording of 390,000 rows, one pass took about
+time: on a separate synthetic 71 MB recording of 390,000 narrower rows (not the 97.8 MB one above), one pass took about
 3.9 s (2.4 s of it counting the nesting) where reading the recording
 whole took about 0.8 s, so a firing's three passes over the server's
 96 MB recording should take about 16 seconds (scaled from that measurement, not measured on the server). Writing a recording
