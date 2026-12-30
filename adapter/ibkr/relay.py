@@ -1959,11 +1959,11 @@ def released_orders(reply):
     """The released orders a reply carries that are to be sent, in emission order, as a list.
 
     The whole reply is checked first: its payload is an object holding a
-    decisions list, each decision is a JSON object, and each release, the
-    dry-run ones too, passes _release_fault. Anything else raises
-    EngineUnavailable, naming the input and the decision, before any order
-    is returned, so no order of a reply is handed over unless every release
-    in it passes, and the input stays awaiting its reply (fail closed,
+    decisions list, each decision is a JSON object with a non-empty text
+    type, and each release, dry-run ones too, passes _release_fault.
+    Anything else raises EngineUnavailable, naming the input and, for
+    a bad decision, its position. Until the whole reply passes, no order
+    is handed over and the input stays awaiting its reply (fail closed,
     AGENTS.md; docs/manual/ibkr-adapter.md, "Every stop, and the command that
     settles it").
     """
@@ -1975,12 +1975,14 @@ def released_orders(reply):
             "is sent and the input stays awaiting its reply (docs/manual/ibkr-adapter.md)".format(
                 reply.get("causation_id")))
     for n, decision in enumerate(decisions, 1):
-        if not isinstance(decision, dict):
+        if not isinstance(decision, dict) or not _is_text(decision.get("type")):
+            fault = ("must have a non-empty text type" if isinstance(decision, dict) else
+                     f"is not a JSON object ({type(decision).__name__})")
             raise EngineUnavailable(
-                "the engine's reply to input {}: decision {} of {} is not a JSON object ({}). No order of this "
+                "the engine's reply to input {}: decision {} of {} {}. No order of this "
                 "reply is sent and the input stays awaiting its reply: the engine and the adapter must be builds "
                 "of the same release (docs/manual/ibkr-adapter.md)".format(
-                    reply.get("causation_id"), n, len(decisions), type(decision).__name__))
+                    reply.get("causation_id"), n, len(decisions), fault))
         if decision.get("type") != RELEASED:
             continue
         fault = _release_fault(decision)

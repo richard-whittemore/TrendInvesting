@@ -42,7 +42,7 @@ SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
 # A pending input may have released orders before the stop (docs/manual/ibkr-adapter.md, "The margin ratio").
 CHECK_PENDING = "check IBKR's open orders, executions and order history"
-# The most of a unit's last journal line a failed-unit page keeps
+# The most of a unit's last journal line a private failed-unit page keeps
 # (internal/report.UnitFailedReason; docs/manual/ibkr-adapter.md, "The margin ratio").
 PAGE_REASON = 300
 
@@ -1186,6 +1186,17 @@ class StartTests(unittest.TestCase):
             message = self.refused("bad pending input", loop.pending.path)
         self.assertTrue(message.startswith("bad pending input"))
 
+    def test_unreadable_delivery_record_stops_before_retry_of_a_committed_release(self):
+        loop = self.released(excess=40)
+        path = loop.delivery.record.path
+        Path(path).write_text("{", encoding="utf-8")
+        before = evidence(loop)
+        with no_effects(loop), self.assertRaises(delivery.DeliveryRecordInvalid) as caught:
+            loop.start()
+        self.assertIn(f"the delivery record {path} cannot be read", str(caught.exception))
+        self.assertEqual(evidence(loop), before)
+        self.assertEqual(self.site.fake.placed, [])
+
     def test_unreadable_staged_file_is_a_delivery_stop_with_handover_risk(self):
         loop = self.released()
         stage(loop, [snapshot()])
@@ -1810,33 +1821,43 @@ class CheckWhileRunningTests(unittest.TestCase):
             self.assertIn(word, str(caught.exception))
         self.assertNotIn(CHECK_PENDING, str(caught.exception))
 
-    def test_every_loader_failure_keeps_its_type_and_carries_the_stop(self):
-        # A loader's own error, of any type, names the file, sends the person
-        # to IBKR when a pending file is there and ends with the do-not-edit
-        # line (docs/manual/ibkr-adapter.md, "The margin ratio").
+    def test_permission_and_plain_value_errors_keep_their_type_and_carry_the_stop(self):
+        # These errors can carry the stop in their own type
+        # (docs/manual/ibkr-adapter.md, "The margin ratio").
         from outbox_guard import check_while_running
-        denied = PermissionError(13, "Permission denied")
-        cases = [("pending", PermissionError, mock.patch.object(relay.PendingInput, "load", side_effect=denied)),
-                 ("outbox", PermissionError, mock.patch.object(relay.Outbox, "load", side_effect=denied)),
-                 ("pending", ValueError, contextlib.nullcontext())]
-        for name, kind, patch in cases:
-            with self.subTest(file=name, kind=kind.__name__):
-                if kind is ValueError:
-                    # Python's integer digit limit, a plain ValueError.
-                    Path(self.pending.path).write_text('{"id": ' + "1" * 5000 + "}")
-                else:
-                    Path(self.pending.path).write_text(json.dumps(reading()))
-                path = self.pending.path if name == "pending" else self.outbox.path
-                with patch, self.assertRaises(kind) as caught:
+        Path(self.pending.path).write_text(json.dumps(reading()))
+        for source, error in ((self.pending, PermissionError(13, "Permission denied")),
+                              (self.outbox, PermissionError(13, "Permission denied")),
+                              (self.pending, ValueError("integer exceeds digit limit"))):
+            with self.subTest(file=source.path, kind=type(error).__name__):
+                with mock.patch.object(source, "load", side_effect=error), self.assertRaises(type(error)) as caught:
                     check_while_running(self.pending, self.outbox)
-                self.assertIs(type(caught.exception), kind)
+                self.assertIs(type(caught.exception), type(error))
                 message = str(caught.exception)
-                for word in (path, CHECK_PENDING, STOP):
+                for word in (source.path, CHECK_PENDING, STOP):
                     self.assertIn(word, message)
                 assert_page_line(self, message, waiting=True)
 
+    def test_an_error_that_cannot_restate_the_message_becomes_a_running_refusal(self):
+        Path(self.pending.path).write_text("{}")
+        with mock.patch.object(self.pending, "load", side_effect=KeyError("missing")), \
+                self.assertRaises(outbox_guard.WhileRunningRefused) as caught:
+            outbox_guard.check_while_running(self.pending, self.outbox)
+        message = str(caught.exception)
+        self.assertEqual(message.splitlines()[0], f"pending {self.pending.path} could not be read: 'missing'")
+        assert_page_line(self, message, waiting=True)
+
+    def test_an_os_error_without_errno_keeps_its_type_and_stop_text(self):
+        with mock.patch.object(self.outbox, "load", side_effect=OSError("unreadable")), \
+                self.assertRaises(OSError) as caught:
+            outbox_guard.check_while_running(self.pending, self.outbox)
+        self.assertIsNone(caught.exception.errno)
+        message = str(caught.exception)
+        self.assertEqual(message.splitlines()[0], f"outbox {self.outbox.path} could not be read: unreadable")
+        assert_page_line(self, message, waiting=False)
+
     def test_a_refusal_puts_the_check_ibkr_line_on_the_page(self):
-        # A failed-unit page reads the last journal line only, cut to
+        # A private failed-unit page reads the last journal line only, cut to
         # PAGE_REASON characters (docs/manual/ibkr-adapter.md, "The margin ratio").
         from outbox_guard import check_while_running
         for waiting in (True, False):

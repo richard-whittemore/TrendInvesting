@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -24,14 +25,30 @@ import (
 // configured adapter's name, the identity check refuses every clearance
 // before lookup or inbox delivery, a clean one exactly as one that repeats
 // a key, so the socket admits no ambiguous clearance under that name. In
-// the operator inbox, a repeated top-level payload field stops the
-// delivery at that file, before the waiting adapter request is applied.
+// the operator inbox, a payload field repeated plainly or with an escape,
+// one added with a spelling encoding/json folds, and a repeated key inside
+// client_order_ids each stop delivery before the waiting adapter request
+// is applied.
 // Either way nothing is recorded, nothing pending is delivered or noted,
 // and the log reads clean to its previous commit (ADR 0025 point 3;
 // ADR 0027, "How it is read"; ADR 0030 §§1, 3; docs/manual/operator.md,
 // "The operator inbox").
 func TestStateClearanceBoundary(t *testing.T) {
-	for _, route := range []string{"socket", "socket-clean", "inbox"} {
+	const foldedField = `"deciſion_id":"decision-other"`
+	// Each inbox variant edits the clean clearance's encoded bytes once: the
+	// text it replaces, its replacement and the decoder's cause.
+	type inboxEdit struct {
+		old, new, cause string
+	}
+	inbox := map[string]inboxEdit{
+		"inbox": {`"decision_id":`, `"decision_id":"decision-other","decision_id":`, `duplicate field "decision_id"`},
+		"inbox-nested": {`"client_order_ids":[`, `"client_order_ids":[{"client_order_id":"tw-other","client_order_id":"tw-other-2"},`,
+			`key "client_order_id" is stated more than once, at client_order_ids[0].client_order_id`},
+		"inbox-escaped":   {`"decision_id":`, `"decision\u005fid":"decision-other","decision_id":`, `duplicate field "decision_id"`},
+		"inbox-cased":     {`"decision_id":`, `"Decision_id":"decision-other","decision_id":`, `unknown field "Decision_id" (field names are case-sensitive)`},
+		"inbox-non-ascii": {`"decision_id":`, foldedField + `,"decision_id":`, `unknown field "deciſion_id" (field names are case-sensitive)`},
+	}
+	for _, route := range []string{"socket", "socket-clean", "inbox", "inbox-nested", "inbox-escaped", "inbox-cased", "inbox-non-ascii"} {
 		t.Run(route, func(t *testing.T) {
 			c, o := fsReleased(t, "boost", false)
 			at := c.last().EventTime.Add(time.Minute)
@@ -46,7 +63,7 @@ func TestStateClearanceBoundary(t *testing.T) {
 			waiting := c.next(t)
 			c.control(t, append(c.inputs[:len(c.inputs):len(c.inputs)], waiting))
 			b := &clearanceBoundary{fsCase: c, route: route, waiting: waiting}
-			if route != "inbox" {
+			if _, toInbox := inbox[route]; !toInbox {
 				in := cleared.Envelope(c.last().Sequence+1, c.comp.strategyVersion, c.comp.configurationHash)
 				in.ID, in.Source = "cleared:socket", c.comp.adapter
 				raw := string(in.Payload)
@@ -62,15 +79,27 @@ func TestStateClearanceBoundary(t *testing.T) {
 				b.parts = []string{`engine: input "cleared:socket" of type "operator.rebalance.cleared" names source "` + c.comp.adapter +
 					`", and this run's configuration names the adapter "` + c.comp.adapter + `": this type is not allowed from that source on the socket`}
 			} else {
-				raw := string(cleared.Encode())
-				if strings.Count(raw, `"decision_id":`) != 1 {
+				edit, raw := inbox[route], string(cleared.Encode())
+				if strings.Count(raw, edit.old) != 1 {
 					t.Fatal("wrong clean clearance")
 				}
-				b.file, b.content = cleared.FileName(), []byte(strings.Replace(raw, `"decision_id":`, `"decision_id":"decision-other","decision_id":`, 1))
+				b.file, b.content = cleared.FileName(), []byte(strings.Replace(raw, edit.old, edit.new, 1))
+				t.Run("decode", func(t *testing.T) {
+					if route == "inbox-non-ascii" {
+						// Decode the alias alone so the canonical field cannot mask a missed match.
+						var folded event.RebalanceClearedPayload
+						startCheck(t, json.Unmarshal([]byte("{"+foldedField+"}"), &folded))
+						if folded.DecisionID != "decision-other" {
+							t.Fatalf("encoding/json did not match %s to decision_id", foldedField)
+						}
+					}
+					_, err := operator.Decode(b.content)
+					requireText(t, err, cleared.ID, edit.cause)
+				})
 				b.request = waiting
-				b.parts = []string{"engine: operator record " + cleared.FileName() + " cannot be decoded", cleared.ID, `duplicate field "decision_id"`,
-					"so it is not settled and the run stops for a person to investigate",
-					"(nothing was recorded in this exchange, so the log ends at sequence " + strconv.FormatUint(c.last().Sequence, 10) + ")"}
+				b.parts = []string{"engine: operator record " + cleared.FileName() + " cannot be decoded", cleared.ID, edit.cause}
+				b.parts = append(b.parts, "so it is not settled and the run stops for a person to investigate",
+					"(nothing was recorded in this exchange, so the log ends at sequence "+strconv.FormatUint(c.last().Sequence, 10)+")")
 			}
 			b.switchAt = at.Add(time.Minute)
 			for _, mode := range []string{"off", "on"} {
