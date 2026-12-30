@@ -214,15 +214,17 @@ Stop the adapter first. On the server, run the commands from
 adapter's files. All relay commands refuse root and other users without
 changing any files.
 
-Every form of `resolve` (including `--run-ended`) and both acknowledgement
-commands (`acknowledge-correction` and `acknowledge-late-fill`) check the
-pending file's owner before taking the lock. If no input is waiting,
-they check the lock file's owner, or the directory's owner if neither
-file exists.
+All relay commands check the pending file's owner before taking the lock.
+If no input is waiting, `retire` refuses and the other commands check the
+lock file's owner, or the directory's owner if neither file exists.
+In that case `settle-ended-run` also requires a regular `.handover.decisions`
+file owned by the same user.
 If the pending file or the lock is a link (even one pointing nowhere) or
 a folder, the command refuses without changing anything: the adapter's
 files are never links. It also refuses when the lock belongs to another
-user than the pending file, or can't be opened. Check the adapter's folder.
+user than the pending file, or can't be opened. A command that reads the
+pending input refuses if the file appeared, disappeared or was replaced
+(even by a link to the same file) since the owner check. Check the adapter's folder.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
