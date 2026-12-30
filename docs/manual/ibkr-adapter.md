@@ -158,6 +158,31 @@ adapter exits 1 and the unit's failure page fires. It runs this check even
 with no streams folder. Every new or retried reading checks the outbox's
 fills the same way, and stops on the same faults.
 
+**A fill awaiting a reply.** After the outbox passes, the adapter checks
+the fill in the pending file itself, even if the outbox holds a copy.
+With or without streams, it checks the version against the quantity scale,
+then the fill's fields and then its account, just as for a queued fill.
+It requires a commission even when zero, and a fill time in whole seconds
+with a time zone, after 0001-01-01T00:00:00Z (the engine refuses that
+zero time). It refuses a price at IBKR's "no price" marker (the largest
+number the gateway can send, read as unset from 1.7e308 up, as for a fill
+IBKR reports); a price saved as a whole number is read as the engine reads it,
+so one at that marker, or too large to read, is refused too. It also checks that the execution ID has a base and a
+final segment separated by a dot so the journal can recognise corrections.
+A queued fill in the outbox is held to the same time, price and
+execution-ID rules.
+
+If any check fails, the adapter stops before resuming delivery, seeding
+the order journal or replaying the input. The message names the pending
+file (or the outbox, for a queued fill) and quotes the input ID with
+account numbers masked and line breaks escaped. The same protection applies to an order ID in a version refusal,
+for a queued fill as for a pending one.
+Each displayed value, including each mention of the version, is limited
+to 64 characters. Leave the adapter stopped and the files intact. Check
+IBKR's orders and executions and give the message to the developer.
+For a missing or unknown version, follow
+[After a refused report](order-lifecycle.md#after-a-refused-report).
+
 **A fill of another account.** A fill counts towards this account's book
 only when it names this account. A fill of another account never explains
 this account's shares, cash or commission. Every fill committed in this
@@ -171,7 +196,7 @@ committed included). For a fill of another account the start or the reading stop
 message ending `... names another account than the one this adapter is
 configured for, ...`. It begins `the engine's durable log LOG cannot be
 read at line N: the fill INPUT_ID` for a fill the walk reaches, or `the
-fill INPUT_ID in FILE` for one in this run's log or the outbox, naming the
+fill INPUT_ID in FILE` for one in this run's log, the outbox or the pending file, naming the
 file and the input ID. The message never names either account. Leave the adapter stopped and keep the
 logs and queue as they are. Check which account the fill belongs to and
 which adapter wrote it (each account has its own unit, log and queue),
