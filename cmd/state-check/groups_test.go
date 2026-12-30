@@ -79,6 +79,17 @@ func TestDecisionSequence(t *testing.T) {
 	groupRefusal(t, "mark-output", e, 3, "record 3: decision sequence 2, want 1")
 }
 
+func TestInputSequenceGap(t *testing.T) {
+	e := recording(t, "boost")
+	e[3].Envelope.Sequence = 4
+	e[4].Envelope.ID = "account-state:4"
+	changeState(t, &e[4].Envelope, func(p *event.AccountStatePayload) {
+		p.InputSequence = 4
+	})
+	groupRefusal(t, "skipped-input", e, 4, "record 4: input sequence 4, want 3")
+	groupRefusal(t, "later-skipped-input", e, 2, "record 4: input sequence 4, want 3")
+}
+
 func TestRunStamps(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -218,6 +229,16 @@ func TestInheritedCorrelation(t *testing.T) {
 	e[4].Envelope.CorrelationID = e[3].Envelope.CorrelationID
 	_, err := stateAt(e, 3)
 	check(t, err)
+
+	e = markedGroup(t, event.OrderLifecycleEventType)
+	for i := 1; i <= 3; i++ {
+		e[i].Envelope.CorrelationID = "venue-report"
+		e[i].Envelope.RecordedAt = e[i].Envelope.EventTime.Add(time.Second)
+	}
+	_, err = stateAt(e, 3)
+	check(t, err)
+	e[2].Envelope.CorrelationID = e[1].Envelope.ID
+	groupRefusal(t, "lost-mark-correlation", e, 3, "record 3: correlation mismatch")
 }
 
 // Model an ordinary refused lifecycle report and its replacement (ADR 0030 §3).
@@ -236,6 +257,35 @@ func markedGroup(t *testing.T, typ string) []journal.Entry {
 	}
 	setPayload(t, d, p)
 	return e
+}
+
+func TestRefusalMarkStamp(t *testing.T) {
+	for _, tc := range []struct {
+		field  string
+		change func(*event.Envelope)
+	}{
+		{"source", func(d *event.Envelope) { d.Source = "operator" }},
+		{"configuration hash", func(d *event.Envelope) { d.ConfigurationHash = "other" }},
+		{"strategy version", func(d *event.Envelope) { d.StrategyVersion += "-other" }},
+		{"event time", func(d *event.Envelope) { d.EventTime = d.EventTime.Add(time.Second) }},
+		{"recorded at", func(d *event.Envelope) { d.RecordedAt = d.RecordedAt.Add(time.Second) }},
+		{"correlation", func(d *event.Envelope) { d.CorrelationID = "other" }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			e := markedGroup(t, event.OrderLifecycleEventType)
+			links, err := openingLinks(e[0].Envelope)
+			check(t, err)
+			tc.change(&e[2].Envelope)
+			want := "record 3: " + tc.field + " mismatch"
+			// Check the group directly too. The run-wide checks already
+			// reject a foreign hash or version (ADR 0030 §4).
+			state, err := groupState(e[1:4], 2, links)
+			if state != nil || err == nil || err.Error() != want {
+				t.Errorf("want %q without state, got state present %t, error %v", want, state != nil, err)
+			}
+			groupRefusal(t, "refusal-"+tc.field, e, 3, want)
+		})
+	}
 }
 
 func TestRefusalGroups(t *testing.T) {
@@ -319,12 +369,36 @@ func TestConfigurationLinks(t *testing.T) {
 	if field := linkMismatch(e[1].Envelope, e[2].Envelope, &first, links, ""); field != "start" {
 		t.Errorf("first state without a start: want start mismatch, got %q", field)
 	}
-	e = recording(t, "boost")
-	e[3].Envelope.Type = event.TargetWeightConfigurationEventType
+}
+
+func TestRepeatedConfiguration(t *testing.T) {
+	e := recording(t, "boost")
+	e = append(e, e[3], e[4])
+	e[5].Envelope.Sequence = 4
+	e[6].Envelope.Sequence, e[6].Envelope.ID = 3, "account-state:4"
+	changeState(t, &e[6].Envelope, func(p *event.AccountStatePayload) {
+		p.InputSequence, p.PreviousStateID = 4, new("account-state:3")
+	})
+	e[3] = e[0]
+	e[3].Envelope.ID, e[3].Envelope.Sequence = "configuration:again", 3
+	e[3].Envelope.EventTime, e[3].Envelope.RecordedAt = e[4].Envelope.EventTime, e[4].Envelope.RecordedAt
+	e[4].Envelope.CausationID, e[4].Envelope.CorrelationID = e[3].Envelope.ID, e[3].Envelope.ID
+	first, err := event.DecodeAccountState(e[2].Envelope.Payload, e[2].Envelope.SchemaVersion)
+	check(t, err)
 	changeState(t, &e[4].Envelope, func(p *event.AccountStatePayload) {
-		p.InputType = e[3].Envelope.Type
+		p.InputID, p.InputType = e[3].Envelope.ID, e[3].Envelope.Type
+		p.Standing = first.Standing
 	})
 	groupRefusal(t, "another-configuration", e, 3, "record 4: repeated configuration")
+	groupRefusal(t, "after-configuration", e, 4, "record 4: repeated configuration")
+	for _, format := range []string{"log", "journal"} {
+		t.Run("before-configuration/"+format, func(t *testing.T) {
+			_, status, out, diagnostic := runFile(t, "before-configuration", format, control(t, format, e), 2)
+			if status != 0 || diagnostic != "" || out != string(e[2].Envelope.Payload)+"\n" {
+				t.Fatalf("want input 2 before repeated configuration, got status %d, stderr %s", status, diagnostic)
+			}
+		})
+	}
 }
 
 func TestAmbiguousRefusalStops(t *testing.T) {

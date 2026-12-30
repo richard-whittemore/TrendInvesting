@@ -1455,11 +1455,11 @@ Go helper, `cmd/state-check`, through
 restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
-journal. Across the whole recording it refuses any repeated or decreasing
-input sequence, any account state or refusal mark filed as an input,
-and any decision before the first input. Decisions have their own sequence
-starting at 1 and increasing by one across groups, including refusal marks
-and account states. Every input and decision must carry the opening
+journal. Across the whole recording, inputs and decisions have separate
+sequences. Each starts at 1 and increases by one, even after the requested
+input. Refusal marks and account states count as decisions. The helper
+refuses either one filed as an input and any decision before the first
+input. Every input and decision must carry the opening
 configuration's hash and full strategy version, which must match the header.
 
 The configuration must stand alone at input sequence 1. The helper
@@ -1485,6 +1485,9 @@ or, if the input has none, the input ID
 
 An ordinary refusal needs one matching version 1 mark immediately before
 the state. Its ID must be `input-refused:` followed by the input ID.
+The mark must come from `target-weight` and carry the same configuration
+hash, strategy version, event and recording times, causation ID and
+correlation ID as the state.
 The report in that state must name the mark. A damaged, misplaced or
 duplicate mark blocks the read. A version 2 processing failure mark or
 a refusal that stops the run gives “state needs investigation” even if

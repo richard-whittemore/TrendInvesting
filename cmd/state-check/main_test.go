@@ -451,16 +451,15 @@ func TestInputSequenceRefused(t *testing.T) {
 			name string
 			last uint64
 		}{
-			{"duplicate", 3},
-			{"decreasing", 2},
+			{"duplicate", 2},
+			{"decreasing", 1},
 		} {
 			t.Run(tc.name+"/"+format, func(t *testing.T) {
 				entries := recording(t, "boost")
-				entries[1].Envelope.Sequence = 3
 				entries[3].Envelope.Sequence = tc.last
 				entries[4].Envelope.SchemaVersion = 2
-				checkRefusal(t, tc.name, format, control(t, format, entries), 3,
-					fmt.Sprintf("record 4: input sequence %d must be greater than 3", tc.last))
+				checkRefusal(t, tc.name, format, control(t, format, entries), 2,
+					fmt.Sprintf("record 4: input sequence %d must be greater than 2", tc.last))
 			})
 		}
 		t.Run("late-duplicate/"+format, func(t *testing.T) {
