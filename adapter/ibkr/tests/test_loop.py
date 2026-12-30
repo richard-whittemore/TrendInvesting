@@ -6112,7 +6112,8 @@ class LoopTests(unittest.TestCase):
             (streams / run_name(self.engine_log)).mkdir(parents=True)
             loop = self.loop(streams=str(streams))
             self.started_behind(loop, [self.envelope_of(loop, base)], dict(changed, run=run_name(self.engine_log)))
-            tracking = dict(loop.delivery._tracking)
+            tracking = dict(loop.delivery._tracking, ids=set(loop.delivery._tracking["ids"]))
+            self.assertIn(base["id"], tracking["ids"])
             self.assert_kept_unsent(loop, base["id"], watched=[record.path])
             self.assertEqual(loop.delivery._tracking, tracking)
 
@@ -6209,14 +6210,17 @@ class LoopTests(unittest.TestCase):
         # "The margin ratio"): the drain never sees a reading they refuse,
         # settled or not.
         from test_outbox_guard import snapshot
-        reading = {k: v for k, v in snapshot(ident="settled:zero", excess=0).items() if k != "run"}
+        reading = {k: v for k, v in snapshot(ident="settled:m1", excess=0).items() if k != "run"}
         loop = self.loop()
         self.settle_as_resolve_does(self.envelope_of(loop, dict(reading, payload=dict(reading["payload"],
                                                                                          excess_liquidity=40))))
         loop.outbox.append(reading)
         with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
             loop.start()
-        self.assertIn("zero", str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn("Saved margin readings refused at start:", message)
+        self.assertIn('"settled:m1": zero rule: excess_liquidity (excess_liquidity=0.0', message)
+        self.assertNotIn("differs from .run-ended", message)
         self.assertEqual([s for s in spies.values() if s.call_args_list], [])
         self.assertEqual(loop.outbox.load(), [reading])
 
