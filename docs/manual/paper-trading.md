@@ -341,7 +341,8 @@ through the fake gateway. It prints a `PASS` line for each of:
   engine, sending nothing twice;
 - two fills for the order the fake gateway took, both after release and
   after the next day's close. The rehearsal checks each execution's ID,
-  time, quantity, price and commission. The reading is stamped at its read
+  time, quantity, price and commission, and that its account, instrument
+  and side are the released order's own. The reading is stamped at its read
   time with the reason and the engine withholds the session
   (`stale-account-snapshot`), ordering nothing;
 - a crash resume of the engine under a new run name, which takes the next

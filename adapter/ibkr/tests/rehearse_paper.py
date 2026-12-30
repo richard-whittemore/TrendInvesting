@@ -880,7 +880,7 @@ def rehearse(work, account):
         fills = of(run_log, FILL_TYPE)
         check(fills_match(fills, executions, releases[0]),
               "both fills followed the release and reached the engine with their execution IDs, times, quantities, "
-              "prices and commissions, the whole order in all")
+              "prices and commissions, on the released order's account, instrument and side, the whole order in all")
         late = of(run_log, BROKER_SNAPSHOT_TYPE)[-1]["payload"]
         late_account = of(run_log, ACCOUNT_SNAPSHOT_TYPE)[-1]["payload"]
         withheld = [d["payload"] for d in decisions(run_log, second_close) if d["type"] == DECIDED]

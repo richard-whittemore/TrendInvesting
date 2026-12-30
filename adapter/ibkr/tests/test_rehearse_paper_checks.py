@@ -111,6 +111,15 @@ class ExecutionTests(unittest.TestCase):
                         a[field] = other
                     self.assertFalse(paper.fills_match([{"payload": a}, self.fills[1]], self.expected, self.release))
 
+    def test_a_release_missing_a_matched_field_or_another_client_order_id_fails(self):
+        for field in ("client_order_id", "account_id", "instrument_id", "side"):
+            with self.subTest(missing=field):
+                release = dict(self.release, payload=dict(self.release["payload"]))
+                del release["payload"][field]
+                self.assertFalse(paper.fills_match(self.fills, self.expected, release))
+        a = dict(self.fills[0]["payload"], client_order_id="another")
+        self.assertFalse(paper.fills_match([{"payload": a}, self.fills[1]], self.expected, self.release))
+
     def test_an_execution_before_release_fails_even_if_it_matches_the_callback(self):
         self.release["recorded_at"] = "2026-12-18T21:30:01Z"
         self.assertFalse(paper.fills_match(self.fills, self.expected, self.release))
