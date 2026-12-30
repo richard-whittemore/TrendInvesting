@@ -2284,17 +2284,25 @@ on record and lets it receive missed alerts from the whole current log,
 including refusals between the step and the firing. Old alerts the channel
 never took can arrive too, each once, acknowledged Halted and Degraded
 incidents included (an emergency on Pushover). Saved delivery keys still stop
-resends. A reminder whose last send time is ahead of the clock waits until the
-clock reaches that time plus the repeat interval. If the
-channel still needs its state-at-start page, the reporter sends it when
-there is something in force. See "The delivery rules" in
+resends. If the channel still needs its state-at-start page, the reporter
+sends it when there is something in force. See "The delivery rules" in
 [Where alerts go](alerts-and-dashboard.md#where-alerts-go).
 
-The firing that detects this saves the correction before sending
-anything. If that write or either disk flush fails, no alert is held back:
-the firing sends from the corrected start time, so a refusal logged before
-the old start time still reaches you. The same holds when any other write of
-the reporter file before or between the account's alerts fails (an expired
+If a channel's last send time is ahead of the clock, the reporter moves
+it back to the earlier of the two clock readings. The repeat interval
+starts there. For example, if the reporter reads 9:00 and the saved send
+time is 10:00, a 30-minute reminder is due at 9:30. The reporter logs one
+note for all the send times it moves, without naming channels. This leaves
+escalation times and maintenance holds alone.
+
+The reporter saves the corrections before sending anything. If that write
+or either disk flush fails, the reporter still uses the corrected start
+time, so a refusal logged before the old start time still reaches you.
+Until a save succeeds, a reminder whose send time was moved is due
+immediately under the usual paging rules.
+
+No alert is held back if this or any other write of the reporter file
+before or between the account's alerts fails (an expired
 receipt pruned, a channel added, a records set-aside ended, a history
 forget, a paging-delay clock, a delivery record), even one between two
 channels of the same alert. From then on, the account's alerts and the
@@ -2309,10 +2317,10 @@ arrive again at the next one, since its delivery was not recorded.
 
 A firing that stops early because every delivery channel is unavailable,
 or because `run.env` is there but cannot be read, still loads an existing
-reporter file, resets a start time ahead of its clock reading and saves the
-correction. It sends nothing, records no delivery and never creates a
-missing file; a correction it cannot save, or a file it cannot read, is
-named in its error. A zero already in the file has its folder flushed to
+reporter file, corrects start and send times ahead of its clock reading
+and saves the changes. It sends nothing, records no delivery and never
+creates a missing file. Its error names any correction it cannot save or
+file it cannot read. A zero already in the file has its folder flushed to
 disk again, both at such an early stop and before the first delivery of a
 normal firing, so that a power cut does not bring back the start time it
 replaced. This is a known limit, not a guarantee: a flush that succeeds is

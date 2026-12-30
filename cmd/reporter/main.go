@@ -192,8 +192,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// journal step alone is skipped for it. Whether that is a quiet wait or a
 	// fault is decided once the state is loaded (runEvidence). Every other
 	// step of the firing is unchanged (ADR 0019, "Alerting").
-	// A firing that stops here or at buildSenders still corrects a channel
-	// start time ahead of the clock in an existing state file, and sends
+	// A firing that stops here or at buildSenders still corrects channel
+	// start and send times ahead of the clock in an existing state file, and sends
 	// nothing (correctBeforeExit; server.md, "After a clock step").
 	runEnvEmpty := false
 	if *runEnv != "" {
@@ -268,10 +268,16 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			stateNote = note
 		}
 	}
+	// Until a write succeeds, a corrected reminder is due at once under
+	// the paging policy. Otherwise each failed firing could restart its
+	// wait (docs/manual/server.md, "After a clock step"; ADR 0019, "Alerting").
+	var unsavedSends []string
 	record := func() error {
 		err := saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines)
 		if err != nil {
 			setNote(stateNotWritten)
+		} else {
+			unsavedSends = nil
 		}
 		return err
 	}
@@ -307,15 +313,15 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	start := now()
-	// Compare with both clock readings, so a clock that catches up, or steps
-	// back, during the unit checks cannot hide a baseline ahead of it;
-	// comparing the two readings with each other would use their monotonic
-	// readings and miss a wall-clock step (server.md, "After a clock step").
-	hadZero := hasZero(baselines)
-	corrected := correctFutureBaselines(baselines, sampledAt, start)
-	if corrected {
-		_, _ = fmt.Fprintln(out, baselinesResetNote)
+	// Use the earlier wall clock so a step during unit checks cannot hide
+	// a future time. Strip the monotonic reading before comparing the two
+	// (docs/manual/server.md, "After a clock step").
+	earlier := start.Round(0)
+	if sampledAt.Before(earlier) {
+		earlier = sampledAt.Round(0)
 	}
+	hadZero := hasZero(baselines)
+	corrected, unsavedSends := st.correctFutureTimes(earlier, out)
 	pruned := pruneReceipts(seen, sent, repeats, start)
 	if pruned && !corrected {
 		if err := record(); err != nil {
@@ -583,7 +589,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 				continue
 			}
 			current, starting := sendersFor(group, a, baselines, seen)
-			if err := deliverNoted(current, a, seen, sent, repeats, at, *repeat, record, policy, noted); err != nil {
+			if err := deliverNoted(current, a, seen, sent, repeats, at, *repeat, record, policy, noted, unsavedSends...); err != nil {
 				failures = append(failures, err)
 			}
 			if len(starting) > 0 {
@@ -595,7 +601,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record)...)
+	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record, unsavedSends...)...)
 	failures = append(failures, policy.flexReadingStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, now, record)...)
 	// A repeating alert the owner has acknowledged closes its issue, as an
 	// alert for information that cleared does.
@@ -1310,6 +1316,14 @@ func deliveryChannel(key string) string {
 	return channel
 }
 
+// These times in sent can precede a delivery or survive it. The GitHub
+// close records and unit run and recovery counts live in repeats instead
+// (docs/manual/alerts-and-dashboard.md, "The delivery rules").
+func sendBookkeeping(channel string) bool {
+	return channel == "observed" || channel == "escalation" || channel == "handled" ||
+		strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:")
+}
+
 // decodeDeliveryState checks the delivery layout and indexes its keys in
 // an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
 // the index on error. Every writer includes
@@ -1358,8 +1372,7 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 		}
 		// Paging, maintenance and failed-unit bookkeeping can precede a
 		// delivery or survive it. A channel send always records both.
-		if channel == "observed" || channel == "escalation" || channel == "handled" ||
-			strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:") {
+		if sendBookkeeping(channel) {
 			continue
 		}
 		if !seen[key] {
@@ -1569,23 +1582,32 @@ func syncDir(path string) error {
 // reset. It names no channel: a stored name may be anything.
 const baselinesResetNote = "reporter: resetting channel baselines ahead of the clock to allow missed alerts through"
 
-// correctFutureBaselines resets to a present zero each channel start time
-// strictly after any of the clock readings, and reports whether it reset one.
-// Each stored time carries no monotonic reading, so After compares wall
-// clocks. Even an absent channel's entry is kept, so it cannot be mistaken
-// for a new channel on return (server.md, "After a clock step").
-func correctFutureBaselines(baselines map[string]time.Time, readings ...time.Time) bool {
-	corrected := false
-	for name, at := range baselines {
-		for _, r := range readings {
-			if at.After(r) {
-				baselines[name] = time.Time{}
-				corrected = true
-				break
-			}
+const sendsResetNote = "reporter: moving channel send times ahead of the clock back to now so reminders are not delayed"
+
+// correctFutureTimes keeps even absent channels on record. A future start
+// becomes a present zero. A future delivery moves back to now, which can
+// only bring a reminder forward. Return the moved delivery keys so their
+// waits depend on a successful save (docs/manual/server.md, "After a clock step").
+func (st firingState) correctFutureTimes(now time.Time, out io.Writer) (corrected bool, moved []string) {
+	for name, at := range st.baselines {
+		if at.After(now) {
+			st.baselines[name] = time.Time{}
+			corrected = true
 		}
 	}
-	return corrected
+	if corrected {
+		_, _ = fmt.Fprintln(out, baselinesResetNote)
+	}
+	for key, at := range st.sent {
+		if at.After(now) && !sendBookkeeping(deliveryChannel(key)) {
+			st.sent[key] = now
+			moved = append(moved, key)
+		}
+	}
+	if len(moved) > 0 {
+		_, _ = fmt.Fprintln(out, sendsResetNote)
+	}
+	return corrected || len(moved) > 0, moved
 }
 
 // hasZero reports whether any channel start time is a present zero.
@@ -1594,8 +1616,8 @@ func hasZero(baselines map[string]time.Time) bool {
 }
 
 // correctBeforeExit is what a firing that stops before delivery (no channel
-// can deliver, or run.env cannot be read) does to an existing state file: a
-// channel start time ahead of now is reset to a present zero and saved, so
+// can deliver, or run.env cannot be read) does to an existing state file:
+// future send times move to now and future start times are reset to zero, so
 // once the clock passes the old time no alert before it stays hidden as
 // history; a present zero already on disk has its folder flushed again, since
 // the rename that wrote it may not have reached the disk (server.md, "After a
@@ -1612,8 +1634,7 @@ func correctBeforeExit(path string, now time.Time, out io.Writer) error {
 		return err
 	}
 	hadZero := hasZero(st.baselines)
-	if correctFutureBaselines(st.baselines, now) {
-		_, _ = fmt.Fprintln(out, baselinesResetNote)
+	if corrected, _ := st.correctFutureTimes(now, out); corrected {
 		err := saveState(path, st.seen, st.sent, keepRefused(st.repeats, st.refused), st.baselines)
 		if err != nil && hadZero {
 			// The zero loaded is still the one on disk; flush its folder
