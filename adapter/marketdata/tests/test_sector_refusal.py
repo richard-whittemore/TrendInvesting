@@ -53,6 +53,8 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertIn("ti-data refused:", err)
         self.assertIn(str(path), err)
         self.assertIn("this stops the job for a person", err)
+        self.assertIn("stop every data timer", err)
+        self.assertIn("never restore a server snapshot", err)
         self.assertNotIn("were not recorded", err)
         self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
         self.assertEqual(Path(path).read_bytes(), before)   # the refused file is kept as it is
@@ -83,6 +85,8 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertIn("ti-data refused:", err)
         self.assertIn(str(path), err)
         self.assertIn("this stops the job for a person", err)
+        self.assertIn("stop every data timer", err)
+        self.assertIn("never restore a server snapshot", err)
         self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
 
     def test_a_good_existing_recording_publishes_as_before(self):
