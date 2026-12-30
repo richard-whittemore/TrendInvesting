@@ -1433,9 +1433,10 @@ token. A missing or empty date gives one routine notice. An invalid date
 gives one routine notice explaining the format without quoting the input.
 Neither notice clears an existing expiry warning or cancels a page. While
 the date is missing or invalid, the reporter keeps using the date of the
-warning it already sent: the weekly warning still repeats, it still becomes
-the urgent alert and page at 7 days, and a channel that failed to take an
-alert (or Pushover, still waiting for session time) is sent it at the next
+warning it already sent. The weekly warning still repeats. At 7 days the
+reporter sends the urgent alert and closes that date's weekly warning,
+just as it does with a valid date. A channel that failed to take an alert
+(or Pushover, still waiting for session time) is sent it at the next
 eligible firing. A warning for a token you already renewed does not come
 back, even if its alerts issue has not closed yet. Restoring the same date
 keeps the earlier delivery on record.
