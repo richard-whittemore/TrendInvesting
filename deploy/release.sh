@@ -184,10 +184,12 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# state_entry PATH TYPE [read] prints "present" for the requested file or
+# state_entry PATH TYPE [read|digest|record] prints "present" for the requested file or
 # directory, nothing for absence and fails on links or inspection errors.
-# With read, a present file must be readable to EOF (docs/manual/server.md,
-# "Release state").
+# read checks the entire file and digest returns its SHA-256. Both snapshot
+# records fit in 256 bytes (at most three named digests). record rejects NUL
+# and appends a dot to preserve final newlines and distinguish an empty list
+# from absence in shell substitution (server.md, "If a release fails part way").
 state_entry() {
   python3 -I -c '
 import os, stat, sys
@@ -198,13 +200,27 @@ except FileNotFoundError:
 matches = {"file": stat.S_ISREG, "directory": stat.S_ISDIR}
 if not matches[sys.argv[2]](info.st_mode):
     sys.exit(1)
-if sys.argv[3] == "read":
+if sys.argv[3] in ("read", "digest", "record"):
+    digest = None
+    if sys.argv[3] == "digest":
+        import hashlib
+        digest = hashlib.sha256()
     fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             sys.exit(1)
-        while f.read(65536):
-            pass
+        if sys.argv[3] == "record":
+            raw = f.read(257)
+            if len(raw) > 256 or b"\0" in raw:
+                sys.exit(1)
+            sys.stdout.buffer.write(raw + b".")
+            sys.exit(0)
+        for block in iter(lambda: f.read(65536), b""):
+            if digest is not None:
+                digest.update(block)
+    if digest is not None:
+        print(digest.hexdigest())
+        sys.exit(0)
 print("present")
 ' "$1" "$2" "${3:-}" 2>/dev/null
 }
@@ -381,8 +397,9 @@ esac
 
 
 # check_state sets state_current and state_previous to the recorded names,
-# state_installing and state_replaced to entry presence (invalid for an unsafe
-# .replaced), and state_recovery to the verified build after an interrupted
+# state_installing, state_replaced, state_before and state_pending to entry
+# presence (invalid for an unsafe .replaced, .engine-before or engine mark),
+# and state_recovery to the verified build after an interrupted
 # move, if any (docs/manual/server.md, "Release state"). On error --status
 # reports the problem and continues where safe, --installed reports it and
 # clears both names so all tags are unknown, and install and rollback stop
@@ -451,19 +468,24 @@ sys.stdout.buffer.write(line)
     problem="${problem:+$problem, }malformed $releases/.replaced"
     state_replaced=invalid
   fi
-  # keep_engine takes a pending mark it cannot inspect as absent and would
-  # replace the engine snapshot (docs/manual/server.md, "Release state").
-  if test ! -L "$releases/.engine-before" && ! state_entry "$releases/.engine-before/pending" file >/dev/null; then
-    problem="${problem:+$problem, }malformed $releases/.engine-before/pending"
-  fi
   # The engine snapshot put back after an unfinished --engine install is
   # never reached through a link, nor taken from a non-directory: a foreign
   # engine set would be installed as the engine from before
   # (docs/manual/server.md, "Release state").
-  if ! state_entry "$releases/.engine-before" directory >/dev/null; then
+  if ! state_before=$(state_entry "$releases/.engine-before" directory); then
+    state_before=invalid
+    state_pending=invalid
     problem="${problem:+$problem, }malformed $releases/.engine-before"
-  elif ! state_entry "$releases/.engine-before/initial" directory >/dev/null; then
-    problem="${problem:+$problem, }malformed $releases/.engine-before/initial"
+  else
+    # Both status lines need the same decision. Only a clean absence
+    # rules out an unfinished install (server.md, "Release state").
+    if ! state_pending=$(state_entry "$releases/.engine-before/pending" file); then
+      state_pending=invalid
+      problem="${problem:+$problem, }malformed $releases/.engine-before/pending"
+    fi
+    if ! state_entry "$releases/.engine-before/initial" directory >/dev/null; then
+      problem="${problem:+$problem, }malformed $releases/.engine-before/initial"
+    fi
   fi
   # A link directly in releases is refused in every mode: the prune's rm -rf
   # and writes into a build folder or .engine-before would follow it
@@ -656,13 +678,14 @@ same_stamp() {
 }
 
 # engine_set_changed: the installed engine, operator or BUILD differs from the
-# copy keep_engine made before the last --engine install.
+# copy keep_engine made before the last --engine install. An unreadable
+# or nonregular entry counts as changed (server.md, "If a release fails part way").
 engine_set_changed() {
   local f a b
   for f in ti-engine operator BUILD; do
-    a=$bin/$f b=$releases/.engine-before/initial/$f
-    if test ! -e "$a" && test ! -e "$b"; then continue; fi
-    cmp -s "$a" "$b" || return 0
+    a=$(state_entry "$bin/$f" file digest) || return 0
+    b=$(state_entry "$releases/.engine-before/initial/$f" file digest) || return 0
+    test "$a" = "$b" || return 0
   done
   return 1
 }
@@ -674,31 +697,65 @@ engine_set_changed() {
 # fails, so a snapshot without a whole record is never trusted
 # (docs/manual/server.md, "If a release fails part way").
 read_engine_set() {
-  local f=$1/engine-set n1 n2 n3 v
+  local record n1 n2 n3 v
   set_engine='' set_operator='' set_build=''
-  { test ! -L "$f" && test -f "$f" && test -r "$f"; } || return 1
-  { read -r n1 set_engine && read -r n2 set_operator && read -r n3 set_build; } <"$f" 2>/dev/null || return 1
+  record=$(state_entry "$1/engine-set" file record) || return 1
+  { read -r n1 set_engine && read -r n2 set_operator && read -r n3 set_build; } <<<"$record" || return 1
   test "$n1 $n2 $n3" = "ti-engine operator BUILD" || return 1
   for v in "$set_engine" "$set_operator" "$set_build"; do
     test "$v" = absent && continue
     test "${#v}" = 64 || return 1
     case $v in *[!0-9a-f]*) return 1 ;; esac
   done
-  printf 'ti-engine %s\noperator %s\nBUILD %s\n' "$set_engine" "$set_operator" "$set_build" | cmp -s - "$f"
+  engine_record_matches "$record"
 }
 
-# engine_set_problem DIR [checksums]: why DIR does not hold exactly what its engine-set
-# records, else nothing. A file recorded absent must not be there, and each
-# recorded file must be a regular file with that digest; an operator is kept
-# only beside an engine. Publication and --status also check the exact list
-# of program digests. Recovery diagnoses list damage separately
+# Compare the exact bytes with the values parsed by read_engine_set
 # (server.md, "If a release fails part way").
-engine_set_problem() {
-  local d=$1 f want a got sums=''
-  if ! read_engine_set "$d"; then
-    echo "has no whole, readable engine-set record (an older ti-release made it, or the record was lost or damaged), so it cannot say what it holds; do not restore from it by hand: roll forward with sudo ti-release --engine <tag> at the approved fresh run"
-    return 0
+engine_record_matches() {
+  local expected
+  printf -v expected 'ti-engine %s\noperator %s\nBUILD %s\n' "$set_engine" "$set_operator" "$set_build" || return 1
+  test "$1" = "$expected."
+}
+
+# Read the snapshot identity and its digest together. Status takes no lock,
+# so a later open could print another snapshot's unchecked BUILD (server.md,
+# "If a release fails part way"). Validate the raw bytes before substitution.
+snapshot_identity() {
+  python3 -I -c '
+import hashlib, os, re, stat, sys
+path = sys.argv[1]
+if not stat.S_ISREG(os.lstat(path).st_mode):
+    sys.exit(1)
+fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+with os.fdopen(fd, "rb") as f:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    raw = f.read(66)
+if not re.fullmatch(rb"[A-Za-z0-9._-]{1,64}\n?", raw):
+    sys.exit(1)
+print(hashlib.sha256(raw).hexdigest(), raw.rstrip(b"\n").decode("ascii"))
+' "$1" 2>/dev/null
+}
+
+# Keep the parsed record and its exact list in the caller for recovery.
+# A failed check sets engine_problem. Status supplies the digest of the BUILD
+# it read (server.md, "If a release fails part way").
+check_engine_set() {
+  if ! read_engine_set "$1"; then
+    engine_problem="has no whole, readable engine-set record (an older ti-release made it, or the record was lost or damaged), so it cannot say what it holds; do not restore from it by hand: roll forward with sudo ti-release --engine <tag> at the approved fresh run"
+    return 1
   fi
+  set_sums=''
+  if test "$set_engine" != absent; then set_sums+="$set_engine  ti-engine"$'\n'; fi
+  if test "$set_operator" != absent; then set_sums+="$set_operator  operator"$'\n'; fi
+  engine_problem=$(engine_set_problem "$@") && test -z "$engine_problem"
+}
+
+# Check every file against the parsed record before reading checksums.txt.
+# Only an engine can have an operator (server.md, "If a release fails part way").
+engine_set_problem() {
+  local d=$1 f want a got
   if test "$set_engine" = absent && test "$set_operator" != absent; then
     echo "has an engine-set that records an operator but no ti-engine (an operator is kept only beside an engine), so it is damaged"
     return 0
@@ -710,21 +767,55 @@ engine_set_problem() {
     if test -L "$d/$f"; then
       echo "is damaged: its $f is a symbolic link, so it cannot be checked"
       return 0
+    elif test "$f" = BUILD && test -n "${3:-}"; then
+      if test ! -f "$d/$f" || test "$want" != "$3"; then
+        echo "holds a BUILD that does not match its engine-set, so it is damaged"
+        return 0
+      fi
     elif test "$want" = absent; then
       if test -e "$d/$f"; then echo "holds $a $f its engine-set records as not kept, so it is damaged"; return 0; fi
+    elif test "$mode" = status; then
+      got=$(state_entry "$d/$f" file digest) && test "$got" = "$want" || return 1
     elif test ! -f "$d/$f"; then
       echo "has lost the $f its engine-set records, so it is damaged"
       return 0
     elif ! got=$(sha "$d/$f") || test "$got" != "$want"; then
       echo "holds $a $f that does not match its engine-set, so it is damaged"
       return 0
-    elif test "$f" != BUILD; then
-      sums+="$want  $f"$'\n'
     fi
   done
   if test "${2:-}" = checksums; then
-    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! printf '%s' "$sums" | cmp -s - "$d/checksums.txt"; then
-      echo "has a missing or damaged checksums.txt"
+    # Status needs only the exact comparison. Never reopen the unlocked
+    # path to diagnose a mismatch (server.md, "If a release fails part way").
+    if test "$mode" = status; then
+      got=$(state_entry "$d/checksums.txt" file record) && test "$got" = "$set_sums." || return 1
+    elif test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt"; then
+      echo "has no readable checksums.txt, so it cannot say which engine was there before this install"
+    elif ! printf '%s' "$set_sums" | cmp -s - "$d/checksums.txt"; then
+      # Only diagnose the mismatch. Even a matching pair of digests does
+      # not excuse extra lines (server.md, "If a release fails part way").
+      local damage="has a missing or damaged checksums.txt"
+      for f in ti-engine operator; do
+        if test "$f" = ti-engine; then want=$set_engine; else want=$set_operator; fi
+        if ! got=$(awk -v f="$f" '$2 == f { print $1 }' "$d/checksums.txt"); then
+          echo "has no readable checksums.txt, so it cannot say which engine was there before this install"
+          return 0
+        fi
+        if test "$f" = ti-engine && test -z "$got"; then
+          if test "$want" = absent; then
+            echo "has no ti-engine but its checksums.txt is not empty or it holds an operator (each is kept only beside an engine), so it is damaged and cannot be trusted"
+          else
+            echo "$damage: it holds a ti-engine its checksums.txt does not list, so it cannot be checked"
+          fi
+          return 0
+        fi
+        test "$want" != absent || want=''
+        if test "$got" != "$want"; then
+          echo "$damage: its engine-set and checksums.txt disagree about its $f, so it cannot be trusted"
+          return 0
+        fi
+      done
+      echo "$damage"
     fi
   fi
 }
@@ -742,14 +833,12 @@ say_proved() {
 # operator_state: one line on which build operator is on, for --status and the
 # end of an install. It claims the engine's build only when a kept build or, with
 # none to compare, the two programs' build stamps prove it, and warns
-# otherwise. An unfinished --engine install
-# that replaced something comes first, since BUILD is then not to be believed
+# otherwise. An uninspectable engine mark or an unfinished --engine install
+# that replaced something comes first, since BUILD cannot then be trusted
 # (docs/manual/server.md, "Installing a release").
 operator_state() {
   local eng=unknown cur src name d hand see="(docs/manual/server.md, Installing a release)"
-  # A linked .engine-before is never read through, and its mark is taken as
-  # there, never as absent (docs/manual/server.md, "Release state").
-  if test -L "$releases/.engine-before" || { test -f "$releases/.engine-before/pending" &&
+  if test "$state_pending" = invalid || test -L "$releases/.engine-before" || { test -n "$state_pending" &&
     { test -L "$releases/.engine-before/initial" || engine_set_changed; }; }; then
     echo "WARNING: an --engine install did not finish (or is running now), so ti-engine, operator and BUILD may be from different builds; do not approve a fresh run until sudo ti-release --engine <tag> completes $see"
     return 0
@@ -937,25 +1026,37 @@ if test "$mode" = status; then
   echo "current: $(current_build)"
   echo "previous: $state_previous"
   echo "tag of each program:"
-  for p in $programs; do echo "  $p: $(tag_of "$p")"; done
-  if valid_build_identity "$bin/BUILD"; then echo "engine: $(cat "$bin/BUILD")"; else echo "engine: invalid"; fi
-  if test -L "$releases/.engine-before" || test -L "$releases/.engine-before/initial"; then
+  for p in $programs; do
+    if test -L "$bin/$p" && test "$(class_of "$p")" = engine; then
+      echo "  $p: unknown"
+    else
+      echo "  $p: $(tag_of "$p")"
+    fi
+  done
+  if installed_build=$(snapshot_identity "$bin/BUILD"); then echo "engine: ${installed_build#* }"; else echo "engine: invalid"; fi
+  if test "$state_before" = invalid || test -L "$releases/.engine-before" || test -L "$releases/.engine-before/initial"; then
     echo "engine before last --engine: invalid"
   elif test -d "$releases/.engine-before"; then
     # BUILD can survive a partial removal. Only a whole snapshot names the
     # engine before; an older snapshot without engine-set still says invalid
     # until the next --engine (server.md, "If a release fails part way").
     before=$releases/.engine-before/initial
-    if test ! -L "$before/BUILD" && valid_build_identity "$before/BUILD" &&
-      problem=$(engine_set_problem "$before" checksums) && test -z "$problem"; then
-      echo "engine before last --engine: $(cat "$before/BUILD")"
+    if saved_build=$(snapshot_identity "$before/BUILD") &&
+      check_engine_set "$before" checksums "${saved_build%% *}"; then
+      echo "engine before last --engine: ${saved_build#* }"
     else
       echo "engine before last --engine: invalid"
     fi
   else
     echo "engine before last --engine: none"
   fi
-  if test -L "$releases/.engine-before" || test -f "$releases/.engine-before/pending"; then
+  # Status takes no lock. A change while reading the identities makes both
+  # the mark and the operator match uncertain (server.md, "Release state").
+  if test "$state_pending" != invalid && { test -L "$releases/.engine-before" ||
+    ! pending_now=$(state_entry "$releases/.engine-before/pending" file) || test "$pending_now" != "$state_pending"; }; then
+    state_pending=invalid
+  fi
+  if test -n "$state_pending"; then
     echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
   fi
   if test -n "$state_installing"; then
@@ -1824,6 +1925,15 @@ flush_engine() {
   flush "${paths[@]}"
 }
 
+# Clear the engine mark under the install lock. Until the directory reaches
+# disk a crash can bring the mark back and make a later run reuse an old
+# snapshot (server.md, "If a release fails part way").
+clear_pending() {
+  require_publish releases/.engine-before/pending
+  rm -f "$releases/.engine-before/pending" || die "could not remove $releases/.engine-before/pending, so the engine install counts as unfinished. Stop and check the release state"
+  flush "$releases/.engine-before" || die "the removal of $releases/.engine-before/pending could not be forced to disk, so the engine install counts as unfinished. Stop and check the disk and release state before retrying"
+}
+
 # kept_name PROGRAM: the name, in a saved build's folder, of the copy of
 # PROGRAM that was installed when that build does not carry it (kept so a
 # failed upgrade can put it back). The starter's keeps its first name.
@@ -2101,8 +2211,8 @@ restored_kept() {
 # BUILD come back from keep_engine's copy. Without it the engine never moved,
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
-  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_line build_kept=''
-  local set_engine='' set_operator='' set_build='' f want disagree=''
+  local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_problem build_kept=''
+  local set_engine='' set_operator='' set_build='' set_sums f want clear_after_restore=0
   test ! -f "$d/BUILD" || build_kept=$d/BUILD
   if test "$engine" = 1; then
     # keep_engine writes engine-set last, recording each of ti-engine,
@@ -2117,43 +2227,21 @@ put_back() {
     # ti-engine or operator, is a damaged snapshot:
     # recovery fails with pending kept and touches nothing it holds, BUILD
     # included (docs/manual/server.md, "Release state").
-    engine_line=$(engine_set_problem "$d")
-    if test -z "$engine_line" && ! read_engine_set "$d"; then engine_line="has an engine-set that could not be read again"; fi
-    # The list must give each of ti-engine and operator exactly the digest the
-    # record does, and no line for one recorded absent.
-    for f in ti-engine operator; do
-      if test "$f" = ti-engine; then want=$set_engine; else want=$set_operator; fi
-      test "$want" != absent || want=''
-      test "$(awk -v f="$f" '$2 == f { print $1 }' "$d/checksums.txt" 2>/dev/null)" = "$want" || { disagree=$f; break; }
-    done
-    if test -n "$engine_line"; then
-      log "ALERT: the engine snapshot $d $engine_line"
+    if ! check_engine_set "$d" checksums; then
+      log "ALERT: the engine snapshot $d ${engine_problem:-could not be checked}"
       engine_restored=0
-    elif test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" || ! engine_line=$(awk '$2 == "ti-engine"' "$d/checksums.txt"); then
-      log "ALERT: the engine snapshot $d has no readable checksums.txt, so it cannot say which engine was there before this install"
-      engine_restored=0
-    elif test -z "$engine_line" && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine" \
-      && { test -s "$d/checksums.txt" || test -e "$d/operator" || test -L "$d/operator"; }; then
-      log "ALERT: the engine snapshot $d has no ti-engine but its checksums.txt is not empty or it holds an operator (each is kept only beside an engine), so it is damaged and cannot be trusted"
-      engine_restored=0
-    elif test -z "$engine_line" && test "$set_engine" = absent && test ! -e "$d/ti-engine" && test ! -L "$d/ti-engine"; then
-      log "there was no engine before this install"
-      trusted=1
-      install_from "$d" initial 1 "$build_kept" || engine_restored=0
-    elif test -z "$engine_line"; then
-      log "ALERT: the engine snapshot $d holds a ti-engine its checksums.txt does not list, so it cannot be checked"
-      engine_restored=0
-    elif test -L "$d/ti-engine" || test -L "$d/operator"; then
-      # keep_engine copies only regular files, so a link is damage, not a copy.
-      if test -L "$d/ti-engine"; then engine_line=ti-engine; else engine_line=operator; fi
-      log "ALERT: the engine snapshot $d is damaged: its $engine_line is a symbolic link, so it cannot be checked"
-      engine_restored=0
-    elif test -n "$disagree"; then
-      log "ALERT: the engine snapshot $d is damaged: its engine-set and checksums.txt disagree about its $disagree, so it cannot be trusted"
-      engine_restored=0
-    elif ! check_dir "$d"; then
+    elif test "$set_engine" != absent && ! check_dir "$d"; then
       engine_restored=0
     else
+      # install_from opens the inventory again. Refuse a replacement, even
+      # another valid list (server.md, "If a release fails part way").
+      local record
+      if ! record=$(state_entry "$d/engine-set" file record) || ! engine_record_matches "$record" ||
+        test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" ||
+        ! printf '%s' "$set_sums" | cmp -s - "$d/checksums.txt"; then
+        die "ALERT: the engine snapshot $d could NOT be put back. Its engine-set or checksums.txt changed or could not be checked again. The install is unfinished. Leave pending in place and stop for the owner to check the release state"
+      fi
+      if test "$set_engine" = absent; then log "there was no engine before this install"; fi
       trusted=1
       install_from "$d" initial 1 "$build_kept" || engine_restored=0
     fi
@@ -2174,8 +2262,28 @@ put_back() {
       log "ALERT: $bin/BUILD does not match the BUILD the engine snapshot $d records"
       engine_restored=0
     fi
-    # No operator was installed, or an older ti-release made the copy.
-    if test "$engine_restored" = 1 && test -f "$d/ti-engine" && test ! -f "$d/operator"; then
+    # With no saved engine, the installed pair must match the verified
+    # target and the restored BUILD must name it (server.md, "If a release
+    # fails part way").
+    if test "$engine_restored" = 1 && test "$set_engine" = absent; then
+      local target=$releases/.staging identity=$tag got
+      if test "$mode" = rollback; then target=$releases/$prev identity=$prev; fi
+      for f in ti-engine operator; do
+        if test "$target" = "$releases/initial" ||
+          ! got=$(state_entry "$bin/$f" file digest) || test -z "$got" ||
+          ! want=$(awk -v f="$f" '$2 == f { print $1 }' "$target/checksums.txt") || test "$got" != "$want"; then
+          put_back_unfinished="the operator may not match the installed engine"
+          keep_pending=1
+          log "ALERT: there was no saved engine and the installed pair could not be verified against $target. Stop and check both programs; do not approve a fresh run until sudo ti-release --engine <tag> completes"
+          break
+        fi
+      done
+      if test "$keep_pending" = 0 && { ! got=$(snapshot_identity "$bin/BUILD") || test "${got#* }" != "$identity"; }; then
+        put_back_unfinished="BUILD does not name the installed engine"
+        keep_pending=1
+        log "ALERT: the installed pair matches $identity but BUILD does not name it. Do not approve a fresh run until sudo ti-release --engine <tag> completes"
+      fi
+    elif test "$engine_restored" = 1 && test "$set_operator" = absent; then
       if operator_source >/dev/null; then
         match_operator || engine_restored=0
       else
@@ -2190,7 +2298,7 @@ put_back() {
         if test "$keep_pending" = 1; then
           log "$releases/.engine-before/pending is kept, so the engine install counts as unfinished until sudo ti-release --engine <tag> completes"
         else
-          rm -f "$releases/.engine-before/pending" || engine_restored=0
+          clear_after_restore=1
         fi
       else
         put_back_unfinished+="${put_back_unfinished:+, }the engine could not be forced to disk"
@@ -2198,8 +2306,8 @@ put_back() {
       fi
     fi
     if test "$engine_restored" = 1; then
-      log "the engine and BUILD from before this install were put back"
-      if test -f "$d/operator"; then log "restored the operator from before this install with its engine"; fi
+      if test "$set_engine" != absent; then log "the engine and BUILD from before this install were put back"; fi
+      if test "$set_operator" != absent; then log "restored the operator from before this install with its engine"; fi
     else
       log "ALERT: the engine, operator and BUILD could not be put back; run $remedy"
       restored=0
@@ -2218,9 +2326,22 @@ put_back() {
   fi
   if test "$restored" = 0; then
     log "ALERT: putting $1 back failed partway; the programs in $bin may be a mix of builds: run $remedy"
-    return 1
+  elif ! restore_kept "$1"; then
+    log "ALERT: the programs in $bin may be a mix of builds: run $remedy"
+    restored=0
+  else
+    finish_put_back "$1" "$remedy"
   fi
-  restore_kept "$1" || { log "ALERT: the programs in $bin may be a mix of builds: run $remedy"; return 1; }
+  # Engine recovery is independent, but a failed clear must not cut short
+  # program recovery or the dashboard check (server.md, "If a release fails part way").
+  if test "$clear_after_restore" = 1; then clear_pending; fi
+  test "$restored" = 1
+}
+
+# Finish a restored build and check the dashboard, recording any unfinished
+# steps in put_back_unfinished (server.md, "If a release fails part way").
+finish_put_back() {
+  local remedy=$2
   # The programs restore_kept put back may have no other copy, so they and bin
   # are on disk before the copies kept with NAME go.
   if ! flush_finished "$1"; then
@@ -2333,6 +2454,24 @@ report() { # FROM TO BEFORE_HASHES
   fi
 }
 
+# Check the installed entries before trusting a match or copying them.
+# Only regular files and absent entries are safe, even on a retry. The
+# caller's engine_present lists the files to copy (docs/manual/server.md,
+# "If a release fails part way").
+check_engine_entries() {
+  local f v
+  engine_present=''
+  for f in ti-engine operator BUILD; do
+    if ! v=$(state_entry "$bin/$f" file); then
+      if test -n "$state_pending"; then
+        die "$bin/$f is a link, is not a regular file or could not be inspected. The engine install is still unfinished. Check the entry before retrying"
+      fi
+      die "could not keep a copy of the installed engine; nothing installed. Check $bin/$f"
+    fi
+    if test -n "$v"; then engine_present+=" $f "; fi
+  done
+}
+
 # Preserve the actual installed engine and its operator for failed-install recovery, since it
 # may differ from releases/current (docs/manual/server.md, Installing a release).
 # A pending snapshot remains the original across retries until installation
@@ -2344,15 +2483,17 @@ keep_engine() {
   local snap=$releases/.engine-before/initial
   local d=$snap.new
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
-  # The installed engine, operator and BUILD must each be a regular file or
-  # absent, on a retry too, so an entry that is neither stops the run with the
-  # pending snapshot and its mark as they were (AGENTS.md rule 5).
-  local f v present=''
-  for f in ti-engine operator BUILD; do
-    v=$(state_entry "$bin/$f" file) || die "$keep_failed"
-    if test -n "$v"; then present+=" $f "; fi
-  done
-  if test -f "$releases/.engine-before/pending"; then
+  local f v engine_present pending
+  check_engine_entries
+  # Recheck after the wait. A failed lookup must not turn a torn engine
+  # into the recovery copy (server.md, "If a release fails part way").
+  if ! pending=$(state_entry "$releases/.engine-before/pending" file) || test "$pending" != "$state_pending"; then
+    die "could not confirm $releases/.engine-before/pending. Check the release state before retrying. Nothing installed"
+  fi
+  if test -n "$pending"; then
+    # A crash can leave the mark visible before either directory reached
+    # disk. Make it durable before replacing any program (ADR 0027 §6).
+    flush "$releases/.engine-before" "$releases" || die "$releases/.engine-before/pending could not be forced to disk. The engine install is still unfinished. Check the disk before retrying"
     log "keeping the pending engine snapshot from the unfinished install"
     return 0
   fi
@@ -2366,12 +2507,12 @@ keep_engine() {
   # The record of what was kept, last: a snapshot without it is never whole,
   # and put_back trusts only what it records (server.md, "If a release fails
   # part way"). absent means not kept.
-  local record='' sums='' problem kept_engine=0
+  local record='' sums='' engine_problem set_engine set_operator set_build set_sums kept_engine=0
   for f in ti-engine operator BUILD; do
     v=absent
     # Keep an operator only beside an engine this loop copied and hashed: with
     # none to put back, the new pair stays.
-    if [[ $present == *" $f "* ]] && { test "$f" != operator || test "$kept_engine" = 1; }; then
+    if [[ $engine_present == *" $f "* ]] && { test "$f" != operator || test "$kept_engine" = 1; }; then
       if ! cp "$bin/$f" "$d/$f" || ! cmp -s "$bin/$f" "$d/$f"; then die "$keep_failed"; fi
       v=$(sha "$d/$f") || die "$keep_failed"
       test -n "$v" || die "$keep_failed"
@@ -2382,8 +2523,7 @@ keep_engine() {
   done
   printf '%s' "$sums" >"$d/checksums.txt" || die "$keep_failed"
   printf '%s' "$record" >"$d/engine-set" || die "$keep_failed"
-  problem=$(engine_set_problem "$d" checksums) || die "$keep_failed"
-  test -z "$problem" || die "$keep_failed. The staged engine snapshot $problem"
+  check_engine_set "$d" checksums || die "$keep_failed. The staged engine snapshot ${engine_problem:-could not be checked}"
   # On disk before it replaces the snapshot from before. Until pending is
   # written nothing in bin has changed, so a failure between the removal and
   # the rename leaves no snapshot that anything trusts, and the next run
@@ -2395,9 +2535,12 @@ keep_engine() {
   require_publish releases/.engine-before
   if ! mv "$d" "$snap" || ! flush "$releases/.engine-before"; then die "$keep_failed"; fi
   # Both on disk before anything is replaced.
-  require_publish releases/.engine-before
-  if ! : >"$releases/.engine-before/pending" || ! flush "$releases/.engine-before" "$releases"; then
-    rm -f "$releases/.engine-before/pending" || true
+  require_publish releases/.engine-before/pending
+  if ! python3 -I -c 'import sys; open(sys.argv[1], "xb").close()' "$releases/.engine-before/pending"; then
+    die "could not create $releases/.engine-before/pending. Stop and check the release state. Nothing installed"
+  fi
+  if ! flush "$releases/.engine-before" "$releases"; then
+    clear_pending
     die "could not mark the engine copy; nothing installed"
   fi
 }
@@ -2416,6 +2559,7 @@ unknown_unit() {
   done
 }
 
+if test "$engine" = 1; then check_engine_entries; fi
 before=$(hashes)
 
 # Finish the records of a run that died between its two state writes, before
@@ -2487,6 +2631,7 @@ if test "$mode" = release; then
     if test "$cur" = "$tag" && { held_back "$releases/$tag" "$p" || differs "$releases/$tag" "$p"; }; then still_held=1; fi
   done
   untouched=${untouched# }
+  if test "$engine" = 1 && test "$cur" = "$tag"; then check_engine_entries; fi
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
   # own, else the installed engine's wherever a kept build holds it. With
   # previous naming the same build the records do not say what is installed.
@@ -2495,13 +2640,12 @@ if test "$mode" = release; then
     # Matching bytes cannot vouch for the saved generation or finish a
     # pending engine install on their own (server.md, Installing by class).
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
-    log "$tag is already installed; nothing to do"
-    if test "$engine" = 0; then
-      say_engine_left
-    elif test -f "$releases/.engine-before/pending"; then
+    if test "$engine" = 1 && test -n "$state_pending"; then
       flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
-      rm -f "$releases/.engine-before/pending"
+      clear_pending
     fi
+    log "$tag is already installed; nothing to do"
+    if test "$engine" = 0; then say_engine_left; fi
     exit 0
   fi
   command -v curl >/dev/null 2>&1 || die "curl is not installed"
@@ -2709,7 +2853,7 @@ if test "$mode" = release; then
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
   prune "$tag" "$state_previous"
-  if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
+  if test "$engine" = 1; then clear_pending; fi
   report "$cur" "$tag" "$before"
   exit 0
 fi
@@ -2780,6 +2924,7 @@ if test "$engine" = 1 && test "$prev" != initial; then
   commit=$(tag_commit "$prev") || die "could not read the commit $prev names from $api_url (a rate limit, the network, or a bad answer); nothing changed; try again later"
   verify_attested "$releases/$prev" shadow-replay.txt "$prev" "$commit" || die "shadow-replay.txt failed its build attestation for $prev (commit $commit): $refusal"
 fi
+if test "$engine" = 1; then check_engine_entries; fi
 if test "$engine" = 1 && test "$(cat "$bin/BUILD" 2>/dev/null || true)" != "$cur"; then
   log "WARNING: installed engine build $(cat "$bin/BUILD" 2>/dev/null || echo unknown) differs from current programs build $cur; --engine --rollback installs the engine from previous programs release $prev, which may not be the engine that was running. Compare engine: with previous: in --status first."
 fi
@@ -2821,7 +2966,7 @@ finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi
 flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish"
 end_moves
-if test "$engine" = 1; then require_publish "releases/.engine-before/pending"; rm -f "$releases/.engine-before/pending"; fi
+if test "$engine" = 1; then clear_pending; fi
 report "$cur" "$prev" "$before"
 if test "$prev_left" = 1; then
   die "the rollback to $prev is installed and recorded, but a copy kept with $prev could not be removed; see the WARNING or ALERT above, and remove it by hand before the next install"
