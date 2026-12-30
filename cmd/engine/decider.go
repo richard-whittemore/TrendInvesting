@@ -117,7 +117,7 @@ type wireGuard struct {
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
 	// the run, since its log has failed (operatorInbox), as does an input
-	// whose sequence was spent but not recorded (answer), and an envelope
+	// whose sequence was spent but not recorded (committedLocked), and an envelope
 	// the identity check refuses, which spends none (identity). The cause is
 	// recorded when it happens and the run is stopped once the reply
 	// stating it has been written (afterReply), so the adapter receives the
@@ -153,14 +153,22 @@ type decisionRecorder interface {
 // answer holds mu from admission through reply projection. If the committed
 // group cannot be delivered, no later input may reach the reducer before
 // the guard is poisoned (ADR 0027 §4, ADR 0030 §1).
-func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder decisionRecorder, input event.Envelope, inbox *operatorInbox, strategyVersion, configurationHash string) (event.Envelope, error) {
+func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder decisionRecorder, input event.Envelope, inbox *operatorInbox, strategyVersion, configurationHash string) (_ event.Envelope, outErr error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	committed, sent, ok, err := g.committedLocked(ctx, engine, recorder, input, inbox)
-	// Keep the application error for a concurrent wire refusal even when
-	// the reply wraps it in the text of a committed refusal (ADR 0027).
-	defer func() { g.noteLateFailure(err, recorder.Failed()) }()
+	// For a concurrent wire refusal, keep the application error even when
+	// the reply wraps it in the text of a committed refusal, or the
+	// undeliverable group's poison when projection fails (ADR 0027, ADR
+	// 0030 §1).
+	defer func() {
+		late := err
+		if errors.Is(outErr, errUndeliverable) {
+			late = outErr
+		}
+		g.noteLateFailure(late, recorder.Failed())
+	}()
 	if !ok {
 		// Fail closed (docs/development.md principle 4): an envelope the
 		// reducer rejects, a bound journal.Recorder itself enforces
@@ -570,7 +578,8 @@ func (g *wireGuard) failure() error {
 // deadline (beforeRefusal). err is kept unless its text is that cause's or
 // the poisoned cause's alone, which would only repeat it; text, not
 // identity, since a stop of the decision's own can wrap the poisoned cause
-// in words of its own. A recording failure (recording) is worded as one, and
+// in words of its own. An undeliverable group's poison (replyLocked) is
+// kept: it is set after the refusal became the cause, so it repeats nothing. A recording failure (recording) is worded as one, and
 // one whose records could not be made durable takes the ordinary path's form
 // (unconfirmed), naming no sequence (ADR 0027 §§4-5). It never replaces the
 // stop cause or arms a stop: the first cause alone decides both, and the
@@ -588,7 +597,7 @@ func (g *wireGuard) noteLateFailure(err error, recording bool) {
 		poisoned = g.poisoned.Error()
 	}
 	refused := errors.Is(g.stopped, errRefusedDuringDecision) || g.stopped.Error() == poisoned
-	if !refused || err.Error() == g.stopped.Error() || err.Error() == poisoned {
+	if !refused || err.Error() == g.stopped.Error() || (err.Error() == poisoned && !errors.Is(err, errUndeliverable)) {
 		return
 	}
 	switch durable := unconfirmed(err); {

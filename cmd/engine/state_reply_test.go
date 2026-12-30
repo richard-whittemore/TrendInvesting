@@ -56,12 +56,19 @@ type projectionRecorder struct {
 	guard           *wireGuard
 	breakGroup      func(*journal.Committed)
 	poisonUnderLock error
+	// atProjection, when set, runs once inside the committed lookup that
+	// supplies the broken group, before its reply is projected.
+	atProjection func()
 }
 
 func (r *projectionRecorder) Committed(id string) (journal.Committed, bool) {
 	c, ok := r.Recorder.Committed(id)
 	if ok && r.breakGroup != nil {
 		r.breakGroup(&c)
+		if hook := r.atProjection; hook != nil {
+			r.atProjection = nil
+			hook()
+		}
 	}
 	return c, ok
 }
@@ -125,6 +132,25 @@ func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
 				if tc.conflict {
 					first.Source = "another-adapter"
 				}
+				next := stubInputAt(t, "bar-2", 2)
+				waiting := make(chan error, 1)
+				if tc.breakGroup != nil {
+					// A second input started at the projection point must
+					// wait on mu until the guard is poisoned. Once it has
+					// waited past sync.Mutex's starvation threshold, any
+					// unlock hands mu to it, so releasing mu before the
+					// poison would let it reach the reducer.
+					rec.atProjection = func() {
+						started := make(chan struct{})
+						go func() {
+							close(started)
+							_, err := decide(t.Context(), next)
+							waiting <- err
+						}()
+						<-started
+						time.Sleep(20 * time.Millisecond)
+					}
+				}
 				reply, cause := decide(t.Context(), first)
 				if _, ok := recorder.Committed(first.ID); !ok || calls != 1 || cause == nil || !reflect.DeepEqual(reply, event.Envelope{}) {
 					t.Fatalf("committed %t, applied %d times, reply %q, error %v; want one commit and only an error", ok, calls, reply.ID, cause)
@@ -137,8 +163,12 @@ func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
 						t.Errorf("poison while holding mu = %v, want %v", rec.poisonUnderLock, cause)
 					}
 				}
-				next := stubInputAt(t, "bar-2", 2)
-				_, err := decide(t.Context(), next)
+				var err error
+				if tc.breakGroup != nil {
+					err = <-waiting
+				} else {
+					_, err = decide(t.Context(), next)
+				}
 				_, recorded := recorder.Committed(next.ID)
 				if tc.breakGroup == nil {
 					if err != nil || !recorded || calls != 2 {
@@ -149,6 +179,50 @@ func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestProjectionFailureKeptAfterWireRefusal checks that when the wire
+// refuses a frame while a committed group is being projected, the run's
+// final error names the refusal first and then the undeliverable group
+// (ADR 0027, ADR 0030 §1; docs/manual/engine.md, "What can go wrong, and
+// what the program does then").
+func TestProjectionFailureKeptAfterWireRefusal(t *testing.T) {
+	for _, delivery := range []string{"first", "repeat"} {
+		t.Run(delivery, func(t *testing.T) {
+			guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}))
+			_, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			guard.stop, guard.stopGrace = stop, time.Hour
+			rec := &projectionRecorder{Recorder: recorder, guard: guard}
+			first := stubInputAt(t, "bar-1", 1)
+			decide := newDecider(guard, engine, rec, first.StrategyVersion, first.ConfigurationHash, nil)
+			if delivery == "repeat" {
+				if _, err := decide(t.Context(), first); err != nil {
+					t.Fatalf("initial delivery: %v", err)
+				}
+			}
+			refusal := errors.New("duplicate top-level JSON key")
+			rec.breakGroup = func(c *journal.Committed) {
+				c.WritesAccountState, c.AccountStatesBefore = true, 2
+				c.Decisions = []event.Envelope{{Type: event.AccountStateEventType, Sequence: 2}}
+			}
+			rec.atProjection = func() { guard.beforeRefusal(refusal) }
+			_, cause := decide(t.Context(), first)
+			if !errors.Is(cause, errUndeliverable) {
+				t.Fatalf("decision error = %v, want the projection failure", cause)
+			}
+			guard.close()
+			run := guard.runFailure()
+			if !errors.Is(run, errRefusedDuringDecision) || !errors.Is(run, refusal) || !strings.HasPrefix(run.Error(), guard.failure().Error()) {
+				t.Fatalf("run = %v, want it to start with the wire refusal", run)
+			}
+			if !errors.Is(run, errUndeliverable) || !strings.Contains(run.Error(), "engine: the decision still running then failed: "+cause.Error()) {
+				t.Fatalf("run = %v, want it to name the projection failure %v", run, cause)
+			}
+		})
 	}
 }
 
