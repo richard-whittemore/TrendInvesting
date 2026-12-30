@@ -531,3 +531,132 @@ func TestRecorderRejectsUnprintableApplyError(t *testing.T) {
 		})
 	}
 }
+
+// After an opted-in recorder's stamp failure, the divergence lives in the
+// recorder's own failure. A DurabilityError the handler returns in place of
+// the recorder's error must not hide it: only the recorder's own
+// DurabilityError speaks for the recorder (ADR 0027 §6, ADR 0030 §§1, 4).
+func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
+	config := stateSteps(t, "quiet_first")[0].in
+	header := journal.NewLogHeader(config.ConfigurationHash, config.StrategyVersion)
+	log, err := journal.CreateLog(&disk{}, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := journal.NewAccountStateRecorder(stateWriter{replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), nil
+	})}, log, journal.DefaultMaxRecords)
+	other := &journal.ResumeDivergenceError{Input: "other", Reason: "handler's own"}
+	handlerErr := &journal.DurabilityError{Input: config.ID, Err: other}
+	var recorderErr error
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, recorderErr = r.Apply(ctx, in)
+		return nil, handlerErr
+	})
+	recovery := journal.Recovery{Header: header, Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: config}}}
+	err = journal.Resume(t.Context(), through, r, recovery)
+	var divergence *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &divergence) || divergence.Input != config.ID {
+		t.Fatalf("failed=%t err=%v, want the stamp divergence at %s", r.Failed(), err, config.ID)
+	}
+	joined, ok := any(err).(interface{ Unwrap() []error })
+	if !ok || len(joined.Unwrap()) != 2 || any(joined.Unwrap()[0]) != any(recorderErr) || !errors.Is(err, handlerErr) || !errors.Is(err, other) {
+		t.Fatalf("resume error = %v, want recorder failure first and handler durability error", err)
+	}
+}
+
+// A fully stamped group can still differ from the log. The recorder's
+// first difference must survive a handler's own failure (ADR 0027 §6).
+func TestResumeHandlerDurabilityErrorKeepsDecisionDivergence(t *testing.T) {
+	in := testEnvelope(1)
+	recorded := decisionFor(1, 0)
+	replayed := decisionFor(1, 1)
+	recovery := journal.Recovery{
+		Header:  testLogHeader(),
+		Entries: expectedGroup(stateStep{in: in}, nil, []event.Envelope{recorded}),
+	}
+	d := &disk{}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{replayed}, nil
+	}), d)
+	before := len(d.calls)
+	handlerErr := &journal.DurabilityError{Input: in.ID, Err: errors.New("handler's own")}
+	var recorderErr error
+	var original *journal.ResumeDivergenceError
+	through := replay.HandlerFunc(func(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
+		out, err := r.Apply(ctx, input)
+		recorderErr = err
+		if out != nil || !errors.As(err, &original) {
+			t.Fatalf("released=%d err=%v, want a decision mismatch", len(out), err)
+		}
+		return nil, handlerErr
+	})
+	err := journal.Resume(t.Context(), through, r, recovery)
+	var got *journal.ResumeDivergenceError
+	joined, ok := any(err).(interface{ Unwrap() []error })
+	if !ok || len(joined.Unwrap()) != 2 || any(joined.Unwrap()[0]) != any(recorderErr) ||
+		!errors.As(err, &got) || got != original || got.Input != in.ID ||
+		!strings.Contains(got.Reason, "position 2") || !strings.Contains(got.Reason, recorded.ID) ||
+		!strings.Contains(got.Reason, replayed.ID) || !errors.Is(err, handlerErr) {
+		t.Fatalf("resume error = %v, want original mismatch %v before handler failure", err, original)
+	}
+	if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
+		t.Fatalf("failed=%t committed=%t log calls=%d", r.Failed(), committed, len(d.calls)-before)
+	}
+}
+
+// The first differing decision survives an unsafe error from either
+// the recorder's handler or the outer replay handler (ADR 0027 §6).
+func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
+	in := testEnvelope(1)
+	recorded, replayed := decisionFor(1, 0), decisionFor(1, 1)
+	recovery := journal.Recovery{
+		Header:  testLogHeader(),
+		Entries: expectedGroup(stateStep{in: in}, nil, []event.Envelope{recorded}),
+	}
+	tree := fanOut{self: make([]error, 1)}
+	tree.self[0] = tree
+	plain := errors.New("handler")
+	// The recorder's join adds nodes to a tree at the limit. Resume's
+	// wrapper allowance covers them, so nothing is cut (ADR 0027 §6).
+	children := make([]error, 1023)
+	for i := range children {
+		children[i] = plain
+	}
+	for _, tc := range []struct {
+		name         string
+		inner, outer error
+		want         string
+	}{
+		{"fanOut", nil, tree, "inspection limit"},
+		{"recorder_limit", errors.Join(children...), plain, ""},
+		{"handler_panic", nil, panicAs{plain, new(*journal.ResumeDivergenceError)}, "cannot be inspected"},
+		{"recorder_panic", &repeatAs{error: plain}, plain, "cannot be inspected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{replayed}, tc.inner
+			}), d)
+			before := len(d.calls)
+			handlerErr := &journal.DurabilityError{Input: in.ID, Err: tc.outer}
+			through := replay.HandlerFunc(func(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
+				if out, err := r.Apply(ctx, input); out != nil || err == nil {
+					t.Fatalf("released=%d err=%v, want a decision mismatch", len(out), err)
+				}
+				return nil, handlerErr
+			})
+			err := journal.Resume(t.Context(), through, r, recovery)
+			var got *journal.ResumeDivergenceError
+			if !errors.As(err, &got) || got.Input != in.ID || !strings.Contains(got.Reason, "position 2") ||
+				!strings.Contains(got.Reason, recorded.ID) || !strings.Contains(got.Reason, replayed.ID) ||
+				!strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not recorded again") ||
+				errors.Is(err, handlerErr) != (tc.inner != nil) {
+				t.Fatalf("want first mismatch, missing group and %q, got %.500v", tc.want, err)
+			}
+			if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
+				t.Fatalf("failed=%t committed=%t log calls=%d", r.Failed(), committed, len(d.calls)-before)
+			}
+		})
+	}
+}

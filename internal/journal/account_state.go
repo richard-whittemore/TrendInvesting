@@ -342,16 +342,45 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 	return nil
 }
 
+// errorWalk counts every occurrence toward the 1024-error limit. The
+// recorder inspects a shared error each time it appears because its
+// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
+type errorWalk struct {
+	budget    int
+	exhausted bool // the budget refusal has been reported once
+	// allowance extends both limits for the wrappers a handler path such
+	// as the replay engine adds around a recorded refusal on resume
+	// (ADR 0027 §6). Apply itself inspects with none.
+	allowance int
+	// Resume classifies the error during this guarded walk (ADR 0027 §6).
+	target error // recorder failure to match by identity
+	found  bool
+	stop   bool // divergence or durability failure
+}
+
 // inspectApplyError checks every recorder's failure chain before exemptions
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
 func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	safe, failures, problem := inspectBranch(err, nil, func(node error) error {
+	var walk errorWalk
+	return walk.inspectApplyError(in, err)
+}
+
+func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	walk.budget = maxApplyErrorNodes + walk.allowance
+	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
+		if walk.target != nil && reflect.ValueOf(node).Comparable() && any(node) == any(walk.target) {
+			walk.found = true
+		}
 		switch any(node) {
-		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
+		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
 			return fmt.Errorf("journal: nil %T in Apply error", node)
 		case (*event.ProcessingFailedError)(nil):
 			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+		}
+		switch any(node).(type) {
+		case *ResumeDivergenceError, *DurabilityError:
+			walk.stop = true
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
 			invalid = errors.New("journal: LogReadError with nil cause in Apply error")
@@ -366,21 +395,42 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 
 const maxApplyErrorDepth = 64
 
+// maxApplyErrorNodes bounds the whole walk, not just one path: a shared or
+// self-repeating non-comparable cause would otherwise multiply the work at
+// every level up to the depth bound (ADR 0027, ADR 0030 §3).
+const maxApplyErrorNodes = 1024
+
+// resumeWrapperAllowance is how many errors and levels resume accepts
+// beyond either limit: the wrappers its handler path and the recorder's
+// own failures add. Past it, resume stops (ADR 0027 §6, docs/manual/engine.md).
+const resumeWrapperAllowance = 8
+
+// errApplyErrorTooLarge stops recording when inspection exceeds the limit
+// (ADR 0027, docs/manual/engine.md, "Account state in tests").
+var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
+
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
 // siblings for diagnosis (ADR 0027, ADR 0030 §3).
-func inspectBranch(node error, path []error, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
+func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
 		return nil, nil, nil
 	}
+	if walk.budget <= 0 {
+		walk.exhausted = true
+		return nil, nil, errApplyErrorTooLarge
+	}
+	walk.budget--
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
-	if len(path) >= maxApplyErrorDepth {
-		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth)
+	if len(path) >= maxApplyErrorDepth+walk.allowance {
+		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
 	}
 	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
 		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
 	}
+	as, hasAs := any(node).(interface{ As(any) bool })
+	is, hasIs := any(node).(interface{ Is(error) bool })
 	path = append(path, node)
 	if err := visit(node); err != nil {
 		return nil, nil, err
@@ -394,7 +444,22 @@ func inspectBranch(node error, path []error, visit func(error) error) (safe erro
 	}
 	var causes []error
 	for i, child := range next {
-		cause, matches, issue := inspectBranch(child, path, visit)
+		if child == nil {
+			continue
+		}
+		if walk.budget <= 0 {
+			// The remaining children cannot be inspected, so none is kept.
+			if problem == nil {
+				causes = slices.Clone(next)
+			}
+			if problem == nil || !walk.exhausted {
+				problem = errors.Join(problem, errApplyErrorTooLarge)
+			}
+			walk.exhausted = true
+			clear(causes[i:])
+			break
+		}
+		cause, matches, issue := inspectBranch(child, path, walk, visit)
 		failures = append(failures, matches...)
 		if issue != nil {
 			if problem == nil {
@@ -416,21 +481,27 @@ func inspectBranch(node error, path []error, visit func(error) error) (safe erro
 			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 		}
 	}()
-	if e, ok := any(node).(interface{ Is(error) bool }); ok {
-		e.Is(ErrProcessingFailed)
+	if hasIs {
+		is.Is(ErrProcessingFailed)
 	}
-	if e, ok := any(node).(interface{ As(any) bool }); ok {
-		e.As(new(*ResumeDivergenceError))
-		e.As(new(*DurabilityError))
+	if hasAs {
+		var divergence *ResumeDivergenceError
+		var durability *DurabilityError
+		if as.As(&divergence) && divergence != nil {
+			walk.stop = true
+		}
+		if as.As(&durability) && durability != nil {
+			walk.stop = true
+		}
 		var failed *event.ProcessingFailedError
-		if e.As(&failed) {
+		if as.As(&failed) {
 			// As matches before Unwrap. A match outside the tree must
 			// pass the same checks, including its cause (ADR 0030 §3).
 			if i := slices.Index(failures, failed); i >= 0 {
 				copy(failures[1:i+1], failures[:i])
 				failures[0] = failed
 			} else {
-				_, matches, issue := inspectBranch(failed, path, visit)
+				_, matches, issue := inspectBranch(failed, path, walk, visit)
 				if issue != nil {
 					return errors.Join(next...), nil, issue
 				}
