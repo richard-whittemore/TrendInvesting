@@ -1316,9 +1316,14 @@ func deliveryChannel(key string) string {
 	return channel
 }
 
-// These times in sent can precede a delivery or survive it. The GitHub
-// close records and unit run and recovery counts live in repeats instead
-// (docs/manual/alerts-and-dashboard.md, "The delivery rules").
+// sendBookkeeping reports whether a key's channel part names a bookkeeping
+// time (an observed or escalation clock, a handled, held, run or reminder
+// record) rather than a channel's delivery time. These can precede a
+// delivery or survive it, so the delivery check skips them and
+// correctFutureTimes leaves them where they are after a clock step. The
+// GitHub close records and unit run and recovery counts live in repeats
+// instead (docs/manual/alerts-and-dashboard.md, "The delivery rules";
+// docs/manual/server.md, "After a clock step").
 func sendBookkeeping(channel string) bool {
 	return channel == "observed" || channel == "escalation" || channel == "handled" ||
 		strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:")

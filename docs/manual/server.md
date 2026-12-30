@@ -2292,8 +2292,9 @@ If a channel's last send time is ahead of the clock, the reporter moves
 it back to the earlier of the two clock readings. The repeat interval
 starts there. For example, if the reporter reads 9:00 and the saved send
 time is 10:00, a 30-minute reminder is due at 9:30. The reporter logs one
-note for all the send times it moves, without naming channels. This leaves
-escalation times and maintenance holds alone.
+note for all the send times it moves, without naming channels. It leaves
+the reporter's own bookkeeping times alone: escalation and observed clocks,
+maintenance holds, and its handled, run and reminder records.
 
 The reporter saves the corrections before sending anything. If that write
 or either disk flush fails, the reporter still uses the corrected start
