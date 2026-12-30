@@ -1157,6 +1157,27 @@ out of the reply. Changing the content under the same ID gets only a
 conflict. Neither a repeat nor a conflict applies the input again,
 builds another state, writes to the log or uses the next input number.
 
+[The crash replay tests](../../cmd/engine/state_crash_replay_test.go)
+run with the account state writer off and on. They copy the log just
+after the engine flushes a group, before the reply returns. With the
+same build, configuration and start, a fresh engine recreates the copy
+byte for byte, including any account states. A client that sends no
+request gets no reply. Asking again at the original number returns the
+original bytes, including the Halted decision or the refusal text.
+
+The recovered close recorded at 7 now answers at 5, 6 and 7. The
+refusal recorded at 5 gives the same explanation and `sequence` at
+3 and 4, and omits both at 5. Changed content or a number outside
+the recovered range gets only an ID conflict. Neither a repeat nor
+a conflict applies the input again or delivers the next clearance and
+transfer. A fresh request delivers both. It can repeat only at the number
+sent or the number recorded. When the clearance and transfer are already
+waiting as the engine resumes, nothing is delivered at resume or to a
+silent client either. In the paper fill tests, each accepted
+execution still counts once and the refused fill earns no credit.
+The final Momentum sale releases buys once. Repeating its reply says
+nothing about whether a broker received those orders.
+
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
 a changed configuration. An older log with identical records and no marker
