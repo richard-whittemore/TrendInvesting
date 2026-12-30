@@ -67,22 +67,36 @@ def require_settled(session, now=_now, settle=SETTLE):
 
 def _check_raw_bars(bars, adjusted, session, label):
     """Check every whole-market bar before filtering (manual, Market data, Recording)."""
+    check_listing(adjusted, isinstance(bars, list), label)
+    for index, row in enumerate(bars):
+        problem = raw_bar_problem(row, index, session, label)
+        if problem is not None:
+            raise MissingData(problem)
+
+
+def check_listing(adjusted, is_list, label):
+    """Raise MissingData unless a whole-market listing is unadjusted and its bars are a list, the checks
+    made before any bar's (manual, Market data, Recording)."""
     if adjusted is not False:
         raise MissingData("{}: expected adjusted=false".format(label))
-    if not isinstance(bars, list):
+    if not is_list:
         raise MissingData("{}: expected a list of bars".format(label))
-    for index, row in enumerate(bars):
-        stamp = row.get("t") if isinstance(row, dict) else None
-        if type(stamp) is not int:
-            raise MissingData("{}: bar {} has a timestamp t that is not an integer".format(label, index))
-        try:
-            day = _bar_day(row)
-        except (OverflowError, OSError, ValueError):
-            raise MissingData("{}: bar {} has an out-of-range timestamp t (expected Unix milliseconds)".format(
-                label, index)) from None
-        if day != session:
-            raise MissingData("{}: bar {} timestamp t is {} in New York, expected {}".format(
-                label, index, day, session))
+
+
+def raw_bar_problem(row, index, session, label):
+    """Why bar ``index`` of a whole-market listing for ``session`` is refused, or None: its timestamp t
+    must be integer Unix milliseconds on that session in New York (manual, Market data, Recording). The
+    one per-bar rule for fetched bars and for a recording checked whole or a bar at a time."""
+    stamp = row.get("t") if isinstance(row, dict) else None
+    if type(stamp) is not int:
+        return "{}: bar {} has a timestamp t that is not an integer".format(label, index)
+    try:
+        day = _bar_day(row)
+    except (OverflowError, OSError, ValueError):
+        return "{}: bar {} has an out-of-range timestamp t (expected Unix milliseconds)".format(label, index)
+    if day != session:
+        return "{}: bar {} timestamp t is {} in New York, expected {}".format(label, index, day, session)
+    return None
 
 
 def ticker_label(ticker):
@@ -120,14 +134,21 @@ def grouped_bars(body, session):
 
 def check_bar_recording(rec, path, kind, session, gap):
     """Bind the digest-checked record to its requested kind and date (manual, Market data, Recording)."""
+    check_bar_header(rec, path, kind, session, gap, isinstance(rec, dict) and bool(rec.get("bars")))
+    _check_raw_bars(rec["bars"], rec.get("adjusted"), session, path)
+
+
+def check_bar_header(rec, path, kind, session, gap, has_bars):
+    """The checks check_bar_recording makes before the listing's, in its order: ``rec`` is a record of
+    ``kind`` for ``session``, and ``has_bars`` (its bars are present and not empty) or it is a ``gap``.
+    A recording checked a bar at a time passes its other fields as ``rec`` (manual, Market data, Recording)."""
     if not isinstance(rec, dict):
         raise MissingData("{}: expected a {} recording".format(path, kind))
     for field, expected in (("kind", kind), ("session", session.isoformat())):
         if rec.get(field) != expected:
             raise MissingData("{}: expected {} {!r}, got {!r}".format(path, field, expected, rec.get(field)))
-    if not rec.get("bars"):
+    if not has_bars:
         raise gap("{}: recording for {} has no bars".format(path, session))
-    _check_raw_bars(rec["bars"], rec.get("adjusted"), session, path)
 
 
 def find_session(client, asof, now=_now, settle=SETTLE):
