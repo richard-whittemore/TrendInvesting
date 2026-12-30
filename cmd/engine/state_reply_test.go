@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -104,6 +105,9 @@ func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
 			c.WritesAccountState, c.AccountStatesBefore = true, 2
 			c.Decisions = []event.Envelope{state}
 		}},
+		{name: "payload cannot be encoded", breakGroup: func(c *journal.Committed) {
+			c.Decisions = []event.Envelope{{Type: event.OrderReleasedEventType, Sequence: 2, Payload: json.RawMessage("{")}}
+		}},
 		{name: "different content", conflict: true},
 		{name: "committed refusal", refusal: errors.New("strategy: refused")},
 	} {
@@ -136,19 +140,20 @@ func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
 				waiting := make(chan error, 1)
 				if tc.breakGroup != nil {
 					// A second input started at the projection point must
-					// wait on mu until the guard is poisoned. Once it has
-					// waited past sync.Mutex's starvation threshold, any
-					// unlock hands mu to it, so releasing mu before the
-					// poison would let it reach the reducer.
+					// wait on mu until the guard is poisoned. It is parked
+					// acquiring mu before the first answer goes on, so
+					// releasing mu before the poison would let it reach the
+					// reducer. It decides through a recorder of its own, so
+					// only the first answer samples rec.poisonUnderLock.
+					second := newDecider(guard, engine, &projectionRecorder{Recorder: recorder, guard: guard, breakGroup: tc.breakGroup}, first.StrategyVersion, first.ConfigurationHash, nil)
 					rec.atProjection = func() {
-						started := make(chan struct{})
+						secondID := make(chan goroutineIDResult, 1)
 						go func() {
-							close(started)
-							_, err := decide(t.Context(), next)
+							secondID <- goroutineID()
+							_, err := second(t.Context(), next)
 							waiting <- err
 						}()
-						<-started
-						time.Sleep(20 * time.Millisecond)
+						awaitBlockedOnMutex(t, awaitGoroutineID(t, secondID), "(*wireGuard).answer")
 					}
 				}
 				reply, cause := decide(t.Context(), first)

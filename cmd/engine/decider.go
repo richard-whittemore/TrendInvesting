@@ -579,8 +579,9 @@ func (g *wireGuard) failure() error {
 // the poisoned cause's alone, which would only repeat it; text, not
 // identity, since a stop of the decision's own can wrap the poisoned cause
 // in words of its own. An undeliverable group's poison (replyLocked) is
-// kept: it is set after the refusal became the cause, so it repeats nothing. A recording failure (recording) is worded as one, and
-// one whose records could not be made durable takes the ordinary path's form
+// kept: it is set after the refusal became the cause, so it repeats
+// nothing. A recording failure (recording) is worded as one, and one whose
+// records could not be made durable takes the ordinary path's form
 // (unconfirmed), naming no sequence (ADR 0027 §§4-5). It never replaces the
 // stop cause or arms a stop: the first cause alone decides both, and the
 // recovery it directs, a fresh run the operator approves (ADR 0027). Call it
@@ -744,7 +745,9 @@ func newDecider(guard *wireGuard, engine *replay.Engine, recorder decisionRecord
 
 // replyLocked projects a first or repeated reply while answer holds mu
 // (ADR 0027 §4, ADR 0030 §1). Only an undeliverable group poisons the
-// guard. A conflict or a committed refusal affects that input alone.
+// guard: one whose decisions cannot be numbered for the wire or whose reply
+// cannot be encoded (errUndeliverable). A conflict or a committed refusal
+// affects that input alone.
 func (g *wireGuard) replyLocked(committed journal.Committed, input event.Envelope, sent bool, err error, strategyVersion, configurationHash string) (event.Envelope, error) {
 	reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
 	if errors.Is(replyErr, errUndeliverable) {
@@ -780,10 +783,11 @@ func (g *wireGuard) poisonLocked(cause error) error {
 	return cause
 }
 
-// errUndeliverable marks a committed group whose decisions break the
-// projection a reply needs (ADR 0030 §1): a decision numbered at or below
-// the account states before it, or an account state that is not last.
-var errUndeliverable = errors.New("its decisions cannot be numbered for the wire")
+// errUndeliverable marks a committed group whose decisions cannot be turned
+// into a reply: they break the projection a reply needs (ADR 0030 §1), a
+// decision numbered at or below the account states before it or an account
+// state that is not last, or the reply cannot be encoded (bundleDecisions).
+var errUndeliverable = errors.New("its decisions cannot be put on the wire")
 
 // refusalError is a committed refusal answered for the first time.
 type refusalError struct {
@@ -858,7 +862,11 @@ func bundleDecisions(input event.Envelope, decisions []event.Envelope, strategyV
 	}
 	payload, err := json.Marshal(decisionsPayload{Decisions: decisions})
 	if err != nil {
-		return event.Envelope{}, fmt.Errorf("engine: encode the decisions payload for %s: %w", input.ID, err)
+		// A committed group whose reply cannot be encoded is as
+		// undeliverable as one that cannot be numbered: its decisions are
+		// durable, so possibly sent, and must stop further decisions (ADR
+		// 0027 §4; docs/development.md principle 4).
+		return event.Envelope{}, fmt.Errorf("engine: encode the decisions payload for %s: %w: %w", input.ID, errUndeliverable, err)
 	}
 	return event.Envelope{
 		ID:              "decisions:" + input.ID,
